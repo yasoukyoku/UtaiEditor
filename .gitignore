@@ -1,0 +1,28 @@
+# Build outputs are configured to live outside the working tree; these
+# entries are a safety net in case a tool writes them here anyway.
+/target/
+/build/
+/dist/
+/out/
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Local tool and editor state
+.vscode/
+.idea/
+.claude/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Runtime data, logs and secrets never belong in the repository
+*.log
+.env
+.env.*
+*.pem
+*.key

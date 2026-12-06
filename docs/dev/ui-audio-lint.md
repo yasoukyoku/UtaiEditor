@@ -1,0 +1,134 @@
+# UI audio and media lint rules
+
+This document lists the checks that keep sound and media out of the UI. It implements two decisions:
+
+- ADR-0008: the UI makes no sound. All audio (playback, export, preview, audition, metronome, level meters and waveform data) is native and runs in the audio process.
+- ADR-0016 item 14: CI rejects browser audio, media and speech APIs in UI code, from the first commit. ADR-0016 owns the UI lint list; this document holds the detailed audio and media rules.
+
+Lint cannot see everything: dynamic property access, component-contributed web UI (if it is ever allowed; open in ADR-0004, see ADR-0015 item 13), and sounds that the shell itself makes. Two runtime layers back the static rules. The tripwire module in every window and worker reports access to a forbidden API (rule 11). The shell's guard forces every webview muted and watches its audio state (rule 12, decided in ADR-0015 item 12). Both report through error codes. `UI_AUDIO_EMITTED`, for audio from a UI webview, is ADR-0013 item 4b. `UI_AUDIO_API_ACCESS`, for access to a forbidden API, is defined by rule 11 here and enters the ADR-0013 error-code table like every code (ADR-0013 item 14). The UI-silence gate of the shell bake-off (ADR-0015) checks the whole chain end to end.
+
+The document also lists related checks that use the same tooling: the audio clock source in UI code (rule 3), the self-updater ban (rule 7, ADR-0019), the crate boundary that keeps device and decode crates inside the audio engine (rule 13), lock file hygiene (rule 14, ADR-0019), and three UI rules of ADR-0015: no same-heap pop-outs (rule 15), no browser storage (rule 16) and IME-safe Enter (rule 17).
+
+## Terms
+
+- UI code: all TS and TSX of the frontend (`ui/`), including window code, Worker and SharedWorker sources, docked panels and component UI contributions built in this repository, plus the TS of the shell's preload and main process (`shell/`).
+- Shell main process: the Tauri Rust process or the Electron main process.
+- Exempted video module: if video preview is ever enabled, one module may render exactly one muted `<video>` that is slaved to the engine clock. No other module is exempt. Enabling it also needs a `media-src` exception for that one window, which needs a new decision (open in ADR-0008). Until such a decision exists, no module is exempt, and `media-src 'none'` applies to every window.
+- ClockReader: the UI module that reads the engine's clock record (ADR-0003, ADR-0008). ClockSlave: the part of the exempted video module that follows that clock.
+
+## Rules
+
+### 1. Browser audio and media globals
+
+- Pattern: ESLint `no-restricted-globals` with `{checkGlobalObject: true}`. Names: `AudioContext`, `webkitAudioContext`, `OfflineAudioContext`, `webkitOfflineAudioContext`, `BaseAudioContext`, `AudioWorklet`, `AudioWorkletNode`, `AudioWorkletProcessor`, `registerProcessor`, `AudioBuffer`, `AudioBufferSourceNode`, `AudioScheduledSourceNode`, `OscillatorNode`, `GainNode`, `AnalyserNode`, `BiquadFilterNode`, `IIRFilterNode`, `StereoPannerNode`, `PannerNode`, `ConvolverNode`, `DelayNode`, `DynamicsCompressorNode`, `WaveShaperNode`, `ConstantSourceNode`, `ChannelMergerNode`, `ChannelSplitterNode`, `PeriodicWave`, `MediaElementAudioSourceNode`, `MediaStreamAudioSourceNode`, `MediaStreamAudioDestinationNode`, `Audio`, `HTMLAudioElement`, `HTMLMediaElement`, `HTMLVideoElement`, `MediaSource`, `ManagedMediaSource`, `SourceBuffer`, `MediaRecorder`, `MediaStream`, `MediaStreamTrack`, `MediaStreamTrackProcessor`, `MediaStreamTrackGenerator`, `AudioDecoder`, `AudioEncoder`, `AudioData`, `EncodedAudioChunk`, `VideoDecoder`, `VideoEncoder`, `VideoFrame`, `EncodedVideoChunk`, `speechSynthesis`, `SpeechSynthesisUtterance`, `SpeechRecognition`, `webkitSpeechRecognition`, `RTCPeerConnection`.
+- Scope: all UI code, including Worker and SharedWorker sources. The one exception: `HTMLMediaElement` and `HTMLVideoElement` inside the exempted video module.
+- Why: ADR-0008 forbids browser audio and media decoding in the UI. v2 built its transport, preview and export on these APIs. With `checkGlobalObject` the rule also catches access through `window.`, `self.` and `globalThis.` (https://eslint.org/docs/latest/rules/no-restricted-globals). WebCodecs is also exposed in dedicated workers (not checked against a primary source), so worker sources are in scope.
+
+### 2. Media creation and use through members and factories
+
+- Pattern: ESLint `no-restricted-syntax` with these selectors:
+  - `NewExpression[callee.name='Audio']`
+  - `CallExpression[callee.property.name=/^createElement(NS)?$/][arguments.0.value=/^(audio|video|source|track|object|embed|bgsound)$/i]`
+  - `MemberExpression[property.name=/^(decodeAudioData|createMediaElementSource|createMediaStreamSource|createMediaStreamDestination|createOscillator|createBufferSource|createBuffer|createGain|createAnalyser|audioWorklet|setSinkId|sinkId|captureStream|getUserMedia|getDisplayMedia|enumerateDevices|selectAudioOutput|baseLatency|outputLatency|getOutputTimestamp)$/]`
+  - `MemberExpression[object.name='navigator'][property.name=/^(mediaDevices|mediaSession|audioSession)$/]`
+- Scope: all UI code, including workers and the shell's preload and main TS. Our own APIs must not reuse these member names.
+- Why: these selectors catch creation and use that bypass the constructor ban: `document.createElement('audio')`, `decodeAudioData` on any object, and output-device switching. v2 decoded whole audio files in the page and read the audio context's time for the playhead.
+
+### 3. Audio time comes only from the clock record
+
+- Pattern: in modules under `ui/**/{transport,playhead,timeline,audition,meter}/**`, `no-restricted-syntax` bans `MemberExpression[object.name='performance'][property.name='now']`, `MemberExpression[object.name='Date'][property.name='now']` and `MemberExpression[property.name=/^(currentTime|playbackRate)$/]`. The ClockReader module is exempt. The ClockSlave of the exempted video module is exempt for `currentTime` and `playbackRate`.
+- Scope: UI modules that draw the playhead, meters or audition state.
+- Why: the engine's clock record is the only time source for audio (ADR-0008). v2's pitch-curve preview retuned a tone once per frame from `performance.now`, and v1 checked loop ends inside the animation-frame callback. In v2 the UI ran its own clock beside the audio clock, which caused playhead drift and jumps.
+
+### 4. Media elements in JSX
+
+- Pattern: eslint-plugin-react `react/forbid-elements` with `{forbid: [{element:'audio'},{element:'video'},{element:'source'},{element:'track'},{element:'object'},{element:'embed'}]}`.
+- Scope: all UI TSX. The exempted video module may render exactly one muted, clock-slaved `<video>`.
+- Why: v1 played sound through `<audio>` elements in nine workflow nodes and in a training batch node. The rule checks JSX elements and `React.createElement` calls.
+
+### 5. Media tags in string content
+
+- Pattern: ESLint `no-restricted-syntax` on string content: `Literal[value=/<\\s*(audio|video|source|track|object|embed|bgsound)\\b/i]` and `TemplateElement[value.raw=/<\\s*(audio|video|source|track|object|embed|bgsound)\\b/i]`.
+- Scope: all UI TS and TSX, and the shell TS.
+- Why: stops media tags being injected through `innerHTML`, `insertAdjacentHTML` or Markdown and HTML renderers, which the JSX rule cannot see.
+
+### 6. Audio libraries and direct file access
+
+- Pattern: ESLint `no-restricted-imports` (paths and patterns): `wavesurfer.js`, `howler`, `tone`, `standardized-audio-context`, `pizzicato`, `soundtouchjs`, `peaks.js`, `waveform-data`, `audiobuffer-to-wav`, `web-audio-*`, `node-web-audio-api`, `speaker`, `naudiodon`, `play-sound`, `sound-play`, `audic`, `react-player`, `video.js`, `hls.js`, `dashjs`, `@ffmpeg/*`, `ffmpeg.wasm`. Also `@tauri-apps/plugin-fs`, `node:fs` and `fs` everywhere in UI code except one allow-listed settings import and export module. The same list runs as a CI denylist over the UI and shell `package.json` and `package-lock.json`, so transitive installs also fail.
+- Scope: UI code, the shell TS, and the UI and shell `package.json` and `package-lock.json` files.
+- Why: v1 used the Web Audio backend of a waveform library. v2 read whole audio files into the page through the Tauri file-system plugin. The UI never holds audio bytes (ADR-0003).
+
+### 7. Self-update ban
+
+- Pattern: cargo-deny `[bans] deny = [{crate='tauri-plugin-updater'}]`. The npm denylist adds `electron-updater`, `update-electron-app` and `@tauri-apps/plugin-updater`. `no-restricted-syntax` bans `MemberExpression[object.name='autoUpdater']` and `ImportSpecifier[imported.name='autoUpdater']`.
+- Scope: the Rust workspace, the UI and shell packages, and the Electron main TS.
+- Why: nothing updates itself (ADR-0019); updates go through the guardian (ADR-0018). v2 shipped the Tauri updater plugin.
+
+### 8. A silent shell
+
+- Pattern: for Electron main and preload TS, `no-restricted-syntax` bans `MemberExpression[object.name='shell'][property.name='beep']` and `CallExpression[callee.property.name='setAudioMuted'][arguments.0.value=false]`. A custom rule requires `silent: true` in every `new Notification({...})`. `no-restricted-imports` bans `child_process` and `node:child_process` except in the single process-launcher module. For Tauri, a custom rule rejects a `sound` property in notification options.
+- Scope: Electron main and preload TS; Tauri frontend calls to the notification plugin.
+- Why: keeps the shell itself silent: no OS beep, no notification sound, no spawned player, and the webview is never unmuted (ADR-0015 item 12).
+
+### 9. HTML and Content Security Policy
+
+- Pattern: html-eslint (v0.69.0) `no-restricted-tags` for `audio`, `video`, `source`, `track`, `object`, `embed` and `bgsound`, and `no-restricted-attrs` for `autoplay`, `muted` (outside the exempted video template) and `controls` on media. A CI test also checks that every window's `index.html` carries a Content-Security-Policy meta with `media-src 'none'`, `script-src 'self'` (no `blob:`, no `data:`), `worker-src 'self'`, `frame-src 'none'` and `default-src 'self'`. The same test fails when any directive, `img-src`, `font-src`, `style-src` and `connect-src` included, lists a wildcard, an `http:` or `https:` scheme source, or a remote host; `connect-src` may list only `'self'`, the shell IPC endpoint and the tile scheme of ADR-0003 item 7a, and `img-src` may add only that tile scheme (ADR-0015 item 13).
+- Scope: all UI HTML: window entry pages, templates and bundled help pages.
+- Why: `media-src 'none'` blocks loading in `<audio>` and `<video>` (https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/media-src). Without `blob:` in `script-src`, a blob-URL AudioWorklet, which v2's audio calibration kit used, cannot load. CSP does not cover Web Audio, so it backs the JS rules and does not replace them. `default-src 'self'` and the ban on remote sources implement the local-content lock of ADR-0015 item 13; the exact policy string is fixed in the shell prototype.
+
+### 10. Media files in styles and the bundle
+
+- Pattern: Stylelint `declaration-property-value-disallowed-list` with `{'/.*/': ['/url\\([^)]*\\.(wav|mp3|ogg|oga|opus|flac|m4a|aac|weba|webm|mp4|m4v|mov|mkv|avi)\\b/i']}`, plus a Vite build check that fails when the UI bundle contains files with those extensions.
+- Scope: all UI CSS and the UI build output.
+- Why: keeps media files out of the UI bundle, where a later change could play them. Media belongs to the audio process and the cache.
+
+### 11. Runtime tripwire in windows and workers
+
+- Pattern: a tripwire module that every window entry and every Worker bootstrap imports first. It replaces each forbidden global of rule 1, plus `navigator.mediaDevices`, with an accessor. The accessor logs `UI_AUDIO_API_ACCESS` with a stack trace, throws in development and test builds, and returns `undefined` in release builds. `HTMLMediaElement.prototype.play` is wrapped to reject unless `this.muted === true` and `this.dataset.utaiClockSlave === '1'`. A CI test asserts that each worker entry imports the tripwire.
+- Scope: the UI runtime in every shell, including the shell of a macOS port, for windows and workers.
+- Why: catches dynamic access that static lint misses. A tripwire loaded only at window entry would miss code that runs in workers.
+
+### 12. Runtime guard in the shell
+
+- Pattern: WebView2: `put_IsMuted(TRUE)` on every CoreWebView2, plus an `add_IsDocumentPlayingAudioChanged` handler that logs `UI_AUDIO_EMITTED` (ICoreWebView2_8, SDK 1.0.1072.54 or later). Electron: `webContents.setAudioMuted(true)` plus an `audio-state-changed` handler (behaviour under mute unverified). Permission handlers deny microphone, camera and speaker-selection requests.
+- Scope: the shell main process, for every window, including pop-outs and component-contributed web UI, if it is ever allowed (open in ADR-0004; see ADR-0015 item 13).
+- Why: defence in depth for code that lint cannot see. IsDocumentPlayingAudio reports audio even while the webview is muted, so a leak becomes a logged, visible error instead of going unnoticed (https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_8). Whether Electron's `audio-state-changed` event and `isCurrentlyAudible` report audio while the webContents is muted is unverified (https://www.electronjs.org/docs/latest/api/web-contents); gate 11 of ADR-0015 checks it with a tone in a muted test window. The decision is ADR-0015 item 12.
+
+### 13. Device and decode crates stay in the audio engine
+
+- Pattern: cargo-deny `[bans]`: deny `cpal`, `wasapi`, `coreaudio-rs` and `symphonia` with `wrappers = ['utai-audio-device']` or `['utai-audio-decode']` as appropriate; deny `asio-sys`, `rodio`, `kira` and `creek` outright. Also deny the wrapper crates themselves (`utai-audio-device`, `utai-audio-decode`) with `wrappers = ['utai-audio-engine']`. A CI step runs `cargo tree -i <crate> -e normal` per binary and fails if the shell, core or guardian binaries reach any device or decode crate. A second CI step runs `cargo tree --target x86_64-pc-windows-msvc -i cpal -e normal` and fails if it lists any dependent, so cpal can enter only as a macOS target dependency of `utai-audio-device`.
+- Scope: the Rust workspace: the shell main process, core, guardian and audio engine crates.
+- Why: cargo-deny wrappers check only direct dependents (https://raw.githubusercontent.com/EmbarkStudios/cargo-deny/main/src/bans.rs). Without the ban on the wrapper crates, shell or core could reach a device crate through the device wrapper. All audio stays in the audio process (ADR-0002, ADR-0008). On Windows the device crate is wasapi, and cpal is not used there; cpal is the candidate for a macOS port, with its asio feature never enabled (ADR-0020 items 2 and 3). ASIO is not offered before recording exists. If it ever is, it is a separate GPLv3-only build whose drivers load in a separate device-host process (ADR-0020 item 6). No crate of the regular build may depend on asio-sys; since cpal's asio feature pulls in asio-sys, the outright ban also keeps that feature off. The `utai-` crate names follow the planned split of the audio crates; the rule changes with them.
+
+### 14. Lock file and version hygiene
+
+- Pattern: every `package.json` dependency is an exact version (reject `^`, `~`, `>=`, `*`, `x` and `latest`). Installs use `npm ci` only. Cargo builds use `--locked`. CI rejects the pre-release and development version strings listed in ADR-0019 item 7 in `Cargo.lock`, `package-lock.json` or `uv.lock` unless the exact version is on the approved exception list. CI fails if any lock file is missing or out of sync.
+- Scope: the UI, shell, Rust workspace and Python lane locks.
+- Why: the pinning rules and the exception list are owned by ADR-0019. v1 and v2 used caret ranges, and v1 depended on a pre-release package. Planned dependencies publish pre-releases next to stable ones, for example tauri 3.0.0-alpha, Electron 46 alpha, dockview experimental builds, Symphonia alphas and cuDNN .dev builds.
+
+### 15. No same-heap pop-outs
+
+- Pattern: `no-restricted-syntax` bans `CallExpression[callee.object.name='window'][callee.property.name='open']` and dockview's popout-group API (`addPopoutGroup`; check the name against the typings of the pinned dockview 8.11.1) everywhere except the shell's window-manager bridge.
+- Scope: all UI TS and TSX.
+- Why: ADR-0015 item 5. dockview pop-outs and Electron same-site child windows share the main renderer's JS heap and die with it. Detached panels are OS windows that the shell opens, and their state comes from core.
+
+### 16. No browser storage for state
+
+- Pattern: `no-restricted-globals` and `no-restricted-syntax` ban `localStorage`, `sessionStorage`, `indexedDB`, `caches`, `document.cookie` and `navigator.storage` in UI code.
+- Scope: all UI TS and TSX.
+- Why: settings and layouts live in `config/` through core (ADR-0015 item 4, ADR-0014). v2 kept UI settings in WebView local storage, which tied them to a browser profile of about 170 MB. A browser profile that a newer runtime has opened also blocks a runtime rollback (ADR-0015 item 8).
+
+### 17. IME-safe Enter
+
+- Pattern: a custom ESLint rule flags any `keydown` or `keypress` handler that compares `e.key === 'Enter'` (or `keyCode` 13) unless the same handler first checks `e.isComposing || e.keyCode === 229`.
+- Scope: all UI TS and TSX, especially lyric and text entry in the piano roll.
+- Why: v2's lyric box committed the lyric on Enter without a composition check. WebKit enabled a fix for the order of the confirming Enter in 2026-04 (bug 311717), and a change filed in 2026-06 (bug 317127) turned it off again after regression reports. Current Safari therefore most likely still delivers the events out of order (see https://bugs.webkit.org/show_bug.cgi?id=165004, a duplicate of bug 311717). Bake-off gate 1 of ADR-0015 checks the behaviour.
+
+## Related decisions
+
+- ADR-0008: native audio engine; the UI makes no sound.
+- ADR-0013: the error-code table is ADR-0013 item 14, and `UI_AUDIO_EMITTED` is ADR-0013 item 4b. `UI_AUDIO_API_ACCESS` is defined by rule 11 and enters that table.
+- ADR-0015: UI shell; muted webviews, Content Security Policy, local content only, bake-off gates.
+- ADR-0016: design system and the UI lint list.
+- ADR-0019: pinned dependencies, the pre-release exception list and the self-updater ban.
+- ADR-0020: audio device layer.
