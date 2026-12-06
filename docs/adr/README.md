@@ -1,0 +1,30 @@
+# Architecture decision records
+
+Each file records one architecture decision: its context, the decision, its consequences and the alternatives considered. [ADR-0001](0001-record-architecture-decisions.md) describes the format and the statuses.
+
+An Accepted ADR may carry a "Status note" naming items that still await the owner's review. Those items are marked "(proposed, awaiting owner review)" in the text.
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-supervised-multi-process-architecture.md) | Supervised multi-process architecture | Accepted |
+| [0003](0003-ipc-protocol.md) | IPC protocol | Accepted |
+| [0004](0004-component-model-and-extension-tiers.md) | Component model and extension tiers | Accepted |
+| [0005](0005-voice-pipeline-stage-chain.md) | Voice pipeline as a typed stage chain | Accepted |
+| [0006](0006-script-plugins.md) | Script plugins | Accepted |
+| [0007](0007-document-and-time-model.md) | Document and time model | Accepted, with items awaiting review |
+| [0008](0008-native-audio-engine.md) | Native audio engine | Accepted |
+| [0009](0009-utau-support.md) | UTAU support | Accepted, with items awaiting review |
+| [0010](0010-gpu-lanes-and-device-registry.md) | GPU lanes and device registry | Accepted |
+| [0011](0011-python-runtime.md) | Python runtime | Accepted |
+| [0012](0012-safe-model-import.md) | Safe model import | Accepted |
+| [0013](0013-crashes-errors-and-logging.md) | Crashes, errors and logging | Accepted |
+| [0014](0014-storage-and-portability.md) | Storage and portability | Accepted |
+| [0015](0015-ui-shell-and-windowing.md) | UI shell and windowing | Accepted, with items awaiting review |
+| [0016](0016-design-system-i18n-and-fonts.md) | Design system, i18n and fonts | Accepted |
+| [0017](0017-licensing.md) | Licensing | Accepted |
+| [0018](0018-repository-releases-and-privacy.md) | Repository, releases and privacy | Accepted |
+| [0019](0019-pinned-dependencies.md) | Pinned dependencies: nothing nightly or self-updating | Accepted, with items awaiting review |
+| [0020](0020-audio-device-layer.md) | Audio device layer | Accepted |
+
+Related technical documents are in [docs/dev](../dev/).
