@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UtaiEditor mockup: main window</title>
+<link rel="stylesheet" href="kit.css">
+<script src="kit.data.js"></script>
+<script src="sample-project.js"></script>
+<script src="mock.js"></script>
+<style>
+/* page layout and track-view parts; every colour, spacing step and mix comes from kit.css variables.
+   Pane grounds: track headers on the jade-grey desk, the track view on the indigo water tray, the docked piano
+   roll on the deep jade tray with the phoneme row and the lanes on the slate ground, the inspector on the slate
+   desk (.slate: its headers and control plates are slate too), bars and rulers on the jade-grey chrome, title,
+   status and tab strips on the jet bezel.
+   The pane with the keyboard focus carries the focus mark on its header (.has-focus, .focus-mark) and is one step lighter (.is-lit).
+   ?focus=tracks shows another state: the track view has the focus, the roll does not.
+   ?sel=none shows the window with no note selected: no hero and no follow spot in the roll, an empty Note tab.
+   ?refs=1 turns the References choice of the docked roll on: the harmony is drawn as ghost notes, with its lyrics
+   (?refs=open also opens the popover of the choice). ?sample=extracted takes the variant of the sample in which the
+   notes of the piano recording were extracted: the piano is then a reference too, a dense one without lyrics.
+   ?sample=short-harmony takes the variant in which the harmony has a passage of short notes with longer lyrics: as
+   a reference its lyrics do not fit their notes and run past them. ?sample=fast takes the variant in which the
+   extracted notes of the piano are sixteenths and thirty-seconds: a reference whose notes start close together.
+   The status bar shows the devices of this computer with their usage (compact form), the lane the project renders
+   on as a tag beside its device. ?load=high and ?load=both show readings that are high; ?tip=hw draws the tooltip
+   of the first device.
+   The dock takes its share of the height in whole pixels, so every edge inside it lies on a pixel. */
+.workspace { flex: 1 1 0; min-height: 0; display: flex; }
+.center { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.inspector { --pane: var(--c-pane-inspector); flex: none; width: var(--sz-inspector); }
+.splitter { flex: none; height: 4px; background: var(--c-pane-tab-strip); }
+.dock { --tab-ground: var(--c-pane-tool-bar); flex: none; height: var(--l-dock-share); background: var(--c-pane-lanes); }
+
+/* track view */
+.tv { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: var(--sz-track-header) minmax(0, 1fr); grid-template-rows: 30px auto minmax(0, 1fr) var(--sz-scrollbar); background: var(--c-pane-track-view); }
+.tv.is-lit { background: var(--c-pane-lit-track-view); }
+.tv-corner { grid-column: 1; grid-row: 1; height: auto; }
+.tv-ruler { grid-column: 2; grid-row: 1; position: relative; background: var(--c-pane-ruler); }
+.tv-heads { grid-column: 1; grid-row: 2; }
+.tv-lanes { grid-column: 2; grid-row: 2; position: relative; }
+.tv-foot { grid-column: 1; grid-row: 3; display: flex; align-items: flex-start; padding: var(--sp-x3); background: var(--c-pane-track-headers); }
+.tv-rest { grid-column: 2; grid-row: 3; position: relative; }
+.tv-over { grid-column: 2; grid-row: 1 / 4; position: relative; pointer-events: none; z-index: 2; }
+.tv-scroll { grid-column: 1 / 3; grid-row: 4; }
+.grid16 { position: absolute; inset: 0; display: flex; }
+.grid16 > i { flex: 1 1 0; border-left: var(--s-border-hair) solid var(--c-track-view-grid-beat); }
+.grid16 > i:nth-child(4n+1) { border-left-color: var(--c-track-view-grid-bar); }
+.ruler-bars { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; display: flex; }
+.ruler-bars > span { flex: 1 1 0; min-width: 0; padding-left: var(--sp-x1); border-left: var(--s-border-hair) solid var(--c-border-default); color: var(--c-text-secondary); font-family: var(--f-family-mono); font-size: var(--f-size-micro); line-height: 14px; }
+.mark { position: absolute; top: 3px; display: flex; align-items: center; gap: var(--sp-x2); height: 12px; padding-left: var(--sp-x1); color: var(--c-text-secondary); font-family: var(--f-family-mono); font-size: var(--f-size-micro); line-height: 12px; white-space: nowrap; }
+.mark .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); color: var(--c-text-muted); }
+/* loop range: a faint tint under the clips (in the lane background); the ruler bar and the two boundary lines are drawn above everything in the lanes.
+   The boundary lines are saturated thin lines, so they carry a dark edge on both sides */
+.loop { position: absolute; top: 0; height: 3px; background: var(--c-accent-range); }
+.loop-fill { position: absolute; top: 0; bottom: 0; background: var(--c-accent-range-fill); }
+.loop-edge { position: absolute; top: 30px; bottom: 0; width: 1px; background: var(--c-accent-range); box-shadow: -1px 0 0 var(--c-accent-line-edge), 1px 0 0 var(--c-accent-line-edge); }
+
+/* track header: a head and a control line beside the 3 px identity band.
+   The head says what the track is (kind, name, backend tag, voice) and is made of the material of the track, as the
+   head of its mixer strip is: glazed in the body step of the identity colour for a voice track, black lacquer
+   (.th--lacquer) for an audio track or a bus. The control line holds volume, level, mute and solo on a fixed grid,
+   on the desk; on the selected track it lies on the selected surface */
+.th { height: var(--sz-track-row); display: grid; grid-template-columns: var(--s-border-band) minmax(0, 1fr); grid-template-rows: var(--sz-track-head) minmax(0, 1fr); background: var(--c-pane-track-headers); border-bottom: var(--s-border-hair) solid var(--c-border-subtle); }
+.th-color { grid-row: 1 / 3; background: var(--tc-mid); }
+.th-idx { flex: none; width: 30px; display: flex; align-items: center; justify-content: center; color: var(--c-text-primary); }
+.th-idx .ico { width: var(--sz-icon-md); height: var(--sz-icon-md); }
+.th .name { font-weight: var(--f-weight-strong); }
+.th-line { display: flex; align-items: center; gap: var(--sp-x3); min-width: 0; padding: 0 var(--sp-x4) 0 0; white-space: nowrap; }
+.th-line > .th-idx { margin-right: calc(-1 * var(--sp-x3)); }
+.th-head { background: var(--tc-body); }
+.th--lacquer .th-head { background: var(--c-pane-well); }
+.th-sub { color: var(--c-text-secondary); }
+.th-db { flex: none; width: 60px; text-align: right; color: var(--c-text-secondary); }
+.th-ms { display: flex; gap: var(--sp-x1); margin-left: auto; }
+.th.is-selected { background: var(--c-surface-selected); }
+/* muted track: the identity band fades and the clips fade with it; the lit mute button says why. The name keeps its colour */
+.th.is-muted .th-color { background: color-mix(in srgb, var(--tc-mid) var(--mix-muted-clip), var(--c-pane-track-headers)); }
+
+.tl { position: relative; height: var(--sz-track-row); border-bottom: var(--s-border-hair) solid var(--c-track-view-row-line); }
+/* the lane of the selected track is the tray one small step lighter; it keeps the hue of the tray */
+.tl.is-selected { background: var(--c-track-view-lane-selected); }
+/* clip: two kinds. A vocal clip is the subject and is glazed: a body in the body step of its track colour (C*ab
+   about 22) under a 3 px band of light in the mid step, with its note thumbnail at about 3.15:1. An audio clip is
+   backing material and is unglazed: its body is the jade-grey of the furniture for every track, and its identity
+   is inlaid as the band and the waveform (about 3.15:1), so the backing tracks stay behind the voices and no warm
+   hue turns brown. A dark line closes every clip on its right, so two clips that touch stay two. Hover feedback is instant */
+.clip { position: absolute; top: 3px; bottom: 3px; min-width: 0; background: var(--tc-body); border-top: var(--s-border-band) solid var(--tc-mid); box-shadow: inset calc(-1 * var(--s-border-hair)) 0 0 var(--c-accent-line-edge); }
+.clip-name { position: absolute; left: 0; top: 0; height: 17px; padding: 0 var(--sp-x3) 0 var(--sp-x2); color: var(--c-clip-text); line-height: 17px; white-space: nowrap; }
+.clip svg { position: absolute; left: 0; top: 18px; width: 100%; height: calc(100% - 22px); }
+.wave-fill, .thumb-note { fill: var(--tc-wave); }
+.clip--audio { background: var(--tc-body-audio); border-top-color: var(--tc-wave-audio); }
+.clip--audio .wave-fill { fill: var(--tc-wave-audio); }
+/* selected clip, the hero of the track view: its body is one step lighter (bodySel) with the thumbnail one step
+   lighter too, a pearl hairline runs all round it, and its name stands on a small
+   porcelain plate in ink, as the lyric of the selected note does. The plate is as wide as the name, never as wide
+   as the clip. While the track view has the keyboard focus the hairline is the keyboard focus edge in the full
+   signal colour, with a dark line outside it so that it never meets another hue */
+.clip.is-selected { background: var(--tc-body-sel); box-shadow: 0 0 0 var(--s-border-hair) var(--c-selection-edge); z-index: 1; }
+.clip.is-selected .thumb-note { fill: var(--tc-wave-sel); }
+.clip.is-selected .clip-name { background: var(--tc-plate); color: var(--tc-plate-ink); font-weight: var(--f-weight-strong); }
+.clip--audio.is-selected { background: var(--tc-body-audio); }
+.tv.is-lit .clip.is-selected { box-shadow: 0 0 0 var(--s-border-hair) var(--c-selection-focus-edge), 0 0 0 var(--s-border-bold) var(--c-accent-line-edge); }
+/* render state along the lower edge: no line when the clip is rendered; a line in the waveform colour for the part
+   that still waits and a line one step lighter for the part that is done. Steady, no dashes, nothing blinks */
+.clip-render { --v: 0%; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--tc-wave); }
+.clip-render::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--v); background: var(--tc-mid); }
+/* muted track: the clip fades toward the track view ground, the label stays readable */
+.tl.is-muted .clip { background: color-mix(in srgb, var(--tc-body-audio) var(--mix-muted-clip), var(--c-pane-track-view)); border-top-color: color-mix(in srgb, var(--tc-wave-audio) var(--mix-muted-clip), var(--c-pane-track-view)); }
+.tl.is-muted .clip svg { opacity: var(--mix-muted-clip); }
+.tl.is-muted .clip-name { color: var(--c-text-secondary); }
+
+/* piano roll tool row */
+.pr-tools { flex: none; height: var(--sz-dock-tool-bar); padding: 0 var(--sp-x4); gap: var(--sp-x5); }
+.ref-menu { min-width: 300px; }
+
+/* inspector */
+.insp-body { flex: 1 1 0; min-height: 0; }
+.insp-title { display: flex; align-items: baseline; gap: var(--sp-x5); padding: var(--sp-x5) var(--sp-x6) var(--sp-x4); white-space: nowrap; }
+.insp-title .name { font-weight: var(--f-weight-strong); }
+.row { --label-w: 112px; }
+.row .slider { min-width: 60px; }
+.w-num { width: 84px; flex: none; }
+.w-num-sm { width: 90px; flex: none; }
+/* the Note tab with no note selected: one line that says so and one that says what to do */
+.insp-empty { display: flex; flex-direction: column; gap: var(--sp-x2); padding: var(--sp-x6) var(--sp-x6) var(--sp-x8); }
+.insp-empty[hidden], .insp-note[hidden] { display: none; }
+</style>
+</head>
+<body class="win">
+
+<!-- one title bar: brand, menu, document, window controls -->
+<header class="titlebar" data-pane="title-bar">
+  <div class="brand"><span class="brand-mark"></span><span class="brand-name"><span>UTAI</span><span class="brand-name-accent">EDITOR</span></span></div>
+  <nav class="menubar">
+    <span class="menu-title" data-i18n="menu.file"></span>
+    <span class="menu-title" data-i18n="menu.edit"></span>
+    <span class="menu-title" data-i18n="menu.view"></span>
+    <span class="menu-title" data-i18n="menu.track"></span>
+    <span class="menu-title" data-i18n="menu.render"></span>
+    <span class="menu-title" data-i18n="menu.components"></span>
+    <span class="menu-title" data-i18n="menu.help"></span>
+  </nav>
+  <div class="titlebar-doc">
+    <span class="dirty"></span>
+    <span class="doc-name" data-i18n="doc.name"></span>
+    <span data-i18n="doc.state"></span>
+  </div>
+  <div class="winctl">
+    <span class="winbtn"><i class="ico ico-min"></i></span>
+    <span class="winbtn"><i class="ico ico-max"></i></span>
+    <span class="winbtn"><i class="ico ico-close"></i></span>
+  </div>
+</header>
+
+<!-- transport and tools -->
+<div class="toolbar" data-pane="tool-bar">
+  <div class="tb-group">
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.toStart"><i class="ico ico-to-start"></i></span>
+    <span class="btn btn--lg btn--icon btn--play" data-i18n-title="tip.play"><i class="ico ico-play"></i></span>
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.stop"><i class="ico ico-stop"></i></span>
+    <span class="btn btn--lg btn--icon is-on" data-i18n-title="tip.loop"><i class="ico ico-loop"></i></span>
+  </div>
+  <div class="readout readout--row">
+    <div class="readout-cell">
+      <span class="readout-label" data-i18n="t.position"></span>
+      <span class="readout-value readout-value--lg" data-cells="position" data-sample="position"></span>
+    </div>
+    <div class="readout-cell">
+      <span class="readout-label" data-i18n="t.time"></span>
+      <span class="readout-value" data-cells="time" data-sample="time"></span>
+    </div>
+    <div class="readout-cell">
+      <span class="readout-label" data-i18n="t.tempo"></span>
+      <span class="readout-value" data-cells="tempo">128.00<span class="readout-unit">BPM</span></span>
+    </div>
+    <div class="readout-cell">
+      <span class="readout-label" data-i18n="t.meter"></span>
+      <span class="readout-value" data-cells="meter">4/4</span>
+    </div>
+  </div>
+  <div class="tb-sep"></div>
+  <div class="seg">
+    <span class="btn btn--lg btn--icon is-on" data-i18n-title="tip.pointer"><i class="ico ico-pointer"></i></span>
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.pen"><i class="ico ico-pen"></i></span>
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.split"><i class="ico ico-split"></i></span>
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.erase"><i class="ico ico-eraser"></i></span>
+  </div>
+  <div class="tb-group">
+    <span class="btn btn--lg btn--icon is-on" data-i18n-title="t.snap"><i class="ico ico-magnet"></i></span>
+    <span class="select btn--lg"><span class="select-value">1/8</span><i class="ico ico-chevron-down"></i></span>
+  </div>
+  <div class="tb-group">
+    <span class="btn btn--lg btn--icon is-on" data-i18n-title="tip.follow"><i class="ico ico-follow"></i></span>
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.metronome"><i class="ico ico-metronome"></i></span>
+    <span class="btn btn--lg btn--icon" data-i18n-title="tip.undo"><i class="ico ico-undo"></i></span>
+    <span class="btn btn--lg btn--icon is-disabled" data-i18n-title="tip.redo"><i class="ico ico-redo"></i></span>
+  </div>
+  <div class="tb-spacer"></div>
+  <div class="tb-group tb-group--loose">
+    <span class="tb-label" data-i18n="t.layout"></span>
+    <span class="select btn--lg"><span class="select-value" data-i18n="t.layout.value"></span><i class="ico ico-chevron-down"></i></span>
+  </div>
+  <span class="btn btn--lg btn--primary cut-br"><i class="ico ico-render"></i><span data-i18n="t.render"></span></span>
+</div>
+
+<main class="workspace">
+  <div class="center">
+
+    <!-- track view -->
+    <section class="tv">
+      <div class="panel-head tv-corner" data-pane="panel-header">
+        <span class="panel-title" data-i18n="tv.tracks"></span>
+        <span class="count">5</span>
+        <span class="grow"></span>
+        <span class="btn btn--icon btn--ghost" data-i18n-title="tv.add"><i class="ico ico-plus"></i></span>
+      </div>
+      <div class="tv-ruler" data-pane="ruler">
+        <div class="mark" style="left:0"><i class="ico ico-tempo"></i>128.00&nbsp;&nbsp;4/4</div>
+        <div class="mark" style="left:75%"><i class="ico ico-tempo"></i>132.00</div>
+        <div class="ruler-bars">
+          <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span>
+          <span>9</span><span>10</span><span>11</span><span>12</span><span>13</span><span>14</span><span>15</span><span>16</span>
+        </div>
+      </div>
+
+      <div class="tv-heads" data-pane="track-headers" data-work>
+        <div class="th tc-hisui is-selected">
+          <span class="th-color"></span>
+          <div class="th-line th-head"><span class="th-idx"><i class="ico ico-mic"></i></span><span class="name" data-i18n="tr.lead"></span><span class="tag tag--track">UTAU</span><span class="th-sub">Mint VCV</span></div>
+          <div class="th-line"><span class="th-idx"></span><span class="slider slider--fixed" data-gain="lead"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="th-db" data-gain-text="lead"></span><span class="th-ms"><span class="ms ms--m" data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></span></div>
+        </div>
+        <div class="th tc-sora">
+          <span class="th-color"></span>
+          <div class="th-line th-head"><span class="th-idx"><i class="ico ico-mic"></i></span><span class="name" data-i18n="tr.harmony"></span><span class="tag tag--track">RVC</span><span class="th-sub">Jade v2</span></div>
+          <div class="th-line"><span class="th-idx"></span><span class="slider slider--fixed" data-gain="harmony"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="th-db" data-gain-text="harmony"></span><span class="th-ms"><span class="ms ms--m" data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></span></div>
+        </div>
+        <div class="th tc-kaki th--lacquer">
+          <span class="th-color"></span>
+          <div class="th-line th-head"><span class="th-idx"><i class="ico ico-wave"></i></span><span class="name" data-i18n="tr.piano"></span><span class="tag tag--track">AUDIO</span><span class="th-sub" data-i18n="tr.audiofmt"></span></div>
+          <div class="th-line"><span class="th-idx"></span><span class="slider slider--fixed" data-gain="piano"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="th-db" data-gain-text="piano"></span><span class="th-ms"><span class="ms ms--m" data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></span></div>
+        </div>
+        <div class="th tc-wakaba th--lacquer is-muted">
+          <span class="th-color"></span>
+          <div class="th-line th-head"><span class="th-idx"><i class="ico ico-wave"></i></span><span class="name" data-i18n="tr.drums"></span><span class="tag tag--track">AUDIO</span><span class="th-sub" data-i18n="tr.audiofmt"></span></div>
+          <div class="th-line"><span class="th-idx"></span><span class="slider slider--fixed" data-gain="drums"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="th-db" data-gain-text="drums"></span><span class="th-ms"><span class="ms ms--m is-on" data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></span></div>
+        </div>
+        <div class="th tc-hai th--lacquer">
+          <span class="th-color"></span>
+          <div class="th-line th-head"><span class="th-idx"><i class="ico ico-bus"></i></span><span class="name" data-i18n="tr.reverb"></span><span class="tag tag--track">BUS</span><span class="th-sub" data-i18n="tr.busin"></span></div>
+          <div class="th-line"><span class="th-idx"></span><span class="slider slider--fixed" data-gain="reverb"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="th-db" data-gain-text="reverb"></span><span class="th-ms"><span class="ms ms--m" data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></span></div>
+        </div>
+      </div>
+
+      <div class="tv-lanes" data-pane="track-view" data-work>
+        <div class="grid16"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="loop-fill" data-span="loop"></div>
+        <div class="tl tc-hisui is-selected">
+          <div class="clip" data-clip="verse">
+            <div class="clip-name" data-i18n="clip.verse"></div>
+            <svg data-thumb="verse"></svg>
+          </div>
+          <div class="clip is-selected" data-clip="chorus">
+            <div class="clip-name" data-i18n="clip.chorus"></div>
+            <svg data-thumb="chorus"></svg>
+            <div class="clip-render"></div>
+          </div>
+        </div>
+        <div class="tl tc-sora">
+          <div class="clip" data-clip="harmony">
+            <div class="clip-name" data-i18n="clip.harmony"></div>
+            <svg data-thumb="harmony"></svg>
+            <div class="clip-render"></div>
+          </div>
+        </div>
+        <div class="tl tc-kaki">
+          <div class="clip clip--audio" data-clip="piano">
+            <div class="clip-name">piano_take2.wav</div>
+            <svg data-wave="piano" data-seed="7" data-beats="64"></svg>
+          </div>
+        </div>
+        <div class="tl tc-wakaba is-muted">
+          <div class="clip clip--audio" data-clip="drums">
+            <div class="clip-name">drums_loop.wav</div>
+            <svg data-wave="drums" data-seed="3" data-beats="48"></svg>
+          </div>
+        </div>
+        <div class="tl tc-hai" data-rest>
+        </div>
+      </div>
+
+      <div class="tv-foot" data-pane="track-headers">
+        <span class="btn btn--ghost"><i class="ico ico-plus"></i><span data-i18n="tv.add"></span></span>
+      </div>
+      <div class="tv-rest" data-pane="track-view" data-rest>
+        <div class="grid16"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="loop-fill" data-span="loop"></div>
+      </div>
+      <div class="tv-over">
+        <div class="loop" data-span="loop"></div>
+        <div class="loop-edge" data-at="loopStart"></div>
+        <div class="loop-edge" data-at="loopEnd"></div>
+        <div class="playhead" data-at="playhead"></div>
+        <div class="playhead-flag" data-at="playhead"></div>
+      </div>
+      <div class="scroll scroll--h tv-scroll"><span class="scroll-thumb" style="left:282px;width:46%"></span></div>
+    </section>
+
+    <div class="splitter"></div>
+
+    <!-- bottom dock: piano roll (it has the keyboard focus, so its stage is lit) -->
+    <section class="panel dock tc-hisui has-focus">
+      <div class="tabs" data-pane="tab-strip">
+        <span class="tab is-active cut-tr"><i class="ico ico-roll"></i><span data-i18n="dock.roll"></span></span>
+        <span class="tab"><i class="ico ico-mixer"></i><span data-i18n="dock.mixer"></span></span>
+        <span class="tab"><i class="ico ico-stage"></i><span data-i18n="dock.workflow"></span></span>
+        <span class="tab"><i class="ico ico-doc"></i><span data-i18n="dock.log"></span></span>
+        <div class="tabs-context">
+          <span data-i18n="tr.lead"></span><i class="ico ico-caret-right ico--xs"></i><span data-i18n="clip.chorus"></span>
+          <span class="tag tag--track">UTAU</span>
+        </div>
+        <div class="tabs-actions">
+          <span class="btn btn--icon btn--ghost" data-i18n-title="dock.detach"><i class="ico ico-detach"></i></span>
+          <span class="btn btn--icon btn--ghost" data-i18n-title="dock.max"><i class="ico ico-max"></i></span>
+          <span class="btn btn--icon btn--ghost" data-i18n-title="dock.close"><i class="ico ico-close"></i></span>
+        </div>
+      </div>
+      <div class="toolbar pr-tools" data-pane="tool-bar">
+        <div class="seg">
+          <span class="btn btn--icon is-on" data-i18n-title="tip.pointer"><i class="ico ico-pointer"></i></span>
+          <span class="btn btn--icon" data-i18n-title="tip.pen"><i class="ico ico-pen"></i></span>
+          <span class="btn btn--icon" data-i18n-title="tip.pitch"><i class="ico ico-pitch"></i></span>
+          <span class="btn btn--icon" data-i18n-title="tip.erase"><i class="ico ico-eraser"></i></span>
+        </div>
+        <div class="tb-group">
+          <span class="btn btn--icon is-on" data-i18n-title="t.snap"><i class="ico ico-magnet"></i></span>
+          <span class="select"><span class="select-value">1/8</span><i class="ico ico-chevron-down"></i></span>
+          <span class="btn btn--icon is-on" data-i18n-title="tip.follow"><i class="ico ico-follow"></i></span>
+        </div>
+        <div class="tb-sep"></div>
+        <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="pr.pitch"></span></span>
+        <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="pr.phonemes"></span></span>
+        <div class="tb-sep"></div>
+        <div class="tb-group tb-group--loose">
+          <span class="tb-label" data-i18n="pr.refs"></span>
+          <span class="select" id="refs-select"><span class="select-value" id="refs-value"></span><i class="ico ico-chevron-down"></i></span>
+        </div>
+        <div class="tb-spacer"></div>
+        <div class="tb-group tb-group--loose">
+          <span class="tb-label" data-i18n="pr.lyricLang"></span>
+          <span class="select"><span class="select-value" data-i18n="pr.lyricLang.ja"></span><i class="ico ico-chevron-down"></i></span>
+        </div>
+      </div>
+      <div class="pr is-lit" id="roll">
+        <div class="pr-corner">1/8</div>
+        <div class="pr-ruler" data-pane="ruler"></div>
+        <div class="pr-keys" data-keys></div>
+        <div class="pr-grid" data-pane="roll" data-work></div>
+        <div class="pr-ph-head"><span data-i18n="pr.phonemes"></span></div>
+        <div class="pr-ph" data-pane="phoneme-row"></div>
+        <div class="pr-lanes-head">
+          <div class="pr-lane-head">
+            <span class="pr-lane-name"><span data-i18n="lane.loudness"></span><i class="ico ico-caret-down"></i></span>
+            <span class="pr-lane-unit"><i class="pr-lane-key"></i>dB</span>
+          </div>
+        </div>
+        <div class="pr-lanes" data-pane="lanes" data-work>
+          <div class="pr-lane" data-lane="level"><span class="lane-scale" style="top:2px">+12</span><span class="lane-scale" style="bottom:2px">&minus;12</span></div>
+        </div>
+        <div class="pr-overlay"></div>
+        <div class="scroll scroll--v pr-vscroll"><span class="scroll-thumb" style="top:34%;height:30%"></span></div>
+        <div class="scroll scroll--h pr-hscroll"><span class="scroll-thumb" style="left:82px;width:38%"></span></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- inspector -->
+  <aside class="panel inspector slate" data-pane="inspector" data-work>
+    <div class="tabs" data-pane="tab-strip">
+      <span class="tab is-active cut-tr"><i class="ico ico-note"></i><span data-i18n="insp.note"></span></span>
+      <span class="tab"><i class="ico ico-mic"></i><span data-i18n="insp.track"></span></span>
+      <div class="tabs-actions">
+        <span class="btn btn--icon btn--ghost" data-i18n-title="dock.detach"><i class="ico ico-detach"></i></span>
+      </div>
+    </div>
+    <div class="insp-body">
+      <div class="sect"><span data-i18n="insp.sel"></span><span class="sect-tools"><span class="count" data-sample="noteCount"></span></span></div>
+      <div class="insp-empty" id="insp-none" hidden><span class="strong" data-i18n="insp.none"></span><span class="muted prose" data-i18n="insp.none.hint" data-wrap></span></div>
+      <div class="insp-note" id="insp-note">
+      <div class="insp-title"><span class="name" lang="ja">で</span><span class="secondary" data-i18n="insp.titleNote"></span></div>
+      <div class="form">
+        <div class="row"><span class="row-label" data-i18n="insp.lyric"></span>
+          <div class="row-ctl"><span class="field field--block grow"><span lang="ja">で</span></span><span class="tag">JA</span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.phoneme"></span>
+          <div class="row-ctl"><span class="field field--block grow"><span lang="ja">a で</span></span><span class="chip" data-i18n="insp.auto"></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.pitch"></span>
+          <div class="row-ctl"><span class="select w-num"><span class="select-value">A4</span><i class="ico ico-chevron-down"></i></span>
+            <span class="num grow"><span class="num-value">+0</span><span class="num-unit">cent</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.start"></span>
+          <div class="row-ctl"><span class="num num--block grow"><span class="num-value mono">10:3:000</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.length"></span>
+          <div class="row-ctl"><span class="num num--block grow"><span class="num-value mono">0:1:360</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+      </div>
+
+      <div class="sect"><span data-i18n="insp.vibrato"></span><span class="sect-tools"><span class="toggle is-on"><span class="toggle-thumb"></span></span></span></div>
+      <div class="form">
+        <div class="row"><span class="row-label" data-i18n="insp.depth"></span>
+          <div class="row-ctl"><span class="slider" style="--v:35%"><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+            <span class="num w-num-sm"><span class="num-value">35</span><span class="num-unit">cent</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.rate"></span>
+          <div class="row-ctl"><span class="slider" style="--v:56%"><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+            <span class="num w-num-sm"><span class="num-value">5.6</span><span class="num-unit">Hz</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.onset"></span>
+          <div class="row-ctl"><span class="slider" style="--v:30%"><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+            <span class="num w-num-sm"><span class="num-value">30</span><span class="num-unit">%</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+      </div>
+
+      <div class="sect"><span data-i18n="insp.transition"></span></div>
+      <div class="form">
+        <div class="row"><span class="row-label" data-i18n="insp.glideIn"></span>
+          <div class="row-ctl"><span class="slider" style="--v:50%"><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+            <span class="num w-num-sm"><span class="num-value">100</span><span class="num-unit">ms</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.glideOut"></span>
+          <div class="row-ctl"><span class="slider" style="--v:35%"><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+            <span class="num w-num-sm"><span class="num-value">70</span><span class="num-unit">ms</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.overshoot"></span>
+          <div class="row-ctl"><span class="slider" style="--v:15%"><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+            <span class="num w-num-sm"><span class="num-value">15</span><span class="num-unit">cent</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span></div></div>
+        <div class="row" style="grid-template-columns:minmax(0,1fr)"><span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="insp.keepManual"></span></span></div>
+      </div>
+      </div>
+
+      <!-- the voice of the track: shown at both window sizes; the panel ends after it -->
+      <div class="insp-voice">
+      <div class="sect"><span data-i18n="insp.voiceSect"></span><span class="sect-tools"><span class="tag tag--track tc-hisui">UTAU</span></span></div>
+      <div class="form">
+        <div class="row"><span class="row-label" data-i18n="insp.voice"></span>
+          <div class="row-ctl"><span class="select select--block grow"><span class="select-value">Mint VCV</span><i class="ico ico-chevron-down"></i></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.resampler"></span>
+          <div class="row-ctl"><span class="select select--block grow"><span class="select-value" data-i18n="insp.builtin"></span><i class="ico ico-chevron-down"></i></span></div></div>
+        <div class="row"><span class="row-label" data-i18n="insp.phonemizer"></span>
+          <div class="row-ctl"><span class="select select--block grow"><span class="select-value" data-i18n="insp.phonemizer.value"></span><i class="ico ico-chevron-down"></i></span></div></div>
+      </div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<!-- the References choice of the docked roll: which other tracks are drawn in it as ghost notes. A popover is a layer
+     of its own; the script fills one row for each other track that has notes and hangs the popover under its control.
+     The switch for all references has a keyboard shortcut and is also the command "Show references" of the View menu;
+     the last row opens the command that extracts the notes of an audio track ("Extract notes from audio" in the
+     Track menu) -->
+<div class="menu ref-menu" id="refs-menu" data-popover hidden>
+  <div class="menu-item menu-item--switch"><span class="toggle"><span class="toggle-thumb"></span></span><span data-i18n="ref.show"></span><span class="menu-item-key">Shift+R</span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-head" data-i18n="ref.head"></div>
+  <div id="refs-list"></div>
+  <div class="menu-sep"></div>
+  <div class="menu-note"><i class="ico ico-info"></i><span data-i18n="ref.hint"></span></div>
+  <div class="menu-item"><i class="ico ico-wave"></i><span data-i18n="ref.extract"></span></div>
+</div>
+
+<footer class="statusbar" data-pane="status-bar">
+  <div class="sb-item"><span class="dot"></span><span data-i18n="sb.render"></span><span class="progress" style="--v:38%"></span></div>
+  <div class="sb-item"><span data-i18n="sb.sel" id="sb-sel"></span></div>
+  <div class="sb-spacer"></div>
+  <!-- hardware: one item a device, with the lane the project renders on beside its device (the script fills them in here) -->
+  <div class="sb-item" id="sb-audio"><span data-i18n="sb.audio"></span><span>48 kHz</span></div>
+  <div class="sb-item"><i class="ico ico-lang"></i><span data-i18n="sb.lang"></span></div>
+</footer>
+
+<script>
+/* the one strings table of this page */
+var STRINGS = {
+  "menu.file": { en: "File", ja: "ファイル", zh: "文件" },
+  "menu.edit": { en: "Edit", ja: "編集", zh: "编辑" },
+  "menu.view": { en: "View", ja: "表示", zh: "视图" },
+  "menu.track": { en: "Track", ja: "トラック", zh: "轨道" },
+  "menu.render": { en: "Render", ja: "レンダリング", zh: "渲染" },
+  "menu.components": { en: "Components", ja: "コンポーネント", zh: "组件" },
+  "menu.help": { en: "Help", ja: "ヘルプ", zh: "帮助" },
+  "doc.name": { en: "Morning Light", ja: "朝のひかり", zh: "晨光" },
+  "doc.state": { en: "Unsaved changes", ja: "未保存の変更があります", zh: "有未保存的更改" },
+
+  "tip.toStart": { en: "Go to start", ja: "先頭へ戻る", zh: "回到开头" },
+  "tip.play": { en: "Play", ja: "再生", zh: "播放" },
+  "tip.stop": { en: "Stop", ja: "停止", zh: "停止" },
+  "tip.loop": { en: "Loop the marked range", ja: "範囲をループ再生", zh: "循环播放所选范围" },
+  "tip.pointer": { en: "Select and move", ja: "選択と移動", zh: "选择与移动" },
+  "tip.pen": { en: "Draw notes", ja: "ノートを描く", zh: "绘制音符" },
+  "tip.pitch": { en: "Draw pitch", ja: "ピッチを描く", zh: "绘制音高" },
+  "tip.split": { en: "Split", ja: "分割", zh: "分割" },
+  "tip.erase": { en: "Erase", ja: "消去", zh: "擦除" },
+  "tip.metronome": { en: "Metronome", ja: "メトロノーム", zh: "节拍器" },
+  "tip.undo": { en: "Undo", ja: "元に戻す", zh: "撤销" },
+  "tip.redo": { en: "Redo", ja: "やり直す", zh: "重做" },
+  "tip.follow": { en: "Follow playback, page by page", ja: "再生位置にページ単位で追従", zh: "按页跟随播放位置" },
+  "tip.mute": { en: "Mute", ja: "ミュート", zh: "静音" },
+  "tip.solo": { en: "Solo", ja: "ソロ", zh: "独奏" },
+
+  "t.position": { en: "Position", ja: "位置", zh: "位置" },
+  "t.time": { en: "Time", ja: "時間", zh: "时间" },
+  "t.tempo": { en: "Tempo", ja: "テンポ", zh: "速度" },
+  "t.meter": { en: "Meter", ja: "拍子", zh: "拍号" },
+  "t.snap": { en: "Snap to grid", ja: "グリッドにスナップ", zh: "吸附到网格" },
+  "t.layout": { en: "Layout", ja: "レイアウト", zh: "布局" },
+  "t.layout.value": { en: "Standard", ja: "標準", zh: "标准" },
+  "t.render": { en: "Render", ja: "レンダリング", zh: "渲染" },
+
+  "tv.tracks": { en: "Tracks", ja: "トラック", zh: "轨道" },
+  "tv.add": { en: "Add track", ja: "トラックを追加", zh: "添加轨道" },
+  "tr.lead": { en: "Lead Vocal", ja: "メインボーカル", zh: "主唱" },
+  "tr.harmony": { en: "Harmony", ja: "ハーモニー", zh: "和声" },
+  "tr.piano": { en: "Piano", ja: "ピアノ", zh: "钢琴" },
+  "tr.drums": { en: "Drums", ja: "ドラム", zh: "鼓组" },
+  "tr.reverb": { en: "Reverb", ja: "リバーブ", zh: "混响" },
+  "tr.audiofmt": { en: "48 kHz · Stereo", ja: "48 kHz・ステレオ", zh: "48 kHz ·\u00A0立体声" },
+  "tr.busin": { en: "2 sends in", ja: "センド\u00A02\u00A0系統を受信", zh: "接收\u00A02\u00A0路发送" },
+  "clip.verse": { en: "Verse", ja: "Aメロ", zh: "主歌" },
+  "clip.chorus": { en: "Chorus", ja: "サビ", zh: "副歌" },
+  "clip.harmony": { en: "Chorus harmony", ja: "サビのハモリ", zh: "副歌和声" },
+
+  "dock.roll": { en: "Piano Roll", ja: "ピアノロール", zh: "钢琴卷帘" },
+  "dock.mixer": { en: "Mixer", ja: "ミキサー", zh: "混音器" },
+  "dock.workflow": { en: "Workflow", ja: "ワークフロー", zh: "工作流" },
+  "dock.log": { en: "Log", ja: "ログ", zh: "日志" },
+  "dock.detach": { en: "Detach into its own window", ja: "別ウィンドウに切り離す", zh: "分离为独立窗口" },
+  "dock.max": { en: "Maximise panel", ja: "パネルを最大化", zh: "最大化面板" },
+  "dock.close": { en: "Close panel", ja: "パネルを閉じる", zh: "关闭面板" },
+  "pr.pitch": { en: "Pitch curve", ja: "ピッチ曲線", zh: "音高曲线" },
+  "pr.phonemes": { en: "Phonemes", ja: "音素", zh: "音素" },
+  "pr.refs": { en: "References", ja: "参照トラック", zh: "参考轨道" },
+  "pr.refs.on": { en: "{n} shown", ja: "{n}\u00A0本を表示中", zh: "已显示\u00A0{n}\u00A0条" },
+  "pr.refs.none": { en: "None shown", ja: "表示なし", zh: "未显示" },
+  "pr.refs.off": { en: "Off", ja: "オフ", zh: "关闭" },
+  "ref.show": { en: "Show references", ja: "参照トラックを表示", zh: "显示参考轨道" },
+  "ref.head": { en: "Other tracks with notes", ja: "ノートのある他のトラック", zh: "其他包含音符的轨道" },
+  "ref.empty": { en: "No other track has notes yet.", ja: "ノートのある他のトラックはまだありません。", zh: "还没有其他包含音符的轨道。" },
+  "ref.hint": { en: "Audio tracks appear here once their notes are extracted.", ja: "オーディオトラックは、ノートを抽出するとここに表示されます。", zh: "音频轨道提取音符后会显示在这里。" },
+  "ref.extract": { en: "Extract notes from audio…", ja: "オーディオからノートを抽出…", zh: "从音频提取音符…" },
+  "ref.extracted": { en: "notes extracted", ja: "ノート抽出済み", zh: "已提取音符" },
+  "pr.lyricLang": { en: "Lyric language", ja: "歌詞の言語", zh: "歌词语言" },
+  "pr.lyricLang.ja": { en: "Japanese", ja: "日本語", zh: "日语" },
+  "lane.loudness": { en: "Loudness", ja: "ラウドネス", zh: "响度" },
+
+  "insp.note": { en: "Note", ja: "ノート", zh: "音符" },
+  "insp.track": { en: "Track", ja: "トラック", zh: "轨道" },
+  "insp.sel": { en: "Selected note", ja: "選択中のノート", zh: "所选音符" },
+  "insp.none": { en: "No note selected", ja: "ノートが選択されていません", zh: "未选择音符" },
+  "insp.none.hint": { en: "Click a note in the piano roll to edit it here.", ja: "ピアノロールでノートをクリックすると、ここで編集できます。", zh: "在钢琴卷帘中单击音符，即可在此编辑。" },
+  "insp.titleNote": { en: "A4, bar 10, beat 3", ja: "A4 / 10\u00A0小節目\u00A03\u00A0拍目", zh: "A4，第\u00A010\u00A0小节第\u00A03\u00A0拍" },
+  "insp.lyric": { en: "Lyric", ja: "歌詞", zh: "歌词" },
+  "insp.phoneme": { en: "Phoneme", ja: "音素", zh: "音素" },
+  "insp.auto": { en: "Auto", ja: "自動", zh: "自动" },
+  "insp.pitch": { en: "Pitch", ja: "音高", zh: "音高" },
+  "insp.start": { en: "Start", ja: "開始位置", zh: "起始位置" },
+  "insp.length": { en: "Length", ja: "長さ", zh: "时值" },
+  "insp.vibrato": { en: "Vibrato", ja: "ビブラート", zh: "颤音" },
+  "insp.depth": { en: "Depth", ja: "深さ", zh: "深度" },
+  "insp.rate": { en: "Rate", ja: "速さ", zh: "速率" },
+  "insp.onset": { en: "Onset", ja: "かかり始め", zh: "起始点" },
+  "insp.transition": { en: "Pitch transition", ja: "ピッチ遷移", zh: "音高过渡" },
+  "insp.glideIn": { en: "Glide in", ja: "入りのグライド", zh: "滑入" },
+  "insp.glideOut": { en: "Glide out", ja: "抜けのグライド", zh: "滑出" },
+  "insp.overshoot": { en: "Overshoot", ja: "オーバーシュート", zh: "过冲" },
+  "insp.keepManual": { en: "Keep hand-drawn pitch when notes move", ja: "ノートを動かしても手描きのピッチを残す", zh: "移动音符时保留手绘音高" },
+  "insp.voiceSect": { en: "Track voice", ja: "トラックの音源", zh: "轨道音源" },
+  "insp.voice": { en: "Voicebank", ja: "音源ライブラリ", zh: "声库" },
+  "insp.resampler": { en: "Resampler", ja: "リサンプラー", zh: "重采样器" },
+  "insp.builtin": { en: "Built in", ja: "内蔵", zh: "内置" },
+  "insp.phonemizer": { en: "Phonemizer", ja: "音素変換", zh: "音素器" },
+  "insp.phonemizer.value": { en: "Japanese VCV", ja: "日本語\u00A0連続音", zh: "日语连续音" },
+
+  "sb.render": { en: "Rendering phrase 3 of 8", ja: "フレーズ\u00A03 / 8\u00A0をレンダリング中", zh: "正在渲染第\u00A03\u00A0句，共\u00A08\u00A0句" },
+  "sb.sel": { en: "1 note selected", ja: "ノート\u00A01\u00A0個を選択中", zh: "已选择\u00A01\u00A0个音符" },
+  "hw.load": { en: "Load", ja: "使用率", zh: "利用率" },
+  "hw.vram.long": { en: "Video memory", ja: "ビデオメモリ", zh: "显存" },
+  "hw.ram": { en: "Memory", ja: "メモリ", zh: "内存" },
+  "hw.inuse": { en: "In use", ja: "使用中", zh: "已用" },
+  "hw.other": { en: "Other programs", ja: "他のプログラム", zh: "其他程序" },
+  "hw.free": { en: "Free", ja: "空き", zh: "空闲" },
+  "hw.tip.line": { en: "{c}: {a} in use, UtaiEditor {o}, other programs {x}, {f} free", ja: "{c}：使用中\u00A0{a}、UtaiEditor\u00A0{o}、他のプログラム\u00A0{x}、空き\u00A0{f}", zh: "{c}：已用\u00A0{a}，UtaiEditor\u00A0{o}，其他程序\u00A0{x}，空闲\u00A0{f}" },
+  "hw.cause.load": { en: "Other programs are using most of {d}. Renders will be slower.", ja: "他のプログラムが\u00A0{d}\u00A0の大半を使用しています。レンダリングが遅くなります。", zh: "其他程序占用了\u00A0{d}\u00A0的大部分算力，渲染会变慢。" },
+  "hw.cause.vram": { en: "Video memory is almost full. Another model may not fit.", ja: "ビデオメモリの空きがわずかです。別のモデルを読み込めない可能性があります。", zh: "显存即将用尽，可能无法再加载其他模型。" },
+  "hw.cause.ram": { en: "Memory is almost full.", ja: "メモリの空きがわずかです。", zh: "内存即将用尽。" },
+  "hw.own.note": { en: "UtaiEditor includes its render workers and plugins.", ja: "UtaiEditor\u00A0の使用分には、レンダリング用ワーカーとプラグインも含まれます。", zh: "UtaiEditor\u00A0的占用包括渲染进程和插件。" },
+  "hw.open": { en: "Click to open the hardware panel.", ja: "クリックするとハードウェアパネルを開きます。", zh: "单击可打开硬件面板。" },
+  "sb.audio": { en: "Audio", ja: "オーディオ", zh: "音频" },
+  "sb.lang": { en: "English", ja: "日本語", zh: "简体中文" }
+};
+
+/* the rest runs once the font files of the display face are loaded (mock.js), so that every text is measured and
+   drawn in the face it is set in */
+UTAI.start(function () {
+
+var QUERY = UTAI.query;
+/* index of the selected note in the chorus clip; ?sel=none shows the window with no note selected */
+var SELECTED = QUERY.get("sel") === "none" ? null : 6;
+
+/* everything below comes from the shared sample project (sample-project.js), or from the variant a state asks for */
+var S = UTAI.sample(), T = S.transport, total = T.bars * T.beatsPerBar;
+function pct(beats) { return (beats / total * 100).toFixed(3) + "%"; }
+
+UTAI.i18n(STRINGS);
+/* the cells of the transport readout are fields of fixed width (layout.transport) */
+UTAI.readoutFields();
+UTAI.brand();
+
+/* the dock takes layout.dockShare of the centre column (dockShareCompact in the compact layout), rounded to whole
+   pixels (motion.pixelSnap): a share such as 54% of 692 px would put the dock, and the lamp bar of the follow spot
+   with it, between two pixel rows */
+function snapDock() {
+  var L = UTAI.theme.layout, compact = document.documentElement.hasAttribute("data-compact");
+  var center = document.querySelector(".center"), dock = document.querySelector(".dock");
+  dock.style.height = Math.round(center.clientHeight * (compact ? L.dockShareCompact : L.dockShare)) + "px";
+}
+snapDock();
+window.addEventListener("resize", snapDock);
+
+/* ?focus=tracks: the keyboard focus is in the track view. The focus mark moves to its header, its ground is the lit step,
+   the roll falls back to its resting step, and the hairline of the selected clip becomes the keyboard focus edge
+   (the full signal colour, in the focused pane only). The two heroes keep their plates */
+if (QUERY.get("focus") === "tracks") {
+  document.querySelector(".dock").classList.remove("has-focus");
+  document.getElementById("roll").classList.remove("is-lit");
+  document.querySelector(".tv").classList.add("is-lit");
+  document.querySelector(".tv-corner").classList.add("focus-mark");
+}
+
+/* transport readouts */
+(function () {
+  var b = T.playheadBeat, bar = Math.floor(b / T.beatsPerBar) + 1, beat = Math.floor(b % T.beatsPerBar) + 1;
+  var tick = Math.round((b % 1) * T.ticksPerBeat), secs = b * 60 / T.bpm;
+  var mm = Math.floor(secs / 60), ss = secs - mm * 60;
+  var values = {
+    position: bar + ":" + beat + ":" + ("00" + tick).slice(-3),
+    time: ("0" + mm).slice(-2) + ":" + (ss < 10 ? "0" : "") + ss.toFixed(3),
+    noteCount: (SELECTED === null ? 0 : SELECTED + 1) + " / " + S.clips.chorus.notes.length
+  };
+  Array.prototype.forEach.call(document.querySelectorAll("[data-sample]"), function (e) { e.textContent = values[e.getAttribute("data-sample")]; });
+})();
+/* no note selected: the Note tab says so and keeps the voice of the track; the status bar says the same */
+if (SELECTED === null) {
+  document.getElementById("insp-note").hidden = true;
+  document.getElementById("insp-none").hidden = false;
+  document.getElementById("sb-sel").textContent = UTAI.t("insp.none");
+}
+
+/* track headers: the slider and the number are the same gain */
+Array.prototype.forEach.call(document.querySelectorAll("[data-gain]"), function (e) { e.setAttribute("data-db", S.tracks[e.getAttribute("data-gain")].gain); });
+Array.prototype.forEach.call(document.querySelectorAll("[data-gain-text]"), function (e) { e.textContent = UTAI.fmtLevel(S.tracks[e.getAttribute("data-gain-text")].gain) + " dB"; });
+
+/* clips, loop range and playhead on the time axis */
+Array.prototype.forEach.call(document.querySelectorAll("[data-clip]"), function (e) {
+  var c = S.clips[e.getAttribute("data-clip")];
+  e.style.left = pct(c.start); e.style.width = pct(c.beats);
+  var bar = e.querySelector(".clip-render");
+  if (bar) bar.style.setProperty("--v", (c.rendered * 100) + "%");
+});
+Array.prototype.forEach.call(document.querySelectorAll('[data-span="loop"]'), function (e) { e.style.left = pct(T.loop[0]); e.style.width = pct(T.loop[1] - T.loop[0]); });
+var AT = { playhead: T.playheadBeat, loopStart: T.loop[0], loopEnd: T.loop[1] };
+Array.prototype.forEach.call(document.querySelectorAll("[data-at]"), function (e) { e.style.left = pct(AT[e.getAttribute("data-at")]); });
+
+UTAI.levels();
+UTAI.waves();
+UTAI.thumbs({
+  verse: { beats: S.clips.verse.beats, notes: S.clips.verse.notes },
+  chorus: { beats: S.clips.chorus.beats, notes: S.clips.chorus.notes },
+  harmony: { beats: S.clips.harmony.beats, notes: S.clips.harmony.notes }
+});
+/* ?refs=1: the References choice of the docked roll is on, and the clips of the checked tracks that sound at the same
+   time are drawn as ghost notes in their own track colours, with their lyrics; ?refs=open also opens the popover of
+   the choice. Only other tracks with notes are listed in the popover */
+var GHOSTS = UTAI.references({
+  sample: S, edited: S.clips.chorus.track, clip: S.clips.chorus, names: { lead: "tr.lead", harmony: "tr.harmony", piano: "tr.piano", drums: "tr.drums" },
+  select: document.getElementById("refs-select"), value: document.getElementById("refs-value"),
+  menu: document.getElementById("refs-menu"), list: document.getElementById("refs-list"),
+  onText: "pr.refs.on", offText: "pr.refs.off", noneText: "pr.refs.none", emptyText: "ref.empty", extractedText: "ref.extracted"
+});
+/* hardware in the status bar: one item a device with its compact usage; the lane the project renders on stands beside
+   its device. ?load=high: a render is running and the video memory is nearly full; ?load=both: every reading is high */
+var HWKEYS = { load: "hw.load", vramLong: "hw.vram.long", ram: "hw.ram", inuse: "hw.inuse", other: "hw.other", free: "hw.free", tipLine: "hw.tip.line",
+  causeLoad: "hw.cause.load", causeVram: "hw.cause.vram", causeRam: "hw.cause.ram", ownNote: "hw.own.note", open: "hw.open" };
+var HW = QUERY.get("load") === "high" ? S.hardwareHigh : (QUERY.get("load") === "both" ? S.hardwareBoth : S.hardware);
+var HW_ITEMS = UTAI.hardwareStatus(document.getElementById("sb-audio"), HW, HWKEYS);
+if (QUERY.get("tip") === "hw") UTAI.hardwareTip(HW_ITEMS[0], HW, HWKEYS);
+
+/* the docked roll shows the first four bars of the chorus clip */
+var ROLL_BARS = 4, rollBeats = ROLL_BARS * T.beatsPerBar;
+UTAI.pianoRoll(document.getElementById("roll"), {
+  bars: ROLL_BARS, beatsPerBar: T.beatsPerBar, startBar: S.clips.chorus.start / T.beatsPerBar + 1, sub: 2, rowH: UTAI.theme.size.noteRow, bpm: T.bpm,
+  notes: S.clips.chorus.notes.filter(function (n) { return n.s < rollBeats; }), selected: SELECTED, lyricLang: S.clips.chorus.lyricLang,
+  ghost: GHOSTS, manual: [10, 12], playhead: T.playheadBeat - S.clips.chorus.start, partStart: 0
+});
+UTAI.finish();
+});
+</script>
+</body>
+</html>

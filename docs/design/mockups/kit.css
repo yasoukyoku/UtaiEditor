@@ -1,0 +1,1565 @@
+/* GENERATED FILE. Do not edit.
+   Source: tokens.json (theme hisui-nuri-dark 0.12.0), src/icons.json, src/kit.components.css
+   Generator: tools/build_kit.py --fonts standin */
+
+@font-face { font-family: "Oxanium"; src: url("../fonts/Oxanium-Medium.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: block; ascent-override: 85%; descent-override: 17%; line-gap-override: 0%; }
+@font-face { font-family: "Oxanium"; src: url("../fonts/Oxanium-SemiBold.ttf") format("truetype"); font-weight: 600; font-style: normal; font-display: block; ascent-override: 85%; descent-override: 17%; line-gap-override: 0%; }
+
+:root {
+  /* colour */
+  --c-pane-title-bar: #111212;
+  --c-pane-status-bar: #111212;
+  --c-pane-tab-strip: #111212;
+  --c-pane-well: #111212;
+  --c-pane-tool-bar: #343B38;
+  --c-pane-ruler: #343B38;
+  --c-pane-panel-header: #343B38;
+  --c-pane-panel-header-slate: #363A3F;
+  --c-pane-side-bar: #303439;
+  --c-pane-inspector: #303439;
+  --c-pane-bus-strip: #303439;
+  --c-pane-stage-strip: #303439;
+  --c-pane-master-strip: #363A3F;
+  --c-pane-track-headers: #2C3331;
+  --c-pane-component-list: #2C3331;
+  --c-pane-mixer-strip: #2C3331;
+  --c-pane-notice: #2A2D32;
+  --c-pane-track-view: #1F2B31;
+  --c-pane-component-detail: #1F2B31;
+  --c-pane-roll-natural: #1A231F;
+  --c-pane-roll-sharp: #19201D;
+  --c-pane-lanes: #21252C;
+  --c-pane-rest: #1D1E1E;
+  --c-pane-fader-well: #1F2B31;
+  --c-pane-master-well: #1B2521;
+  --c-pane-lit-track-view: #212D33;
+  --c-pane-lit-roll-natural: #1B2521;
+  --c-pane-lit-roll-sharp: #1A221F;
+  --c-pane-stage-roll-natural: #2A3731;
+  --c-pane-stage-roll-sharp: #28332E;
+  --c-pane-stage-lanes: #2A2D32;
+  --c-pane-stage-ruler: #363A3F;
+  --c-pane-stage-key-gutter: #303439;
+  --c-pane-spot: rgba(226, 229, 228, 0.055);
+  --c-surface-control: #373E3C;
+  --c-surface-control-slate: #393D42;
+  --c-surface-hover: #3C4441;
+  --c-surface-pressed: #414846;
+  --c-surface-overlay: #1D2321;
+  --c-surface-selected: #1B3F33;
+  --c-surface-scrim: rgba(17, 18, 18, 0.702);
+  --c-border-subtle: #363E3B;
+  --c-border-canvas: rgba(220, 225, 223, 0.043);
+  --c-border-default: #48524F;
+  --c-border-strong: #808B87;
+  --c-border-focus: #52FFC0;
+  --c-border-dark: #111212;
+  --c-border-rim: rgba(220, 225, 223, 0.078);
+  --c-text-primary: #DCE1DF;
+  --c-text-secondary: #BDC2C0;
+  --c-text-muted: #A5AAA8;
+  --c-text-disabled: #6A706E;
+  --c-text-ink: #15201B;
+  --c-accent-signal: #52FFC0;
+  --c-accent-signal-soft: #7BE2B8;
+  --c-accent-structure: #287057;
+  --c-accent-structure-high: #3FA882;
+  --c-accent-now: #FF7EA8;
+  --c-accent-range: #A794FF;
+  --c-accent-range-dim: #8070D5;
+  --c-accent-range-fill: rgba(167, 148, 255, 0.059);
+  --c-accent-manual: #FFD27A;
+  --c-accent-line-edge: #0F1211;
+  --c-inlay-line: #A2C3B5;
+  --c-inlay-frame: #287057;
+  --c-status-ok: #7BE2B8;
+  --c-status-ok-surface: #173A30;
+  --c-status-info: #6CC4FF;
+  --c-status-info-surface: #19384D;
+  --c-status-warning: #FFB347;
+  --c-status-warning-surface: #40311A;
+  --c-status-error: #FF6B57;
+  --c-status-error-surface: #47231F;
+  --c-status-neutral: #BDC2C0;
+  --c-status-neutral-surface: #373E3C;
+  --c-selection-edge: #A2C3B5;
+  --c-selection-focus-edge: #52FFC0;
+  --c-selection-focus-mark: #7BE2B8;
+  --c-selection-idle-mark: #808B87;
+  --c-selection-plate: #AFDFCB;
+  --c-selection-plate-ink: #15201B;
+  --c-control-thumb: #A6B2AE;
+  --c-control-thumb-edge: #111212;
+  --c-control-thumb-shade: #6D7875;
+  --c-control-on-plate: #1B3F33;
+  --c-control-on-edge: #3FA882;
+  --c-control-on-glyph: #DCE1DF;
+  --c-control-switch-thumb: #6D7875;
+  --c-control-switch-thumb-on: #A6B2AE;
+  --c-control-primary-plate: #46B38C;
+  --c-control-primary-edge: #94D1B8;
+  --c-control-primary-shade: #287057;
+  --c-control-primary-label: #15201B;
+  --c-control-primary-pressed: #3FA882;
+  --c-control-fader-cap: #8E9996;
+  --c-control-fader-cap-edge: #A6B2AE;
+  --c-control-fader-cap-shade: #6D7875;
+  --c-control-fader-cap-mark: #0F1211;
+  --c-control-lamp-on: #5C9D83;
+  --c-control-progress: #5C9D83;
+  --c-control-progress-gap: #497F69;
+  --c-display-ground: #111212;
+  --c-display-edge: #1C4C3C;
+  --c-display-value: #7BE2B8;
+  --c-display-ink: #94D1B8;
+  --c-brand-ring: #3FA882;
+  --c-brand-arc: #7BE2B8;
+  --c-brand-note: #DCE1DF;
+  --c-brand-word: #DCE1DF;
+  --c-brand-word-accent: #94D1B8;
+  --c-brand-bracket: #A2C3B5;
+  --c-track-hisui-line: #94D1B8;
+  --c-track-hisui-mid: #3FA882;
+  --c-track-hisui-rim: #499176;
+  --c-track-hisui-sel: #3B745E;
+  --c-track-hisui-fill: #326B56;
+  --c-track-hisui-body-sel: #275A48;
+  --c-track-hisui-body: #1D4E3D;
+  --c-track-hisui-wave: #68A089;
+  --c-track-hisui-wave-sel: #77AF98;
+  --c-track-hisui-body-audio: #343B38;
+  --c-track-hisui-wave-audio: #4C9479;
+  --c-track-hisui-plate: #AFDFCB;
+  --c-track-hisui-plate-ink: #15201B;
+  --c-track-hisui-ghost: #819C90;
+  --c-track-sora-line: #7CCBFF;
+  --c-track-sora-mid: #4E9ECF;
+  --c-track-sora-rim: #468AB5;
+  --c-track-sora-sel: #386F91;
+  --c-track-sora-fill: #2E6687;
+  --c-track-sora-body-sel: #235674;
+  --c-track-sora-body: #174A66;
+  --c-track-sora-wave: #6A9ABC;
+  --c-track-sora-wave-sel: #79A9CD;
+  --c-track-sora-body-audio: #343B38;
+  --c-track-sora-wave-audio: #488DB7;
+  --c-track-sora-plate: #B2D9F8;
+  --c-track-sora-plate-ink: #161F25;
+  --c-track-sora-ghost: #8499AA;
+  --c-track-kaki-line: #EB8F4D;
+  --c-track-kaki-mid: #CD8654;
+  --c-track-kaki-rim: #AA7958;
+  --c-track-kaki-sel: #886146;
+  --c-track-kaki-fill: #7F583E;
+  --c-track-kaki-body-sel: #6C4A32;
+  --c-track-kaki-body: #5E3E29;
+  --c-track-kaki-wave: #B58C70;
+  --c-track-kaki-wave-sel: #C69B7F;
+  --c-track-kaki-body-audio: #343B38;
+  --c-track-kaki-wave-audio: #AD7C5A;
+  --c-track-kaki-plate: #F4CDB4;
+  --c-track-kaki-plate-ink: #241C17;
+  --c-track-kaki-ghost: #A89284;
+  --c-track-wakaba-line: #BCE472;
+  --c-track-wakaba-mid: #84A051;
+  --c-track-wakaba-rim: #798A56;
+  --c-track-wakaba-sel: #616E45;
+  --c-track-wakaba-fill: #58663D;
+  --c-track-wakaba-body-sel: #495631;
+  --c-track-wakaba-body: #3E4A28;
+  --c-track-wakaba-wave: #8D9A70;
+  --c-track-wakaba-wave-sel: #9CA97E;
+  --c-track-wakaba-body-audio: #343B38;
+  --c-track-wakaba-wave-audio: #7B8D59;
+  --c-track-wakaba-plate: #CED9B4;
+  --c-track-wakaba-plate-ink: #1C1F16;
+  --c-track-wakaba-ghost: #929983;
+  --c-track-akane-line: #FF9480;
+  --c-track-akane-mid: #D57F6E;
+  --c-track-akane-rim: #B47366;
+  --c-track-akane-sel: #905C52;
+  --c-track-akane-fill: #875349;
+  --c-track-akane-body-sel: #73453C;
+  --c-track-akane-body: #653A32;
+  --c-track-akane-wave: #BE877C;
+  --c-track-akane-wave-sel: #CE968B;
+  --c-track-akane-body-audio: #343B38;
+  --c-track-akane-wave-audio: #B77668;
+  --c-track-akane-plate: #FBC9BF;
+  --c-track-akane-plate-ink: #261B19;
+  --c-track-akane-ghost: #AC908A;
+  --c-track-ayame-line: #DE9CE6;
+  --c-track-ayame-mid: #BB82C2;
+  --c-track-ayame-rim: #9F76A3;
+  --c-track-ayame-sel: #7F5E82;
+  --c-track-ayame-fill: #76567A;
+  --c-track-ayame-body-sel: #644767;
+  --c-track-ayame-body: #573C5A;
+  --c-track-ayame-wave: #AB8AAE;
+  --c-track-ayame-wave-sel: #BA98BD;
+  --c-track-ayame-body-audio: #343B38;
+  --c-track-ayame-wave-audio: #A179A6;
+  --c-track-ayame-plate: #E9CBEB;
+  --c-track-ayame-plate-ink: #221B22;
+  --c-track-ayame-ghost: #A191A3;
+  --c-track-asagi-line: #6FD0DC;
+  --c-track-asagi-mid: #3FA4AF;
+  --c-track-asagi-rim: #1E919D;
+  --c-track-asagi-sel: #1B747D;
+  --c-track-asagi-fill: #086B74;
+  --c-track-asagi-body-sel: #025A62;
+  --c-track-asagi-body: #044D54;
+  --c-track-asagi-wave: #54A0A9;
+  --c-track-asagi-wave-sel: #64AFB8;
+  --c-track-asagi-body-audio: #343B38;
+  --c-track-asagi-wave-audio: #22949F;
+  --c-track-asagi-plate: #A2DFE6;
+  --c-track-asagi-plate-ink: #122021;
+  --c-track-asagi-ghost: #7B9CA0;
+  --c-track-hai-line: #B9C0BC;
+  --c-track-hai-mid: #919894;
+  --c-track-hai-rim: #7E8581;
+  --c-track-hai-sel: #656B67;
+  --c-track-hai-fill: #5C625F;
+  --c-track-hai-body-sel: #4D5250;
+  --c-track-hai-body: #424744;
+  --c-track-hai-wave: #919693;
+  --c-track-hai-wave-sel: #9FA5A1;
+  --c-track-hai-body-audio: #343B38;
+  --c-track-hai-wave-audio: #808884;
+  --c-track-hai-plate: #C9D8CF;
+  --c-track-hai-plate-ink: #1B1E1C;
+  --c-track-hai-ghost: #949795;
+  --c-clip-text: #DCE1DF;
+  --c-track-view-grid-bar: rgba(220, 225, 223, 0.051);
+  --c-track-view-grid-beat: rgba(220, 225, 223, 0.024);
+  --c-track-view-row-line: rgba(220, 225, 223, 0.043);
+  --c-track-view-lane-selected: rgba(220, 225, 223, 0.035);
+  --c-lane-loudness: #6FD0DC;
+  --c-lane-formant: #DE9CE6;
+  --c-lane-tension: #EB8F4D;
+  --c-lane-breath: #BCE472;
+  --c-piano-roll-grid-bar: rgba(220, 225, 223, 0.082);
+  --c-piano-roll-grid-beat: rgba(220, 225, 223, 0.031);
+  --c-piano-roll-grid-sub: rgba(220, 225, 223, 0.024);
+  --c-piano-roll-row-c: rgba(220, 225, 223, 0.031);
+  --c-piano-roll-key-natural: #8E9996;
+  --c-piano-roll-key-natural-edge: #A6B2AE;
+  --c-piano-roll-key-shade: #6D7875;
+  --c-piano-roll-key-sharp: #202523;
+  --c-piano-roll-key-sharp-edge: #353C3A;
+  --c-piano-roll-key-bed: #111212;
+  --c-piano-roll-key-gutter: #2C3331;
+  --c-piano-roll-key-label: #BDC2C0;
+  --c-piano-roll-key-tick: #A2C3B5;
+  --c-piano-roll-note-text: #E9EDEB;
+  --c-piano-roll-pitch-auto: #52FFC0;
+  --c-piano-roll-pitch-manual: #FFD27A;
+  --c-piano-roll-pitch-halo: rgba(15, 18, 17, 0.8);
+  --c-piano-roll-part-bound: #8070D5;
+  --c-piano-roll-out-of-part: rgba(17, 18, 18, 0.4);
+  --c-piano-roll-playhead: #FF7EA8;
+  --c-piano-roll-phoneme-text: #BDC2C0;
+  --c-piano-roll-spot-lamp: #3FA882;
+  --c-piano-roll-ghost-text: #A5AAA8;
+  --c-meter-well: #111212;
+  --c-meter-low: #44AA85;
+  --c-meter-low-gap: #307E62;
+  --c-meter-mid: #C29341;
+  --c-meter-mid-gap: #8F6C2E;
+  --c-meter-high: #DB5F4F;
+  --c-meter-high-gap: #A34538;
+  --c-meter-loudness: #3C9FD0;
+  --c-meter-loudness-gap: #2A759A;
+  --c-meter-low-tip: #56BD98;
+  --c-meter-mid-tip: #D5A74D;
+  --c-meter-high-tip: #ED7A68;
+  --c-meter-loudness-tip: #4CB3E3;
+  --c-meter-over: #FF6B57;
+  --c-meter-hold: #DCE1DF;
+  --c-meter-target: #DCE1DF;
+  --c-usage-well: #111212;
+  --c-usage-own: #BDC2C0;
+  --c-usage-other: #808B87;
+  --c-usage-own-high: #AE8B54;
+  --c-usage-other-high: #8C7046;
+  --c-usage-high-ink: #AE8B54;
+  /* mixes and alphas */
+  --mix-lane-fill: 10%;
+  --mix-muted-clip: 50%;
+  --mix-ghost-body: 20%;
+  --mix-ghost-bridge: 16.5%;
+  --mix-ghost-bridge-marked: 17.5%;
+  --mix-ghost-edge: 12%;
+  /* typography */
+  --f-family-ui: "Segoe UI", sans-serif;
+  --f-family-mono: "Cascadia Mono", "Consolas", monospace;
+  --f-family-display: "Oxanium", "Cascadia Mono", "Consolas", monospace;
+  --f-size-micro: 11px;
+  --f-size-tag: 12px;
+  --f-size-body: 13px;
+  --f-size-name: 15px;
+  --f-size-title: 18px;
+  --f-size-readout: 26px;
+  --f-weight-regular: 400;
+  --f-weight-strong: 600;
+  --f-line-ui: 1.35;
+  --f-line-text: 1.7;
+  --f-track-tag: 0.04em;
+  --f-track-brand: 0.18em;
+  --f-display-point-space: 1px;
+  /* shape */
+  --s-radius-none: 0px;
+  --s-radius-soft: 1px;
+  --s-cut-sm: 5px;
+  --s-cut-md: 8px;
+  --s-cut-lg: 14px;
+  --s-border-hair: 1px;
+  --s-border-bold: 2px;
+  --s-border-band: 3px;
+  /* space */
+  --sp-x1: 2px;
+  --sp-x2: 4px;
+  --sp-x3: 6px;
+  --sp-x4: 8px;
+  --sp-x5: 10px;
+  --sp-x6: 12px;
+  --sp-x8: 16px;
+  /* size */
+  --sz-title-bar: 32px;
+  --sz-title-bar-slim: 28px;
+  --sz-tool-bar: 52px;
+  --sz-tool-bar-slim: 40px;
+  --sz-status-bar: 24px;
+  --sz-panel-header: 28px;
+  --sz-control: 24px;
+  --sz-control-large: 30px;
+  --sz-row: 28px;
+  --sz-icon: 16px;
+  --sz-icon-md: 14px;
+  --sz-icon-sm: 12px;
+  --sz-icon-xs: 10px;
+  --sz-scrollbar: 12px;
+  --sz-track-header: 280px;
+  --sz-track-row: 54px;
+  --sz-track-row-compact: 46px;
+  --sz-track-head: 26px;
+  --sz-track-head-compact: 22px;
+  --sz-inspector: 320px;
+  --sz-dock-tool-bar: 34px;
+  --sz-key-column: 100px;
+  --sz-key-gutter: 26px;
+  --sz-key-sharp: 56px;
+  --sz-key-front: 10px;
+  --sz-key-shadow: 5px;
+  --sz-key-gap: 2px;
+  --sz-note-row: 18px;
+  --sz-lane: 60px;
+  --sz-lane-compact: 36px;
+  --sz-meter: 8px;
+  --sz-meter-gap: 2px;
+  --sz-slider-fixed: 100px;
+  --sz-component-row: 44px;
+  --sz-component-row-tall: 76px;
+  --sz-group-header: 24px;
+  --sz-focus-mark: 2px;
+  --sz-follow-marker: 3px;
+  --sz-usage-bar: 6px;
+  --sz-usage-bar-compact: 3px;
+  --sz-usage-bar-compact-width: 24px;
+  /* layout */
+  --l-dock-share: 50%;
+  --l-dock-share-compact: 54%;
+  /* meter zones, from scale.meter (dBFS) through scale.level */
+  --scale-meter-mid: 66%;
+  --scale-meter-over: 82%;
+  /* elevation */
+  --e-popover: 3px 3px 0px 0px rgba(0, 0, 0, 0.451);
+  --e-window: 6px 6px 0px 0px rgba(0, 0, 0, 0.502);
+  /* z layers */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-panel: 100;
+  --z-floating: 200;
+  --z-popover: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+  --z-drag: 700;
+  /* motion */
+  --m-dur-instant: 0ms;
+  --m-dur-fast: 80ms;
+  --m-dur-base: 140ms;
+  --m-dur-slow: 220ms;
+  --m-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --m-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --m-ease-linear: cubic-bezier(0, 0, 1, 1);
+}
+
+:lang(ja) { --f-family-ui: "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif; }
+:lang(zh) { --f-family-ui: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+
+.tc-hisui { --tc-line: var(--c-track-hisui-line); --tc-mid: var(--c-track-hisui-mid); --tc-rim: var(--c-track-hisui-rim); --tc-sel: var(--c-track-hisui-sel); --tc-fill: var(--c-track-hisui-fill); --tc-body-sel: var(--c-track-hisui-body-sel); --tc-body: var(--c-track-hisui-body); --tc-wave: var(--c-track-hisui-wave); --tc-wave-sel: var(--c-track-hisui-wave-sel); --tc-body-audio: var(--c-track-hisui-body-audio); --tc-wave-audio: var(--c-track-hisui-wave-audio); --tc-plate: var(--c-track-hisui-plate); --tc-plate-ink: var(--c-track-hisui-plate-ink); --tc-ghost: var(--c-track-hisui-ghost); }
+.tc-sora { --tc-line: var(--c-track-sora-line); --tc-mid: var(--c-track-sora-mid); --tc-rim: var(--c-track-sora-rim); --tc-sel: var(--c-track-sora-sel); --tc-fill: var(--c-track-sora-fill); --tc-body-sel: var(--c-track-sora-body-sel); --tc-body: var(--c-track-sora-body); --tc-wave: var(--c-track-sora-wave); --tc-wave-sel: var(--c-track-sora-wave-sel); --tc-body-audio: var(--c-track-sora-body-audio); --tc-wave-audio: var(--c-track-sora-wave-audio); --tc-plate: var(--c-track-sora-plate); --tc-plate-ink: var(--c-track-sora-plate-ink); --tc-ghost: var(--c-track-sora-ghost); }
+.tc-kaki { --tc-line: var(--c-track-kaki-line); --tc-mid: var(--c-track-kaki-mid); --tc-rim: var(--c-track-kaki-rim); --tc-sel: var(--c-track-kaki-sel); --tc-fill: var(--c-track-kaki-fill); --tc-body-sel: var(--c-track-kaki-body-sel); --tc-body: var(--c-track-kaki-body); --tc-wave: var(--c-track-kaki-wave); --tc-wave-sel: var(--c-track-kaki-wave-sel); --tc-body-audio: var(--c-track-kaki-body-audio); --tc-wave-audio: var(--c-track-kaki-wave-audio); --tc-plate: var(--c-track-kaki-plate); --tc-plate-ink: var(--c-track-kaki-plate-ink); --tc-ghost: var(--c-track-kaki-ghost); }
+.tc-wakaba { --tc-line: var(--c-track-wakaba-line); --tc-mid: var(--c-track-wakaba-mid); --tc-rim: var(--c-track-wakaba-rim); --tc-sel: var(--c-track-wakaba-sel); --tc-fill: var(--c-track-wakaba-fill); --tc-body-sel: var(--c-track-wakaba-body-sel); --tc-body: var(--c-track-wakaba-body); --tc-wave: var(--c-track-wakaba-wave); --tc-wave-sel: var(--c-track-wakaba-wave-sel); --tc-body-audio: var(--c-track-wakaba-body-audio); --tc-wave-audio: var(--c-track-wakaba-wave-audio); --tc-plate: var(--c-track-wakaba-plate); --tc-plate-ink: var(--c-track-wakaba-plate-ink); --tc-ghost: var(--c-track-wakaba-ghost); }
+.tc-akane { --tc-line: var(--c-track-akane-line); --tc-mid: var(--c-track-akane-mid); --tc-rim: var(--c-track-akane-rim); --tc-sel: var(--c-track-akane-sel); --tc-fill: var(--c-track-akane-fill); --tc-body-sel: var(--c-track-akane-body-sel); --tc-body: var(--c-track-akane-body); --tc-wave: var(--c-track-akane-wave); --tc-wave-sel: var(--c-track-akane-wave-sel); --tc-body-audio: var(--c-track-akane-body-audio); --tc-wave-audio: var(--c-track-akane-wave-audio); --tc-plate: var(--c-track-akane-plate); --tc-plate-ink: var(--c-track-akane-plate-ink); --tc-ghost: var(--c-track-akane-ghost); }
+.tc-ayame { --tc-line: var(--c-track-ayame-line); --tc-mid: var(--c-track-ayame-mid); --tc-rim: var(--c-track-ayame-rim); --tc-sel: var(--c-track-ayame-sel); --tc-fill: var(--c-track-ayame-fill); --tc-body-sel: var(--c-track-ayame-body-sel); --tc-body: var(--c-track-ayame-body); --tc-wave: var(--c-track-ayame-wave); --tc-wave-sel: var(--c-track-ayame-wave-sel); --tc-body-audio: var(--c-track-ayame-body-audio); --tc-wave-audio: var(--c-track-ayame-wave-audio); --tc-plate: var(--c-track-ayame-plate); --tc-plate-ink: var(--c-track-ayame-plate-ink); --tc-ghost: var(--c-track-ayame-ghost); }
+.tc-asagi { --tc-line: var(--c-track-asagi-line); --tc-mid: var(--c-track-asagi-mid); --tc-rim: var(--c-track-asagi-rim); --tc-sel: var(--c-track-asagi-sel); --tc-fill: var(--c-track-asagi-fill); --tc-body-sel: var(--c-track-asagi-body-sel); --tc-body: var(--c-track-asagi-body); --tc-wave: var(--c-track-asagi-wave); --tc-wave-sel: var(--c-track-asagi-wave-sel); --tc-body-audio: var(--c-track-asagi-body-audio); --tc-wave-audio: var(--c-track-asagi-wave-audio); --tc-plate: var(--c-track-asagi-plate); --tc-plate-ink: var(--c-track-asagi-plate-ink); --tc-ghost: var(--c-track-asagi-ghost); }
+.tc-hai { --tc-line: var(--c-track-hai-line); --tc-mid: var(--c-track-hai-mid); --tc-rim: var(--c-track-hai-rim); --tc-sel: var(--c-track-hai-sel); --tc-fill: var(--c-track-hai-fill); --tc-body-sel: var(--c-track-hai-body-sel); --tc-body: var(--c-track-hai-body); --tc-wave: var(--c-track-hai-wave); --tc-wave-sel: var(--c-track-hai-wave-sel); --tc-body-audio: var(--c-track-hai-body-audio); --tc-wave-audio: var(--c-track-hai-wave-audio); --tc-plate: var(--c-track-hai-plate); --tc-plate-ink: var(--c-track-hai-plate-ink); --tc-ghost: var(--c-track-hai-ghost); }
+
+/* icons: one angular set, drawn as alpha masks and tinted with currentColor */
+.ico-play { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 2l10 6-10 6z'/%3E%3C/svg%3E"); }
+.ico-stop { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3h10v10H3z'/%3E%3C/svg%3E"); }
+.ico-pause { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 2h4v12H3zM9 2h4v12H9z'/%3E%3C/svg%3E"); }
+.ico-render { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 4h2v4H1zM4 1h2v10H4zM7 4h2v4H7zM12 1h2v6h2l-3 4-3-4h2zM1 13h14v2H1z'/%3E%3C/svg%3E"); }
+.ico-to-start { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h2v12H2zM14 2v12L5 8z'/%3E%3C/svg%3E"); }
+.ico-loop { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 4h9V2l4 3-4 3V6H4v3H2zM14 7v5H5v2l-4-3 4-3v2h7V7z'/%3E%3C/svg%3E"); }
+.ico-metronome { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M6 1h4l4 14H2zM7.4 3L4.7 13h6.6L8.6 3z'/%3E%3Cpath d='M7.3 12l4.1-8.4 1.4.7L8.7 12z'/%3E%3C/svg%3E"); }
+.ico-undo { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 2v3h4l4 3v3l-4 3H4v-2h5l3-2V9L9 7H6v3L1 6z'/%3E%3C/svg%3E"); }
+.ico-redo { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M10 2v3H6L2 8v3l4 3h6v-2H7l-3-2V9l3-2h3v3l5-4z'/%3E%3C/svg%3E"); }
+.ico-pointer { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 1l10 9H8.4l2.4 4.6-1.8.9L6.6 11 3 14z'/%3E%3C/svg%3E"); }
+.ico-pen { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M11 1l4 4-7.5 7.5-4-4zM2.6 9.4l4 4-5.1 1.1z'/%3E%3C/svg%3E"); }
+.ico-pitch { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 12L5 5l4 6.5 3-4.5h2.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='square' stroke-linejoin='miter'/%3E%3Cpath d='M3.5 2.5h3v3h-3z'/%3E%3C/svg%3E"); }
+.ico-eraser { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M9.5 1.5l5 5-6 6H5L1.5 9zM2 13.5h12V15H2z'/%3E%3C/svg%3E"); }
+.ico-split { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 1h2v3H7zM7 6h2v4H7zM7 12h2v3H7zM1 5h4v6H1zM11 5h4v6h-4z'/%3E%3C/svg%3E"); }
+.ico-magnet { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h4v3H2zM10 2h4v3h-4zM2 6h4v3l2 2 2-2V6h4v4l-4 4H6l-4-4z'/%3E%3C/svg%3E"); }
+.ico-search { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M5 1h4l3 3v4l-3 3H5L2 8V4zM5.8 3L4 4.8v2.4L5.8 9h2.4L10 7.2V4.8L8.2 3z'/%3E%3Cpath d='M11.4 9.9l3.6 3.6-1.5 1.5-3.6-3.6z'/%3E%3C/svg%3E"); }
+.ico-gear { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M5 1h6l4 7-4 7H5L1 8zM6.5 5L5 8l1.5 3h3L11 8 9.5 5z'/%3E%3C/svg%3E"); }
+.ico-close { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 1.6L1.6 3l5 5-5 5L3 14.4l5-5 5 5 1.4-1.4-5-5 5-5L13 1.6l-5 5z'/%3E%3C/svg%3E"); }
+.ico-min { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 11h12v2H2z'/%3E%3C/svg%3E"); }
+.ico-max { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M2 2h12v12H2zM4 5v7h8V5z'/%3E%3C/svg%3E"); }
+.ico-detach { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 6h5v2H4v4h4V9h2v5H2zM9 2h5v5h-2V5.4L8.4 9 7 7.6 10.6 4H9z'/%3E%3C/svg%3E"); }
+.ico-dock { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h12v12H9v-2h3V4H4v3H2zM7 14H2V9h2v1.6L7.6 7 9 8.4 5.4 12H7z'/%3E%3C/svg%3E"); }
+.ico-chevron-down { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 5.5L4.5 4 8 7.5 11.5 4 13 5.5l-5 5z'/%3E%3C/svg%3E"); }
+.ico-chevron-up { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 10.5L4.5 12 8 8.5l3.5 3.5 1.5-1.5-5-5z'/%3E%3C/svg%3E"); }
+.ico-chevron-right { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5.5 3L4 4.5 7.5 8 4 11.5 5.5 13l5-5z'/%3E%3C/svg%3E"); }
+.ico-infinity { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M0 8L2.67 5.33H5.33L8 8l2.67-2.67h2.66L16 8v2.67l-2.67 2.66h-2.66L8 10.67l-2.67 2.66H2.67L0 10.67zM2 8.8v1.07l1.47 1.46h1.06L6 9.87V8.8L4.53 7.33H3.47zM10 8.8v1.07l1.47 1.46h1.06L14 9.87V8.8l-1.47-1.47h-1.06z'/%3E%3C/svg%3E"); }
+.ico-caret-up { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 11h10L8 4z'/%3E%3C/svg%3E"); }
+.ico-caret-down { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 5h10l-5 7z'/%3E%3C/svg%3E"); }
+.ico-caret-right { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4l5 4-5 4z'/%3E%3C/svg%3E"); }
+.ico-plus { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 2h2v5h5v2H9v5H7V9H2V7h5z'/%3E%3C/svg%3E"); }
+.ico-check { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 8.5L3.5 7l3 3 6-6L14 5.5 6.5 13z'/%3E%3C/svg%3E"); }
+.ico-warn { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1l7 14H1zM7 6v5h2V6zM7 12v2h2v-2z'/%3E%3C/svg%3E"); }
+.ico-info { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M2 2h12v12H2zM7 4v2h2V4zM7 7v5h2V7z'/%3E%3C/svg%3E"); }
+.ico-error { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M5 1h6l4 4v6l-4 4H5l-4-4V5zM7 4v5h2V4zM7 10v2h2v-2z'/%3E%3C/svg%3E"); }
+.ico-download { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 1h2v6h3l-4 4-4-4h3zM2 12h12v2H2z'/%3E%3C/svg%3E"); }
+.ico-upgrade { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1l5 5-1.4 1.4L8 3.8 4.4 7.4 3 6zM8 7l5 5-1.4 1.4L8 9.8l-3.6 3.6L3 12z'/%3E%3C/svg%3E"); }
+.ico-folder { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 3h5l2 2h7v9H1z'/%3E%3C/svg%3E"); }
+.ico-external { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 3h6v2H4v7h7V8h2v6H2zM9 1h6v6h-2V4.4L8.4 9 7 7.6 11.6 3H9z'/%3E%3C/svg%3E"); }
+.ico-trash { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 1h4v2h4v2H2V3h4zM3 6h10l-1 9H4z'/%3E%3C/svg%3E"); }
+.ico-lock { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M4 7V4l2-2h4l2 2v3h1v8H3V7zM6 7h4V4.8L9.2 4H6.8L6 4.8z'/%3E%3C/svg%3E"); }
+.ico-shield { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1l6 2v5l-2 4-4 3-4-3-2-4V3zM7.2 10.8l4.4-4.4-1.2-1.2-3.2 3.2-1.4-1.4-1.2 1.2z'/%3E%3C/svg%3E"); }
+.ico-chip { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M3 3h10v10H3zM6 6v4h4V6z'/%3E%3Cpath d='M5 1h2v1H5zM9 1h2v1H9zM5 14h2v1H5zM9 14h2v1H9zM1 5h1v2H1zM1 9h1v2H1zM14 5h1v2h-1zM14 9h1v2h-1z'/%3E%3C/svg%3E"); }
+.ico-mic { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 1h4v8H6zM3 7h2v3h6V7h2v5H9v2h2v1H5v-1h2v-2H3z'/%3E%3C/svg%3E"); }
+.ico-note { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 1h7v3H9v8.5l-2 2H4l-2-2 2-2h3z'/%3E%3C/svg%3E"); }
+.ico-wave { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 7h2v2H1zM4 4h2v8H4zM7 1h2v14H7zM10 5h2v6h-2zM13 7h2v2h-2z'/%3E%3C/svg%3E"); }
+.ico-bus { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 3h5l3 4h6v2H9l-3 4H1v-2h4l2.3-3L5 5H1z'/%3E%3C/svg%3E"); }
+.ico-fx { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 3h6V1h2v2h4v2h-4v2H8V5H2zM2 11h2V9h2v2h8v2H6v2H4v-2H2z'/%3E%3C/svg%3E"); }
+.ico-script { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 2H2v12h3v-2H4V4h1zM11 2h3v12h-3v-2h1V4h-1zM6.2 11l2.2-6h1.4l-2.2 6z'/%3E%3C/svg%3E"); }
+.ico-theme { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v3l-2 2H9z'/%3E%3C/svg%3E"); }
+.ico-lang { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M1 2h14v9H8l-4 4v-4H1zM4 5v1.5h8V5zM4 8v1.5h5V8z'/%3E%3C/svg%3E"); }
+.ico-roll { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 3h6v3H1zM5 7h7v3H5zM10 11h5v3h-5z'/%3E%3C/svg%3E"); }
+.ico-mixer { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 1h1v14H3zM7.5 1h1v14h-1zM12 1h1v14h-1zM1.5 4h4v3h-4zM6 9h4v3H6zM10.5 3h4v3h-4z'/%3E%3C/svg%3E"); }
+.ico-box { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1l6 3v8l-6 3-6-3V4zM8 3.2L4.9 4.8 8 6.4l3.1-1.6zM4 6.4v4.4l3 1.5V7.9zM12 6.4L9 7.9v4.4l3-1.5z'/%3E%3C/svg%3E"); }
+.ico-arrow-right { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 7h9V4l5 4-5 4V9H1z'/%3E%3C/svg%3E"); }
+.ico-grip { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 3h2v2H5zM9 3h2v2H9zM5 7h2v2H5zM9 7h2v2H9zM5 11h2v2H5zM9 11h2v2H9z'/%3E%3C/svg%3E"); }
+.ico-more { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 7h2v2H2zM7 7h2v2H7zM12 7h2v2h-2z'/%3E%3C/svg%3E"); }
+.ico-filter { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 2h14l-5 6v6l-4-2V8z'/%3E%3C/svg%3E"); }
+.ico-copy { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M5 1h9v10h-2V3H5zM2 5h9v10H2zM4 7v6h5V7z'/%3E%3C/svg%3E"); }
+.ico-doc { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M3 1h7l3 3v11H3zM5 7v1.5h6V7zM5 10v1.5h6V10z'/%3E%3C/svg%3E"); }
+.ico-disk { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M2 3h12v10H2zM4 5v3h8V5zM10 10v1.5h2V10z'/%3E%3C/svg%3E"); }
+.ico-power { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 1h2v7H7zM4.2 3.8l1.4 1.4L4 6.8v2.4L6.8 12h2.4L12 9.2V6.8l-1.6-1.6 1.4-1.4L14 6v4l-4 4H6l-4-4V6z'/%3E%3C/svg%3E"); }
+.ico-eye { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M1 8l4-4h6l4 4-4 4H5zM6 6.5v3h4v-3z'/%3E%3C/svg%3E"); }
+.ico-tempo { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M9 1h2v10l-2 3H6l-2-2 2-2h3z'/%3E%3C/svg%3E"); }
+.ico-stage { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 3h4l3 5-3 5H1l3-5zM8 3h4l3 5-3 5H8l3-5z'/%3E%3C/svg%3E"); }
+.ico-save { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M2 2h10l2 2v10H2zM4 3v4h7V3zM5 10v3h6v-3z'/%3E%3C/svg%3E"); }
+.ico-route { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 7h7V4l4 4-4 4V9H1zM13 3h2v10h-2z'/%3E%3C/svg%3E"); }
+.ico-mute { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 13V3h2.6L8 8l3.4-5H14v10h-2.2V6.9L8.7 11.4H7.3L4.2 6.9V13z'/%3E%3C/svg%3E"); }
+.ico-solo { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M12.5 5.4V3.5H5.2L3.5 5.2v1.2l9 3.2v1.2l-1.7 1.7H3.5v-1.9' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='butt' stroke-linejoin='miter'/%3E%3C/svg%3E"); }
+.ico-follow { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M7 1h2v14H7zM10.5 5l4.5 3-4.5 3zM1 4h4v2H1zM1 10h4v2H1z'/%3E%3C/svg%3E"); }
+
+/* UtaiEditor component kit, version 3 ("Hisui Nuri", jade lacquerware), with the ghost notes, the References choice
+   and the hardware usage added after its approval, as revised after their two reviews, and with the display face of
+   the live readings. Hand-written rules; every colour, font,
+   spacing step, mix ratio and icon size comes from a generated variable. The generator rejects colour literals,
+   off-scale spacing and literal letter-spacing, opacity or mix ratios.
+
+   The look, in five rules:
+   - Lacquer. Grounds are flat layers: a jet bezel (title, status and tab strips, wells), deep tinted trays for the
+     canvases, jade-grey work furniture (tool bars, rulers, track headers, track strips, lists) and slate side
+     furniture (the inspector, the side bar, the stage strip, bus and master strips). A bar or header carries a 1 px
+     light rim along its top; a title bar carries a 1 px jade line along its foot.
+   - Glaze and porcelain. Content is glazed in its identity colour (notes, vocal clips, the heads of mixer strips).
+     The hero of a pane, the selected note or the name of the selected clip, is a pale porcelain plate with ink on it.
+   - Ivory. What the hand moves is ivory, lit from above: a light top edge, a shaded lower edge (keys, fader caps,
+     slider thumbs, switch thumbs). Buttons are flat plates of the furniture with a hairline; switched on they are a
+     dark jade plate with a jade edge.
+   - Displays. What shows a number is a dark window; live numbers are set in jade ink over a jade sill (transport,
+     mixer readouts), in the display face, and the one large number of a window in the soft signal colour.
+   - Inlay. Pearl hairlines: the corner brackets of tags and of the wordmark, the edge of the selected clip, the
+     zero mark of a fader. Jade lines: the foot of a title bar, the frame of the master.
+
+   Comfort rules this file keeps:
+   - every pane takes its ground from a --c-pane-* variable; no texture on any ground
+   - the full signal colour (--c-accent-signal, --c-border-focus, --c-selection-focus-edge) is used only for the
+     computed pitch curve and the keyboard focus edge; everything else uses the soft signal, a jade or a neutral
+   - text has three tiers: primary for names and values; secondary for labels of controls and running text;
+     muted for captions and second lines
+   - no blur, no glow and no gradient that imitates a material; edges are 1 px or 2 px flat lines
+   - the follow spot is a flat lift of the rows of one phrase; it follows the selection, never the playhead
+   - a small, fixed set of text styles (see "text styles" below) */
+
+/* ---------- base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; padding: 0; }
+body {
+  background: var(--c-pane-title-bar);
+  color: var(--c-text-primary);
+  font-family: var(--f-family-ui);
+  font-size: var(--f-size-body);
+  font-weight: var(--f-weight-regular);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--f-line-ui);
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+[lang] { font-family: var(--f-family-ui); }
+
+/* ---------- furniture ----------
+   Two furniture materials. Jade-grey is the work furniture: tool bars, rulers, track headers, track strips, lists.
+   Slate (.slate) is the side furniture and the output side: the inspector, the side bar of the component manager,
+   the stage strip, bus and master strips, and the tool bar of the detached piano roll. A section header, a tool bar
+   and a control plate take the step of the furniture they sit on, so a slate panel is slate all through. The roll
+   takes its ruler and lane grounds the same way. */
+:root {
+  --furn-header: var(--c-pane-panel-header);
+  --furn-toolbar: var(--c-pane-tool-bar);
+  --furn-control: var(--c-surface-control);
+  --roll-ruler: var(--c-pane-ruler);
+  --roll-lanes: var(--c-pane-lanes);
+  --roll-gutter: var(--c-piano-roll-key-gutter);
+}
+.slate { --furn-header: var(--c-pane-panel-header-slate); --furn-toolbar: var(--c-pane-panel-header-slate); --furn-control: var(--c-surface-control-slate); }
+
+/* ---------- text styles ----------
+   body, secondary, muted: 13 px regular          strong: 13 px semibold
+   name: 15 px regular                            title: 18 px regular
+   live value: 13 px display face (levels, usage) readout: 15 px and 26 px display face semibold, jade ink
+   tag: 12 px semibold, tracked, Latin only       micro: 11 px mono, digits and note names only
+   primary action: 13 px semibold on jade         editable numbers: 13 px interface face, tabular figures
+   Three faces. The interface face sets everything that is a word. The display face (.live, .readout-value) sets
+   what a dark display shows as a live reading and nothing else: the transport, the readouts of a mixer strip, the
+   usage numbers of the hardware panel. It is loaded from font files (the @font-face rules at the top of the
+   generated style sheet). The monospace (.mono, .micro) keeps the figures that are printed on the furniture or
+   typed into a field: ruler and scale numerals, key names, positions in a field, file hashes.
+   A reading at the body size (.live) is written by the page script (U.reading): its decimal point stands in a
+   span of its own (.pt) with font.family.display.pointSpace of air on each side, because the point of the face is
+   narrow, and the infinity sign of a silent level is the icon of the set (.ico-infinity), not a glyph of the face */
+.mono { font-family: var(--f-family-mono); }
+.live { font-family: var(--f-family-display); }
+.live .pt { margin: 0 var(--f-display-point-space); }
+/* the infinity sign: 12 px wide, standing on the base line of the figures and centred on their height */
+.live .ico-infinity { width: var(--sz-icon-sm); height: var(--sz-icon-sm); vertical-align: baseline; }
+.strong { font-weight: var(--f-weight-strong); }
+.secondary { color: var(--c-text-secondary); }
+.muted { color: var(--c-text-muted); }
+.name { font-size: var(--f-size-name); }
+.title { font-size: var(--f-size-title); line-height: 24px; }
+.micro { color: var(--c-text-secondary); font-family: var(--f-family-mono); font-size: var(--f-size-micro); line-height: 12px; }
+.nowrap { white-space: nowrap; }
+.grow { flex: 1 1 0; min-width: 0; }
+
+/* ---------- icons ---------- */
+.ico {
+  display: inline-block;
+  flex: none;
+  width: var(--sz-icon);
+  height: var(--sz-icon);
+  background-color: currentColor;
+  -webkit-mask: var(--i) center / contain no-repeat;
+  mask: var(--i) center / contain no-repeat;
+}
+.ico--md { width: var(--sz-icon-md); height: var(--sz-icon-md); }
+.ico--sm { width: var(--sz-icon-sm); height: var(--sz-icon-sm); }
+.ico--xs { width: var(--sz-icon-xs); height: var(--sz-icon-xs); }
+
+/* ---------- cut corners: a mark of rank (primary action, active tab, notices, stage slots) ----------
+   --cut: size, --cut-edge: colour of the diagonal edge, --cut-bw: border width of the host */
+.cut-br, .cut-tr, .cut-tl-br {
+  position: relative;
+  --cut: var(--s-cut-sm);
+  --cut-edge: var(--c-border-default);
+  --cut-bw: var(--s-border-hair);
+}
+.cut-br { clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%); }
+.cut-tr { clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, 0 100%); }
+.cut-tl-br { clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut)); }
+.cut-br::after, .cut-tl-br::after, .cut-tr::after, .cut-tl-br::before {
+  content: "";
+  position: absolute;
+  width: var(--cut);
+  height: var(--cut);
+  pointer-events: none;
+}
+.cut-br::after, .cut-tl-br::after {
+  right: calc(-1 * var(--cut-bw));
+  bottom: calc(-1 * var(--cut-bw));
+  background: linear-gradient(to top left, var(--cut-edge) calc(50% + 1px), transparent calc(50% + 1px));
+}
+.cut-tr::after {
+  right: calc(-1 * var(--cut-bw));
+  top: calc(-1 * var(--cut-bw));
+  background: linear-gradient(to bottom left, var(--cut-edge) calc(50% + 1px), transparent calc(50% + 1px));
+}
+.cut-tl-br::before {
+  left: calc(-1 * var(--cut-bw));
+  top: calc(-1 * var(--cut-bw));
+  background: linear-gradient(to bottom right, var(--cut-edge) calc(50% + 1px), transparent calc(50% + 1px));
+}
+
+/* ---------- window frame: the dark bezel ---------- */
+.win { display: flex; flex-direction: column; height: 100%; width: 100%; }
+.titlebar {
+  flex: none;
+  height: var(--sz-title-bar);
+  display: flex;
+  align-items: stretch;
+  background: var(--c-pane-title-bar);
+  box-shadow: inset 0 calc(-1 * var(--s-border-hair)) 0 var(--c-inlay-frame);
+}
+.titlebar--slim { height: var(--sz-title-bar-slim); }
+.brand { display: flex; align-items: center; gap: var(--sp-x4); padding: 0 var(--sp-x6) 0 var(--sp-x5); }
+.brand-mark { width: 20px; height: 20px; flex: none; display: block; }
+.brand-mark svg { width: 100%; height: 100%; display: block; }
+.bm-ring { fill: none; stroke: var(--c-brand-ring); }
+.bm-arc { fill: none; stroke: var(--c-brand-arc); }
+.bm-note { fill: var(--c-brand-note); }
+/* wordmark: wide-tracked semibold capitals in two tones (the second word in the jade line colour), set between two
+   inlaid corner brackets, the form the bracket tags repeat */
+.brand-name {
+  position: relative;
+  display: flex;
+  gap: var(--sp-x3);
+  padding: var(--sp-x1) var(--sp-x2) var(--sp-x1) var(--sp-x3);
+  font-size: var(--f-size-body);
+  font-weight: var(--f-weight-strong);
+  letter-spacing: var(--f-track-brand);
+  color: var(--c-brand-word);
+  white-space: nowrap;
+}
+.brand-name-accent { color: var(--c-brand-word-accent); }
+.brand-name::before, .brand-name::after { content: ""; position: absolute; width: 5px; height: 8px; border: var(--s-border-hair) solid var(--c-brand-bracket); }
+.brand-name::before { left: 0; top: 0; border-right: 0; border-bottom: 0; }
+.brand-name::after { right: 0; bottom: 0; border-left: 0; border-top: 0; }
+.menubar { display: flex; align-items: stretch; padding-left: var(--sp-x2); }
+.menu-title { display: flex; align-items: center; padding: 0 var(--sp-x5); color: var(--c-text-secondary); white-space: nowrap; }
+.menu-title.is-open { background: var(--c-surface-control); }
+.titlebar-doc { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; gap: var(--sp-x4); white-space: nowrap; color: var(--c-text-secondary); }
+.titlebar-doc .doc-name { color: var(--c-text-primary); font-weight: var(--f-weight-strong); }
+/* unsaved mark: a steady neutral diamond; the words beside it say what it means */
+.dirty { width: 7px; height: 7px; background: var(--c-text-primary); transform: rotate(45deg); flex: none; }
+.titlebar-tools { display: flex; align-items: center; gap: var(--sp-x4); padding: 0 var(--sp-x4); }
+.winctl { display: flex; align-items: stretch; }
+.winbtn { width: 44px; display: flex; align-items: center; justify-content: center; color: var(--c-text-secondary); }
+.winbtn .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); }
+
+.toolbar {
+  flex: none;
+  height: var(--sz-tool-bar);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-x6);
+  padding: 0 var(--sp-x5);
+  background: var(--furn-toolbar);
+  box-shadow: inset 0 var(--s-border-hair) 0 var(--c-border-rim);
+  white-space: nowrap;
+}
+.toolbar--slim { height: var(--sz-tool-bar-slim); gap: var(--sp-x5); }
+.tb-group { display: flex; align-items: center; gap: var(--sp-x2); flex: none; }
+.tb-group--loose { gap: var(--sp-x4); }
+.tb-sep { flex: none; width: 1px; align-self: stretch; margin: var(--sp-x4) 0; background: var(--c-border-default); }
+.tb-spacer { flex: 1 1 0; min-width: 0; }
+.tb-label { color: var(--c-text-secondary); white-space: nowrap; }
+
+.statusbar {
+  flex: none;
+  height: var(--sz-status-bar);
+  display: flex;
+  align-items: stretch;
+  background: var(--c-pane-status-bar);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.sb-item { display: flex; align-items: center; gap: var(--sp-x3); padding: 0 var(--sp-x5); }
+.sb-item .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); }
+.sb-item + .sb-item { border-left: var(--s-border-hair) solid var(--c-border-subtle); }
+.sb-spacer { flex: 1 1 0; min-width: 0; }
+.sb-spacer + .sb-item { border-left: 0; }
+
+/* ---------- buttons ---------- */
+.btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-x3);
+  flex: none;
+  height: var(--sz-control);
+  padding: 0 var(--sp-x5);
+  background: var(--furn-control);
+  border: var(--s-border-hair) solid var(--c-border-default);
+  border-radius: var(--s-radius-none);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+  transition: background-color var(--m-dur-fast) var(--m-ease-standard), border-color var(--m-dur-fast) var(--m-ease-standard), color var(--m-dur-fast) var(--m-ease-standard);
+}
+.btn .ico { width: var(--sz-icon-md); height: var(--sz-icon-md); }
+.btn--icon { width: var(--sz-control); padding: 0; }
+.btn--lg { height: var(--sz-control-large); }
+.btn--lg.btn--icon { width: var(--sz-control-large); }
+.btn--lg .ico { width: var(--sz-icon); height: var(--sz-icon); }
+.btn--ghost { background: transparent; border-color: transparent; color: var(--c-text-secondary); }
+.btn.is-hover { background: var(--c-surface-hover); border-color: var(--c-border-strong); color: var(--c-text-primary); }
+.btn.is-pressed { background: var(--c-surface-pressed); border-color: var(--c-border-strong); color: var(--c-text-primary); }
+/* switched on: a dark jade plate with a jade edge; the glyph stays in the text colour */
+.btn.is-on { background: var(--c-control-on-plate); border-color: var(--c-control-on-edge); color: var(--c-control-on-glyph); }
+.btn.is-focus { outline: var(--s-border-bold) solid var(--c-border-focus); outline-offset: 0; }
+.btn.is-disabled { background: transparent; border-color: var(--c-border-subtle); color: var(--c-text-disabled); }
+/* primary action: a lit jade plate (L* 66) drawn like the ivory parts, lit from above: a pale top edge, a deeper
+   jade outline and foot, an ink label and a cut corner. It is the one filled jade button of a window; its jade is
+   a glaze colour, not the signal. Its label is short, so the plate stays a small light */
+.btn--primary {
+  background: var(--c-control-primary-plate);
+  border-color: var(--c-control-primary-shade);
+  color: var(--c-control-primary-label);
+  font-weight: var(--f-weight-strong);
+  box-shadow: inset 0 var(--s-border-hair) 0 var(--c-control-primary-edge), inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-control-primary-shade);
+  --cut-edge: var(--c-control-primary-shade);
+  padding: 0 calc(var(--sp-x6) + var(--sp-x2)) 0 var(--sp-x6);
+}
+.btn--primary .ico { color: var(--c-control-primary-label); }
+.btn--primary.is-pressed { background: var(--c-control-primary-pressed); }
+.btn--play.is-on { background: var(--c-control-primary-plate); border-color: var(--c-control-primary-shade); color: var(--c-control-primary-label); box-shadow: inset 0 var(--s-border-hair) 0 var(--c-control-primary-edge), inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-control-primary-shade); }
+.seg { display: inline-flex; flex: none; }
+.seg > .btn + .btn { margin-left: -1px; }
+.seg > .btn.is-on { z-index: 1; }
+
+/* mute and solo: glyph buttons from the icon set. Switched on, the button is a dark plate in the tint of its state
+   with an edge and a glyph in the state colour (amber for mute, soft signal for solo): seen at a glance, no bright fill */
+.ms {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 20px;
+  background: var(--furn-control);
+  border: var(--s-border-hair) solid var(--c-border-default);
+  color: var(--c-text-secondary);
+}
+.ms .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); }
+.ms--m.is-on { background: var(--c-status-warning-surface); border-color: var(--c-status-warning); color: var(--c-status-warning); }
+.ms--s.is-on { background: var(--c-status-ok-surface); border-color: var(--c-status-ok); color: var(--c-status-ok); }
+.ms--lg { width: 28px; height: 22px; }
+
+/* ---------- fields: wells set into the surface ---------- */
+/* a text field and a number field are dark windows like the displays; what they hold is set in primary text */
+.field, .num, .select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-x3);
+  min-width: 0;
+  height: var(--sz-control);
+  padding: 0 var(--sp-x4);
+  background: var(--c-pane-well);
+  border: var(--s-border-hair) solid var(--c-border-default);
+  border-radius: var(--s-radius-none);
+  color: var(--c-text-primary);
+  white-space: nowrap;
+}
+.field--block, .num--block, .select--block { display: flex; width: 100%; }
+.field .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); color: var(--c-text-muted); }
+.field-placeholder { color: var(--c-text-muted); }
+/* text caret: the only mark that blinks in the product (at the system rate); drawn steady here */
+.field-caret { width: 1px; height: 15px; background: var(--c-text-primary); margin-left: calc(-1 * var(--sp-x2)); }
+/* a select is a button that shows its choice: at rest it carries secondary text, like the buttons */
+.select { background: var(--furn-control); padding-right: var(--sp-x3); justify-content: space-between; color: var(--c-text-secondary); }
+.select > .ico:last-child { width: var(--sz-icon-xs); height: var(--sz-icon-xs); color: var(--c-text-secondary); }
+.select-value { flex: 1 1 auto; }
+.select.is-open { border-color: var(--c-border-strong); }
+.num { padding-right: 0; cursor: ew-resize; }
+/* editable numbers are set in the interface face with tabular figures; positions and times add .mono */
+.num-value { flex: 1 1 auto; text-align: right; }
+.num-unit { color: var(--c-text-muted); }
+.num-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  align-self: stretch;
+  width: 14px;
+  margin-left: var(--sp-x1);
+  border-left: var(--s-border-hair) solid var(--c-border-default);
+  color: var(--c-text-muted);
+}
+.num-step .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); }
+/* keyboard focus: a crisp 2 px edge in the full signal colour, no glow */
+.field.is-focus, .num.is-focus, .select.is-focus { border-color: var(--c-border-focus); box-shadow: inset 0 0 0 var(--s-border-hair) var(--c-border-focus); }
+.field.is-hover, .num.is-hover, .select.is-hover { border-color: var(--c-border-strong); }
+.field.is-disabled, .num.is-disabled, .select.is-disabled { border-color: var(--c-border-subtle); color: var(--c-text-disabled); background: transparent; }
+
+/* the box tells the state; the label keeps the secondary colour, like the labels of buttons and selects at rest */
+.check { display: inline-flex; align-items: center; gap: var(--sp-x4); white-space: nowrap; color: var(--c-text-secondary); }
+.check-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--c-pane-well);
+  border: var(--s-border-hair) solid var(--c-border-strong);
+}
+.check-box .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); color: transparent; }
+.check.is-on .check-box { background: var(--c-control-on-plate); border-color: var(--c-control-on-edge); }
+.check.is-on .check-box .ico { color: var(--c-control-on-glyph); }
+
+.toggle {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 28px;
+  height: 14px;
+  background: var(--c-pane-well);
+  border: var(--s-border-hair) solid var(--c-border-strong);
+}
+/* the thumb is ivory, lit from above: shaded while the switch is off, light when it is on */
+.toggle-thumb { position: absolute; top: 1px; left: 1px; width: 12px; height: 10px; background: var(--c-control-switch-thumb); box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-border-default); transition: left var(--m-dur-fast) var(--m-ease-standard); }
+.toggle.is-on { background: var(--c-control-on-plate); border-color: var(--c-control-on-edge); }
+.toggle.is-on .toggle-thumb { left: auto; right: 1px; background: var(--c-control-switch-thumb-on); box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-control-thumb-shade); }
+
+/* horizontal slider: --v is the value position 0..100% */
+.slider { --v: 50%; position: relative; display: block; flex: 1 1 0; min-width: 36px; height: 16px; }
+.slider::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 6px;
+  height: 4px;
+  background: var(--c-pane-well);
+  border: var(--s-border-hair) solid var(--c-border-default);
+}
+.slider-fill { position: absolute; left: 1px; top: 7px; height: 2px; width: calc(var(--v) - 1px); background: var(--c-accent-structure-high); }
+/* the thumb is an ivory block, lit from above: light body, shaded lower edge, a dark outline */
+.slider-thumb {
+  position: absolute;
+  top: 1px;
+  left: calc(var(--v) - 3px);
+  width: 7px;
+  height: 14px;
+  background: var(--c-control-thumb);
+  border: var(--s-border-hair) solid var(--c-control-thumb-edge);
+  box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-control-thumb-shade);
+}
+/* fixed slider: same width and start wherever it is used, so values can be compared across rows */
+.slider--fixed { flex: none; width: var(--sz-slider-fixed); }
+/* bipolar slider (pan): fill grows from the centre */
+.slider--bi::after { content: ""; position: absolute; left: calc(50% - 0.5px); top: 3px; width: 1px; height: 10px; background: var(--c-border-strong); }
+.slider--bi .slider-fill { left: 50%; width: calc(var(--v) - 50%); }
+.slider--bi.is-left .slider-fill { left: var(--v); width: calc(50% - var(--v)); }
+.slider--bi .slider-thumb { z-index: 1; }
+
+/* custom scrollbars */
+.scroll { position: relative; flex: none; background: var(--c-pane-well); }
+.scroll--h { height: var(--sz-scrollbar); }
+.scroll--v { width: var(--sz-scrollbar); }
+.scroll-thumb { position: absolute; background: var(--c-surface-control); border: var(--s-border-hair) solid var(--c-border-default); border-radius: var(--s-radius-soft); }
+.scroll--h .scroll-thumb { top: 2px; bottom: 2px; }
+.scroll--v .scroll-thumb { left: 2px; right: 2px; }
+
+/* ---------- tags, chips, keys ---------- */
+/* bracket tag: a short Latin label between two drawn corner brackets (the Japanese quotation marks, upper left and
+   lower right); the brackets carry the colour, the text stays neutral */
+.tag {
+  --tag-c: var(--c-border-strong);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 var(--sp-x3);
+  color: var(--c-text-secondary);
+  font-size: var(--f-size-tag);
+  font-weight: var(--f-weight-strong);
+  letter-spacing: var(--f-track-tag);
+  line-height: 1;
+  white-space: nowrap;
+}
+.tag::before, .tag::after { content: ""; position: absolute; width: 4px; height: 9px; border: var(--s-border-hair) solid var(--tag-c); }
+.tag::before { left: 0; top: 0; border-right: 0; border-bottom: 0; }
+.tag::after { right: 0; bottom: 0; border-left: 0; border-top: 0; }
+.tag--track { --tag-c: var(--tc-line); }
+.tag--signal { --tag-c: var(--c-accent-signal-soft); }
+.tag--warn { --tag-c: var(--c-status-warning); }
+
+/* chip: neutral text on a quiet plate; a status shows as the plate tint and a 2 px edge. The neutral plate is the
+   control plate of the furniture the chip sits on (status.neutralSurface on jade-grey furniture) */
+.chip {
+  --chip-c: var(--c-border-strong);
+  --chip-bg: var(--furn-control);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-x2);
+  flex: none;
+  height: 20px;
+  padding: 0 var(--sp-x4);
+  background: var(--chip-bg);
+  box-shadow: inset var(--s-border-bold) 0 0 var(--chip-c);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.chip .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); }
+.chip--ok { --chip-c: var(--c-status-ok); --chip-bg: var(--c-status-ok-surface); }
+.chip--info { --chip-c: var(--c-status-info); --chip-bg: var(--c-status-info-surface); }
+.chip--warn { --chip-c: var(--c-status-warning); --chip-bg: var(--c-status-warning-surface); }
+.chip--error { --chip-c: var(--c-status-error); --chip-bg: var(--c-status-error-surface); }
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 var(--sp-x2);
+  border: var(--s-border-hair) solid var(--c-border-strong);
+  color: var(--c-text-secondary);
+  font-size: var(--f-size-tag);
+  font-weight: var(--f-weight-strong);
+  letter-spacing: var(--f-track-tag);
+  line-height: 1;
+}
+
+/* lane strip: the hardware a component runs on. A lane (cuda13, cuda12-legacy, dml, cpu) is the internal name of
+   one way to run a model on the hardware; the user reads the column as "Hardware" and the lanes as its values.
+   The lanes are cells at fixed places, so that the rows of a list line up into columns. Every cell
+   holds the name of its lane and so keeps its width. A lit cell (a plate of the furniture with a calm jade sill) is
+   a lane the component supports; an unlit cell keeps its place, hides the name and shows a dark sill only.
+   The text keeps the style of the row it stands in */
+.lane-strip { display: inline-grid; grid-template-columns: repeat(4, auto); gap: var(--sp-x1) var(--sp-x2); justify-content: start; }
+.lane-strip--2 { grid-template-columns: repeat(2, auto); }
+.lane-cell {
+  height: 18px;
+  padding: 0 var(--sp-x2) var(--s-border-bold);
+  box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-border-subtle);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.lane-cell > span { visibility: hidden; }
+.lane-cell.is-on { background: var(--furn-control); box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-control-lamp-on); }
+.lane-cell.is-on > span { visibility: visible; }
+
+/* tile: the mark of the selected row of a list, a small porcelain tile with the icon of the row in ink. A row is not
+   a canvas item: a plate as long as its name would be a bright bar of any length, so the tile has one fixed size.
+   (The selected clip and the selected note carry the plate of their track colour; the tile takes the default one) */
+.tile { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; margin: calc(-1 * var(--sp-x1)); background: var(--c-selection-plate); color: var(--c-selection-plate-ink); }
+
+/* ---------- panels, tabs, sections ---------- */
+.panel { --pane: var(--c-pane-inspector); --tab-ground: var(--furn-header); display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--pane); }
+.tabs {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-x1);
+  height: var(--sz-panel-header);
+  padding: 0 var(--sp-x3) 0 0;
+  background: var(--c-pane-tab-strip);
+  white-space: nowrap;
+}
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-x3);
+  height: 24px;
+  padding: 0 var(--sp-x8) 0 var(--sp-x5);
+  color: var(--c-text-muted);
+  white-space: nowrap;
+}
+.tab .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); }
+.tab.is-active {
+  background: var(--tab-ground);
+  color: var(--c-text-primary);
+  font-weight: var(--f-weight-strong);
+  box-shadow: inset 0 var(--sz-focus-mark) 0 var(--c-selection-idle-mark);
+  --cut: var(--s-cut-md);
+  --cut-edge: var(--c-pane-tab-strip);
+}
+/* focus mark: the pane that has the keyboard focus carries one crisp line in the soft signal colour on its
+   header (its active tab, or its panel header). One mark per window; it changes without a transition */
+.has-focus > .tabs > .tab.is-active, .focus-mark { box-shadow: inset 0 var(--sz-focus-mark) 0 var(--c-selection-focus-mark); }
+.tabs-context { display: flex; align-items: center; gap: var(--sp-x4); align-self: center; padding: 0 var(--sp-x6); color: var(--c-text-secondary); }
+.tabs-actions { display: flex; align-items: center; gap: var(--sp-x1); align-self: center; margin-left: auto; }
+
+.panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-x4);
+  height: var(--sz-panel-header);
+  padding: 0 var(--sp-x4) 0 var(--sp-x5);
+  background: var(--furn-header);
+  box-shadow: inset 0 var(--s-border-hair) 0 var(--c-border-rim);
+  white-space: nowrap;
+}
+.panel-title { font-weight: var(--f-weight-strong); color: var(--c-text-primary); }
+.count { color: var(--c-text-muted); }
+
+.sect {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-x4);
+  height: 26px;
+  padding: 0 var(--sp-x6);
+  background: var(--furn-header);
+  color: var(--c-text-primary);
+  font-weight: var(--f-weight-strong);
+  box-shadow: inset 0 var(--s-border-hair) 0 var(--c-border-rim);
+  white-space: nowrap;
+}
+.sect-tools { display: flex; align-items: center; gap: var(--sp-x4); margin-left: auto; font-weight: var(--f-weight-regular); }
+
+.form { display: flex; flex-direction: column; padding: var(--sp-x3) 0; }
+.row {
+  --label-w: 104px;
+  display: grid;
+  grid-template-columns: var(--label-w) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-x4);
+  min-height: var(--sz-row);
+  padding: 0 var(--sp-x6);
+}
+.row-label { color: var(--c-text-secondary); white-space: nowrap; }
+.row-ctl { display: flex; align-items: center; gap: var(--sp-x3); min-width: 0; }
+
+/* ---------- popovers ---------- */
+.menu {
+  position: absolute;
+  z-index: var(--z-popover);
+  min-width: 180px;
+  padding: var(--sp-x2) 0;
+  background: var(--c-surface-overlay);
+  border: var(--s-border-hair) solid var(--c-border-strong);
+  box-shadow: var(--e-popover);
+  transition: opacity var(--m-dur-fast) var(--m-ease-exit);
+}
+.menu-item { display: flex; align-items: center; gap: var(--sp-x4); min-height: 28px; padding: 0 var(--sp-x6) 0 var(--sp-x4); white-space: nowrap; }
+.menu-item > .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); flex: none; }
+.menu-item.is-hover { background: var(--c-surface-control); }
+.menu-item.is-selected { box-shadow: inset var(--s-border-bold) 0 0 var(--c-accent-signal-soft); }
+.menu-item-main { display: flex; flex-direction: column; padding: var(--sp-x2) 0; }
+.menu-item-note { color: var(--c-text-muted); }
+.menu-item-end { margin-left: auto; padding-left: var(--sp-x8); display: flex; align-items: center; gap: var(--sp-x3); }
+.menu-sep { height: 1px; margin: var(--sp-x2) 0; background: var(--c-border-default); }
+.menu-head { padding: var(--sp-x2) var(--sp-x6) var(--sp-x2) var(--sp-x4); color: var(--c-text-muted); white-space: nowrap; }
+/* a popover that holds a choice (the References choice of the roll): a switch row for the whole choice with its
+   keyboard shortcut, one check row for each thing that can be chosen (or one line that says the list is empty), a
+   note line under the list and the command the note line speaks of. A check row of a track repeats the head of its
+   track header: the 3 px identity band, the name, the bracket tag and the voice or source. With the switch off the
+   rows keep their checks and stay in use; only their bands fade */
+.menu-item--switch { gap: var(--sp-x5); min-height: var(--sz-row); padding-left: var(--sp-x5); }
+/* the keyboard shortcut of a command, at the end of its row */
+.menu-item-key { margin-left: auto; padding-left: var(--sp-x8); color: var(--c-text-muted); }
+/* the line a list shows when it holds nothing */
+.menu-empty { display: flex; align-items: center; min-height: 28px; padding: 0 var(--sp-x6) 0 var(--sp-x5); color: var(--c-text-muted); white-space: nowrap; }
+.menu-item--check { gap: var(--sp-x4); padding-left: var(--sp-x5); }
+.menu-item--check.is-off .menu-band { background: color-mix(in srgb, var(--tc-mid) var(--mix-muted-clip), var(--c-surface-overlay)); }
+.menu-band { flex: none; align-self: stretch; width: var(--s-border-band); margin: var(--sp-x2) 0; background: var(--tc-mid); }
+.menu-item-sub { color: var(--c-text-muted); }
+.menu-note { display: flex; align-items: center; gap: var(--sp-x4); min-height: 28px; padding: 0 var(--sp-x6) 0 var(--sp-x5); color: var(--c-text-muted); white-space: nowrap; }
+.menu-note > .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); flex: none; }
+
+.tooltip {
+  position: absolute;
+  z-index: var(--z-tooltip);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-x4);
+  padding: var(--sp-x2) var(--sp-x4);
+  background: var(--c-surface-pressed);
+  border: var(--s-border-hair) solid var(--c-border-strong);
+  box-shadow: var(--e-popover);
+  white-space: nowrap;
+}
+/* a tooltip that holds a small table: a head line, rows of a caption and right-aligned numbers, and lines of
+   running text under them. On the pressed surface text is primary or secondary, never muted */
+.tooltip--table { display: grid; grid-template-columns: auto auto auto; align-items: baseline; gap: var(--sp-x1) var(--sp-x8); padding: var(--sp-x3) var(--sp-x5) var(--sp-x4); color: var(--c-text-secondary); }
+.tip-head { grid-column: 1 / 4; display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-primary); font-weight: var(--f-weight-strong); }
+.tip-num { text-align: right; }
+.tip-strong { color: var(--c-text-primary); }
+.tip-line { grid-column: 1 / 4; display: flex; align-items: center; gap: var(--sp-x3); }
+.tip-line > .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); flex: none; color: var(--c-text-secondary); }
+.tip-rule { grid-column: 1 / 4; height: 1px; margin: var(--sp-x1) 0; background: var(--c-border-strong); }
+
+/* ---------- notices ----------
+   A notice is a quiet slate plate with a hairline. Its kind shows as a band along its left edge and as its icon,
+   both in the status colour, and is said in words by its title (semibold, primary text). No tinted fill and no
+   coloured text. The body is secondary text */
+.notice {
+  --n-c: var(--c-status-info);
+  --cut: var(--s-cut-md);
+  --cut-edge: var(--c-border-default);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--sp-x2) var(--sp-x4);
+  padding: var(--sp-x5) var(--sp-x6);
+  background: var(--c-pane-notice);
+  border: var(--s-border-hair) solid var(--c-border-default);
+  border-left: var(--s-border-band) solid var(--n-c);
+}
+.notice--warn { --n-c: var(--c-status-warning); }
+.notice--error { --n-c: var(--c-status-error); }
+.notice > .ico { color: var(--n-c); margin-top: 1px; }
+.notice-title { color: var(--c-text-primary); font-weight: var(--f-weight-strong); }
+.notice-body { grid-column: 2; color: var(--c-text-secondary); line-height: var(--f-line-text); }
+
+/* wrapped paragraphs: even line lengths, no stranded last line; Japanese breaks between phrases where the renderer supports it; Chinese breaks at punctuation first and anywhere only when a clause is longer than the line */
+.prose, .notice-title, .notice-body { white-space: normal; text-wrap: balance; }
+.prose { line-height: var(--f-line-text); }
+:lang(ja) .prose, :lang(ja) .notice-title, :lang(ja) .notice-body { word-break: auto-phrase; line-break: strict; }
+:lang(zh) .prose, :lang(zh) .notice-title, :lang(zh) .notice-body { word-break: keep-all; overflow-wrap: anywhere; }
+
+/* ---------- readouts and meters ---------- */
+/* the display: a dark window with a jade sill. Live numbers are set in jade ink, in the display face; the one large
+   number of a window (the position) is set in the soft signal colour */
+.readout {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  flex: none;
+  height: 46px;
+  padding: 0 var(--sp-x6) var(--s-border-bold);
+  background: var(--c-display-ground);
+  border: var(--s-border-hair) solid var(--c-border-default);
+  box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-display-edge);
+  white-space: nowrap;
+}
+.readout-label { color: var(--c-text-muted); line-height: 15px; }
+.readout-value { color: var(--c-display-ink); font-family: var(--f-family-display); font-size: var(--f-size-name); font-weight: var(--f-weight-strong); line-height: 26px; }
+.readout-value--lg { color: var(--c-display-value); font-size: var(--f-size-readout); line-height: 26px; }
+.readout-unit { color: var(--c-text-muted); font-family: var(--f-family-ui); font-size: var(--f-size-body); font-weight: var(--f-weight-regular); margin-left: var(--sp-x2); }
+.readout--row { flex-direction: row; align-items: center; gap: var(--sp-x8); }
+.readout-cell { display: flex; flex-direction: column; justify-content: center; }
+/* a cell of the transport is a field of fixed width (layout.transport): the page script gives the cell, or a
+   reading that stands alone, the width of its field (U.readoutFields), so nothing after the display moves when a
+   number changes. The value stands flush left in its field, under its caption */
+.readout-value[data-cells] { flex: none; }
+/* a display of state outside the transport (the hardware of this computer and its usage, the facts and the hash of
+   a component):
+   the same dark window with the jade sill; captions in muted text, what is read in jade ink */
+.display {
+  background: var(--c-display-ground);
+  border: var(--s-border-hair) solid var(--c-border-default);
+  box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-display-edge);
+}
+.display-label { color: var(--c-text-muted); }
+.display-value { color: var(--c-display-ink); }
+
+/* LED meter: --lv is the level as a position on the level scale (0..100%).
+   The zone stops are generated from scale.meter (dBFS) through scale.level,
+   so the colours change exactly at the marks of the scale drawn beside the meter.
+   The lit column is an LED ladder in a lamp colour: 3 px segments with a 1 px gap in a darker step of the
+   same colour (displayed contrast about 0.32, limit 0.35). Its top segment, the reading, is one lamp step
+   lighter than its zone (L* 64 to 71): it is the moving edge of the meter, so it is never a near-white point.
+   The unlit part is one flat well with no ladder.
+   In the product the lit top falls at motion.meter.releaseDbPerSecond and the hold line
+   stays for motion.meter.peakHold; nothing here is animated. */
+.meter { --lv: 0%; position: relative; display: block; flex: none; width: var(--sz-meter); background: var(--c-meter-well); overflow: hidden; }
+/* the reading: the top segment of the lit column, one step lighter than the lamp of its zone
+   (placed and classed by the page script, hidden at silence) */
+.meter-tip { position: absolute; left: 0; right: 0; bottom: calc(var(--lv) - 3px); height: 3px; background: var(--c-meter-low-tip); }
+.meter-tip.is-mid { background: var(--c-meter-mid-tip); }
+.meter-tip.is-high { background: var(--c-meter-high-tip); }
+.meter--loud .meter-tip { background: var(--c-meter-loudness-tip); }
+/* meter window: a pair of columns set into one dark well with a hairline frame */
+.meter-window { display: flex; flex: none; gap: var(--sz-meter-gap); padding: 1px; background: var(--c-meter-well); border: var(--s-border-hair) solid var(--c-border-default); }
+.meter::before, .meter::after { content: ""; position: absolute; inset: 0; clip-path: inset(calc(100% - var(--lv) + 3px) 0 0 0); }
+.meter::before {
+  background: linear-gradient(to top, var(--c-meter-low) 0, var(--c-meter-low) var(--scale-meter-mid), var(--c-meter-mid) var(--scale-meter-mid), var(--c-meter-mid) var(--scale-meter-over), var(--c-meter-high) var(--scale-meter-over));
+}
+.meter::after {
+  background: linear-gradient(to top, var(--c-meter-low-gap) 0, var(--c-meter-low-gap) var(--scale-meter-mid), var(--c-meter-mid-gap) var(--scale-meter-mid), var(--c-meter-mid-gap) var(--scale-meter-over), var(--c-meter-high-gap) var(--scale-meter-over));
+  -webkit-mask: repeating-linear-gradient(to top, transparent 0, transparent 3px, var(--c-meter-well) 3px, var(--c-meter-well) 4px);
+  mask: repeating-linear-gradient(to top, transparent 0, transparent 3px, var(--c-meter-well) 3px, var(--c-meter-well) 4px);
+}
+.meter--loud::before { background: var(--c-meter-loudness); }
+.meter--loud::after { background: var(--c-meter-loudness-gap); }
+.meter--h { height: var(--sz-meter); width: auto; }
+.meter--h .meter-tip { left: calc(var(--lv) - 3px); right: auto; top: 0; bottom: 0; width: 3px; height: auto; }
+.meter--h::before, .meter--h::after { clip-path: inset(0 calc(100% - var(--lv) + 3px) 0 0); }
+.meter--h::before {
+  background: linear-gradient(to right, var(--c-meter-low) 0, var(--c-meter-low) var(--scale-meter-mid), var(--c-meter-mid) var(--scale-meter-mid), var(--c-meter-mid) var(--scale-meter-over), var(--c-meter-high) var(--scale-meter-over));
+}
+.meter--h::after {
+  background: linear-gradient(to right, var(--c-meter-low-gap) 0, var(--c-meter-low-gap) var(--scale-meter-mid), var(--c-meter-mid-gap) var(--scale-meter-mid), var(--c-meter-mid-gap) var(--scale-meter-over), var(--c-meter-high-gap) var(--scale-meter-over));
+  -webkit-mask: repeating-linear-gradient(to right, transparent 0, transparent 3px, var(--c-meter-well) 3px, var(--c-meter-well) 4px);
+  mask: repeating-linear-gradient(to right, transparent 0, transparent 3px, var(--c-meter-well) 3px, var(--c-meter-well) 4px);
+}
+.meter--h.meter--loud::before { background: var(--c-meter-loudness); }
+.meter--h.meter--loud::after { background: var(--c-meter-loudness-gap); }
+.meter-hold { position: absolute; left: 0; right: 0; height: 1px; background: var(--c-meter-hold); z-index: 1; }
+/* target mark on a loudness bar: a 2 px light line with a dark edge, so it reads on the bar and above it */
+.meter-target { position: absolute; left: 0; right: 0; height: var(--s-border-bold); margin-bottom: -1px; background: var(--c-meter-target); box-shadow: 0 0 0 var(--s-border-hair) var(--c-border-dark); z-index: 1; }
+/* over lamp above a meter: hollow at rest, solid once the held peak has passed scale.meter.overFrom; it never blinks */
+.over-lamp { display: block; flex: none; width: var(--sz-meter); height: var(--sz-meter); background: var(--c-meter-well); box-shadow: inset 0 0 0 var(--s-border-hair) var(--c-border-strong); }
+.over-lamp.is-on { background: var(--c-meter-over); box-shadow: none; }
+
+/* scale beside a fader or meter: labels are placed by the page script from the scale tokens */
+.lscale { position: relative; flex: none; width: 24px; color: var(--c-text-muted); font-size: var(--f-size-tag); }
+.lscale span { position: absolute; right: 0; line-height: 12px; transform: translateY(50%); white-space: nowrap; }
+.lscale--right { width: 24px; }
+.lscale--right span { right: auto; left: 0; }
+.lscale-cap { color: var(--c-text-muted); font-size: var(--f-size-tag); line-height: 12px; white-space: nowrap; }
+
+/* fader: --v is the gain as a position on the level scale */
+.fader { --v: 70%; position: relative; flex: none; width: 30px; }
+.fader::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 0; width: 4px; background: var(--c-pane-well); border: var(--s-border-hair) solid var(--c-border-default); }
+.fader-ticks { position: absolute; inset: 0; }
+.fader-ticks i { position: absolute; left: 4px; right: 4px; height: 1px; background: var(--c-border-default); }
+.fader-ticks i.is-zero { left: 1px; right: 1px; background: var(--c-inlay-line); }
+/* cap: an ivory block lit from above (light top edge, shaded lower edge, a dark foot) with a dark groove where the
+   value is read and one rib above and below it */
+.fader-cap { position: absolute; left: 1px; right: 1px; bottom: calc(var(--v) - 10px); height: 20px; background: var(--c-control-fader-cap); border: var(--s-border-hair) solid var(--c-control-thumb-edge); box-shadow: inset 0 var(--s-border-hair) 0 var(--c-control-fader-cap-edge), inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-control-fader-cap-shade), 0 2px 0 var(--c-border-dark); }
+.fader-cap::after { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: var(--c-control-fader-cap-mark); }
+.fader-cap::before { content: ""; position: absolute; left: 3px; right: 3px; top: 4px; height: 10px; border-top: var(--s-border-hair) solid var(--c-control-fader-cap-shade); border-bottom: var(--s-border-hair) solid var(--c-control-fader-cap-shade); }
+
+/* progress: a small LED ladder in the dim lamp jade (3 px segments, 1 px gap in the darker step); the part still to
+   do is a flat well */
+.progress { --v: 0%; position: relative; display: block; flex: none; width: 80px; height: 6px; background: var(--c-meter-well); box-shadow: 0 0 0 var(--s-border-hair) var(--c-border-default); }
+.progress::before, .progress::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--v); }
+.progress::before { background: var(--c-control-progress); }
+.progress::after {
+  background: var(--c-control-progress-gap);
+  -webkit-mask: repeating-linear-gradient(to right, transparent 0, transparent 3px, var(--c-meter-well) 3px, var(--c-meter-well) 4px);
+  mask: repeating-linear-gradient(to right, transparent 0, transparent 3px, var(--c-meter-well) 3px, var(--c-meter-well) 4px);
+}
+
+/* ---------- hardware and its usage ----------
+   How much of a device is in use, so that one can see how much is left: a flat bar in a dark well with a hairline,
+   and the number beside it. The used part of a bar is two neutral fills on whole pixels (the page script sets
+   --own and --all in pixels): the light one is what UtaiEditor itself uses, the darker one every other program,
+   with a 1 px dark line between them; the dark rest of the well is what is free. Nothing is animated, nothing
+   blinks, and no ladder: a usage bar is a flat fill (motion.usage).
+   A reading that is high (scale.usage: memory nearly full, or other programs taking most of a device; never the
+   load UtaiEditor itself causes) turns the two fills of its bar to the lamp amber and its darker step (.is-high),
+   and a warning icon in the same amber stands before the name of its device. In a display the number takes that
+   amber too; in a status bar it keeps its ink.
+   .usage-panel: the hardware of this computer in one display (component manager), one block a device: its name, a
+   row for load and a row for memory (caption, bar, value), under each a muted line with the part of UtaiEditor and
+   what is left, then the lanes that run on the device, each with a lamp and its state in words. One grid holds
+   every device, so all bars start and end together.
+   .usage-twin: the compact form, the two bars of a device (load above memory) in one small well, as the two columns
+   of a meter window are. A status bar uses it (.sb-dev, one item a device), and so does the panel in the compact
+   layout of a low window (.usage-panel--compact): one line a device with its name, its twin bar and its two
+   numbers, the part of UtaiEditor in the same two columns under them, then the lanes */
+.usage-bar { --own: 0px; --all: 0px; position: relative; display: block; flex: none; height: var(--sz-usage-bar); background: var(--c-usage-well); box-shadow: 0 0 0 var(--s-border-hair) var(--c-border-default); overflow: hidden; }
+.usage-bar::before, .usage-bar::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; }
+.usage-bar::before { width: var(--all); background: var(--c-usage-other); }
+.usage-bar::after { width: var(--own); background: var(--c-usage-own); border-right: var(--s-border-hair) solid var(--c-usage-well); box-sizing: content-box; }
+.usage-bar.is-high::before { background: var(--c-usage-other-high); }
+.usage-bar.is-high::after { background: var(--c-usage-own-high); }
+.usage-bar.no-own::after { display: none; }
+.usage-num { display: inline-block; flex: none; text-align: right; white-space: nowrap; }
+.usage-num--left { text-align: left; }
+/* a usage number of a display with its unit: the number is a reading in the display face in a field as wide as
+   its widest value, the unit stands apart from it */
+.usage-val { display: inline-flex; flex: none; align-items: baseline; justify-content: flex-end; white-space: nowrap; }
+.usage-panel { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--sp-x1) var(--sp-x4); padding: var(--sp-x2) var(--sp-x4) var(--sp-x3) var(--sp-x5); white-space: nowrap; }
+.hw-dev { grid-column: 1 / 4; display: flex; align-items: center; gap: var(--sp-x3); }
+.hw-dev .display-value, .usage-panel .usage-num.display-value, .hw-lane .display-value { font-weight: var(--f-weight-strong); }
+/* the unit of a reading stands apart from it in the interface face, muted, as dB and LUFS do in a mixer strip
+   (the percent sign alone stays attached to its number) */
+.usage-unit { margin-left: var(--sp-x2); color: var(--c-text-muted); font-family: var(--f-family-ui); font-weight: var(--f-weight-regular); }
+.hw-dev > .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); color: var(--c-text-secondary); }
+/* a reading in the display face stands on the baseline of the caption or the name of its row; its line is 15 px
+   high, so the row keeps the height of the interface text */
+.usage-panel > .display-label, .usage-panel > .usage-val, .usage-panel--compact > .hw-dev, .hw-dev > .display-value { align-self: baseline; }
+.usage-panel .usage-num.live { line-height: 15px; }
+/* a hairline parts two devices */
+.hw-rule { grid-column: 1 / -1; height: 1px; margin: var(--sp-x2) 0 var(--sp-x1); background: var(--c-border-subtle); }
+.usage-panel .usage-num.is-high { color: var(--c-usage-high-ink); }
+/* the line under a reading: the part of UtaiEditor with its key, and what the others use or what is free */
+.hw-sub { grid-column: 1 / 4; display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-muted); }
+.hw-sub > .hw-part { display: inline-flex; align-items: baseline; gap: var(--sp-x3); }
+.hw-sub > .hw-part > .usage-key { align-self: center; }
+.hw-sub > .hw-part + .hw-part { margin-left: auto; }
+/* a lane of a device: its name, a lamp and its state in words */
+.hw-lane { grid-column: 1 / 4; display: flex; align-items: center; gap: var(--sp-x4); color: var(--c-text-secondary); }
+.hw-lane .state { margin-left: auto; display: flex; align-items: center; gap: var(--sp-x3); }
+.usage-panel--compact { grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 0 var(--sp-x3); padding: var(--sp-x1) var(--sp-x4) var(--sp-x2) var(--sp-x5); }
+.usage-panel--compact .hw-dev { grid-column: 1; }
+.usage-panel--compact .hw-lane { grid-column: 1 / 5; }
+.usage-panel--compact > .usage-val { justify-self: end; }
+.hw-own { grid-column: 1 / 3; display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-muted); }
+/* the parts under a reading (UtaiEditor, the others, what is free): the display face in its regular cut, muted */
+.usage-panel .hw-num { color: var(--c-text-muted); }
+.usage-panel--compact > .hw-own { align-self: baseline; align-items: baseline; }
+.usage-panel--compact > .hw-own > .usage-key { align-self: center; }
+/* the keys of the two fills of a bar: a small flat square in the same fill */
+.usage-key { flex: none; width: var(--sz-usage-bar); height: var(--sz-usage-bar); background: var(--c-usage-own); }
+.usage-key--other { background: var(--c-usage-other); }
+.usage-twin { display: inline-flex; flex-direction: column; flex: none; gap: var(--sp-x1); width: var(--sz-usage-bar-compact-width); padding: 1px; background: var(--c-usage-well); border: var(--s-border-hair) solid var(--c-border-default); box-sizing: content-box; }
+.usage-twin .usage-bar { height: var(--sz-usage-bar-compact); box-shadow: none; }
+/* a device in a status bar, one item a device: a warning icon while a reading of it is high, its name, the lane
+   in use as a tag when it runs on this device, its twin bar and its two numbers. Inside a device the parts stand
+   close (4 px from bar to load, 6 px from load to memory); the hairline of the status bar parts the devices */
+.sb-dev { gap: var(--sp-x2); }
+.sb-dev > .ico { color: var(--c-text-secondary); }
+.sb-dev > .usage-twin { margin-left: var(--sp-x1); }
+.sb-dev > .usage-num + .usage-num { margin-left: var(--sp-x1); }
+.sb-item[hidden] { display: none; }
+
+/* status dot: hollow and neutral at rest; a filled colour is kept for states that need attention. A lane or a
+   source that is ready shows the calm lamp jade of an insert slot that is on */
+.dot { display: inline-block; flex: none; width: 6px; height: 6px; box-shadow: inset 0 0 0 var(--s-border-hair) var(--c-text-muted); }
+.dot--on { background: var(--c-control-lamp-on); box-shadow: none; }
+.dot--ok { background: var(--c-status-ok); box-shadow: none; }
+.dot--warn { background: var(--c-status-warning); box-shadow: none; }
+.dot--info { background: var(--c-status-info); box-shadow: none; }
+.dot--now { background: var(--c-accent-now); box-shadow: none; }
+
+/* resting ground: an empty area is flat and carries at most one action. No mark, no hatch, no texture. */
+.rest { position: relative; background: var(--c-pane-rest); overflow: hidden; }
+.rest-action { position: absolute; left: 0; right: 0; top: calc(50% - 12px); display: flex; justify-content: center; }
+
+/* ---------- piano roll (shared by the docked and the detached editor) ----------
+   The canvas is a jade tray: natural and sharp rows are two steps of it. With keyboard focus (.is-lit) the rows
+   are one step lighter; the focus mark on the header says the same. Sharp rows are the same jade, a little deeper
+   and a little greyer, so the rows read as light and shade of one ground and not as stripes of two colours.
+   In its own window the roll is the lit stage (.pr--stage): a lighter jade for the rows, with the ruler, the lane
+   heads, the key gutter and the lanes in slate, so that the stage is the one jade place of that window.
+   The follow spot (.pr-spot) lights the phrase that holds the selected note once more: a flat, sharp-edged lift
+   over the rows of that phrase, with a thin jade lamp bar on the ruler above it (.pr-spot-lamp). It follows the
+   selection, never the playhead (motion.spot). */
+.pr {
+  --row-h: var(--sz-note-row);
+  --lanes-h: var(--sz-lane);
+  --lane-c: var(--c-lane-loudness);
+  --row-natural: var(--c-pane-roll-natural);
+  --row-sharp: var(--c-pane-roll-sharp);
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--sz-key-column) minmax(0, 1fr) var(--sz-scrollbar);
+  grid-template-rows: 22px minmax(0, 1fr) 24px var(--lanes-h) var(--sz-scrollbar);
+  background: var(--roll-lanes);
+}
+.pr.is-lit { --row-natural: var(--c-pane-lit-roll-natural); --row-sharp: var(--c-pane-lit-roll-sharp); }
+.pr.pr--stage, .pr.pr--stage.is-lit {
+  --row-natural: var(--c-pane-stage-roll-natural);
+  --row-sharp: var(--c-pane-stage-roll-sharp);
+  --roll-ruler: var(--c-pane-stage-ruler);
+  --roll-lanes: var(--c-pane-stage-lanes);
+  --roll-gutter: var(--c-pane-stage-key-gutter);
+}
+.pr-corner { grid-column: 1; grid-row: 1; background: var(--roll-ruler); display: flex; align-items: center; justify-content: flex-end; padding: 0 var(--sp-x3); color: var(--c-text-secondary); font-family: var(--f-family-mono); font-size: var(--f-size-micro); white-space: nowrap; }
+.pr-ruler { grid-column: 2; grid-row: 1; position: relative; overflow: hidden; background: var(--roll-ruler); }
+.pr-ruler-bar { position: absolute; top: 0; bottom: 0; border-left: var(--s-border-hair) solid var(--c-border-default); padding-left: var(--sp-x2); color: var(--c-text-secondary); font-family: var(--f-family-mono); font-size: var(--f-size-micro); line-height: 21px; }
+.pr-ruler-beat { position: absolute; bottom: 0; height: 5px; width: 1px; background: var(--c-border-default); }
+/* the lamp bar of the follow spot: a thin jade line along the foot of the ruler. It begins a little after the
+   phrase start, so it never touches a part boundary line that stands there */
+.pr-spot-lamp { position: absolute; bottom: 0; height: var(--s-border-bold); background: var(--c-piano-roll-spot-lamp); clip-path: inset(0 0 0 var(--sp-x2)); }
+/* key column, from the left: a label gutter in the furniture colour with the C names, then the keyboard on its dark
+   bed, then a thin dark gap before the canvas. Natural keys are ivory (L* 62), lit from above: a light top edge,
+   a dark line to the key below, a shaded front face toward the canvas. Sharp keys are near-black with a lighter top
+   edge and a front lip; they are size.keySharp long, so a narrow strip of naturals runs along the canvas side, and
+   each casts a shadow of size.keyShadow on the natural key below it. A pearl tick marks every C beside its name */
+.pr-keys { grid-column: 1; grid-row: 2; position: relative; overflow: hidden; background: var(--roll-gutter); }
+.pr-keys::before { content: ""; position: absolute; top: 0; bottom: 0; left: var(--sz-key-gutter); right: 0; background: var(--c-piano-roll-key-bed); }
+.pr-key { position: absolute; left: var(--sz-key-gutter); right: var(--sz-key-gap); height: var(--row-h); background: var(--c-piano-roll-key-natural); box-shadow: inset calc(-1 * var(--sz-key-front)) 0 0 var(--c-piano-roll-key-shade); }
+.pr-key--top { box-shadow: inset calc(-1 * var(--sz-key-front)) 0 0 var(--c-piano-roll-key-shade), inset 0 var(--s-border-hair) 0 var(--c-piano-roll-key-natural-edge); }
+.pr-key--sharp::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--sz-key-sharp); background: var(--c-piano-roll-key-sharp); border-top: var(--s-border-hair) solid var(--c-piano-roll-key-sharp-edge); border-right: var(--sp-x1) solid var(--c-piano-roll-key-sharp-edge); border-bottom: var(--s-border-hair) solid var(--c-piano-roll-key-bed); }
+.pr-key--sharp::after { content: ""; position: absolute; left: var(--sz-key-sharp); right: 0; top: calc(50% - 1px); height: 1px; background: var(--c-piano-roll-key-bed); box-shadow: 0 1px 0 var(--c-piano-roll-key-natural-edge); }
+.pr-key--edge { border-bottom: var(--s-border-hair) solid var(--c-piano-roll-key-bed); }
+/* a natural key that lies below a sharp key carries the shadow of that key: the light comes from above */
+.pr-key--under::before { content: ""; position: absolute; left: 0; top: 0; width: var(--sz-key-sharp); height: var(--sz-key-shadow); background: var(--c-piano-roll-key-shade); }
+.pr-key-label { position: absolute; left: 0; width: var(--sz-key-gutter); height: var(--row-h); text-align: center; color: var(--c-piano-roll-key-label); font-family: var(--f-family-mono); font-size: var(--f-size-micro); line-height: var(--row-h); }
+.pr-key-tick { position: absolute; left: calc(var(--sz-key-gutter) - var(--sp-x2)); width: var(--sp-x2); height: var(--s-border-hair); margin-top: calc(var(--row-h) - var(--s-border-hair)); background: var(--c-piano-roll-key-tick); }
+.pr-grid { grid-column: 2; grid-row: 2; position: relative; overflow: hidden; background: var(--row-natural); }
+.pr-row { position: absolute; left: 0; right: 0; height: var(--row-h); }
+.pr-row--sharp { background: var(--row-sharp); }
+.pr-row--c { border-bottom: var(--s-border-hair) solid var(--c-piano-roll-row-c); }
+/* the follow spot: a flat, neutral lift over the rows of the lit phrase (above the rows, below lines and notes) */
+.pr-spot { position: absolute; top: 0; bottom: 0; background: var(--c-pane-spot); }
+/* grid lines are a translucent light over the rows, so a line has the same lift on natural and sharp rows.
+   Subdivision lines are drawn only when they are at least layout.subdivisionMinSpacing apart (the page script decides) */
+.pr-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--c-piano-roll-grid-sub); }
+.pr-line--beat { background: var(--c-piano-roll-grid-beat); }
+.pr-line--bar { background: var(--c-piano-roll-grid-bar); }
+/* part boundary: a 2 px line in the dim range colour with a dark edge on both sides; it lies above notes and curves */
+.pr-part { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: 1px; background: var(--c-piano-roll-part-bound); box-shadow: -1px 0 0 var(--c-accent-line-edge), 1px 0 0 var(--c-accent-line-edge); z-index: 2; }
+.pr-out { position: absolute; top: 0; bottom: 0; background: var(--c-piano-roll-out-of-part); }
+/* notes: hover feedback on canvas items is instant (motion.hover.canvas), so no transition here */
+.note {
+  position: absolute;
+  height: calc(var(--row-h) - 1px);
+  padding: 0 var(--sp-x2);
+  background: var(--tc-fill);
+  border: var(--s-border-hair) solid var(--c-accent-line-edge);
+  border-radius: var(--s-radius-soft);
+  box-shadow: inset 0 var(--s-border-hair) 0 var(--tc-rim);
+  color: var(--c-piano-roll-note-text);
+  line-height: calc(var(--row-h) - 3px);
+  white-space: nowrap;
+}
+/* a note is a glazed tile: a body in the fill step of its track colour, lit along its top edge (the rim step).
+   The selected note is the hero of the roll (.is-hero, the note acted on last): a pale porcelain plate (the plate
+   step of its track colour) with an ink lyric, the one pale fill of the pane, whichever pane has the keyboard
+   focus. Further selected notes beside the hero take the sel step with a rim in the line step */
+.note.is-selected { background: var(--tc-sel); box-shadow: inset 0 var(--s-border-hair) 0 var(--tc-line); }
+.note.is-hero { background: var(--tc-plate); box-shadow: none; }
+/* a ghost note: a note of another track shown for reference (the "References" choice of the roll). The whole note
+   is light and translucent: its body is the ghost step of that track's identity colour (a pale, greyed step) at
+   mix.ghostBody over the rows, with a 1 px edge in the line step at mix.ghostEdge, faint enough not to read as a
+   frame. No dark outline, no lit rim and square corners, so it can not be taken for a note of the edited track.
+   Its lyric (.ghost-lyric) stands straight on the body in the muted text colour, with no plate: reference content,
+   held to 3:1 against the body and, on the body, below the contrast of an edited lyric. The lyrics lie in a layer
+   of their own above all ghost bodies. A lyric that does not fit its note runs past its end onto the row; the
+   page script sets the lyrics of a row as running text and shortens one only before a note of the edited track
+   or to let the next lyric start in time (layout.references.lyricFlow, lyricCut). A shortened lyric carries the
+   cut mark (data-cut): a small triangle in its ink after its last character, a sign and not a character. Nothing
+   light crosses a lyric: a ghost note gives up the edge a lyric runs over (.no-left, .no-right).
+   A ghost note lies below the notes, the lyric plates, the pitch curve and the handles
+   of the edited track, is never the hero and takes no pointer input.
+   .ghost-gap is the bridge of a run (layout.references.run): the rest between two ghost notes of a dense run,
+   filled between the top and the bottom edge of the notes, so that the run is one quiet band and not a stripe of
+   blocks. Inside a run a note carries no edge at its end (.no-right). Its start stays readable wherever a mark
+   fits (layout.references.runStart): the bridge before it ends one pixel short, and the note keeps its left edge.
+   Three tones, by the distance between two starts: mix.ghostBridgeMarked where the starts are marked and far
+   enough apart for the end of a note to show as a step (.is-marked); the body tone where they are marked and
+   closer (.is-level); mix.ghostBridge, the approved tone, where notes start closer than runStartMinSpacing px
+   and carry no mark, so the next note gives up its left edge too (.no-left) */
+.note--ghost {
+  padding: 0;
+  background: color-mix(in srgb, var(--tc-ghost) var(--mix-ghost-body), transparent);
+  border-color: color-mix(in srgb, var(--tc-line) var(--mix-ghost-edge), transparent);
+  border-radius: var(--s-radius-none);
+  box-shadow: none;
+  pointer-events: none;
+}
+.ghost-lyric { position: absolute; color: var(--c-piano-roll-ghost-text); line-height: calc(var(--row-h) - 3px); white-space: nowrap; pointer-events: none; }
+/* the cut mark of a shortened lyric: a triangle of 3 by 5 px, one pixel after the last character, on the middle of
+   the line. It stands in the box of the lyric, which is layout.references.lyricCutMark wider for it */
+.ghost-lyric[data-cut] { padding-right: var(--sp-x2); }
+.ghost-lyric[data-cut]::after { content: ""; position: absolute; right: 0; top: calc(50% - 2.5px); width: 3px; height: 5px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+/* inside a run a note gives up the edge at its end, and its left edge too where the notes stand too close for a
+   mark at each start. The first note keeps its left edge and the last its right edge */
+.note--ghost.no-left { border-left-color: transparent; }
+.note--ghost.no-right { border-right-color: transparent; }
+/* a ghost note is as wide as its length says, however short: it has no padding (its lyric stands in a layer of its
+   own), and a piece under 2 px has no room for side edges */
+.note--ghost.is-thin { border-left-width: 0; border-right-width: 0; }
+.ghost-gap {
+  position: absolute;
+  height: calc(var(--row-h) - 1px);
+  background: color-mix(in srgb, var(--tc-ghost) var(--mix-ghost-bridge), transparent);
+  border-top: var(--s-border-hair) solid color-mix(in srgb, var(--tc-line) var(--mix-ghost-edge), transparent);
+  border-bottom: var(--s-border-hair) solid color-mix(in srgb, var(--tc-line) var(--mix-ghost-edge), transparent);
+  pointer-events: none;
+}
+.ghost-gap.is-marked { background: color-mix(in srgb, var(--tc-ghost) var(--mix-ghost-bridge-marked), transparent); }
+.ghost-gap.is-level { background: color-mix(in srgb, var(--tc-ghost) var(--mix-ghost-body), transparent); }
+.pr-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+/* the control points of a hand-drawn curve are handles: their layer lies above the lyric plates (which have the same
+   z-index and come earlier), so a handle is never cut by a plate */
+.pr-svg--handles { z-index: 1; }
+/* over the hero plate the pitch curve is drawn in the ink of the plate, with no halo: .note-ink lies over the
+   plate (inside its dark outline) and repeats the curve there (the page script places it) */
+.note-ink { position: absolute; background: var(--tc-plate); pointer-events: none; }
+.note-ink svg { display: block; }
+.pitch-ink { fill: none; stroke: var(--tc-plate-ink); stroke-width: 1.5; stroke-linejoin: round; }
+/* a curve keeps a dark edge all round. Along its length that is the halo, 1.5 px on each side. At its ends the halo
+   has round caps, so it reaches past the stroke. Where a curve goes under a lyric plate, which lies above it and has
+   a lit rim of its own, the coloured stroke stops layout.curvePlateGap before the plate and the halo runs on under
+   it (the page script clips the stroke): the colour of a curve never touches the rim of a note or of a plate */
+.pitch-halo { fill: none; stroke: var(--c-piano-roll-pitch-halo); stroke-width: 4.5; stroke-linejoin: round; stroke-linecap: round; }
+.pitch-auto { fill: none; stroke: var(--c-piano-roll-pitch-auto); stroke-width: 1.5; stroke-linejoin: round; }
+.pitch-manual { fill: none; stroke: var(--c-piano-roll-pitch-manual); stroke-width: 1.5; stroke-linejoin: round; }
+/* a control point is hollow: a 1 px outline in the colour of its curve round a dark centre, never a filled mark */
+.pitch-point { fill: var(--c-pane-well); stroke: var(--c-piano-roll-pitch-manual); stroke-width: 1; shape-rendering: crispEdges; }
+/* dark ground under a control point and at the joint of two curves: saturated lines never meet another hue edge to edge */
+.pitch-ground { fill: var(--c-accent-line-edge); stroke: none; }
+.pr-ph-head, .pr-lane-head {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 var(--sp-x2) 0 var(--sp-x4);
+  background: var(--roll-ruler);
+  color: var(--c-text-secondary);
+  white-space: nowrap;
+}
+.pr-ph-head { grid-row: 3; }
+/* the phoneme row is content: it is the first lane and lies on the lane ground */
+.pr-ph { grid-column: 2; grid-row: 3; position: relative; overflow: hidden; background: var(--roll-lanes); border-top: var(--s-border-hair) solid var(--c-border-dark); }
+.ph { position: absolute; top: 0; bottom: 0; padding-left: var(--sp-x2); border-left: var(--s-border-hair) solid var(--c-border-default); color: var(--c-piano-roll-phoneme-text); line-height: 22px; white-space: nowrap; }
+.pr-lanes-head { grid-column: 1; grid-row: 4; display: flex; flex-direction: column; min-height: 0; }
+.pr-lanes-head .pr-lane-head { flex: 1 1 0; gap: var(--sp-x1); border-top: var(--s-border-hair) solid var(--c-border-dark); }
+.pr-lane-name { display: flex; align-items: center; gap: var(--sp-x2); }
+.pr-lane-name .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); color: var(--c-text-muted); }
+/* unit caption: a Latin unit in the tag style (interface face, 12 px) */
+.pr-lane-unit { display: flex; align-items: center; gap: var(--sp-x2); color: var(--c-text-secondary); font-size: var(--f-size-tag); font-weight: var(--f-weight-strong); letter-spacing: var(--f-track-tag); line-height: 14px; }
+.pr-lane-key { display: inline-block; width: 12px; height: 2px; background: var(--lane-c); }
+.pr-lanes { grid-column: 2; grid-row: 4; display: flex; flex-direction: column; min-height: 0; }
+.pr-lane { flex: 1 1 0; min-height: 0; position: relative; overflow: hidden; background: var(--roll-lanes); border-top: var(--s-border-hair) solid var(--c-border-canvas); }
+.pr-lane .pr-line--beat { background: var(--c-border-canvas); }
+.lane-line { fill: none; stroke: var(--lane-c); stroke-width: 1.5; stroke-linejoin: round; }
+.lane-area { fill: var(--lane-c); opacity: var(--mix-lane-fill); stroke: none; }
+.lane-zero { stroke: var(--c-border-canvas); stroke-width: 1; }
+.lane-scale { position: absolute; right: 0; padding: 0 var(--sp-x2) 0 var(--sp-x1); background: var(--roll-lanes); color: var(--c-text-secondary); font-family: var(--f-family-mono); font-size: var(--f-size-micro); line-height: 12px; }
+.pr-vscroll { grid-column: 3; grid-row: 1 / 5; }
+.pr-hscroll { grid-column: 1 / 4; grid-row: 5; }
+/* playhead: drawn on whole pixels, with a dark edge on both sides. The flag carries the same dark edge all round,
+   so it never touches the loop bar or a marker edge to edge. The flag is solid in the pane that has the keyboard
+   focus and a hollow outline in every other pane, so one flag leads and the others only mark the place */
+.playhead { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--c-piano-roll-playhead); box-shadow: -1px 0 0 var(--c-accent-line-edge), 1px 0 0 var(--c-accent-line-edge); z-index: var(--z-sticky); pointer-events: none; }
+.playhead-flag { position: absolute; top: 0; width: 13px; height: 12px; margin-left: calc(-1 * var(--sp-x3)); background: var(--c-accent-line-edge); clip-path: polygon(0 0, 100% 0, 100% 50%, 50% 100%, 0 50%); z-index: var(--z-sticky); }
+.playhead-flag::before { content: ""; position: absolute; left: 1px; right: 1px; top: 1px; bottom: 2px; background: var(--c-piano-roll-playhead); clip-path: polygon(0 0, 100% 0, 100% 50%, 50% 100%, 0 50%); }
+.playhead-flag::after { content: ""; position: absolute; left: 2px; right: 2px; top: 2px; bottom: 4px; background: var(--roll-ruler); clip-path: polygon(0 0, 100% 0, 100% 50%, 50% 100%, 0 50%); }
+.is-lit .playhead-flag::after { display: none; }
+/* follow stopped: a steady bar at the pane edge the playhead left through (motion.follow.stoppedMarker) */
+.follow-mark { position: absolute; top: 0; width: var(--sz-follow-marker); height: 12px; background: var(--c-piano-roll-playhead); box-shadow: 0 0 0 var(--s-border-hair) var(--c-accent-line-edge); z-index: var(--z-sticky); }
+
+.pr-overlay { grid-column: 2; grid-row: 1 / 5; position: relative; pointer-events: none; }
+.note-lyric {
+  position: absolute;
+  height: calc(var(--row-h) - 3px);
+  padding: 0 var(--sp-x1);
+  background: var(--tc-fill);
+  box-shadow: inset 0 var(--s-border-hair) 0 var(--tc-rim);
+  color: var(--c-piano-roll-note-text);
+  line-height: calc(var(--row-h) - 3px);
+  white-space: nowrap;
+  z-index: 1;
+}
+/* lyrics are soft white (pianoRoll.noteText); the lyric of the hero is ink on its porcelain plate, semibold */
+.note-lyric.is-selected { background: var(--tc-sel); box-shadow: inset 0 var(--s-border-hair) 0 var(--tc-line); }
+.note-lyric.is-hero { background: var(--tc-plate); box-shadow: none; color: var(--tc-plate-ink); font-weight: var(--f-weight-strong); }
+/* muted text is too weak on hover and pressed surfaces: raise it one level there. A hovered menu row lies on the
+   control surface, where muted text holds, so its note keeps the muted colour */
+.is-hover .muted, .is-pressed .muted { color: var(--c-text-secondary); }
+.menu-item.is-hover .muted { color: var(--c-text-muted); }
+.is-selected .count, .is-selected .muted { color: var(--c-text-secondary); }
+
+/* ---------- compact layout ----------
+   The page script sets data-compact on the root element when the window is lower than
+   layout.compactBelowHeight: track rows (and their heads) and parameter lanes get lower and the dock
+   gets a larger share, so the docked piano roll keeps layout.minRollRows note rows. */
+[data-compact] { --sz-track-row: var(--sz-track-row-compact); --sz-track-head: var(--sz-track-head-compact); --sz-lane: var(--sz-lane-compact); --l-dock-share: var(--l-dock-share-compact); }
+
+/* reduced motion: every transition becomes instant */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: var(--m-dur-instant) !important; }
+}

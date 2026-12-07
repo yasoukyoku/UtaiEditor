@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UtaiEditor mockup: piano roll in its own window</title>
+<link rel="stylesheet" href="kit.css">
+<script src="kit.data.js"></script>
+<script src="sample-project.js"></script>
+<script src="mock.js"></script>
+<style>
+/* page layout only; every colour, spacing step and mix comes from kit.css variables.
+   Pane grounds: the tool bar on the slate chrome and the stage strip on the slate desk (both .slate, with slate
+   control plates and slot plates); the roll as the lit stage (.pr--stage: a lighter jade than the docked tray) with
+   its ruler, lane heads and key gutter in slate and the phoneme row and the three lanes on the lit slate ground;
+   title and status bars on the bezel. So the stage is the one jade place of this window, in a slate frame.
+   The follow spot lights the phrase of the selected note.
+   ?refs=1 turns the References choice on: the notes of the lead vocal are drawn as ghost notes, with their lyrics.
+   ?refs=open shows the same with the popover of the choice open (the vocoder list is closed then: one popover at a
+   time); ?refs=open-off shows the popover with its switch off; ?uncheck=lead leaves that track unchecked.
+   ?sample=extracted takes the variant of the sample in which the notes of the piano recording were extracted: the
+   piano is then a reference too, a dense one without lyrics. ?sample=solo: no other track has notes.
+   ?sample=short-lead: the lead has a passage of short notes with longer lyrics, which run past their notes.
+   ?sample=fast: the extracted notes of the piano are sixteenths and thirty-seconds, a reference whose notes start
+   close together.
+   ?sel=none shows the window with no note selected: no hero and no follow spot.
+   ?handle=lyric sets a pitch control point where a lyric stands: the lyric moves aside (layout.curveRules.lyricClear).
+   The status bar shows the devices of this computer with their usage (compact form), the lane the track renders on
+   as a tag beside its device. ?load=high and ?load=both show readings that are high; ?tip=hw draws the tooltip of
+   the first device. */
+.win-title { display: flex; align-items: center; gap: var(--sp-x4); padding: 0 var(--sp-x6) 0 var(--sp-x5); white-space: nowrap; }
+.win-title .ico { color: var(--c-text-secondary); }
+.win-title-name { font-weight: var(--f-weight-strong); }
+.win-title-sub { display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-secondary); }
+
+/* stage slots: which candidate each stage of this track uses */
+.stages { flex: none; position: relative; display: flex; align-items: stretch; gap: var(--sp-x2); padding: var(--sp-x4) var(--sp-x5); background: var(--c-pane-stage-strip); }
+.stages-label { display: flex; flex-direction: column; justify-content: center; gap: var(--sp-x1); padding-right: var(--sp-x4); white-space: nowrap; }
+/* Japanese and Chinese put the owner first ("of this track" then "stages"), so the two lines read as one phrase */
+:lang(ja) .stages-label, :lang(zh) .stages-label { flex-direction: column-reverse; }
+.slot { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: var(--sp-x1); padding: var(--sp-x3) var(--sp-x3) var(--sp-x3) var(--sp-x4); background: var(--furn-control); border: var(--s-border-hair) solid var(--c-border-default); white-space: nowrap; --cut: var(--s-cut-md); }
+.slot-top { display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-muted); }
+.slot-top .dot { margin-left: auto; }
+.slot-name { display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-primary); }
+.slot-name .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); margin-left: auto; color: var(--c-text-secondary); }
+.slot-meta { display: flex; align-items: center; gap: var(--sp-x2); color: var(--c-text-muted); }
+.slot-meta i { flex: none; width: 2px; height: 2px; background: var(--c-text-muted); }
+.slot.is-open { border-color: var(--c-border-strong); --cut-edge: var(--c-border-strong); }
+/* narrow windows: the strip closes its gaps so that the longest status line still fits its slot */
+@media (max-width: 1400px) {
+  .stages { gap: var(--sp-x1); padding-left: var(--sp-x4); padding-right: var(--sp-x4); }
+  .stages-label { padding-right: var(--sp-x2); }
+  .slot { padding-left: var(--sp-x3); padding-right: var(--sp-x2); }
+}
+.stage-arrow { align-self: center; width: var(--sz-icon-xs); height: var(--sz-icon-xs); color: var(--c-border-strong); }
+.slot-menu { top: calc(100% - 6px); right: var(--sp-x5); min-width: 340px; }
+.ref-menu { min-width: 300px; }
+/* the detached roll shows three lanes */
+.pr-big { --lanes-h: calc(3 * var(--sz-lane) + var(--sp-x4)); }
+.mini-pos { height: var(--sz-control-large); flex-direction: row; align-items: center; gap: var(--sp-x4); padding: 0 var(--sp-x4); }
+.mini-pos .readout-value { line-height: 1; }
+</style>
+</head>
+<body class="win tc-sora">
+
+<!-- slim title bar of a detached panel -->
+<header class="titlebar titlebar--slim" data-pane="title-bar">
+  <div class="win-title">
+    <i class="ico ico-roll"></i>
+    <span class="win-title-name" data-i18n="w.title"></span>
+    <span class="win-title-sub"><span data-i18n="tr.harmony"></span><i class="ico ico-caret-right ico--xs"></i><span data-i18n="clip.harmony"></span><span class="tag tag--track">RVC</span></span>
+  </div>
+  <div class="titlebar-doc"><span class="dirty"></span><span data-i18n="doc.name"></span></div>
+  <div class="titlebar-tools">
+    <span class="btn btn--ghost"><i class="ico ico-dock"></i><span data-i18n="w.dock"></span></span>
+  </div>
+  <div class="winctl">
+    <span class="winbtn"><i class="ico ico-min"></i></span>
+    <span class="winbtn"><i class="ico ico-max"></i></span>
+    <span class="winbtn"><i class="ico ico-close"></i></span>
+  </div>
+</header>
+
+<div class="toolbar toolbar--slim slate" data-pane="tool-bar">
+  <div class="seg">
+    <span class="btn btn--icon is-on" data-i18n-title="tip.pointer"><i class="ico ico-pointer"></i></span>
+    <span class="btn btn--icon" data-i18n-title="tip.pen"><i class="ico ico-pen"></i></span>
+    <span class="btn btn--icon" data-i18n-title="tip.pitch"><i class="ico ico-pitch"></i></span>
+    <span class="btn btn--icon" data-i18n-title="tip.erase"><i class="ico ico-eraser"></i></span>
+  </div>
+  <div class="tb-group">
+    <span class="btn btn--icon is-on" data-i18n-title="t.snap"><i class="ico ico-magnet"></i></span>
+    <span class="select"><span class="select-value">1/8</span><i class="ico ico-chevron-down"></i></span>
+    <span class="btn btn--icon is-on" data-i18n-title="tip.follow"><i class="ico ico-follow"></i></span>
+  </div>
+  <div class="tb-sep"></div>
+  <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="pr.pitch"></span></span>
+  <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="pr.phonemes"></span></span>
+  <div class="tb-sep"></div>
+  <div class="tb-group tb-group--loose">
+    <span class="tb-label" data-i18n="pr.refs"></span>
+    <span class="select" id="refs-select"><span class="select-value" id="refs-value"></span><i class="ico ico-chevron-down"></i></span>
+  </div>
+  <div class="tb-sep"></div>
+  <div class="tb-group tb-group--loose">
+    <span class="tb-label" data-i18n="pr.lyricLang"></span>
+    <span class="select"><span class="select-value" data-i18n="pr.lyricLang.zh"></span><i class="ico ico-chevron-down"></i></span>
+  </div>
+  <div class="tb-spacer"></div>
+  <div class="tb-group">
+    <span class="btn btn--icon" data-i18n-title="tip.toStart"><i class="ico ico-to-start"></i></span>
+    <span class="btn btn--icon btn--play" data-i18n-title="tip.play"><i class="ico ico-play"></i></span>
+    <span class="btn btn--icon" data-i18n-title="tip.stop"><i class="ico ico-stop"></i></span>
+  </div>
+  <div class="readout mini-pos">
+    <span class="readout-label" data-i18n="t.position"></span>
+    <span class="readout-value" data-cells="position" data-sample="position"></span>
+  </div>
+</div>
+
+<!-- stage-slot strip -->
+<div class="stages slate" data-popover-host data-pane="stage-strip" data-work>
+  <div class="stages-label">
+    <span class="strong" data-i18n="st.title"></span>
+    <span class="muted" data-i18n="st.sub"></span>
+  </div>
+  <div class="slot cut-tl-br">
+    <div class="slot-top"><span class="tag">PH</span><span data-i18n="st.ph"></span><span class="dot"></span></div>
+    <div class="slot-name"><span data-i18n="st.ph.name"></span><i class="ico ico-chevron-down"></i></div>
+    <div class="slot-meta"><span data-i18n="st.builtin"></span><i></i><span data-i18n="st.cand2"></span></div>
+  </div>
+  <i class="ico ico-arrow-right stage-arrow"></i>
+  <div class="slot cut-tl-br">
+    <div class="slot-top"><span class="tag">DU</span><span data-i18n="st.du"></span><span class="dot"></span></div>
+    <div class="slot-name"><span data-i18n="st.du.name"></span><i class="ico ico-chevron-down"></i></div>
+    <div class="slot-meta"><span data-i18n="st.ready"></span><i></i><span data-i18n="st.cand1"></span></div>
+  </div>
+  <i class="ico ico-arrow-right stage-arrow"></i>
+  <div class="slot cut-tl-br">
+    <div class="slot-top"><span class="tag">AP</span><span data-i18n="st.ap"></span><span class="dot"></span></div>
+    <div class="slot-name"><span>Pitch model A</span><i class="ico ico-chevron-down"></i></div>
+    <div class="slot-meta"><span data-i18n="st.installed"></span><i></i><span data-i18n="st.cand1"></span></div>
+  </div>
+  <i class="ico ico-arrow-right stage-arrow"></i>
+  <div class="slot cut-tl-br">
+    <div class="slot-top"><span class="tag">CM</span><span data-i18n="st.cm"></span><span class="dot dot--info"></span></div>
+    <div class="slot-name"><span>Content model A</span><i class="ico ico-chevron-down"></i></div>
+    <div class="slot-meta"><span data-i18n="st.update"></span><i></i><span data-i18n="st.cand1"></span></div>
+  </div>
+  <i class="ico ico-arrow-right stage-arrow"></i>
+  <div class="slot cut-tl-br">
+    <div class="slot-top"><span class="tag tag--track">RVC</span><span data-i18n="st.be"></span><span class="dot"></span></div>
+    <div class="slot-name"><span>Jade v2</span><i class="ico ico-chevron-down"></i></div>
+    <div class="slot-meta"><span data-i18n="st.installed"></span><i></i><span data-i18n="st.cand1"></span></div>
+  </div>
+  <i class="ico ico-arrow-right stage-arrow"></i>
+  <div class="slot cut-tl-br is-open" id="vo-slot">
+    <div class="slot-top"><span class="tag">VO</span><span data-i18n="st.vo"></span><span class="dot"></span></div>
+    <div class="slot-name"><span>Vocoder A 44.1 kHz</span><i class="ico ico-chevron-up" id="vo-chevron"></i></div>
+    <div class="slot-meta"><span data-i18n="st.installed"></span><i></i><span data-i18n="st.cand2"></span></div>
+  </div>
+
+  <!-- open candidate list of the vocoder slot -->
+  <div class="menu slot-menu" id="vo-menu" data-popover>
+    <div class="menu-head" data-i18n="vo.head"></div>
+    <div class="menu-item is-selected">
+      <i class="ico ico-check"></i>
+      <div class="menu-item-main"><span>Vocoder A 44.1 kHz</span><span class="menu-item-note" data-i18n="vo.a.note"></span></div>
+      <span class="menu-item-end"><span class="chip chip--ok"><i class="ico ico-check"></i><span data-i18n="vo.inuse"></span></span></span>
+    </div>
+    <div class="menu-item is-hover">
+      <i class="ico ico-download"></i>
+      <div class="menu-item-main"><span>Vocoder B 44.1 kHz</span><span class="menu-item-note" data-i18n="vo.b.note"></span></div>
+      <span class="menu-item-end"><span class="chip chip--warn"><i class="ico ico-warn"></i><span data-i18n="vo.notbundled"></span></span></span>
+    </div>
+    <div class="menu-sep"></div>
+    <div class="menu-item"><i class="ico ico-box"></i><span data-i18n="vo.manage"></span></div>
+  </div>
+</div>
+
+<div class="pr pr-big pr--stage is-lit" id="roll">
+  <div class="pr-corner">1/8</div>
+  <div class="pr-ruler" data-pane="ruler"></div>
+  <div class="pr-keys" data-keys></div>
+  <div class="pr-grid" data-pane="roll" data-work></div>
+  <div class="pr-ph-head"><span data-i18n="pr.phonemes"></span></div>
+  <div class="pr-ph" data-pane="phoneme-row"></div>
+  <div class="pr-lanes-head">
+    <div class="pr-lane-head">
+      <span class="pr-lane-name"><span data-i18n="lane.loudness"></span><i class="ico ico-caret-down"></i></span>
+      <span class="pr-lane-unit"><i class="pr-lane-key"></i>dB</span>
+    </div>
+    <div class="pr-lane-head" style="--lane-c:var(--c-lane-formant)">
+      <span class="pr-lane-name"><span data-i18n="lane.formant"></span><i class="ico ico-caret-down"></i></span>
+      <span class="pr-lane-unit"><i class="pr-lane-key"></i>st</span>
+    </div>
+    <div class="pr-lane-head" style="--lane-c:var(--c-lane-tension)">
+      <span class="pr-lane-name"><span data-i18n="lane.tension"></span><i class="ico ico-caret-down"></i></span>
+      <span class="pr-lane-unit"><i class="pr-lane-key"></i>%</span>
+    </div>
+  </div>
+  <div class="pr-lanes" data-pane="lanes" data-work>
+    <div class="pr-lane" data-lane="level"><span class="lane-scale" style="top:2px">+12</span><span class="lane-scale" style="bottom:2px">&minus;12</span></div>
+    <div class="pr-lane" data-lane="bipolar" style="--lane-c:var(--c-lane-formant)"><span class="lane-scale" style="top:2px">+12</span><span class="lane-scale" style="bottom:2px">&minus;12</span></div>
+    <div class="pr-lane" data-lane="bipolar" data-phase="1" style="--lane-c:var(--c-lane-tension)"><span class="lane-scale" style="top:2px">+100</span><span class="lane-scale" style="bottom:2px">&minus;100</span></div>
+  </div>
+  <div class="pr-overlay"></div>
+  <div class="scroll scroll--v pr-vscroll"><span class="scroll-thumb" style="top:38%;height:34%"></span></div>
+  <div class="scroll scroll--h pr-hscroll"><span class="scroll-thumb" style="left:82px;width:52%"></span></div>
+</div>
+
+<!-- the References choice: which other tracks are drawn in the roll as ghost notes. A popover is a layer of its own;
+     the script fills one row for each other track that has notes and hangs the popover under its control. The switch
+     for all references has a keyboard shortcut and is also a command of the View menu of the main window; the last
+     row opens the command that extracts the notes of an audio track -->
+<div class="menu ref-menu" id="refs-menu" data-popover hidden>
+  <div class="menu-item menu-item--switch"><span class="toggle"><span class="toggle-thumb"></span></span><span data-i18n="ref.show"></span><span class="menu-item-key">Shift+R</span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-head" data-i18n="ref.head"></div>
+  <div id="refs-list"></div>
+  <div class="menu-sep"></div>
+  <div class="menu-note"><i class="ico ico-info"></i><span data-i18n="ref.hint"></span></div>
+  <div class="menu-item"><i class="ico ico-wave"></i><span data-i18n="ref.extract"></span></div>
+</div>
+
+<footer class="statusbar" data-pane="status-bar">
+  <!-- the hint gives way first when the bar is too narrow (layout.hardware.yield) -->
+  <div class="sb-item" data-sb-yield="1"><i class="ico ico-info"></i><span data-i18n="sb.hint"></span></div>
+  <div class="sb-spacer"></div>
+  <div class="sb-item"><span data-i18n="sb.notes"></span></div>
+  <div class="sb-item"><span data-i18n="sb.sel" id="sb-sel"></span></div>
+  <!-- hardware: one item a device, with the lane the track renders on beside its device (the script fills them in here) -->
+  <div class="sb-item" id="sb-lyrics"><span data-i18n="sb.lyrics"></span><span class="tag">ZH</span></div>
+</footer>
+
+<script>
+/* the one strings table of this page */
+var STRINGS = {
+  "w.title": { en: "Piano Roll", ja: "ピアノロール", zh: "钢琴卷帘" },
+  "w.dock": { en: "Dock into main window", ja: "メインウィンドウに戻す", zh: "停靠回主窗口" },
+  "doc.name": { en: "Morning Light", ja: "朝のひかり", zh: "晨光" },
+  "tr.lead": { en: "Lead Vocal", ja: "メインボーカル", zh: "主唱" },
+  "tr.harmony": { en: "Harmony", ja: "ハーモニー", zh: "和声" },
+  "tr.piano": { en: "Piano", ja: "ピアノ", zh: "钢琴" },
+  "tr.drums": { en: "Drums", ja: "ドラム", zh: "鼓组" },
+  "clip.harmony": { en: "Chorus harmony", ja: "サビのハモリ", zh: "副歌和声" },
+
+  "tip.pointer": { en: "Select and move", ja: "選択と移動", zh: "选择与移动" },
+  "tip.pen": { en: "Draw notes", ja: "ノートを描く", zh: "绘制音符" },
+  "tip.pitch": { en: "Draw pitch", ja: "ピッチを描く", zh: "绘制音高" },
+  "tip.erase": { en: "Erase", ja: "消去", zh: "擦除" },
+  "tip.toStart": { en: "Go to start", ja: "先頭へ戻る", zh: "回到开头" },
+  "tip.play": { en: "Play", ja: "再生", zh: "播放" },
+  "tip.stop": { en: "Stop", ja: "停止", zh: "停止" },
+  "tip.follow": { en: "Follow playback, page by page", ja: "再生位置にページ単位で追従", zh: "按页跟随播放位置" },
+  "t.snap": { en: "Snap to grid", ja: "グリッドにスナップ", zh: "吸附到网格" },
+  "t.position": { en: "Position", ja: "位置", zh: "位置" },
+  "pr.pitch": { en: "Pitch curve", ja: "ピッチ曲線", zh: "音高曲线" },
+  "pr.phonemes": { en: "Phonemes", ja: "音素", zh: "音素" },
+  "pr.refs": { en: "References", ja: "参照トラック", zh: "参考轨道" },
+  "pr.refs.on": { en: "{n} shown", ja: "{n}\u00A0本を表示中", zh: "已显示\u00A0{n}\u00A0条" },
+  "pr.refs.none": { en: "None shown", ja: "表示なし", zh: "未显示" },
+  "pr.refs.off": { en: "Off", ja: "オフ", zh: "关闭" },
+  "ref.show": { en: "Show references", ja: "参照トラックを表示", zh: "显示参考轨道" },
+  "ref.head": { en: "Other tracks with notes", ja: "ノートのある他のトラック", zh: "其他包含音符的轨道" },
+  "ref.empty": { en: "No other track has notes yet.", ja: "ノートのある他のトラックはまだありません。", zh: "还没有其他包含音符的轨道。" },
+  "ref.hint": { en: "Audio tracks appear here once their notes are extracted.", ja: "オーディオトラックは、ノートを抽出するとここに表示されます。", zh: "音频轨道提取音符后会显示在这里。" },
+  "ref.extract": { en: "Extract notes from audio…", ja: "オーディオからノートを抽出…", zh: "从音频提取音符…" },
+  "ref.extracted": { en: "notes extracted", ja: "ノート抽出済み", zh: "已提取音符" },
+  "pr.lyricLang": { en: "Lyric language", ja: "歌詞の言語", zh: "歌词语言" },
+  "pr.lyricLang.zh": { en: "Mandarin Chinese", ja: "中国語（普通話）", zh: "中文（普通话）" },
+  "lane.loudness": { en: "Loudness", ja: "ラウドネス", zh: "响度" },
+  "lane.formant": { en: "Formant", ja: "フォルマント", zh: "共振峰" },
+  "lane.tension": { en: "Tension", ja: "テンション", zh: "张力" },
+
+  "st.title": { en: "Stages", ja: "処理段階", zh: "处理阶段" },
+  "st.sub": { en: "of this track", ja: "このトラックの", zh: "此轨道的" },
+  "st.ph": { en: "Phonemizer", ja: "音素変換", zh: "音素器" },
+  "st.ph.name": { en: "Mandarin G2P", ja: "中国語\u00A0G2P", zh: "普通话\u00A0G2P" },
+  "st.du": { en: "Duration", ja: "発音タイミング", zh: "时长" },
+  "st.du.name": { en: "From content model", ja: "コンテンツモデルから取得", zh: "取自内容模型" },
+  "st.ap": { en: "Auto-pitch", ja: "自動ピッチ", zh: "自动音高" },
+  "st.cm": { en: "Content model", ja: "コンテンツモデル", zh: "内容模型" },
+  "st.be": { en: "Voice backend", ja: "音声バックエンド", zh: "合成后端" },
+  "st.vo": { en: "Vocoder", ja: "ボコーダー", zh: "声码器" },
+  "st.builtin": { en: "Built in", ja: "内蔵", zh: "内置" },
+  "st.ready": { en: "Ready", ja: "使用可能", zh: "可用" },
+  "st.installed": { en: "Installed", ja: "インストール済み", zh: "已安装" },
+  "st.update": { en: "Update available", ja: "アップデートあり", zh: "有可用更新" },
+  "st.cand1": { en: "1 candidate", ja: "候補\u00A01\u00A0件", zh: "1\u00A0个候选" },
+  "st.cand2": { en: "2 candidates", ja: "候補\u00A02\u00A0件", zh: "2\u00A0个候选" },
+
+  "vo.head": { en: "Vocoders that fit this track", ja: "このトラックで使えるボコーダー", zh: "此轨道可用的声码器" },
+  "vo.a.note": { en: "Installed · same audio format as the backend", ja: "インストール済み・バックエンドと音声形式が一致", zh: "已安装\u00A0·\u00A0音频规格与后端一致" },
+  "vo.b.note": { en: "Download from models.example.org · CC BY-NC-SA 4.0", ja: "models.example.org\u00A0からダウンロード・CC BY-NC-SA 4.0", zh: "从\u00A0models.example.org\u00A0下载\u00A0· CC BY-NC-SA 4.0" },
+  "vo.inuse": { en: "In use", ja: "使用中", zh: "使用中" },
+  "vo.notbundled": { en: "Not bundled", ja: "同梱なし", zh: "未内置" },
+  "vo.manage": { en: "Manage components…", ja: "コンポーネントを管理…", zh: "管理组件…" },
+
+  "sb.hint": { en: "Double-click a note to edit its lyric. Tab moves to the next note.", ja: "ノートをダブルクリックすると歌詞を編集できます。Tab\u00A0で次のノートへ移動します。", zh: "双击音符可编辑歌词，按\u00A0Tab\u00A0跳到下一个音符。" },
+  "sb.notes": { en: "{n} notes in this clip", ja: "このクリップのノート数：{n}", zh: "此片段共\u00A0{n}\u00A0个音符" },
+  "sb.sel": { en: "1 note selected", ja: "ノート\u00A01\u00A0個を選択中", zh: "已选择\u00A01\u00A0个音符" },
+  "sb.sel.none": { en: "No note selected", ja: "ノートが選択されていません", zh: "未选择音符" },
+  "hw.load": { en: "Load", ja: "使用率", zh: "利用率" },
+  "hw.vram.long": { en: "Video memory", ja: "ビデオメモリ", zh: "显存" },
+  "hw.ram": { en: "Memory", ja: "メモリ", zh: "内存" },
+  "hw.inuse": { en: "In use", ja: "使用中", zh: "已用" },
+  "hw.other": { en: "Other programs", ja: "他のプログラム", zh: "其他程序" },
+  "hw.free": { en: "Free", ja: "空き", zh: "空闲" },
+  "hw.tip.line": { en: "{c}: {a} in use, UtaiEditor {o}, other programs {x}, {f} free", ja: "{c}：使用中\u00A0{a}、UtaiEditor\u00A0{o}、他のプログラム\u00A0{x}、空き\u00A0{f}", zh: "{c}：已用\u00A0{a}，UtaiEditor\u00A0{o}，其他程序\u00A0{x}，空闲\u00A0{f}" },
+  "hw.cause.load": { en: "Other programs are using most of {d}. Renders will be slower.", ja: "他のプログラムが\u00A0{d}\u00A0の大半を使用しています。レンダリングが遅くなります。", zh: "其他程序占用了\u00A0{d}\u00A0的大部分算力，渲染会变慢。" },
+  "hw.cause.vram": { en: "Video memory is almost full. Another model may not fit.", ja: "ビデオメモリの空きがわずかです。別のモデルを読み込めない可能性があります。", zh: "显存即将用尽，可能无法再加载其他模型。" },
+  "hw.cause.ram": { en: "Memory is almost full.", ja: "メモリの空きがわずかです。", zh: "内存即将用尽。" },
+  "hw.own.note": { en: "UtaiEditor includes its render workers and plugins.", ja: "UtaiEditor\u00A0の使用分には、レンダリング用ワーカーとプラグインも含まれます。", zh: "UtaiEditor\u00A0的占用包括渲染进程和插件。" },
+  "hw.open": { en: "Click to open the hardware panel.", ja: "クリックするとハードウェアパネルを開きます。", zh: "单击可打开硬件面板。" },
+  "sb.lyrics": { en: "Lyrics", ja: "歌詞", zh: "歌词" }
+};
+
+/* the rest runs once the font files of the display face are loaded (mock.js), so that every text is measured and
+   drawn in the face it is set in */
+UTAI.start(function () {
+
+/* everything below comes from the shared sample project (sample-project.js), or from the variant a state asks for */
+var S = UTAI.sample(), T = S.transport, CLIP = S.clips.harmony;
+var QUERY = UTAI.query;
+
+UTAI.i18n(STRINGS);
+/* the position readout is a field of fixed width (layout.transport) */
+UTAI.readoutFields();
+(function () {
+  var b = T.playheadBeat, bar = Math.floor(b / T.beatsPerBar) + 1, beat = Math.floor(b % T.beatsPerBar) + 1;
+  var tick = Math.round((b % 1) * T.ticksPerBeat);
+  document.querySelector('[data-sample="position"]').textContent = bar + ":" + beat + ":" + ("00" + tick).slice(-3);
+  var count = document.querySelector('[data-i18n="sb.notes"]');
+  count.textContent = count.textContent.replace("{n}", CLIP.notes.length);
+})();
+/* ?refs=1: the References choice is on. The clips of the checked tracks that sound at the same time are drawn as ghost
+   notes in their own track colours, with their lyrics. ?refs=open: the same, with the popover of the choice open;
+   ?refs=open-off: the popover open and the switch off. One popover is open at a time, so the vocoder list is closed
+   then, as it is under the tooltip of ?tip=hw. Only other tracks with notes are listed in the popover */
+if ((QUERY.get("refs") || "").indexOf("open") === 0 || QUERY.get("tip")) {
+  document.getElementById("vo-menu").hidden = true;
+  document.getElementById("vo-slot").classList.remove("is-open");
+  document.getElementById("vo-chevron").className = "ico ico-chevron-down";
+}
+var GHOSTS = UTAI.references({
+  sample: S, edited: CLIP.track, clip: CLIP, names: { lead: "tr.lead", harmony: "tr.harmony", piano: "tr.piano", drums: "tr.drums" },
+  select: document.getElementById("refs-select"), value: document.getElementById("refs-value"),
+  menu: document.getElementById("refs-menu"), list: document.getElementById("refs-list"),
+  onText: "pr.refs.on", offText: "pr.refs.off", noneText: "pr.refs.none", emptyText: "ref.empty", extractedText: "ref.extracted"
+});
+/* ?sel=none: no note is selected, so the roll has no hero and no follow spot, and the status bar says so */
+var SELECTED = QUERY.get("sel") === "none" ? null : 6;
+if (SELECTED === null) document.getElementById("sb-sel").textContent = UTAI.t("sb.sel.none");
+/* hardware in the status bar: one item a device with its compact usage; the lane the track renders on stands beside
+   its device. ?load=high: a render is running and the video memory is nearly full; ?load=both: every reading is high */
+var HWKEYS = { load: "hw.load", vramLong: "hw.vram.long", ram: "hw.ram", inuse: "hw.inuse", other: "hw.other", free: "hw.free", tipLine: "hw.tip.line",
+  causeLoad: "hw.cause.load", causeVram: "hw.cause.vram", causeRam: "hw.cause.ram", ownNote: "hw.own.note", open: "hw.open" };
+var HW = QUERY.get("load") === "high" ? S.hardwareHigh : (QUERY.get("load") === "both" ? S.hardwareBoth : S.hardware);
+var HW_ITEMS = UTAI.hardwareStatus(document.getElementById("sb-lyrics"), HW, HWKEYS);
+if (QUERY.get("tip") === "hw") UTAI.hardwareTip(HW_ITEMS[0], HW, HWKEYS);
+/* ?handle=lyric: the control points of the hand-drawn part stand at these beats, the second one where the lyric of
+   the note at beat 13 stands, so that lyric moves aside */
+UTAI.pianoRoll(document.getElementById("roll"), {
+  bars: CLIP.beats / T.beatsPerBar, beatsPerBar: T.beatsPerBar, startBar: CLIP.start / T.beatsPerBar + 1, sub: 2, rowH: UTAI.theme.size.noteRow, bpm: T.bpm,
+  notes: CLIP.notes, selected: SELECTED, lyricLang: CLIP.lyricLang,
+  ghost: GHOSTS, points: QUERY.get("handle") === "lyric" ? [12.5, 13.12, 13.78] : null,
+  manual: [12, 14], playhead: T.playheadBeat - CLIP.start, partStart: 0
+});
+UTAI.finish();
+});
+</script>
+</body>
+</html>

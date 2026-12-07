@@ -1,0 +1,309 @@
+{
+ "what": "For each screenshot: the SHA-256 of the file and a digest of the sources of its page at the time it was rendered (tools/shoot.py, source_digest). tools/check_sources.py compares both with the folder.",
+ "shots": {
+  "component-manager-en-1280x800.png": {
+   "sha256": "43b830ac5e9902671638ef07444ab002b5def642413ce8d487dd8e18b52841aa",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "component-manager-en-1600x1000.png": {
+   "sha256": "983500d1ed9e37d77edb6876650fe563c24c7f8a9d388af0c7397b0adfaa3d81",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "component-manager-ja-1280x800.png": {
+   "sha256": "73472c8d87409dd48a381f3919cad75ec65ab9d29bd980b2e0efadcb9dd3e098",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "component-manager-ja-1600x1000.png": {
+   "sha256": "b60e488cdd3b8484755474d843b6379f646b785bbb1af1165e80efffd24444d8",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "component-manager-zh-1280x800.png": {
+   "sha256": "4cd1122017ee4a5bd09ce92b22a2d5f658c06f2e64705eb6b56930b5b21ae310",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "component-manager-zh-1600x1000.png": {
+   "sha256": "a298ed4766540f1750bbf825da8bdca64c9e4c98782ca71914f35e0ddb4bca50",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "main-window-en-1280x800.png": {
+   "sha256": "35f1982ba8555370c5f5fdeeb9fa8b15948d76a98a5693bdb6aa32ea3a2ec55d",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "main-window-en-1600x1000.png": {
+   "sha256": "9f0bf72d6e5a45c62c95c2e00ef62a2fdfeb3d616279efe368a4641937abc356",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "main-window-ja-1280x800.png": {
+   "sha256": "9a4eda5432613055b296bf4a5d6c8cdf178e695ebd90b701e932e1ebf21e2c28",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "main-window-ja-1600x1000.png": {
+   "sha256": "48e23be1d308795923e79cb6fc4011462d21b9fc07d22d5a35cd474a9b3c7526",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "main-window-zh-1280x800.png": {
+   "sha256": "85dabaed306c09a5d43549ab865d6f0733a7abd420b5f0cf49f47334b84003c7",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "main-window-zh-1600x1000.png": {
+   "sha256": "074e195e4b3cab62c37d81f6af19434439c7af2bcb6cc8f1014343f0409f9792",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "mixer-en-1280x800.png": {
+   "sha256": "736c3a0e851b14cff01a7e71083c2896bd381c6f1c3d6367d7305bb74e3e5b5e",
+   "sources": "c3127d480e3d3ca8fe0ec76895cd7dc6cca6d0309cdb2d5e285021b2e4c5bf0f"
+  },
+  "mixer-en-1600x1000.png": {
+   "sha256": "5083ee8379f340e9216b086b3fa9eda78945e417d52232a54c1135fa0600a54c",
+   "sources": "c3127d480e3d3ca8fe0ec76895cd7dc6cca6d0309cdb2d5e285021b2e4c5bf0f"
+  },
+  "mixer-ja-1280x800.png": {
+   "sha256": "beca3005ab9ad48ef27aab42bf92f0724bd7382bffc1b7a16418c547eef4ffe5",
+   "sources": "c3127d480e3d3ca8fe0ec76895cd7dc6cca6d0309cdb2d5e285021b2e4c5bf0f"
+  },
+  "mixer-ja-1600x1000.png": {
+   "sha256": "c858825bda1ed92a35f2f8be882ebc075fba3ad223e04362d2ca851b2b1111a8",
+   "sources": "c3127d480e3d3ca8fe0ec76895cd7dc6cca6d0309cdb2d5e285021b2e4c5bf0f"
+  },
+  "mixer-zh-1280x800.png": {
+   "sha256": "3d769331271a2cc3dba1c717ee51d4486006633a38ee1700195b02a153c1d4fe",
+   "sources": "c3127d480e3d3ca8fe0ec76895cd7dc6cca6d0309cdb2d5e285021b2e4c5bf0f"
+  },
+  "mixer-zh-1600x1000.png": {
+   "sha256": "6f0e05e67cb0d16cc04a0c628f64e0d3fe324d87a18f399b841a4de83cff87a9",
+   "sources": "c3127d480e3d3ca8fe0ec76895cd7dc6cca6d0309cdb2d5e285021b2e4c5bf0f"
+  },
+  "piano-roll-window-en-1280x800.png": {
+   "sha256": "321236253cd6d8fdc2112eb2e69ddfa454066fc9418b08f27158660290873c14",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "piano-roll-window-en-1600x1000.png": {
+   "sha256": "0af4996801944d48cb46e2ace31de92e242862b034ba7c05402c4d9c252c210d",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "piano-roll-window-ja-1280x800.png": {
+   "sha256": "6988406514d7380ad11d9775ed9acab38ed09609f843f30b547ebe5c6d28e6f7",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "piano-roll-window-ja-1600x1000.png": {
+   "sha256": "2b0e4b374016082f981b66548c4df48d21356a6aa67a4f8efac69493452e1458",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "piano-roll-window-zh-1280x800.png": {
+   "sha256": "90066278c4af7861a4fcf29528b9e9368eb1e8c27cef2ea4557e50a2dd1d0967",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "piano-roll-window-zh-1600x1000.png": {
+   "sha256": "624e03d8078e5bd808b401204a6044fdb24db16cc2e469ae85cf65c08e4e2418",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/component-manager.high-load-both-en-1280x800.png": {
+   "sha256": "0c5639f91473de6a03c8f027e259248f5d85564092a41baa8c37c93f25a75863",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "states/component-manager.high-load-both-en-1600x1000.png": {
+   "sha256": "2f18f9d37be7fc397b607ac9c15e9c29490282f15b7a7976bef98c167d05d231",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "states/component-manager.high-load-en-1280x800.png": {
+   "sha256": "c01f9094664f25b1d8503f1c397c87bdb9b4c8bd1613030916eaa76d8b500fc8",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "states/component-manager.high-load-en-1600x1000.png": {
+   "sha256": "bd4b5a38359b2662964e89dea29d2a43c3393998ade1f98a632d9dd6f97d1f93",
+   "sources": "df80a825a0c96664bd670c87698590e827c540df5680a0b08819ee8e11479c3e"
+  },
+  "states/main-window.hardware-tip-en-1280x800.png": {
+   "sha256": "f306f7d6a90752c2e5d23772f45eaf4177e10cd7bbf311961d20e00ec783d03b",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.hardware-tip-ja-1280x800.png": {
+   "sha256": "d97c26895cda4a9c8758fda7b149c7fec1dd255bd3b819d21050613a1a407b48",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.hardware-tip-zh-1280x800.png": {
+   "sha256": "7406ff1bd7687e102d38cf7911bd3cf6d693543db70da7c6efbfafda8c93b211",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.high-load-both-en-1280x800.png": {
+   "sha256": "9aa0f3421ead4feeeb0812f28ef2f02dfa14c050ad3d662428fa2b31b6730fd5",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.high-load-both-en-1600x1000.png": {
+   "sha256": "69a9ee8cc39e023857bca09d56171bdd821c6660e82419c15cc0ccd566397baa",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.high-load-en-1280x800.png": {
+   "sha256": "da59d29bdf7c0873606a19e2b77c66fa00874e92ea32b9b615ee2daa963dc755",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.high-load-en-1600x1000.png": {
+   "sha256": "ecfa8f689ebc8e83c47dfe3392ca44add02c6c9b8b91c7246bc1139554c72745",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.no-selection-en-1600x1000.png": {
+   "sha256": "9433cea7ca220a6d19cb96849608bc18d49b24829a423ecdd73a67889dd9ae32",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-dense-en-1280x800.png": {
+   "sha256": "44fdfa9320575b0aeb6b57250735fc067895d6f669b6a67305acfc77a8bc4c5d",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-dense-en-1600x1000.png": {
+   "sha256": "c34247dd283ea6dbee8c82c865b8ae9f25e097996b5af1acaab04099e7271f94",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-en-1280x800.png": {
+   "sha256": "1a28454600c9e47a049c26f46fa146d76d966032dddea2c2edd1e27532154f27",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-en-1600x1000.png": {
+   "sha256": "739ae2c228265441fd8e055dd36f042ce8917698d42a42b3bc466e43cae8baac",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-fast-en-1280x800.png": {
+   "sha256": "790c5322ccefd2a3cb7073b1f8a62cbec8087ad8ddd82a134fbb867d1140c03b",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-fast-en-1600x1000.png": {
+   "sha256": "e89ec5d27357251860c880a4bbe8e1478fc58bc21131dffd7fd4ba12965d8ea6",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-open-en-1280x800.png": {
+   "sha256": "a5d0fb876b55a08122d0ef0192e7944b68f8c3af7ebf8ea4372d9eb02f3359af",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-open-en-1600x1000.png": {
+   "sha256": "c954532527bfb27567554fb916f882a9b8b572d2d0db27ef7a10c28ae7ce8661",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-short-en-1280x800.png": {
+   "sha256": "53d3c85025198a5a570ddb4de6702538c716d922909687deeab46a8b0b816729",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.references-short-en-1600x1000.png": {
+   "sha256": "f9da5ac4d367a07f9a51b65326bff549ad827c026096c94a86461b35c9bf6e56",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/main-window.tracks-focused-en-1600x1000.png": {
+   "sha256": "bcc17c04f42742e6c700126827b00aa7401684c2194b3ef715f7cf96fcfcf8bb",
+   "sources": "46f8303b40172fc946ce64c8baa90c24d1f7330239259122abcc8fcf5ca87d23"
+  },
+  "states/piano-roll-window.high-load-en-1280x800.png": {
+   "sha256": "d7fb1183f247f6e8e2941eaf2a607d186eecf3f6273d17839a29bea85bf7caf2",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.high-load-en-1600x1000.png": {
+   "sha256": "d8e4386c9bb428dd8d4844aab4fe31f28eb90a635f5f2f08ab0a856474855383",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.moved-plate-en-1600x1000.png": {
+   "sha256": "f9f7baf942c5098dff8781874ea9eb1a1288b458da54d9e3477566083b42bee7",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.no-selection-en-1600x1000.png": {
+   "sha256": "906c27e210e033b89d3ea2d2a11098601af97d3cd56a221b967274e6e81668b4",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-dense-en-1280x800.png": {
+   "sha256": "2a73b0d1159f6a30bff4e46d5d3ef4eaaf2164426610d301fcda5a90d8721762",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-dense-en-1600x1000.png": {
+   "sha256": "94dc0d50b83b9b3248e50de88cdb6b1d17271a0e3785d1140d9bba09492039e3",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-empty-en-1600x1000.png": {
+   "sha256": "521d95d1155da02b0710000fe442f7757559f246693997a7c98b519815848800",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-empty-ja-1600x1000.png": {
+   "sha256": "7586ea7dba6e87c7af86b78f29f60fdb021d9ee2f18bf4aaeba4d342f7c75294",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-empty-zh-1600x1000.png": {
+   "sha256": "20a7d3f67cf848c447ab5f525cd2491d795ad8f19f54c55213c9abe9ac3ac5f2",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-en-1280x800.png": {
+   "sha256": "38c93b489ec7be041b222d7c5ed1b38bb0961f9213f850ec0894c7bee378d3a0",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-en-1600x1000.png": {
+   "sha256": "8e1a525dd8e7515fe9294412052796aac835a598b87e4acf0aba6805ed9c2401",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-extracted-en-1600x1000.png": {
+   "sha256": "2d8eac8757e4f0590fd592d5a0a1c4879c498d6a100033cefe685bf5a3d425ed",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-extracted-ja-1600x1000.png": {
+   "sha256": "2ac252d64ad638db74c5c897d434a93fdc934eaf5d2f46164a194bc5595ebf42",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-extracted-zh-1600x1000.png": {
+   "sha256": "3c22c9aac707ef29f55b9a6e60ccbadec372d12e5d91ff5639bf0e15b2839c5f",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-fast-en-1280x800.png": {
+   "sha256": "89797982a84e4b92151ae11f54b9f89e0f71c264a997a2b032e639c7d2f1d549",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-fast-en-1600x1000.png": {
+   "sha256": "932882d1ac1a9cbc338875b2b259a6e497e4a6006b77c8ed76e048034f472bf8",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-ja-1600x1000.png": {
+   "sha256": "07ce54bc8f4841a73e394f2869a312999759eae52d8ff634f16ebbe8c6496d3d",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-en-1280x800.png": {
+   "sha256": "814cdbf63dfd6b8526c4ebed636a06f66315bd8f5a6bad4dcd21a14cca5dc837",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-en-1600x1000.png": {
+   "sha256": "4e20e91984f4892981c37231abef7de956583675c7482905764b70f49a6d67d6",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-ja-1280x800.png": {
+   "sha256": "bf6efd21dcc95e6560fa4d0d751c639d409805f91f5f7e06bd12d063f39d1a52",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-ja-1600x1000.png": {
+   "sha256": "ffa232e4a40166d166e1ae94bae2a5f9501a11539cac760873830ddbc0548213",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-off-en-1600x1000.png": {
+   "sha256": "b9dc026eb0199909b7bbb47ee0a6c90005078de4878a29c8aa2f395756ae0430",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-off-ja-1600x1000.png": {
+   "sha256": "c7380132fcbf1904eeea7a16b105a13b87e470e0d245db7612ab686a9e564ef4",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-off-zh-1600x1000.png": {
+   "sha256": "572d1a0d610db26831eeeb8263961ef3fad8901f0a8b09c22ad4f0d57e66627d",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-zh-1280x800.png": {
+   "sha256": "f392687006cb04d8d35da9b1f07d90c01726a6cddcb0ad736eb63436d2b97e13",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-open-zh-1600x1000.png": {
+   "sha256": "19b645c2d28bfac571e23b2c8c80440c023c19bfb835745b2c60cf0a10e1cecc",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-short-en-1280x800.png": {
+   "sha256": "35d91d34c3cc1f7f5de0b00de58909ddbb98b1fbfe462b03f10956723da4fb78",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-short-en-1600x1000.png": {
+   "sha256": "16621ea9fc5ef898c24ae3cfa8f3d9fc7721eca3aa25049df11326dce79e5293",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  },
+  "states/piano-roll-window.references-zh-1600x1000.png": {
+   "sha256": "69352dfbc5c79a68f617bbd94d184109496e5c4188c4377b9ce60cffffbfc3f6",
+   "sources": "5314fbcb113a5059bfcf57b3c5e54a96b7e6f18d510a62229412ca04ef92d9c7"
+  }
+ }
+}

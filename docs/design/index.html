@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UtaiEditor design, version 3 (Hisui Nuri): pages and screenshots</title>
+<style>
+  body { margin: 0; padding: 24px; background: #111212; color: #DCE1DF; font: 13px "Segoe UI", sans-serif; }
+  h1 { font-size: 18px; font-weight: 400; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  p { max-width: 980px; line-height: 1.7; color: #BDC2C0; }
+  table { border-collapse: collapse; }
+  td, th { border: 1px solid #48524F; padding: 6px 12px; text-align: left; }
+  th { background: #343B38; }
+  a { color: #7BE2B8; }
+  code { color: #94D1B8; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; border: 1px solid #48524F; display: block; }
+  .shots figcaption { color: #A5AAA8; font-size: 12px; padding-top: 4px; }
+</style>
+</head>
+<body>
+<h1>UtaiEditor design, version 3 (Hisui Nuri): live pages and screenshots</h1>
+<p>The design is described in <code>design-direction.md</code>: jade lacquerware as the base, with jade-grey work furniture and slate side furniture, the ivory keyboard and touch controls, dark displays with jade ink, a porcelain plate for the selected note and clip, and a follow spot on the phrase that holds the selected note; and, added after its approval, ghost notes with their lyrics, the References choice, and the usage of the hardware beside every place that shows hardware. The live readings of the displays are set in a display face of their own, Oxanium, loaded from the font files in <code>fonts/</code>; the faces it was chosen from are on the <a href="fonts/candidates/sheet.html">candidate sheet</a>, with crops beside it in <code>fonts/candidates/</code>. Live pages open from disk; the language comes from <code>?lang=</code>. The screenshots were rendered at 100% scale with grayscale antialiasing: open one and view it at 100% to judge it.</p>
+<table id="pages"><tr><th>Page</th><th>English</th><th>日本語</th><th>中文</th></tr></table>
+<h2>Other states</h2>
+<p>Three pages take further parameters; each row below opens one state in any of the three languages. The main window and the detached piano roll: no note selected (no hero, no follow spot); the References choice on, which draws the notes of the chosen other tracks as ghost notes with their lyrics; the same with a dense reference, the notes extracted from the piano recording, drawn as quiet bands in which the start of each note is marked; with a reference whose notes start close together, sixteenths and thirty-seconds, where every start is marked while the starts are 9 px apart or more and the marks are left out below that, until the view is zoomed in; with a reference whose short notes carry lyrics that do not fit them, which run past their notes and are shortened only before the next lyric, with a small cut mark; the popover of the choice open, with its switch off, with the row of an audio track whose notes were extracted, and with no other track that has notes; hardware readings that are high, in the status bar; the tooltip of a hardware item. The detached piano roll also shows a pitch control point set where a lyric stands: the lyric moves aside. The component manager: hardware readings that are high, in its hardware panel. A state is kept as a screenshot in the languages and at the window sizes where it can differ; the list is the one in <code>tools/shoot.py</code>.</p>
+<table id="states"><tr><th>State</th><th>English</th><th>日本語</th><th>中文</th></tr></table>
+<h2>Screenshots: four pages, three languages, two window sizes</h2>
+<div class="shots" id="shots"></div>
+<h2>Screenshots of the other states</h2>
+<div class="shots" id="state-shots"></div>
+<h2>Data and checks</h2>
+<p><code>tokens.json</code> is the theme as data. <code>src/kit.components.css</code> and <code>src/icons.json</code> are the component kit; <code>tools/build_kit.py</code> generates <code>mockups/kit.css</code> from them. <code>fonts/</code> holds the two font files of the display face with their licence text. <code>contrast.json</code> and <code>comfort.json</code> hold the measured contrast pairs and the results of the comfort lint for version 1, version 2, this version and its state screenshots. <code>shots/manifest.json</code> names what each screenshot was rendered from, so that a stale one is found. The scripts in <code>tools/</code> render the pages and run every check; <code>design-direction.md</code>, section 15, says what each one does.</p>
+<script>
+  var pages = [
+    ["main-window", "Main window"],
+    ["piano-roll-window", "Piano roll in its own window"],
+    ["mixer", "Mixer"],
+    ["component-manager", "Components and backends"]
+  ];
+  var langs = ["en", "ja", "zh"];
+  var sizes = ["1600x1000", "1280x800"];
+  /* the other states: name, page, query, label, screenshots kept (language and window size). The same list is in tools/shoot.py */
+  var BIG = "1600x1000", SMALL = "1280x800";
+  function combos(ls, ss) { var out = []; ls.forEach(function (l) { ss.forEach(function (z) { out.push([l, z]); }); }); return out; }
+  var states = [
+    ["main-window.tracks-focused", "main-window", "focus=tracks", "Main window, focus in the track view", combos(["en"], [BIG])],
+    ["main-window.no-selection", "main-window", "sel=none", "Main window, no note selected", combos(["en"], [BIG])],
+    ["main-window.references", "main-window", "refs=1", "Main window, references on in the docked roll", combos(["en"], sizes)],
+    ["main-window.references-dense", "main-window", "refs=1&sample=extracted", "Main window, references on with a dense reference (notes extracted from audio)", combos(["en"], sizes)],
+    ["main-window.references-open", "main-window", "refs=open&sample=extracted", "Main window, the References popover of the docked roll open", combos(["en"], sizes)],
+    ["main-window.references-fast", "main-window", "refs=1&sample=fast", "Main window, references on with a reference whose notes start close together", combos(["en"], sizes)],
+    ["main-window.references-short", "main-window", "refs=1&sample=short-harmony", "Main window, references on with short notes whose lyrics do not fit them", combos(["en"], sizes)],
+    ["main-window.high-load", "main-window", "load=high", "Main window, a render running and the video memory nearly full", combos(["en"], sizes)],
+    ["main-window.high-load-both", "main-window", "load=both", "Main window, every hardware reading high", combos(["en"], sizes)],
+    ["main-window.hardware-tip", "main-window", "load=high&tip=hw", "Main window, the tooltip of a hardware item of the status bar", combos(langs, [SMALL])],
+    ["piano-roll-window.no-selection", "piano-roll-window", "sel=none", "Piano roll window, no note selected", combos(["en"], [BIG])],
+    ["piano-roll-window.references", "piano-roll-window", "refs=1", "Piano roll window, references on (ghost notes with lyrics)", combos(langs, [BIG]).concat(combos(["en"], [SMALL]))],
+    ["piano-roll-window.references-open", "piano-roll-window", "refs=open", "Piano roll window, the References popover open", combos(langs, sizes)],
+    ["piano-roll-window.references-open-off", "piano-roll-window", "refs=open-off", "Piano roll window, the References popover with its switch off", combos(langs, [BIG])],
+    ["piano-roll-window.references-extracted", "piano-roll-window", "refs=open&sample=extracted&uncheck=lead", "Piano roll window, the popover with an audio track whose notes were extracted", combos(langs, [BIG])],
+    ["piano-roll-window.references-empty", "piano-roll-window", "refs=open&sample=solo", "Piano roll window, the popover when no other track has notes", combos(langs, [BIG])],
+    ["piano-roll-window.references-dense", "piano-roll-window", "refs=1&sample=extracted", "Piano roll window, references on with a dense reference", combos(["en"], sizes)],
+    ["piano-roll-window.references-fast", "piano-roll-window", "refs=1&sample=fast", "Piano roll window, references on with a reference whose notes start close together", combos(["en"], sizes)],
+    ["piano-roll-window.references-short", "piano-roll-window", "refs=1&sample=short-lead", "Piano roll window, references on with short notes whose lyrics do not fit them", combos(["en"], sizes)],
+    ["piano-roll-window.high-load", "piano-roll-window", "load=high", "Piano roll window, a render running and the video memory nearly full", combos(["en"], sizes)],
+    ["piano-roll-window.moved-plate", "piano-roll-window", "handle=lyric", "Piano roll window, a pitch control point where a lyric stood: the lyric moves aside", combos(["en"], [BIG])],
+    ["component-manager.high-load", "component-manager", "load=high", "Components and backends, a render running and the video memory nearly full", combos(["en"], sizes)],
+    ["component-manager.high-load-both", "component-manager", "load=both", "Components and backends, every hardware reading high", combos(["en"], sizes)]
+  ];
+  function row(table, label, href) {
+    var tr = document.createElement("tr");
+    var name = document.createElement("td");
+    name.textContent = label;
+    tr.appendChild(name);
+    langs.forEach(function (l) {
+      var td = document.createElement("td");
+      var a = document.createElement("a");
+      a.href = href(l);
+      a.textContent = l;
+      td.appendChild(a);
+      tr.appendChild(td);
+    });
+    table.appendChild(tr);
+  }
+  function shot(host, file, caption) {
+    var f = document.createElement("figure");
+    var a = document.createElement("a");
+    a.href = file;
+    var img = document.createElement("img");
+    img.src = file;
+    img.loading = "lazy";
+    img.alt = caption;
+    a.appendChild(img);
+    var c = document.createElement("figcaption");
+    c.textContent = caption;
+    f.appendChild(a);
+    f.appendChild(c);
+    host.appendChild(f);
+  }
+  var table = document.getElementById("pages");
+  pages.forEach(function (p) {
+    row(table, p[1] + " (" + p[0] + ".html)", function (l) { return "mockups/" + p[0] + ".html?lang=" + l; });
+  });
+  var stateTable = document.getElementById("states");
+  states.forEach(function (s) {
+    row(stateTable, s[3], function (l) { return "mockups/" + s[1] + ".html?lang=" + l + "&" + s[2]; });
+  });
+  var shots = document.getElementById("shots");
+  pages.forEach(function (p) {
+    langs.forEach(function (l) {
+      sizes.forEach(function (s) {
+        shot(shots, "shots/" + p[0] + "-" + l + "-" + s + ".png", p[1] + " / " + l + " / " + s);
+      });
+    });
+  });
+  var stateShots = document.getElementById("state-shots");
+  states.forEach(function (s) {
+    s[4].forEach(function (c) {
+      shot(stateShots, "shots/states/" + s[0] + "-" + c[0] + "-" + c[1] + ".png", s[3] + " / " + c[0] + " / " + c[1]);
+    });
+  });
+</script>
+</body>
+</html>
