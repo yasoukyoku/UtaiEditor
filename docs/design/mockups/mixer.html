@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UtaiEditor mockup: mixer</title>
+<link rel="stylesheet" href="kit.css">
+<script src="kit.data.js"></script>
+<script src="sample-project.js"></script>
+<script src="mock.js"></script>
+<style>
+/* page layout only; every colour, spacing step and mix comes from kit.css variables.
+   A strip is a lacquer tray. Its name plate is glazed in the identity colour for a voice track and black lacquer
+   under an identity band for an audio track or a bus. The fader, the scale and the meters sit in a sunk well (the
+   deep tray colour of the arrangement), closed below by the display with the three live readouts in jade ink,
+   set in the display face.
+   The fader cap and the slider thumbs are ivory. Track strips stand on the jade-grey desk. The output side, the
+   bus strips and the master, is slate (.slate), control plates included. The master is the jade piece on it: a
+   jade inlay frame around the strip, a jade plate and a jade well. The empty area is flat. */
+.win-title { display: flex; align-items: center; gap: var(--sp-x4); padding: 0 var(--sp-x6) 0 var(--sp-x5); white-space: nowrap; }
+.win-title .ico { color: var(--c-text-secondary); }
+.win-title-name { font-weight: var(--f-weight-strong); }
+
+.mx { flex: 1 1 0; min-height: 0; display: flex; background: var(--c-pane-rest); }
+.strips { flex: 1 1 0; min-width: 0; display: flex; }
+.strip { position: relative; flex: 1 1 0; min-width: 0; max-width: 232px; display: flex; flex-direction: column; background: var(--c-pane-mixer-strip); border-right: var(--s-border-hair) solid var(--c-border-dark); }
+.strip--bus { background: var(--c-pane-bus-strip); }
+.strips-rest { flex: 1 1 0; min-width: 0; }
+.strip--master { --well: var(--c-pane-master-well); flex: none; width: 232px; max-width: none; border-right: 0; background: var(--c-pane-master-strip); }
+/* the jade inlay frame of the master: one flat line around the whole strip */
+.strip--master::after { content: ""; position: absolute; left: 0; top: 0; right: 0; bottom: 0; border: var(--s-border-bold) solid var(--c-inlay-frame); pointer-events: none; }
+.strip--master .s-head { border-top-color: var(--c-inlay-frame); }
+/* muted strip: the identity band fades; the lit mute button says why. The name keeps its colour */
+.strip.is-muted .s-head { border-top-color: color-mix(in srgb, var(--tc-mid) var(--mix-muted-clip), var(--c-pane-well)); }
+
+/* name plate */
+.s-head { flex: none; display: flex; flex-direction: column; justify-content: center; gap: var(--sp-x1); height: 58px; padding: 0 var(--sp-x5); background: var(--tc-body); border-top: var(--s-border-band) solid var(--tc-mid); border-bottom: var(--s-border-hair) solid var(--c-border-dark); white-space: nowrap; }
+.strip--lacquer .s-head { background: var(--c-pane-well); }
+.s-head-line { display: flex; align-items: center; gap: var(--sp-x3); }
+.s-head .ico { width: var(--sz-icon-md); height: var(--sz-icon-md); color: var(--c-text-primary); }
+.s-name { font-size: var(--f-size-name); font-weight: var(--f-weight-strong); line-height: 20px; }
+.s-sub { color: var(--c-text-secondary); }
+.s-sec { flex: none; display: flex; flex-direction: column; gap: var(--sp-x2); padding: var(--sp-x3) var(--sp-x4) var(--sp-x4); }
+.s-sec + .s-sec { border-top: var(--s-border-hair) solid var(--c-border-subtle); }
+.s-cap { display: flex; align-items: center; gap: var(--sp-x3); color: var(--c-text-muted); line-height: 16px; white-space: nowrap; }
+.s-cap .val { margin-left: auto; color: var(--c-text-primary); }
+.u { color: var(--c-text-muted); }
+/* a live value outside the readout display gets a small display of its own: dark window, jade sill, jade ink */
+.s-live { height: var(--sz-control); padding: 0 var(--sp-x4) var(--s-border-bold); background: var(--c-display-ground); border: var(--s-border-hair) solid var(--c-border-default); box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-display-edge); }
+.s-live .val .live { color: var(--c-display-ink); }
+
+/* insert and send slots; the small lamp says on (a calm jade, below the chroma of a vivid mark) or bypassed (hollow) */
+.ins { display: flex; align-items: center; gap: var(--sp-x3); height: 24px; padding: 0 var(--sp-x3); color: var(--c-text-secondary); background: var(--furn-control); border: var(--s-border-hair) solid var(--c-border-default); white-space: nowrap; }
+.ins .led { width: 6px; height: 6px; background: var(--c-control-lamp-on); flex: none; }
+.ins .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); margin-left: auto; color: var(--c-text-muted); }
+.ins.is-off { color: var(--c-text-muted); }
+.ins.is-off .led { background: transparent; box-shadow: inset 0 0 0 1px var(--c-border-strong); }
+.ins--empty { background: transparent; border-color: var(--c-border-subtle); color: var(--c-text-muted); }
+.ins--empty .ico { margin-left: 0; }
+/* a free place below the slot that offers to add: plain desk, no outline; it only keeps the sections of all strips level */
+.ins--blank { background: transparent; border-color: transparent; }
+.snd { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-x3); height: 24px; padding: 0 var(--sp-x3); background: var(--furn-control); border: var(--s-border-hair) solid var(--c-border-default); white-space: nowrap; }
+
+/* fader zone: a sunk well, dark along its top and left. One grid: row 1 holds the unit captions and the over lamps,
+   row 2 the scales, the fader and the meters. Left of the meters is the level scale (dB for the fader, dBFS for the
+   peak meters). The two peak columns sit in one meter window. The master strip adds the loudness bar in a window of
+   its own, a clear step away, with its LUFS scale on the right; the other strips give their loudness as a number only. */
+.s-fader { --well: var(--c-pane-fader-well); flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: auto auto auto; grid-template-rows: 22px minmax(0, 1fr); justify-content: center; column-gap: var(--sp-x4); margin: var(--sp-x2) var(--sp-x3) 0; padding: var(--sp-x4) var(--sp-x4) var(--sp-x6); background: var(--well); border: var(--s-border-hair) solid var(--c-border-dark); border-bottom: 0; }
+.strip--master .s-fader { --well: var(--c-pane-master-well); grid-template-columns: auto auto auto auto auto; }
+.s-fader > * { grid-row: 2; }
+.s-fader > .cap-db { grid-row: 1; grid-column: 1; justify-self: end; align-self: start; }
+.s-fader > .lamps { grid-row: 1; grid-column: 3; display: flex; gap: var(--sz-meter-gap); padding: 0 var(--sp-x1); align-self: start; margin-top: var(--sp-x1); }
+.s-fader > .cap-lufs { grid-row: 1; grid-column: 5; align-self: start; }
+/* scales and fader are inset by the frame of the meter window, so one position means one level in every column */
+.s-fader > .lscale { grid-column: 1; margin: var(--sp-x1) 0; }
+.s-fader > .fader { grid-column: 2; margin: var(--sp-x1) 0; }
+.s-fader > .m-peak { grid-column: 3; }
+.s-fader > .m-loud { grid-column: 4; margin-left: var(--sp-x2); }
+.s-fader > .lscale--right { grid-column: 5; margin: var(--sp-x1) 0; }
+.meter-window .meter { height: 100%; }
+
+/* readout display: the dark foot of the well, with a jade sill. Label, value and unit are three columns: the values
+   are set in the display face in jade ink and right-aligned (figures of equal width and one decimal each, so the
+   decimal points line up), the units start on one edge. A held peak over scale.meter.overFrom shows in the error
+   colour with the warning glyph */
+.s-read { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: var(--sp-x1) var(--sp-x2); margin: 0 var(--sp-x3); padding: var(--sp-x3) var(--sp-x3) var(--sp-x4); background: var(--c-display-ground); border: var(--s-border-hair) solid var(--c-border-dark); box-shadow: inset 0 calc(-1 * var(--s-border-bold)) 0 var(--c-display-edge); white-space: nowrap; }
+.s-read dt { margin: 0; color: var(--c-text-muted); }
+.s-read dd { margin: 0; }
+/* a reading stands on the baseline of its caption and of its unit; its line is 15 px high, so the row keeps its height */
+.s-read dd.v { text-align: right; color: var(--c-display-ink); font-family: var(--f-family-display); line-height: 15px; }
+.s-read dd.v > .ico { margin-right: var(--sp-x2); }
+.s-read dd.u { color: var(--c-text-muted); }
+.s-read dd.v.is-over { color: var(--c-status-error); }
+.s-ms { flex: none; display: flex; justify-content: center; gap: var(--sp-x3); padding: var(--sp-x4); }
+.s-sec > .slider { flex: none; width: 100%; }
+</style>
+</head>
+<body class="win">
+
+<header class="titlebar titlebar--slim" data-pane="title-bar">
+  <div class="win-title">
+    <i class="ico ico-mixer"></i>
+    <span class="win-title-name" data-i18n="w.title"></span>
+  </div>
+  <div class="titlebar-doc"><span class="dirty"></span><span data-i18n="doc.name"></span></div>
+  <div class="titlebar-tools">
+    <span class="btn btn--ghost"><i class="ico ico-dock"></i><span data-i18n="w.dock"></span></span>
+  </div>
+  <div class="winctl">
+    <span class="winbtn"><i class="ico ico-min"></i></span>
+    <span class="winbtn"><i class="ico ico-max"></i></span>
+    <span class="winbtn"><i class="ico ico-close"></i></span>
+  </div>
+</header>
+
+<div class="toolbar toolbar--slim" data-pane="tool-bar">
+  <span class="tb-label" data-i18n="tb.show"></span>
+  <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="sec.inserts"></span></span>
+  <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="sec.sends"></span></span>
+  <span class="check is-on"><span class="check-box"><i class="ico ico-check"></i></span><span data-i18n="tb.loudness"></span></span>
+  <div class="tb-sep"></div>
+  <div class="tb-group tb-group--loose">
+    <span class="tb-label" data-i18n="tb.loudmode"></span>
+    <span class="select"><span class="select-value" data-i18n="tb.loudmode.st"></span><i class="ico ico-chevron-down"></i></span>
+  </div>
+  <div class="tb-spacer"></div>
+  <span class="btn"><i class="ico ico-loop"></i><span data-i18n="tb.reset"></span></span>
+  <span class="btn"><i class="ico ico-plus"></i><span data-i18n="tb.addbus"></span></span>
+</div>
+
+<main class="mx">
+  <div class="strips">
+
+    <!-- 1 lead -->
+    <section class="strip tc-hisui" data-strip="lead" data-pane="mixer-strip" data-work>
+      <div class="s-head">
+        <div class="s-head-line"><i class="ico ico-mic"></i><span class="s-name" data-i18n="tr.lead"></span></div>
+        <div class="s-head-line"><span class="tag tag--track">UTAU</span><span class="s-sub">Mint VCV</span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.output"></span></div>
+        <span class="select select--block"><span class="select-value" data-i18n="out.master"></span><i class="ico ico-chevron-down"></i></span>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.inserts"></span></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.eq"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.comp"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="fx.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.sends"></span></div>
+        <div class="snd"><span data-i18n="tr.reverb"></span><span class="slider" data-send="lead.reverb"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="val" data-send-text="lead.reverb"></span></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="snd.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.pan"></span><span class="val" data-pan-text></span></div>
+        <span class="slider slider--bi" data-pan><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+      </div>
+      <div class="s-fader" data-levels></div>
+      <dl class="s-read" data-readouts></dl>
+      <div class="s-ms"><span class="ms ms--lg ms--m" data-mute data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--lg ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></div>
+    </section>
+
+    <!-- 2 harmony -->
+    <section class="strip tc-sora" data-strip="harmony" data-pane="mixer-strip" data-work>
+      <div class="s-head">
+        <div class="s-head-line"><i class="ico ico-mic"></i><span class="s-name" data-i18n="tr.harmony"></span></div>
+        <div class="s-head-line"><span class="tag tag--track">RVC</span><span class="s-sub">Jade v2</span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.output"></span></div>
+        <span class="select select--block"><span class="select-value" data-i18n="out.master"></span><i class="ico ico-chevron-down"></i></span>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.inserts"></span></div>
+        <div class="ins is-off"><span class="led"></span><span data-i18n="fx.eq"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.comp"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="fx.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.sends"></span></div>
+        <div class="snd"><span data-i18n="tr.reverb"></span><span class="slider" data-send="harmony.reverb"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="val" data-send-text="harmony.reverb"></span></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="snd.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.pan"></span><span class="val" data-pan-text></span></div>
+        <span class="slider slider--bi" data-pan><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+      </div>
+      <div class="s-fader" data-levels></div>
+      <dl class="s-read" data-readouts></dl>
+      <div class="s-ms"><span class="ms ms--lg ms--m" data-mute data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--lg ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></div>
+    </section>
+
+    <!-- 3 piano -->
+    <section class="strip strip--lacquer tc-kaki" data-strip="piano" data-pane="mixer-strip" data-work>
+      <div class="s-head">
+        <div class="s-head-line"><i class="ico ico-wave"></i><span class="s-name" data-i18n="tr.piano"></span></div>
+        <div class="s-head-line"><span class="tag tag--track">AUDIO</span><span class="s-sub" data-i18n="tr.stereo"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.output"></span></div>
+        <span class="select select--block"><span class="select-value" data-i18n="out.master"></span><i class="ico ico-chevron-down"></i></span>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.inserts"></span></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.eq"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="fx.add"></span></div>
+        <div class="ins ins--blank"></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.sends"></span></div>
+        <div class="snd"><span data-i18n="tr.reverb"></span><span class="slider" data-send="piano.reverb"><span class="slider-fill"></span><span class="slider-thumb"></span></span><span class="val" data-send-text="piano.reverb"></span></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="snd.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.pan"></span><span class="val" data-pan-text></span></div>
+        <span class="slider slider--bi" data-pan><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+      </div>
+      <div class="s-fader" data-levels></div>
+      <dl class="s-read" data-readouts></dl>
+      <div class="s-ms"><span class="ms ms--lg ms--m" data-mute data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--lg ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></div>
+    </section>
+
+    <!-- 4 drums -->
+    <section class="strip strip--lacquer tc-wakaba" data-strip="drums" data-pane="mixer-strip" data-work>
+      <div class="s-head">
+        <div class="s-head-line"><i class="ico ico-wave"></i><span class="s-name" data-i18n="tr.drums"></span></div>
+        <div class="s-head-line"><span class="tag tag--track">AUDIO</span><span class="s-sub" data-i18n="tr.stereo"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.output"></span></div>
+        <span class="select select--block"><span class="select-value" data-i18n="out.master"></span><i class="ico ico-chevron-down"></i></span>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.inserts"></span></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.eq"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.comp"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="fx.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.sends"></span></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="snd.add"></span></div>
+        <div class="ins ins--blank"></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.pan"></span><span class="val" data-pan-text></span></div>
+        <span class="slider slider--bi" data-pan><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+      </div>
+      <div class="s-fader" data-levels></div>
+      <dl class="s-read" data-readouts></dl>
+      <div class="s-ms"><span class="ms ms--lg ms--m" data-mute data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--lg ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></div>
+    </section>
+
+    <!-- 5 reverb -->
+    <section class="strip strip--bus strip--lacquer slate tc-hai" data-strip="reverb" data-pane="bus-strip" data-work>
+      <div class="s-head">
+        <div class="s-head-line"><i class="ico ico-bus"></i><span class="s-name" data-i18n="tr.reverb"></span></div>
+        <div class="s-head-line"><span class="tag tag--track">BUS</span><span class="s-sub" data-i18n="tr.busin"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.output"></span></div>
+        <span class="select select--block"><span class="select-value" data-i18n="out.master"></span><i class="ico ico-chevron-down"></i></span>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.inserts"></span></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.reverb"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins"><span class="led"></span><span data-i18n="fx.eq"></span><i class="ico ico-chevron-down"></i></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="fx.add"></span></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.sends"></span></div>
+        <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="snd.add"></span></div>
+        <div class="ins ins--blank"></div>
+      </div>
+      <div class="s-sec">
+        <div class="s-cap"><span data-i18n="sec.pan"></span><span class="val" data-pan-text></span></div>
+        <span class="slider slider--bi" data-pan><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+      </div>
+      <div class="s-fader" data-levels></div>
+      <dl class="s-read" data-readouts></dl>
+      <div class="s-ms"><span class="ms ms--lg ms--m" data-mute data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span><span class="ms ms--lg ms--s" data-i18n-title="tip.solo"><i class="ico ico-solo"></i></span></div>
+    </section>
+
+    <div class="strips-rest rest" data-pane="rest" data-work data-rest>
+      <div class="rest-action"><span class="btn btn--ghost"><i class="ico ico-plus"></i><span data-i18n="tb.addbus"></span></span></div>
+    </div>
+  </div>
+
+  <!-- master -->
+  <section class="strip strip--master slate tc-hisui" data-strip="master" data-pane="master-strip" data-work>
+    <div class="s-head">
+      <div class="s-head-line"><i class="ico ico-route"></i><span class="s-name" data-i18n="tr.master"></span></div>
+      <div class="s-head-line"><span class="tag tag--signal">MASTER</span><span class="s-sub">48 kHz</span></div>
+    </div>
+    <div class="s-sec">
+      <div class="s-cap"><span data-i18n="sec.output"></span></div>
+      <span class="select select--block"><span class="select-value" data-i18n="out.device"></span><i class="ico ico-chevron-down"></i></span>
+    </div>
+    <div class="s-sec">
+      <div class="s-cap"><span data-i18n="sec.inserts"></span></div>
+      <div class="ins"><span class="led"></span><span data-i18n="fx.eq"></span><i class="ico ico-chevron-down"></i></div>
+      <div class="ins"><span class="led"></span><span data-i18n="fx.limiter"></span><i class="ico ico-chevron-down"></i></div>
+      <div class="ins ins--empty"><i class="ico ico-plus"></i><span data-i18n="fx.add"></span></div>
+    </div>
+    <div class="s-sec">
+      <div class="s-cap"><span data-i18n="sec.target"></span></div>
+      <span class="num num--block"><span class="num-value" data-master="target"></span><span class="num-unit">LUFS</span><span class="num-step"><i class="ico ico-caret-up"></i><i class="ico ico-caret-down"></i></span></span>
+      <div class="s-cap s-live"><span data-i18n="rd.integrated"></span><span class="val"><span class="live" data-master="integrated"></span> <span class="u">LUFS</span></span></div>
+    </div>
+    <div class="s-sec">
+      <div class="s-cap"><span data-i18n="sec.balance"></span><span class="val" data-pan-text></span></div>
+      <span class="slider slider--bi" data-pan><span class="slider-fill"></span><span class="slider-thumb"></span></span>
+    </div>
+    <div class="s-fader" data-levels></div>
+    <dl class="s-read" data-readouts></dl>
+    <div class="s-ms"><span class="ms ms--lg ms--m" data-mute data-i18n-title="tip.mute"><i class="ico ico-mute"></i></span></div>
+  </section>
+</main>
+
+<footer class="statusbar" data-pane="status-bar">
+  <div class="sb-item"><span data-i18n="sb.peak" data-fill="zones"></span></div>
+  <div class="sb-item"><span data-i18n="sb.loud"></span></div>
+  <div class="sb-spacer"></div>
+  <div class="sb-item"><i class="ico ico-warn"></i><span data-i18n="sb.over"></span></div>
+  <div class="sb-item"><span data-i18n="sb.muted"></span></div>
+  <div class="sb-item"><span data-i18n="sb.audio"></span><span>48 kHz</span></div>
+</footer>
+
+<script>
+/* the one strings table of this page */
+var STRINGS = {
+  "w.title": { en: "Mixer", ja: "ミキサー", zh: "混音器" },
+  "w.dock": { en: "Dock into main window", ja: "メインウィンドウに戻す", zh: "停靠回主窗口" },
+  "doc.name": { en: "Morning Light", ja: "朝のひかり", zh: "晨光" },
+
+  "tb.show": { en: "Show", ja: "表示", zh: "显示" },
+  "tb.loudness": { en: "Loudness meters", ja: "ラウドネスメーター", zh: "响度表" },
+  "tb.loudmode": { en: "Loudness window", ja: "ラウドネスの測定区間", zh: "响度测量窗口" },
+  "tb.loudmode.st": { en: "Short-term (3 s)", ja: "ショートターム（3\u00A0秒）", zh: "短期（3\u00A0秒）" },
+  "tb.reset": { en: "Reset peak holds", ja: "ピークホールドをリセット", zh: "重置峰值保持" },
+  "tb.addbus": { en: "Add bus", ja: "バスを追加", zh: "添加总线" },
+
+  "tr.lead": { en: "Lead Vocal", ja: "メインボーカル", zh: "主唱" },
+  "tr.harmony": { en: "Harmony", ja: "ハーモニー", zh: "和声" },
+  "tr.piano": { en: "Piano", ja: "ピアノ", zh: "钢琴" },
+  "tr.drums": { en: "Drums", ja: "ドラム", zh: "鼓组" },
+  "tr.reverb": { en: "Reverb", ja: "リバーブ", zh: "混响" },
+  "tr.master": { en: "Master", ja: "マスター", zh: "主输出" },
+  "tr.stereo": { en: "Stereo", ja: "ステレオ", zh: "立体声" },
+  "tip.mute": { en: "Mute", ja: "ミュート", zh: "静音" },
+  "tip.solo": { en: "Solo", ja: "ソロ", zh: "独奏" },
+  "tr.busin": { en: "2 sends in", ja: "センド\u00A02\u00A0系統を受信", zh: "接收\u00A02\u00A0路发送" },
+
+  "sec.output": { en: "Output", ja: "出力先", zh: "输出" },
+  "sec.inserts": { en: "Inserts", ja: "インサート", zh: "插入效果" },
+  "sec.sends": { en: "Sends", ja: "センド", zh: "发送" },
+  "sec.pan": { en: "Pan", ja: "パン", zh: "声像" },
+  "sec.balance": { en: "Balance", ja: "バランス", zh: "平衡" },
+  "sec.target": { en: "Loudness target", ja: "ラウドネス目標", zh: "响度目标" },
+  "out.master": { en: "Master", ja: "マスター", zh: "主输出" },
+  "out.device": { en: "System default", ja: "システムの既定", zh: "系统默认" },
+
+  "fx.eq": { en: "Parametric EQ", ja: "パラメトリック\u00A0EQ", zh: "参量均衡" },
+  "fx.comp": { en: "Compressor", ja: "コンプレッサー", zh: "压缩器" },
+  "fx.reverb": { en: "Reverb", ja: "リバーブ", zh: "混响" },
+  "fx.limiter": { en: "Limiter", ja: "リミッター", zh: "限制器" },
+  "fx.add": { en: "Add effect", ja: "エフェクトを追加", zh: "添加效果" },
+  "snd.add": { en: "Add send", ja: "センドを追加", zh: "添加发送" },
+
+  "rd.fader": { en: "Fader", ja: "音量", zh: "音量" },
+  "rd.hold": { en: "Peak hold", ja: "ピークホールド", zh: "峰值保持" },
+  "rd.truepeak": { en: "True peak", ja: "トゥルーピーク", zh: "真峰值" },
+  "rd.loud": { en: "Loudness", ja: "ラウドネス", zh: "响度" },
+  "rd.integrated": { en: "Integrated", ja: "統合ラウドネス", zh: "综合响度" },
+
+  "sb.peak": { en: "Peak per channel: caution from {mid} dBFS, over from {over} dBFS", ja: "ピーク（左・右）：{mid} dBFS\u00A0から注意、{over} dBFS\u00A0から超過", zh: "峰值（左、右）：{mid} dBFS\u00A0起提示，{over} dBFS\u00A0起过载" },
+  "sb.loud": { en: "Loudness, short-term (LUFS)", ja: "ラウドネス（ショートターム、LUFS）", zh: "响度（短期，LUFS）" },
+  "sb.over": { en: "1 track over 0 dBFS", ja: "0 dBFS\u00A0超過のトラック\u00A01\u00A0本", zh: "1\u00A0条轨道超过\u00A00 dBFS" },
+  "sb.muted": { en: "1 track muted", ja: "ミュート中のトラック\u00A01\u00A0本", zh: "1\u00A0条轨道已静音" },
+  "sb.audio": { en: "Audio", ja: "オーディオ", zh: "音频" }
+};
+
+/* the rest runs once the font files of the display face are loaded (mock.js), so that every text is measured and
+   drawn in the face it is set in */
+UTAI.start(function () {
+
+UTAI.i18n(STRINGS);
+
+/* every level on this page comes from the shared sample project (sample-project.js) */
+(function () {
+  var S = UTAI_SAMPLE, meter = UTAI.theme.scale.meter, fmt = UTAI.fmtLevel;
+  function each(sel, root, fn) { Array.prototype.forEach.call((root || document).querySelectorAll(sel), fn); }
+
+  each("[data-strip]", null, function (strip) {
+    var id = strip.getAttribute("data-strip"), tr = S.tracks[id], master = id === "master";
+    var held = Math.max(tr.hold[0], tr.hold[1]);
+
+    /* fader zone: captions and over lamps, level scale, fader, peak meters with hold lines, loudness bar, LUFS scale */
+    var z = "";
+    z += '<span class="lscale-cap cap-db">dB</span>';
+    z += '<span class="lamps">' + [0, 1].map(function (ch) { return '<i class="over-lamp" data-db="' + tr.hold[ch] + '"></i>'; }).join("") + "</span>";
+    if (master) z += '<span class="lscale-cap cap-lufs">LUFS</span>';
+    z += '<div class="lscale" data-scale="level"></div>';
+    z += '<div class="fader" data-db="' + tr.gain + '"><div class="fader-ticks" data-ticks="level"></div><div class="fader-cap"></div></div>';
+    z += '<div class="meter-window m-peak">' + [0, 1].map(function (ch) { return '<span class="meter" data-db="' + tr.live[ch] + '"><i class="meter-hold" data-db="' + tr.hold[ch] + '"></i></span>'; }).join("") + "</div>";
+    if (master) {
+      z += '<div class="meter-window m-loud"><span class="meter meter--loud" data-lufs="' + tr.loud + '"><i class="meter-target" data-lufs="' + tr.target + '"></i></span></div>';
+      z += '<div class="lscale lscale--right" data-scale="loudness" data-mark="' + tr.target + '"></div>';
+    }
+    strip.querySelector("[data-levels]").innerHTML = z;
+
+    /* readouts: the fader gain, the held peak (the value the hold lines show), true peak on the master, loudness */
+    var over = held >= meter.overFrom;
+    /* each row: label, value, unit, over. Every value in the display is a live reading and is set in the display
+       face; UTAI.readingHTML writes it (the air beside its decimal point, the infinity sign of a silent level) */
+    var rows = [[UTAI.t("rd.fader"), fmt(tr.gain), "dB", false], [UTAI.t("rd.hold"), fmt(held), "dBFS", over]];
+    if (master) rows.push([UTAI.t("rd.truepeak"), fmt(tr.truePeak), "dBTP", false]);
+    rows.push([UTAI.t("rd.loud"), fmt(tr.loud), "LUFS", false]);
+    strip.querySelector("[data-readouts]").innerHTML = rows.map(function (r) {
+      return "<dt>" + r[0] + '</dt><dd class="v' + (r[3] ? " is-over" : "") + '">' + (r[3] ? '<i class="ico ico-warn ico--xs"></i>' : "") + '<span class="live">' + UTAI.readingHTML(r[1]) + '</span></dd><dd class="u">' + r[2] + "</dd>";
+    }).join("");
+
+    /* pan, sends, mute */
+    var pan = strip.querySelector("[data-pan]");
+    pan.style.setProperty("--v", (50 + tr.pan / 2) + "%");
+    pan.classList.toggle("is-left", tr.pan < 0);
+    strip.querySelector("[data-pan-text]").textContent = tr.pan === 0 ? "C" : (tr.pan < 0 ? "L " : "R ") + Math.abs(tr.pan);
+    if (tr.muted) { strip.querySelector("[data-mute]").classList.add("is-on"); strip.classList.add("is-muted"); }
+    each("[data-send]", strip, function (e) { e.setAttribute("data-db", tr.sends[e.getAttribute("data-send").split(".")[1]]); });
+    each("[data-send-text]", strip, function (e) { e.textContent = fmt(tr.sends[e.getAttribute("data-send-text").split(".")[1]]) + " dB"; });
+  });
+
+  each("[data-master]", null, function (e) { UTAI.reading(e, fmt(S.tracks.master[e.getAttribute("data-master")])); });
+  each('[data-fill="zones"]', null, function (e) { e.textContent = e.textContent.replace("{mid}", UTAI.signed(meter.midFrom)).replace("{over}", UTAI.signed(meter.overFrom)); });
+})();
+
+UTAI.levels();
+UTAI.finish();
+});
+</script>
+</body>
+</html>

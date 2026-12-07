@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UtaiEditor mockup: component and backend manager</title>
+<link rel="stylesheet" href="kit.css">
+<script src="kit.data.js"></script>
+<script src="sample-project.js"></script>
+<script src="mock.js"></script>
+<style>
+/* page layout only; every colour, spacing step and mix comes from kit.css variables.
+   Pane grounds: the category rail on the slate desk (.slate), the list on the jade-grey desk, the detail pane on the
+   indigo water tray, tool bar and headers on the chrome, title and status bars on the jet bezel.
+   The list has the keyboard focus: its header carries the focus mark.
+   The materials of the other windows are used here too: the selected row carries a porcelain tile with its icon,
+   the head of the detail pane is black lacquer under a jade band (as the head of a bus strip is), and what is read
+   as state (the hardware of this computer, the version and size, the pinned hash) stands in dark displays in jade ink.
+   Hardware: the user reads the plain word. A lane (cuda13, cuda12-legacy, dml, cpu) is the internal name of one way
+   to run a model on the hardware; the lanes stay as the values, and each has a tooltip that says in plain words what
+   it runs on. In a row they are a strip of four cells at fixed places (kit: .lane-strip), filled by the script from
+   data-lanes.
+   The hardware panel at the foot of the side bar is one display, laid out by device: for each device its name, its
+   load and its memory (with the part UtaiEditor itself uses and what is left), then the lanes that run on it, each
+   with its state. ?load=high and ?load=both show readings that are high. */
+.win-title { display: flex; align-items: center; gap: var(--sp-x4); padding: 0 var(--sp-x6) 0 var(--sp-x5); white-space: nowrap; }
+.win-title .ico { color: var(--c-text-secondary); }
+.win-title-name { font-weight: var(--f-weight-strong); }
+.search { width: 260px; flex: none; }
+
+.cm { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 380px; }
+@media (min-width: 1500px) {
+  .cm { grid-template-columns: 256px minmax(0, 1fr) 456px; }
+}
+
+/* category rail */
+.rail { display: flex; flex-direction: column; min-height: 0; background: var(--c-pane-side-bar); }
+.rail-list { padding: var(--sp-x3) 0; }
+.rail-item { display: flex; align-items: center; gap: var(--sp-x4); height: 30px; padding: 0 var(--sp-x5) 0 var(--sp-x6); color: var(--c-text-secondary); white-space: nowrap; }
+.rail-item .ico { width: var(--sz-icon-md); height: var(--sz-icon-md); }
+.rail-item .count { margin-left: auto; }
+.rail-item--sub { padding-left: calc(var(--sp-x6) + var(--sz-icon-md) + var(--sp-x4)); height: 26px; }
+.rail-item.is-selected { background: var(--c-surface-selected); color: var(--c-text-primary); font-weight: var(--f-weight-strong); box-shadow: inset var(--s-border-bold) 0 0 var(--c-accent-signal-soft); }
+.rail-item.is-selected .count { font-weight: var(--f-weight-regular); }
+.rail-lanes { margin-top: auto; background: var(--c-pane-side-bar); }
+.rail-lanes .sect { border-top: var(--s-border-hair) solid var(--c-border-default); }
+/* the hardware of this computer: one display, one block a device (kit: .usage-panel), filled by the script from the
+   sample readings. A low window takes the compact form, with tighter gaps so that a line holds a warning icon too */
+.rail-lanes .usage-panel { margin: var(--sp-x4) var(--sp-x4) var(--sp-x5); }
+.rail-lanes .usage-panel--compact { margin: var(--sp-x3) var(--sp-x3) var(--sp-x4); padding-left: var(--sp-x4); column-gap: var(--sp-x2); }
+
+/* list */
+.list { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--c-pane-component-list); }
+/* column header: the same grid as the rows, so the labels sit over their columns */
+.list-head { flex: none; display: grid; grid-template-columns: 16px minmax(0, 1fr) 168px 152px; align-items: center; column-gap: var(--sp-x5); height: var(--sz-row); padding: 0 var(--sp-x5); background: var(--c-pane-panel-header); color: var(--c-text-muted); white-space: nowrap; }
+.list-main { flex: 1 1 0; min-height: 0; display: flex; }
+.list-body { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.list-body > * { flex: none; }
+/* the 16 rows fit a window 1000 px high exactly; a lower window scrolls the list with the kit's scrollbar, never the system's.
+   The row heights are tokens (size.groupHeader, size.componentRow, size.componentRowTall); together they put the fold of
+   an 800 px window on the boundary before the last group. */
+.list-scroll { display: none; }
+@media (max-height: 900px) {
+  .list-scroll { display: block; }
+  .list-head { padding-right: calc(var(--sp-x5) + var(--sz-scrollbar)); }
+}
+.group { display: flex; align-items: center; gap: var(--sp-x4); height: var(--sz-group-header); padding: 0 var(--sp-x5); background: var(--c-pane-panel-header); color: var(--c-text-muted); white-space: nowrap; }
+.group .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); color: var(--c-text-secondary); }
+.group .count { font-weight: var(--f-weight-regular); }
+.group-note { margin-left: auto; display: flex; align-items: center; gap: var(--sp-x3); }
+/* component row: the name is the one strong text; kind, version, licence, size, lanes and status share the muted style
+   (the status also shows in the edge and glyph of its chip) */
+.crow { display: grid; grid-template-columns: 16px minmax(0, 1fr) 168px 152px; align-items: center; column-gap: var(--sp-x5); min-height: var(--sz-component-row); padding: 0 var(--sp-x5); border-bottom: var(--s-border-hair) solid var(--c-border-subtle); white-space: nowrap; }
+@media (min-width: 1500px) { .crow, .list-head { grid-template-columns: 16px minmax(0, 1fr) 256px 176px; } }
+.crow > .ico { color: var(--c-text-muted); }
+.crow-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.crow-l1 { display: flex; align-items: baseline; gap: var(--sp-x4); }
+.crow-name { font-weight: var(--f-weight-strong); }
+.crow-ver { color: var(--c-text-muted); }
+.crow-l2 { display: flex; align-items: center; gap: var(--sp-x2); color: var(--c-text-muted); }
+.crow-l2 i { width: 2px; height: 2px; background: var(--c-text-muted); flex: none; }
+/* hardware in a row: the lane strip in the muted style of the row, so the row keeps to two text styles.
+   The narrow layout stacks the four cells two by two; the places stay fixed, so the rows still line up */
+.crow-lanes { color: var(--c-text-muted); }
+@media (max-width: 1499px) { .crow .lane-strip { grid-template-columns: repeat(2, auto); } }
+.crow-state { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-x1); }
+.crow-note { display: flex; align-items: center; gap: var(--sp-x2); color: var(--c-text-muted); }
+.crow-state .chip { color: var(--c-text-muted); }
+.crow-note .ico { width: var(--sz-icon-xs); height: var(--sz-icon-xs); }
+.crow.is-selected { background: var(--c-surface-selected); box-shadow: inset var(--s-border-bold) 0 0 var(--c-accent-signal-soft); }
+.crow.is-selected .crow-name { color: var(--c-text-primary); }
+.crow-perm { grid-column: 2 / 5; display: flex; align-items: center; gap: var(--sp-x2); padding: 0 0 var(--sp-x4); color: var(--c-text-muted); }
+.crow-perm .gap { width: var(--sp-x4); flex: none; }
+.crow--tall { height: var(--sz-component-row-tall); padding-top: var(--sp-x2); row-gap: var(--sp-x2); }
+.list-body > .list-rest { flex: 1 1 0; min-height: 0; }
+
+/* detail */
+.detail { display: flex; flex-direction: column; min-height: 0; background: var(--c-pane-component-detail); }
+/* the head: black lacquer under a jade band, as the head of a mixer strip of a bus is */
+.d-head { display: flex; flex-direction: column; gap: var(--sp-x1); margin-bottom: var(--sp-x5); padding: var(--sp-x3) var(--sp-x8) var(--sp-x4); background: var(--c-pane-well); border-top: var(--s-border-band) solid var(--c-accent-structure-high); border-bottom: var(--s-border-hair) solid var(--c-border-dark); }
+.d-title { display: flex; align-items: center; gap: var(--sp-x4); white-space: nowrap; }
+.d-title .ico { color: var(--c-text-secondary); }
+.d-id { display: flex; align-items: center; gap: var(--sp-x4); color: var(--c-text-muted); white-space: nowrap; }
+.d-kind { color: var(--c-text-secondary); white-space: nowrap; }
+.d-block { padding: 0 var(--sp-x8) var(--sp-x4); }
+.d-actions { display: flex; gap: var(--sp-x4); padding: 0 var(--sp-x8) var(--sp-x4); }
+/* the facts of the component: one display with a caption and a value in jade ink for each */
+.d-facts { display: flex; gap: var(--sp-x8); margin: var(--sp-x4) var(--sp-x8) var(--sp-x1); padding: var(--sp-x2) var(--sp-x5) var(--sp-x3); white-space: nowrap; }
+.d-fact { display: flex; flex-direction: column; }
+.d-fact .display-value { font-weight: var(--f-weight-strong); }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: var(--sp-x2) var(--sp-x5); margin: 0; padding: var(--sp-x3) var(--sp-x8) var(--sp-x4); align-items: start; }
+/* a value too long for the value column takes the full width under its label */
+.kv dd.kv-wide { grid-column: 1 / 3; }
+.kv .lane-strip { color: var(--c-text-secondary); }
+/* low windows (compact layout): tighter rows in the detail pane */
+[data-compact] .kv { row-gap: var(--sp-x1); }
+[data-compact] .notice-body, [data-compact] .kv .d-note, [data-compact] .kv .prose { line-height: var(--f-line-ui); }
+[data-compact] .notice { padding: var(--sp-x4) var(--sp-x5); }
+.kv dt { margin: 0; color: var(--c-text-secondary); white-space: nowrap; }
+.kv dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-x2) var(--sp-x3); min-width: 0; }
+.kv .sub { flex-basis: 100%; color: var(--c-text-muted); white-space: nowrap; }
+.hash { flex-basis: 100%; padding: var(--sp-x2) var(--sp-x4) var(--sp-x3); font-family: var(--f-family-mono); line-height: 18px; }
+.hash span { display: block; white-space: nowrap; }
+.avail { display: flex; align-items: center; gap: var(--sp-x3); white-space: nowrap; }
+.avail .ico { width: var(--sz-icon-sm); height: var(--sz-icon-sm); color: var(--c-text-secondary); }
+.kv .credit { margin: 0; color: var(--c-text-secondary); }
+.kv .d-note { grid-column: 1 / 3; margin: 0; display: block; color: var(--c-text-secondary); line-height: var(--f-line-text); }
+/* each sentence of the note starts on its own line */
+.d-line { display: block; }
+</style>
+</head>
+<body class="win">
+
+<header class="titlebar titlebar--slim" data-pane="title-bar">
+  <div class="win-title">
+    <i class="ico ico-box"></i>
+    <span class="win-title-name" data-i18n="w.title"></span>
+  </div>
+  <div class="titlebar-doc"></div>
+  <div class="titlebar-tools">
+    <span class="btn btn--ghost"><i class="ico ico-dock"></i><span data-i18n="w.dock"></span></span>
+  </div>
+  <div class="winctl">
+    <span class="winbtn"><i class="ico ico-min"></i></span>
+    <span class="winbtn"><i class="ico ico-max"></i></span>
+    <span class="winbtn"><i class="ico ico-close"></i></span>
+  </div>
+</header>
+
+<div class="toolbar toolbar--slim" data-pane="tool-bar">
+  <span class="field search"><i class="ico ico-search"></i><span class="field-placeholder" data-i18n="tb.search"></span></span>
+  <div class="tb-group tb-group--loose">
+    <span class="tb-label" data-i18n="tb.status"></span>
+    <span class="select"><span class="select-value" data-i18n="tb.status.all"></span><i class="ico ico-chevron-down"></i></span>
+  </div>
+  <div class="tb-spacer"></div>
+  <span class="btn"><i class="ico ico-upgrade"></i><span data-i18n="tb.check"></span></span>
+  <span class="btn"><i class="ico ico-folder"></i><span data-i18n="tb.file"></span></span>
+</div>
+
+<main class="cm">
+
+  <!-- categories -->
+  <nav class="rail slate" data-pane="side-bar" data-work>
+    <div class="rail-list">
+      <div class="rail-item is-selected"><i class="ico ico-box"></i><span data-i18n="cat.all"></span><span class="count">16</span></div>
+      <div class="rail-item"><i class="ico ico-chip"></i><span data-i18n="cat.runtimes"></span><span class="count">3</span></div>
+      <div class="rail-item"><i class="ico ico-mic"></i><span data-i18n="cat.backends"></span><span class="count">3</span></div>
+      <div class="rail-item"><i class="ico ico-stage"></i><span data-i18n="cat.stage"></span><span class="count">4</span></div>
+      <div class="rail-item rail-item--sub"><span data-i18n="cat.stage.ap"></span><span class="count">1</span></div>
+      <div class="rail-item rail-item--sub"><span data-i18n="cat.stage.cm"></span><span class="count">1</span></div>
+      <div class="rail-item rail-item--sub"><span data-i18n="cat.stage.vo"></span><span class="count">2</span></div>
+      <div class="rail-item"><i class="ico ico-fx"></i><span data-i18n="cat.effects"></span><span class="count">1</span></div>
+      <div class="rail-item"><i class="ico ico-script"></i><span data-i18n="cat.scripts"></span><span class="count">1</span></div>
+      <div class="rail-item"><i class="ico ico-theme"></i><span data-i18n="cat.themes"></span><span class="count">4</span></div>
+    </div>
+    <div class="rail-lanes">
+      <div class="sect"><span data-i18n="lanes.title"></span></div>
+      <div class="usage-panel display" id="hardware"></div>
+    </div>
+  </nav>
+
+  <!-- list -->
+  <section class="list" data-pane="component-list" data-work>
+    <div class="list-head focus-mark"><span></span><span data-i18n="col.component"></span><span data-i18n="col.lanes"></span><span data-i18n="col.status"></span></div>
+    <div class="list-main">
+    <div class="list-body" data-scroll="list">
+    <div class="group"><i class="ico ico-chip"></i><span data-i18n="cat.runtimes"></span><span class="count">3</span></div>
+    <div class="crow">
+      <i class="ico ico-chip"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">ONNX Runtime · cuda13</span><span class="crow-ver">1.27</span></div>
+        <div class="crow-l2"><span data-i18n="kind.runtime"></span><i></i><span>MIT</span><i></i><span>1.9 GB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13"></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-check"></i><span data-i18n="st.installed"></span></span><span class="crow-note"><i class="ico ico-shield"></i><span data-i18n="st.verified6"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-chip"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">ONNX Runtime · cuda12-legacy</span><span class="crow-ver">1.24.4</span></div>
+        <div class="crow-l2"><span data-i18n="kind.runtime"></span><i></i><span>MIT</span><i></i><span>1.4 GB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda12-legacy"></div>
+      <div class="crow-state"><span class="chip"><span data-i18n="st.notinstalled"></span></span><span class="crow-note"><i class="ico ico-download"></i><span data-i18n="st.dl14"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-chip"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">ONNX Runtime · DirectML</span><span class="crow-ver">1.24.4</span></div>
+        <div class="crow-l2"><span data-i18n="kind.runtime"></span><i></i><span>MIT</span><i></i><span>48 MB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="dml"></div>
+      <div class="crow-state"><span class="chip"><span data-i18n="st.notinstalled"></span></span><span class="crow-note"><i class="ico ico-download"></i><span data-i18n="st.dl48"></span></span></div>
+    </div>
+
+    <div class="group"><i class="ico ico-mic"></i><span data-i18n="cat.backends"></span><span class="count">3</span></div>
+    <div class="crow">
+      <i class="ico ico-mic"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">UTAU</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.backend"></span><i></i><span>GPL-3.0-or-later</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cpu"></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-lock"></i><span data-i18n="st.builtin"></span></span><span class="crow-note"><span data-i18n="st.inuse"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-mic"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">RVC</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.backend"></span><i></i><span>GPL-3.0-or-later</span><i></i><span>86 MB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13 cuda12-legacy dml cpu"></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-check"></i><span data-i18n="st.installed"></span></span><span class="crow-note"><i class="ico ico-shield"></i><span data-i18n="st.verified4"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-mic"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">SoVITS</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.backend"></span><i></i><span>AGPL-3.0</span><i></i><span>1.2 GB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13 cuda12-legacy dml cpu"></div>
+      <div class="crow-state"><span class="chip"><span data-i18n="st.notinstalled"></span></span><span class="crow-note"><i class="ico ico-download"></i><span data-i18n="st.dl12"></span></span></div>
+    </div>
+
+    <div class="group"><i class="ico ico-stage"></i><span data-i18n="cat.stage"></span><span class="count">4</span></div>
+    <div class="crow">
+      <i class="ico ico-stage"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">Pitch model A</span><span class="crow-ver">1.2.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.ap"></span><i></i><span>Apache-2.0</span><i></i><span>24 MB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13 dml cpu"></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-check"></i><span data-i18n="st.installed"></span></span><span class="crow-note"><i class="ico ico-shield"></i><span data-i18n="st.verified2"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-stage"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">Content model A</span><span class="crow-ver">2.0.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.cm"></span><i></i><span>CC BY 4.0</span><i></i><span>190 MB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13 cuda12-legacy dml cpu"></div>
+      <div class="crow-state"><span class="chip chip--info"><i class="ico ico-upgrade"></i><span data-i18n="st.update"></span></span><span class="crow-note"><span>2.0.0</span><i class="ico ico-arrow-right"></i><span>2.1.0</span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-stage"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">Vocoder A 44.1 kHz</span><span class="crow-ver">1.0.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.vo"></span><i></i><span>Apache-2.0</span><i></i><span>56 MB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13 cuda12-legacy dml cpu"></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-check"></i><span data-i18n="st.installed"></span></span><span class="crow-note"><i class="ico ico-shield"></i><span data-i18n="st.verified2"></span></span></div>
+    </div>
+    <div class="crow is-selected">
+      <span class="tile"><i class="ico ico-stage ico--md"></i></span>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">Vocoder B 44.1 kHz</span><span class="crow-ver">1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.vo"></span><i></i><span>CC BY-NC-SA 4.0</span><i></i><span>58 MB</span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cuda13 cuda12-legacy dml cpu"></div>
+      <div class="crow-state"><span class="chip chip--warn"><i class="ico ico-warn"></i><span data-i18n="st.notbundled"></span></span><span class="crow-note"><i class="ico ico-external"></i><span data-i18n="st.fromsource"></span></span></div>
+    </div>
+
+    <div class="group"><i class="ico ico-fx"></i><span data-i18n="cat.effects"></span><span class="count">1</span></div>
+    <div class="crow">
+      <i class="ico ico-fx"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name" data-i18n="fx.name"></span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.fx"></span><i></i><span>GPL-3.0-or-later</span><i></i><span data-i18n="fx.count"></span></div>
+      </div>
+      <div class="crow-lanes lane-strip" data-lanes="cpu"></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-lock"></i><span data-i18n="st.builtin"></span></span><span class="crow-note"><span data-i18n="st.inuse"></span></span></div>
+    </div>
+
+    <div class="group"><i class="ico ico-script"></i><span data-i18n="cat.scripts"></span><span class="count">1</span><span class="group-note"><span data-i18n="sdk.label"></span><span>MIT OR Apache-2.0</span></span></div>
+    <div class="crow crow--tall">
+      <i class="ico ico-script"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name" data-i18n="sc.name"></span><span class="crow-ver">0.3.1</span></div>
+        <div class="crow-l2"><span data-i18n="kind.script"></span><i></i><span>MIT</span><i></i><span>14 KB</span></div>
+      </div>
+      <div class="crow-lanes"><span data-i18n="lanes.none"></span></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-check"></i><span data-i18n="st.installed"></span></span><span class="crow-note"><i class="ico ico-lock"></i><span data-i18n="sc.sandbox"></span></span></div>
+      <div class="crow-perm">
+        <i class="ico ico-shield ico--sm"></i>
+        <span data-i18n="perm.granted"></span>
+        <span class="chip"><i class="ico ico-check"></i><span data-i18n="perm.read"></span></span>
+        <span class="chip"><i class="ico ico-check"></i><span data-i18n="perm.write"></span></span>
+        <span class="gap"></span>
+        <span data-i18n="perm.denied"></span>
+        <span class="chip"><i class="ico ico-lock"></i><span data-i18n="perm.files"></span></span>
+        <span class="chip"><i class="ico ico-lock"></i><span data-i18n="perm.net"></span></span>
+      </div>
+    </div>
+
+    <div class="group"><i class="ico ico-theme"></i><span data-i18n="cat.themes"></span><span class="count">4</span></div>
+    <div class="crow">
+      <i class="ico ico-theme"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name">Hisui Nuri Dark</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.theme"></span><i></i><span>GPL-3.0-or-later</span></div>
+      </div>
+      <div class="crow-lanes"><span data-i18n="lanes.none"></span></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-lock"></i><span data-i18n="st.builtin"></span></span><span class="crow-note"><span data-i18n="st.inuse"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-lang"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name" lang="en">English</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.lang"></span><i></i><span>GPL-3.0-or-later</span></div>
+      </div>
+      <div class="crow-lanes"><span data-i18n="lanes.none"></span></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-lock"></i><span data-i18n="st.builtin"></span></span><span class="crow-note"><span data-uilang="en"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-lang"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name" lang="ja">日本語</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.lang"></span><i></i><span>GPL-3.0-or-later</span></div>
+      </div>
+      <div class="crow-lanes"><span data-i18n="lanes.none"></span></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-lock"></i><span data-i18n="st.builtin"></span></span><span class="crow-note"><span data-uilang="ja"></span></span></div>
+    </div>
+    <div class="crow">
+      <i class="ico ico-lang"></i>
+      <div class="crow-main">
+        <div class="crow-l1"><span class="crow-name" lang="zh-Hans">简体中文</span><span class="crow-ver">0.1.0</span></div>
+        <div class="crow-l2"><span data-i18n="kind.lang"></span><i></i><span>GPL-3.0-or-later</span></div>
+      </div>
+      <div class="crow-lanes"><span data-i18n="lanes.none"></span></div>
+      <div class="crow-state"><span class="chip"><i class="ico ico-lock"></i><span data-i18n="st.builtin"></span></span><span class="crow-note"><span data-uilang="zh"></span></span></div>
+    </div>
+    <div class="list-rest" data-rest></div>
+    </div>
+    <div class="scroll scroll--v list-scroll"><span class="scroll-thumb" style="top:2px;height:77%"></span></div>
+    </div>
+  </section>
+
+  <!-- detail of the selected component -->
+  <aside class="detail" data-pane="component-detail" data-work>
+    <div class="d-head">
+      <div class="d-title"><i class="ico ico-stage"></i><span class="title">Vocoder B 44.1 kHz</span><span class="grow"></span><span class="chip chip--warn"><i class="ico ico-warn"></i><span data-i18n="st.notbundled"></span></span></div>
+      <div class="d-id"><span class="tag">VO</span><span>vocoder.sample-b-44k</span></div>
+      <div class="d-kind" data-i18n="d.kind.value"></div>
+    </div>
+    <div class="d-block">
+      <div class="notice notice--warn cut-br">
+        <i class="ico ico-warn"></i>
+        <span class="notice-title" data-i18n="d.notice.title" data-wrap></span>
+        <span class="notice-body" data-i18n="d.notice.body" data-wrap></span>
+      </div>
+    </div>
+    <div class="d-actions">
+      <span class="btn btn--lg btn--primary cut-br"><i class="ico ico-download"></i><span data-i18n="d.download"></span></span>
+      <span class="btn btn--lg"><i class="ico ico-folder"></i><span data-i18n="d.import"></span></span>
+    </div>
+
+    <div class="sect"><span data-i18n="d.about"></span></div>
+    <div class="d-facts display">
+      <div class="d-fact"><span class="display-label" data-i18n="d.version"></span><span class="display-value">1.0</span></div>
+      <div class="d-fact"><span class="display-label" data-i18n="d.size"></span><span><span class="display-value">58 MB</span> <span class="display-label" data-i18n="d.size.note"></span></span></div>
+    </div>
+    <dl class="kv">
+      <dt data-i18n="d.licence"></dt><dd><span class="strong">CC BY-NC-SA 4.0</span></dd><dd class="kv-wide sub" data-i18n="d.licence.sub"></dd>
+      <dt data-i18n="d.commercial"></dt><dd><span class="dot dot--warn"></span><span data-i18n="d.commercial.no"></span></dd>
+      <dt data-i18n="d.lanes"></dt><dd><span class="lane-strip" data-lanes="cuda13 cuda12-legacy dml cpu"></span></dd>
+      <dt data-i18n="d.format"></dt><dd><span>44.1 kHz · hop 512 · 128 mel</span></dd>
+    </dl>
+
+    <div class="sect"><span data-i18n="d.avail"></span></div>
+    <dl class="kv">
+      <dt data-i18n="d.publisher"></dt><dd><span class="strong">Example Voice Lab</span></dd>
+      <dt data-i18n="d.source"></dt><dd><span class="avail"><span>models.example.org</span><i class="ico ico-external"></i></span><span class="sub avail"><span class="dot dot--on"></span><span data-i18n="d.source.ok"></span></span></dd>
+      <dt data-i18n="d.credit"></dt><dd></dd><dd class="kv-wide"><p class="credit prose" data-wrap lang="en"><span class="nowrap">Vocoder B 44.1 kHz by Example Voice Lab,</span> <span class="nowrap">licensed under CC BY-NC-SA 4.0</span></p></dd>
+      <dd class="d-note" data-wrap><span class="prose d-line" data-i18n="d.avail.note1"></span><span class="prose d-line" data-i18n="d.avail.note2"></span></dd>
+      <dt data-i18n="d.catalogue"></dt><dd><span class="chip"><i class="ico ico-shield"></i><span data-i18n="d.catalogue.ok"></span></span></dd>
+      <dt data-i18n="d.hash"></dt><dd><span class="muted" data-i18n="d.hash.sub"></span></dd><dd class="kv-wide"><span class="hash display"><span class="display-value">9f2c41d07ab35e88c1f6d2b94a7e0353</span><span class="display-value">6be81fd4c20a97e35d18f4a6b07c2e19</span></span></dd>
+    </dl>
+  </aside>
+</main>
+
+<footer class="statusbar" data-pane="status-bar">
+  <div class="sb-item"><i class="ico ico-shield"></i><span data-i18n="sb.catalogue"></span></div>
+  <div class="sb-item"><span data-i18n="sb.counts"></span></div>
+  <div class="sb-spacer"></div>
+  <div class="sb-item"><i class="ico ico-disk"></i><span data-i18n="sb.disk"></span><span>2.3 GB</span></div>
+</footer>
+
+<script>
+/* the one strings table of this page */
+var STRINGS = {
+  "w.title": { en: "Components and backends", ja: "コンポーネントとバックエンド", zh: "组件与后端" },
+  "w.dock": { en: "Dock into main window", ja: "メインウィンドウに戻す", zh: "停靠回主窗口" },
+  "tb.search": { en: "Search components", ja: "コンポーネントを検索", zh: "搜索组件" },
+  "tb.status": { en: "Status", ja: "状態", zh: "状态" },
+  "tb.status.all": { en: "All", ja: "すべて", zh: "全部" },
+  "tb.check": { en: "Check for updates", ja: "アップデートを確認", zh: "检查更新" },
+  "tb.file": { en: "Install from file…", ja: "ファイルからインストール…", zh: "从文件安装…" },
+
+  "cat.all": { en: "All components", ja: "すべてのコンポーネント", zh: "全部组件" },
+  "cat.runtimes": { en: "Hardware runtimes", ja: "ハードウェア用ランタイム", zh: "硬件运行时" },
+  "cat.backends": { en: "Voice backends", ja: "音声バックエンド", zh: "合成后端" },
+  "cat.stage": { en: "Stage models", ja: "ステージモデル", zh: "阶段模型" },
+  "cat.stage.ap": { en: "Auto-pitch", ja: "自動ピッチ", zh: "自动音高" },
+  "cat.stage.cm": { en: "Content models", ja: "コンテンツモデル", zh: "内容模型" },
+  "cat.stage.vo": { en: "Vocoders", ja: "ボコーダー", zh: "声码器" },
+  "cat.effects": { en: "Effects", ja: "エフェクト", zh: "效果器" },
+  "cat.scripts": { en: "Script plugins", ja: "スクリプトプラグイン", zh: "脚本插件" },
+  "cat.themes": { en: "Themes and languages", ja: "テーマと言語", zh: "主题与语言" },
+  "col.component": { en: "Component", ja: "コンポーネント", zh: "组件" },
+  "col.lanes": { en: "Hardware", ja: "ハードウェア", zh: "硬件" },
+  "col.status": { en: "Status", ja: "状態", zh: "状态" },
+
+  "lanes.title": { en: "Hardware on this computer", ja: "このコンピューターのハードウェア", zh: "本机硬件" },
+  "lanes.ready": { en: "Ready", ja: "使用可能", zh: "可用" },
+  "lanes.noruntime": { en: "No runtime", ja: "ランタイムなし", zh: "未安装运行时" },
+  "lanes.noruntime.tip": { en: "The runtime for this hardware is not installed. Install it from the list.", ja: "このハードウェア用のランタイムがインストールされていません。一覧からインストールできます。", zh: "尚未安装用于此硬件的运行时，可在列表中安装。" },
+  "lanes.none": { en: "Not applicable", ja: "該当なし", zh: "不适用" },
+  "lane.cuda13": { en: "GPU with CUDA 13", ja: "CUDA 13\u00A0対応の\u00A0GPU", zh: "支持\u00A0CUDA 13\u00A0的\u00A0GPU" },
+  "lane.cuda12-legacy": { en: "GPU with CUDA 12 (older drivers)", ja: "CUDA 12\u00A0対応の\u00A0GPU（旧ドライバー向け）", zh: "支持\u00A0CUDA 12\u00A0的\u00A0GPU（适用于旧版驱动）" },
+  "lane.dml": { en: "Any GPU with DirectX 12 (DirectML)", ja: "DirectX 12\u00A0対応の\u00A0GPU（DirectML）", zh: "支持\u00A0DirectX 12\u00A0的\u00A0GPU（DirectML）" },
+  "lane.cpu": { en: "Processor only, no GPU needed", ja: "CPU\u00A0のみで動作（GPU\u00A0不要）", zh: "仅使用\u00A0CPU，无需\u00A0GPU" },
+  "hw.load": { en: "Load", ja: "使用率", zh: "利用率" },
+  "hw.vram": { en: "VRAM", ja: "VRAM", zh: "显存" },
+  "hw.vram.long": { en: "Video memory", ja: "ビデオメモリ", zh: "显存" },
+  "hw.ram": { en: "Memory", ja: "メモリ", zh: "内存" },
+  "hw.other": { en: "Other programs", ja: "他のプログラム", zh: "其他程序" },
+  "hw.sub.own": { en: "UtaiEditor {o}", ja: "UtaiEditor\u00A0{o}", zh: "UtaiEditor\u00A0{o}" },
+  "hw.sub.other": { en: "Other {x}", ja: "その他\u00A0{x}", zh: "其他\u00A0{x}" },
+  "hw.sub.free": { en: "{f} free", ja: "空き\u00A0{f}", zh: "空闲\u00A0{f}" },
+  "hw.tip.line": { en: "{c}: {a} in use, UtaiEditor {o}, other programs {x}, {f} free", ja: "{c}：使用中\u00A0{a}、UtaiEditor\u00A0{o}、他のプログラム\u00A0{x}、空き\u00A0{f}", zh: "{c}：已用\u00A0{a}，UtaiEditor\u00A0{o}，其他程序\u00A0{x}，空闲\u00A0{f}" },
+  "hw.cause.load": { en: "Other programs are using most of {d}. Renders will be slower.", ja: "他のプログラムが\u00A0{d}\u00A0の大半を使用しています。レンダリングが遅くなります。", zh: "其他程序占用了\u00A0{d}\u00A0的大部分算力，渲染会变慢。" },
+  "hw.cause.vram": { en: "Video memory is almost full. Another model may not fit.", ja: "ビデオメモリの空きがわずかです。別のモデルを読み込めない可能性があります。", zh: "显存即将用尽，可能无法再加载其他模型。" },
+  "hw.cause.ram": { en: "Memory is almost full.", ja: "メモリの空きがわずかです。", zh: "内存即将用尽。" },
+
+  "kind.runtime": { en: "Runtime", ja: "ランタイム", zh: "运行时" },
+  "kind.backend": { en: "Voice backend", ja: "音声バックエンド", zh: "合成后端" },
+  "kind.ap": { en: "Auto-pitch model", ja: "自動ピッチモデル", zh: "自动音高模型" },
+  "kind.cm": { en: "Content model", ja: "コンテンツモデル", zh: "内容模型" },
+  "kind.vo": { en: "Vocoder", ja: "ボコーダー", zh: "声码器" },
+  "kind.script": { en: "Script plugin", ja: "スクリプトプラグイン", zh: "脚本插件" },
+  "kind.theme": { en: "Theme", ja: "テーマ", zh: "主题" },
+  "kind.lang": { en: "Interface language", ja: "表示言語", zh: "界面语言" },
+
+  "st.installed": { en: "Installed", ja: "インストール済み", zh: "已安装" },
+  "st.notinstalled": { en: "Not installed", ja: "未インストール", zh: "未安装" },
+  "st.update": { en: "Update available", ja: "アップデートあり", zh: "有可用更新" },
+  "st.notbundled": { en: "Not bundled", ja: "同梱なし", zh: "未内置" },
+  "st.builtin": { en: "Built in", ja: "内蔵", zh: "内置" },
+  "st.available": { en: "Available", ja: "選択可能", zh: "可选用" },
+  "st.inuse": { en: "In use", ja: "使用中", zh: "使用中" },
+  "st.fromsource": { en: "Download from source", ja: "配布元から入手", zh: "从原始来源下载" },
+  "st.verified2": { en: "2 file hashes verified", ja: "2 ファイルを検証済み", zh: "2\u00A0个文件哈希已校验" },
+  "st.verified4": { en: "4 file hashes verified", ja: "4 ファイルを検証済み", zh: "4\u00A0个文件哈希已校验" },
+  "st.verified6": { en: "6 file hashes verified", ja: "6 ファイルを検証済み", zh: "6\u00A0个文件哈希已校验" },
+  "st.dl48": { en: "Download 48 MB", ja: "48 MB\u00A0をダウンロード", zh: "下载\u00A048 MB" },
+  "st.dl12": { en: "Download 1.2 GB", ja: "1.2 GB\u00A0をダウンロード", zh: "下载\u00A01.2 GB" },
+  "st.dl14": { en: "Download 1.4 GB", ja: "1.4 GB\u00A0をダウンロード", zh: "下载\u00A01.4 GB" },
+
+  "fx.name": { en: "Built-in effects", ja: "内蔵エフェクト", zh: "内置效果器" },
+  "kind.fx": { en: "Effect pack", ja: "エフェクトパック", zh: "效果器包" },
+  "fx.count": { en: "5 effects", ja: "エフェクト\u00A05\u00A0種", zh: "5\u00A0个效果器" },
+  "sc.name": { en: "Lyric tools", ja: "歌詞ツール", zh: "歌词工具" },
+  "sdk.label": { en: "Plugin SDK licence", ja: "プラグイン\u00A0SDK\u00A0のライセンス", zh: "插件\u00A0SDK\u00A0许可证" },
+  "sc.sandbox": { en: "Runs in the sandbox", ja: "サンドボックス内で実行", zh: "在沙箱中运行" },
+  "perm.granted": { en: "Granted", ja: "許可済み", zh: "已授权" },
+  "perm.read": { en: "Read notes and lyrics", ja: "ノートと歌詞の読み取り", zh: "读取音符与歌词" },
+  "perm.write": { en: "Edit notes and lyrics", ja: "ノートと歌詞の編集", zh: "编辑音符与歌词" },
+  "perm.denied": { en: "Not granted", ja: "未許可", zh: "未授权" },
+  "perm.files": { en: "Files", ja: "ファイル", zh: "文件" },
+  "perm.net": { en: "Network", ja: "ネットワーク", zh: "网络" },
+
+  "d.notice.title": { en: "Not bundled: download from the original source", ja: "同梱されていません：配布元からダウンロードしてください", zh: "未内置：请从原始来源下载" },
+  "d.notice.body": { en: "This vocoder has a non-commercial licence, so UtaiEditor does not ship it. Get it from its publisher. The file is checked against the pinned hash before it is used.", ja: "このボコーダーは非営利ライセンスのため、UtaiEditor\u00A0には同梱していません。配布元から入手してください。ファイルは使用前に、固定されたハッシュと照合されます。", zh: "此声码器采用非商业许可，UtaiEditor\u00A0未内置。请从发布方获取，使用前会核对固定的哈希值。" },
+  "d.download": { en: "Download", ja: "ダウンロード", zh: "下载" },
+  "d.import": { en: "Import a file…", ja: "ファイルを取り込む…", zh: "导入文件…" },
+  "d.about": { en: "About this component", ja: "このコンポーネントについて", zh: "关于此组件" },
+  "d.kind.value": { en: "Vocoder (stage model)", ja: "ボコーダー（ステージモデル）", zh: "声码器（阶段模型）" },
+  "d.version": { en: "Version", ja: "バージョン", zh: "版本" },
+  "d.size": { en: "Size", ja: "サイズ", zh: "大小" },
+  "d.size.note": { en: "to download", ja: "ダウンロードが必要", zh: "需下载" },
+  "d.licence": { en: "Licence", ja: "ライセンス", zh: "许可证" },
+  "d.licence.sub": { en: "Non-commercial · share-alike · attribution", ja: "非営利のみ・継承・クレジット表示が必要", zh: "仅限非商业性使用、相同方式共享、需署名" },
+  "d.commercial": { en: "Commercial use", ja: "商用利用", zh: "商业使用" },
+  "d.commercial.no": { en: "Not allowed by the licence", ja: "ライセンス上、不可", zh: "许可证不允许" },
+  "d.lanes": { en: "Runs on", ja: "対応ハードウェア", zh: "支持的硬件" },
+  "d.format": { en: "Audio format", ja: "音声形式", zh: "音频规格" },
+  "d.avail": { en: "Availability and integrity", ja: "入手元と完全性", zh: "来源与完整性" },
+  "d.publisher": { en: "Publisher", ja: "提供元", zh: "发布方" },
+  "d.source": { en: "Source", ja: "配布元", zh: "来源" },
+  "d.source.ok": { en: "Reachable, checked today at 09:12", ja: "アクセス可能（今日\u00A009:12\u00A0に確認）", zh: "可以访问（今天\u00A009:12\u00A0检查）" },
+  "d.credit": { en: "Attribution", ja: "クレジット表記", zh: "署名信息" },
+  "d.avail.note1": { en: "The publisher can move or remove this file at any time.", ja: "配布元がこのファイルを移動・削除することがあります。", zh: "发布方可能随时移动或删除此文件。" },
+  "d.avail.note2": { en: "If the download fails, import a copy you already have.", ja: "取得できない場合は、手元のファイルを取り込めます。", zh: "如果下载失败，请导入你已有的文件。" },
+  "d.catalogue": { en: "Catalogue entry", ja: "カタログ項目", zh: "目录条目" },
+  "d.catalogue.ok": { en: "Signature verified", ja: "署名を検証済み", zh: "签名已校验" },
+  "d.hash": { en: "Pinned SHA-256", ja: "固定\u00A0SHA-256", zh: "固定\u00A0SHA-256" },
+  "d.hash.sub": { en: "Checked after download or import", ja: "ダウンロードまたは取り込みの後に照合", zh: "下载或导入后核对" },
+
+  "sb.catalogue": { en: "Catalogue signature verified", ja: "カタログの署名を検証済み", zh: "目录签名已校验" },
+  "sb.counts": { en: "16 components: 6 built in, 6 installed, 1 update available", ja: "16\u00A0個のコンポーネント：内蔵\u00A06\u00A0個、インストール済み\u00A06\u00A0個、アップデートあり\u00A01\u00A0件", zh: "共\u00A016\u00A0个组件：内置\u00A06\u00A0个，已安装\u00A06\u00A0个，1\u00A0个有可用更新" },
+  "sb.disk": { en: "Disk space used by components", ja: "コンポーネントの使用容量", zh: "组件占用的磁盘空间" }
+};
+
+/* the rest runs once the font files of the display face are loaded (mock.js), so that every text is measured and
+   drawn in the face it is set in */
+UTAI.start(function () {
+
+UTAI.i18n(STRINGS);
+/* the lanes and what each runs on, in plain words (the tooltip of a lane wherever it is shown) */
+var LANES = ["cuda13", "cuda12-legacy", "dml", "cpu"];
+var LANE_TIPS = { "cuda13": "lane.cuda13", "cuda12-legacy": "lane.cuda12-legacy", "dml": "lane.dml", "cpu": "lane.cpu" };
+/* the hardware of this computer: devices, their usage and their lanes, from the sample readings (sample-project.js).
+   ?load=high: a render is running and the video memory is nearly full; ?load=both: every reading is high */
+var S = UTAI.sample(), LOAD = UTAI.query.get("load");
+var HW = LOAD === "high" ? S.hardwareHigh : (LOAD === "both" ? S.hardwareBoth : S.hardware);
+UTAI.hardwarePanel(document.getElementById("hardware"), HW, {
+  load: "hw.load", vram: "hw.vram", vramLong: "hw.vram.long", ram: "hw.ram", other: "hw.other",
+  subOwn: "hw.sub.own", subOther: "hw.sub.other", subFree: "hw.sub.free", tipLine: "hw.tip.line",
+  causeLoad: "hw.cause.load", causeVram: "hw.cause.vram", causeRam: "hw.cause.ram",
+  ready: "lanes.ready", noRuntime: "lanes.noruntime", noRuntimeTip: "lanes.noruntime.tip"
+}, LANE_TIPS);
+/* lane strips: every [data-lanes] gets the four hardware lanes as cells at fixed places; the lanes it names are lit */
+Array.prototype.forEach.call(document.querySelectorAll("[data-lanes]"), function (host) {
+  var on = host.getAttribute("data-lanes").split(" ");
+  LANES.forEach(function (name) {
+    var cell = UTAI.el("span", "lane-cell" + (on.indexOf(name) >= 0 ? " is-on" : ""));
+    cell.setAttribute("title", UTAI.t(LANE_TIPS[name]));
+    cell.appendChild(UTAI.el("span", "", name));
+    host.appendChild(cell);
+  });
+});
+/* the three interface languages are built into the application; the row of the language the interface is shown in says "In use" */
+Array.prototype.forEach.call(document.querySelectorAll("[data-uilang]"), function (e) {
+  e.textContent = UTAI.t(e.getAttribute("data-uilang") === UTAI.lang ? "st.inuse" : "st.available");
+});
+UTAI.finish();
+});
+</script>
+</body>
+</html>
