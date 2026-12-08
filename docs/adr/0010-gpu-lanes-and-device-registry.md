@@ -69,7 +69,7 @@ The general pinning rules (exact versions with hashes, no nightly, pre-release o
 
 | Lane | Coverage | Inference | Training | Notes |
 | --- | --- | --- | --- | --- |
-| cuda13 | NVIDIA 20 to 50 series | ORT >= 1.27 (CUDA 13) | torch 2.15 cu132 | Driver R580 or newer |
+| cuda13 | NVIDIA 20 to 50 series | ORT CUDA 13 build (1.27 or later; exact pin in ADR-0019) | torch 2.15 cu132 | Driver R580 or newer |
 | cuda12-legacy | NVIDIA 10 series. Maxwell and Volta: torch 2.14.1 cu126 includes them, but ep-cuda12 on Windows has no kernels for them; their scope is open (see Open questions) | ORT ep-cuda12 0.4.0, cuDNN <= 9.10; fallback CUDA 12 onnxruntime-gpu 1.29.0, sm_61 coverage unverified (item 17) | torch 2.14.1 cu126, frozen | End-to-end runs still to be verified on a real GTX 10-series card |
 | dml | Any DX12 GPU; AMD, Intel and NVIDIA can fall back here | ORT 1.24.4 DirectML, frozen, legacy | none | Own process; inputs bucketed by length |
 | amd-rocm | Inference target: RDNA2 to RDNA4 via the optional Windows ML AMD GPU EP. Training: gfx1030, gfx1035, gfx1100 and gfx1201 (the pinned device packages) | Windows ML AMD GPU EP, optional | TheRock stable release therock-10.2 (torch 2.15.0+rocm10.2.0, cp312), one device package per gfx target, mirrored by us (item 12) | Official AMD wheels cover only RDNA3/4 dGPUs; wider coverage needs community reports from real hardware |
@@ -108,7 +108,7 @@ Easier:
 - A lane crash, an EP failure or a GPU reset ends one worker, not the application (ADR-0002).
 - Adding or replacing a lane means shipping a component; the core does not change.
 - The user can see which device and lane ran, and why another one did not. Driver, EP and DirectML versions are in every report.
-- One binding serves every lane, from ORT 1.24.4 on dml to the newest ORT on cuda13, and the build has no hidden download.
+- One binding serves every lane, from ORT 1.24.4 on dml to the ORT pinned for cuda13 (ADR-0019), and the build has no hidden download.
 
 Harder:
 
@@ -161,3 +161,4 @@ Risks and how we watch them:
 - Which Windows ML EPs are integrated first.
 - Which stable Windows ML SDK calls the optional acceleration path needs to make a catalogue EP ready and register it, and whether 2.6.93 has them (unverified).
 - Where the mirrored ORT, plugin EP and TheRock artefacts are hosted for users. Distribution channels are deferred (ADR-0018); the archive copies follow ADR-0019.
+- How hardware usage is sampled. Where hardware usage is shown is set in ADR-0022 item 5; the approved design (`docs/design`) shows each device's load and memory, with UtaiEditor's share, and changes a reading at most once a second. Open: the source of the numbers (OS GPU performance counters keyed by adapter LUID and mapped to registry entries, as item 1 allows, or vendor libraries, which core does not load; ADR-0002); which process samples them (core, or a resident sampler, which would then need a row in ADR-0002's process table); how UtaiEditor's share covers all processes in the guardian's Job Object; and the message type that carries the readings to the UI (ADR-0003), given that the design samples nothing while the readings are hidden. The prototype phase settles it.

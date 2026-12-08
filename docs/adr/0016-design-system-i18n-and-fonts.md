@@ -1,6 +1,6 @@
 # ADR-0016: Design system, i18n and fonts
 
-- Status: Accepted
+- Status: Accepted; items 4, 6 and 18 superseded by ADR-0022
 - Date: 2026-12-06
 
 ## Context
@@ -52,15 +52,17 @@ Themes and tokens:
 1. A theme is data only: JSON colour, font and size tokens, validated against a schema. A theme cannot contain CSS.
 2. Tokens have one typed source. It generates the CSS variables and the canvas palette. The palette is resolved once when the theme changes; renderers never read styles per frame.
 3. Tokens are grouped by meaning: surface levels, text, accent, status, track and parameter-lane colours, shape (radii, cut corners, border weights), elevation and layering, and motion. Every component uses them. A light or high-contrast theme is then one more data file.
-4. The v2 motifs stay and are applied systematically: accents with fixed roles, cut corners, bracket-letter badges, mono numeric readouts, letter-spaced brand text, kana lyrics in notes. Cut corners, border weights and elevation are tokens that every component uses. The exact hues are open (see Open questions); the icon colours above are a reference.
+4. The v2 motifs stay and are applied systematically: accents with fixed roles, cut corners, bracket-letter badges, mono numeric readouts, letter-spaced brand text, kana lyrics in notes. Cut corners, border weights and elevation are tokens that every component uses. The exact hues are open (see Open questions); the icon colours above are a reference. (superseded by ADR-0022)
 
 Controls, type and icons:
 
 5. The control kit comes before any screen: drop-down, number field with drag-to-adjust, checkbox, toggle, slider, fader, scrollbar, tabs, popover, context menu, tooltip, dialog and floating panel. Native form controls are not used. Scrollbars and sliders are drawn by the app.
-6. About six type sizes, the smallest 10 to 11 px. As the starting rule, mono type is used only for numbers, readouts and badges, plus the brand text kept from v2 (see Open questions).
+6. About six type sizes, the smallest 10 to 11 px. As the starting rule, mono type is used only for numbers, readouts and badges, plus the brand text kept from v2 (see Open questions). (superseded by ADR-0022)
 7. One angular SVG icon set, drawn in the style of the snap-toggle icons the owner approved in v2. No colour emoji.
 8. Radii 0 to 2 px. No pill buttons.
 9. One title bar.
+
+9a. On Windows the one title bar is a custom bar drawn by the app in place of the OS caption. It holds the brand mark and the wordmark, the menu, the document name and the window controls. A detached panel window has a slim bar of the same kind without a menu. This is the form that the approved visual design of ADR-0022 draws. Drawing it on Windows 10 and 11 depends on the shell that the bake-off of ADR-0015 item 11 chooses. (settled on 2026-12-08)
 
 Input:
 
@@ -84,13 +86,18 @@ i18n:
 
 Fonts:
 
-18. Latin, Japanese and Simplified Chinese fonts are bundled, under licences such as OFL, about 10 to 20 MB in total. They are never fetched from the network.
+18. Latin, Japanese and Simplified Chinese fonts are bundled, under licences such as OFL, about 10 to 20 MB in total. They are never fetched from the network. (superseded by ADR-0022)
 19. The UI selects its font stack with `:lang()` from the UI language, and the document `lang` follows the UI language.
 20. Lyrics use the glyphs of their own language, per note, independent of the UI language, in the DOM and on the canvas.
 
 Definition of done for UI:
 
 21. A screen is done only after screenshots in all three languages are checked: all information present, no broken wrapping or truncation, and a sound appearance. A native control, an emoji, a colour that bypasses the tokens or a radius above the limit means the screen is not done. The check is a checklist plus a screenshot comparison script, not memory.
+
+Settled with the approved visual design (ADR-0022):
+
+22. The accent hues are derived from the icon reference: jade for structure and mint for the live signal. Pink marks the playhead, as in v2, and violet marks ranges and part boundaries. The exact hues and all their roles are those of the approved visual design. (settled on 2026-12-08)
+23. Cut corners mark rank and stay rare: the one primary action of a window, the active tab, notices, stage slots, and dialogs and floating panels. Their sizes are those of the approved visual design. (settled on 2026-12-08)
 
 ## Consequences
 
@@ -132,13 +139,11 @@ Risks and how we watch them:
 
 ## Open questions
 
-- Accent hues: keep the v2 hues (teal `#39c5bb`, purple, pink) in their roles, derive new hues from the icon reference, or mix. To be settled with design mock-ups.
 - Icon look: pixel-like or smooth vector. Both are delivered as SVG.
 - Whether light or high-contrast themes ship, and when.
-- How far the cut-corner motif extends beyond dialogs.
 - The default wheel direction in timeline views (horizontal or vertical).
-- Title bar: a custom frameless bar that holds the menu, or the OS caption with a toolbar.
+- Title bar on macOS. The approved design follows the Windows form of item 9a and does not draw the Mac layout (window controls on the left, the system menu bar).
 - What user themes may change: colours only, or also fonts, sizes and radii, and whether the radius limit binds user themes.
-- Which font families are bundled for Latin, Japanese and Simplified Chinese.
-- How far mono type goes beyond numbers, readouts and badges, including whether the v2 brand text stays mono. To be settled with design mock-ups.
+- Which font families are bundled for Latin, Japanese and Simplified Chinese text, and which family sets the monospace. The approved design proposes the IBM Plex families, with Noto Sans JP and SC and a Latin companion as the alternative, and draws its mockups with system fonts as stand-ins. The display face of the live readouts is settled in ADR-0022, and which of its cuts are bundled is open there.
+- Whether positions and times in fields, or the marks of a ruler at a size where the display face holds, move from the monospace to the display face. The rest of the reach of the monospace and of the display face is settled in ADR-0022.
 - Whether a Traditional Chinese OS locale maps to the Simplified Chinese UI or falls back to English.

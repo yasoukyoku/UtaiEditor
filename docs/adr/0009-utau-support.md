@@ -1,7 +1,7 @@
 # ADR-0009: UTAU support
 
 - Status: Accepted
-- Status note: The export rule of item 17 (the export policy of ADR-0007) is proposed, awaiting owner review.
+- Owner review: 2026-12-07, item 17 confirmed
 - Date: 2026-12-06
 
 ## Context
@@ -63,8 +63,8 @@ Lessons from UtaiSynthesizer (v2): its UST import kept only lyric, note number, 
 ### Score files
 
 15. UtaiEditor reads UST and USTX.
-16. It writes USTX no newer than 0.10, so that OpenUtau can open the files.
-17. Imports keep all tempo and meter changes (ADR-0007). UST and USTX export of tempo and meter changes follows the export policy of ADR-0007 (proposed, awaiting owner review).
+16. It writes USTX no newer than 0.10, so that OpenUtau can open the files. It also writes UST, under the export policy of ADR-0007.
+17. Imports keep all tempo and meter changes (ADR-0007). UST and USTX export of tempo and meter changes follows the export policy of ADR-0007.
 18. Known quirks are handled explicitly and never silently:
     - `#Charset:` in oto.ini is honoured.
     - On import, the unit of the `t` flag is resolved per resampler (mechanism open, see Open questions), and the chosen unit is shown to the user. It is never assumed silently. Flags written after `t` are not dropped silently.
@@ -98,7 +98,7 @@ Harder:
 - External executables need staging copies of samples, which costs disk space and copy time.
 - Per-note processes on Windows cost about 15 ms each before any work. Caching and parallelism must keep renders usable.
 - Flag semantics differ between resamplers, so imports need per-resampler knowledge.
-- Writing USTX 0.10, as the proposed export policy in ADR-0007 does, ties our exporter to OpenUtau's format, which keeps changing; each new version needs a review.
+- Writing USTX 0.10, as the export policy of ADR-0007 does, ties our exporter to OpenUtau's format, which keeps changing; each new version needs a review.
 
 Risks and how we watch them:
 
@@ -113,7 +113,7 @@ Risks and how we watch them:
 - Running the built-in resampler inside core or the UI process, as OpenUtau runs worldline in its main process. A native fault would end the application (ADR-0002).
 - Copying OpenUtau's failure handling. Ignored exit codes and silent empty output break the rule that nothing may vanish silently.
 - Writing feature caches into voicebank folders, as UTAU and OpenUtau do. The owner ruled this out.
-- Writing an older USTX version, as v2 did with 0.6. That relies on OpenUtau's upgrade path. A version newer than 0.10 would be refused. Not chosen in the export policy of ADR-0007 (proposed, awaiting owner review).
+- Writing an older USTX version, as v2 did with 0.6. That relies on OpenUtau's upgrade path. A version newer than 0.10 would be refused. Not chosen in the export policy of ADR-0007.
 - Delegating rendering to OpenUtau through a USTX round trip. That is not UTAU support inside the editor, and the round trip loses data.
 
 ## Open questions
@@ -126,7 +126,7 @@ Risks and how we watch them:
 - Default parallelism and timeout values for external processes (OpenUtau defaults to 2 render threads).
 - An opt-in persistent server mode for neural resamplers, so a model loads once instead of once per note.
 - Whether a failed external resampler may fall back to the built-in engine, and if so how that fallback is shown.
-- Whether GPL-3.0 resamplers may be bundled with the GPL-3.0-or-later application code (ADR-0017), and how to ship kuresampler (MPL-2.0).
+- Whether GPL-3.0 resamplers (macres, world4utau, the tn_fnds forks) may be bundled with the GPL-3.0-or-later application code (ADR-0017), and how to ship kuresampler (MPL-2.0). For each GPL-3.0 resampler, whether its licence is GPL-3.0-only or GPL-3.0-or-later is not recorded and must be checked: a binary that includes GPL-3.0-only code can be distributed only under GPL-3.0, as ADR-0017 item 10 shows for ASIO. Also open: whether shipping them as separate executables, started through the bridge, keeps the release GPL-3.0-or-later; the research suggested a separate optional download with source.
 - The trust prompt for external resampler executables. It is part of the plugin trust flow, which ADR-0004 owns.
 - If external resamplers and wavtools get a nested job of their own (open in ADR-0002), whether that job sets JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION. ADR-0013 owns the error-mode and job flags and keeps this open.
 - Voicebank archive extraction: path traversal checks and the code page of file names in zip archives (ADR-0012, ADR-0014).

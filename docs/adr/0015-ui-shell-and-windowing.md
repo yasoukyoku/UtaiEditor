@@ -1,7 +1,8 @@
 # ADR-0015: UI shell and windowing
 
 - Status: Accepted
-- Status note: Item 14 (the web runtime of a macOS port) is proposed, awaiting owner review.
+- Owner review: 2026-12-07, item 14 confirmed
+- Status note: Item 11b (how the bake-off compares the candidates) is proposed, awaiting owner review.
 - Date: 2026-12-06
 
 ## Context
@@ -35,7 +36,7 @@ External facts as of 2026-12:
 - No reliable 2026 memory comparison between the two shells was found. The only primary Windows measurement (2022) showed WebView2 at or above Electron, so "Tauri is lighter" is not assumed.
 - Design notes of UtaiSynthesizer (v2) cite a GPU compositor black screen under Electron on a recent NVIDIA GPU generation as one reason for leaving Electron (UTAI (v1) used Electron). The cause was never recorded; the report is unverified, and so is whether current Electron still shows it.
 
-The owner's principle is that nothing the product depends on may change its version by itself (ADR-0019). For the shell on Windows this means a bundled web runtime at a version we pin. Whether the same holds for a macOS port is item 14.
+The owner's principle is that nothing the product depends on may change its version by itself (ADR-0019). For the shell on Windows this means a bundled web runtime at a version we pin. The owner decided on 2026-12-07 that a macOS port does not use the system web view; it also uses a bundled web runtime at a version we pin (item 14).
 
 The owner decided on 2026-12-06 that Electron is not ruled out. Tauri 2 with the Fixed Version WebView2 runtime and Electron are both prototyped and compared by the gates below. This ADR records what holds whichever shell wins, and the bake-off with its gates. The winner will be recorded in a new ADR.
 
@@ -53,7 +54,7 @@ Settled now, whichever shell wins:
 8. For either candidate, the browser engine ships with the app at a version we pin. It never updates itself under the app. We decide when to upgrade, and we switch only after the automated tests pass. The pin is checked at run time:
    - Tauri sets `webviewInstallMode` to `fixedRuntime` explicitly.
    - The guardian, which starts the UI process (ADR-0002), sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` to the bundled runtime in `app/<version>/webview2` and removes every other `WEBVIEW2_*` variable from the UI process environment.
-   - At startup the shell logs the engine version it actually loaded and the user data folder it actually uses. It fails with a coded error (ADR-0013) if the version is not the bundled version, if the user data folder is not the per-major folder of the next bullet, or if the bundled folder is missing. It never falls back to an installed evergreen runtime.
+   - At startup the shell logs the engine version it actually loaded and the user data folder it actually uses, and it reads and logs the WebView2 policy values under HKLM and HKCU. It fails with a coded error (ADR-0013) if the version is not the bundled version, if the user data folder is not the per-major folder of the next bullet, if a policy value would change the runtime folder, the user data folder or the browser arguments, or if the bundled folder is missing. It never falls back to an installed evergreen runtime.
    - Each runtime major gets its own user data folder under `webview/` in the app root (ADR-0014), so that a rollback to the previous version starts cleanly.
    - No self-updater is used in any form, including `tauri-plugin-updater`, Electron's `autoUpdater` and `electron-updater` (ADR-0019). A new runtime reaches users only through the guardian's update path (ADR-0018).
 
@@ -63,13 +64,15 @@ Pending the bake-off:
 
 | | Tauri 2 + Fixed Version WebView2 | Electron (bundled Chromium) |
 | --- | --- | --- |
-| Version pinning | Possible: runtime in the versioned program folder (`app/<version>/webview2`); we ship its security updates on Edge's 2-week major cadence; only the latest two majors stay downloadable, so we archive every runtime we ship (ADR-0019); environment variables and policy values can redirect the pin, so item 8 removes and checks them | Pinned by design; 8-week majors and only the latest 3 supported, so we must follow upgrades; security fixes are backports to an older Chromium (inferred) |
+| Version pinning | Possible: runtime in the versioned program folder (`app/<version>/webview2`); Edge ships a new major every 2 weeks; only the latest two majors stay downloadable, so we archive every runtime we ship (ADR-0019); environment variables and policy values can redirect the pin, so item 8 removes and checks them | Pinned by design; 8-week majors and only the latest 3 supported, so we must follow upgrades; security fixes are backports to an older Chromium (inferred) |
 | Size on Windows | About +180 MB in the installer (Tauri); over 250 MB unpacked (Microsoft) | 158.65 MB zip, 375.1 MB unpacked (45.6.1, x64) |
 | Process failure handling | No ready hook in Tauri; must reach the WebView2 native API through `with_webview` | Built-in events; built-in crashpad with a configurable dump folder |
-| Community Mac port | Tauri switches to the system WKWebView (WebKitGTK on Linux), whose version cannot be pinned; IME confirming Enter most likely still out of order; behaviour differs from Windows. Under item 14 (proposed, awaiting owner review), a Mac port would use another shell | Same bundled engine, same behaviour |
+| Community Mac port | Tauri switches to the system WKWebView (WebKitGTK on Linux), whose version cannot be pinned; IME confirming Enter most likely still out of order; behaviour differs from Windows. Under item 14, a Mac port would use another shell | Same bundled engine, same behaviour |
 | Portable | Possible; needs an ACL grant on Windows 10 and, from runtime 159, on Windows 11; cannot run from a network path | Possible as an unpacked folder; its own "portable" format unpacks to the temporary directory and is not used |
 | Windows 10 support horizon | Runtime updates on Windows 10 22H2 until at least October 2028 | Not checked |
 | History | Used by UtaiSynthesizer (v2) | Used by UTAI (v1); unexplained compositor black screen on record (unverified) |
+
+For both candidates, security updates of the bundled runtime follow ADR-0018 item 27.
 
 10. The winner must meet these conditions, taken from the comparison:
     - Tauri: the Fixed Version runtime ships inside the versioned program folder (`app/<version>/webview2`), never the evergreen runtime, and `webviewInstallMode` is `fixedRuntime`. The WebView user data folders are under `webview/` in the app root (ADR-0014), one per runtime major (item 8). Process-failure handlers are registered on the WebView2 native API through `with_webview`. The runtime folder needs an RX grant to `*S-1-15-2-2` and `*S-1-15-2-1`. The guardian verifies the grant at every start and applies it when it is missing, for example after the app root was unzipped or copied. The installer, the guardian's update path and any repair step apply and verify it as well. This applies on Windows 10 and, from runtime 159, on Windows 11.
@@ -78,7 +81,7 @@ Pending the bake-off:
     1. Lyric entry in the piano roll with a Japanese IME and a Chinese IME. An Enter that confirms a composition must not commit the lyric.
     2. 5000 notes with dense pitch curves scroll and zoom at 60 fps on an integrated GPU.
     3. Killing the renderer process of a popped-out window recovers that window without data loss, and the main window and other pop-outs keep running without a reload.
-    4. Relocation: copy the whole app root to another drive and start it there, on clean Windows 10 22H2 and Windows 11 virtual machines with runtime 159 or later, once under an ASCII parent folder and once under a non-ASCII parent folder. The guardian, the shell and the bundled runtime must start from the moved folder. Under the non-ASCII parent, the data-root rule of ADR-0014 item 8 must be shown, and the app must run once the data root is on an ASCII path. The result is recorded.
+    4. Relocation: copy the whole app root to another drive and start it there, on clean Windows 10 22H2 and Windows 11 virtual machines with runtime 159 or later, once under an ASCII parent folder and once under a non-ASCII parent folder. The guardian, the shell and the bundled runtime must start from the moved folder. Under the non-ASCII parent, the data-root rule of ADR-0014 item 8 must be shown, and the app must run once the data root is on an ASCII path. One more run places the app root on a FAT or exFAT volume (ADR-0014, Consequences). Such a volume cannot hold the data root, so the data-root rule of ADR-0014 item 8 must be shown there (ADR-0014 item 3). Whether the bundled runtime can start from such a volume at all is untested (see Risks); if it cannot, the run records the coded error (ADR-0013) and whether the rule was shown, and how the rule is shown in that case is open (see Open questions). Once the data root is on an ASCII path on NTFS, the guardian, the shell and the bundled runtime either start from that program folder or the start fails with a coded error (ADR-0013); which of the two holds is untested (see Risks). The result is recorded.
     5. Han characters in lyrics use the glyph forms of each note's language (Japanese forms for Japanese lyrics, Chinese forms for Chinese lyrics), in the DOM and on the canvas.
     6. A data-only theme file applies to both the DOM and the canvas (ADR-0016).
     7. Electron only: re-test the recorded compositor black screen on current hardware of the affected GPU generation.
@@ -87,6 +90,11 @@ Pending the bake-off:
     10. Rollback: after a run on runtime N, roll back to N-1. The app must start, and settings must come from `config/`, not from web storage.
     11. UI silence: during the whole end-to-end suite, no render audio session belongs to the UI process tree (checked by session enumeration; on Windows 11 also by process loopback capture, which needs build 20348 or later). IsDocumentPlayingAudio (WebView2) or isCurrentlyAudible (Electron) never becomes true. Before the suite, a tone played in a muted test window checks that the engine reports the audible state under the mute at all (documented for WebView2, unverified for Electron). Pressing unhandled Alt+letter combinations produces no system beep.
     12. Clock record round trip: the clock record (ADR-0003, ADR-0008) reaches every window, by shared buffer or binary message, and the error between the displayed and the audible playhead is measured.
+    13. Job containment: on each candidate, the shell's whole process tree (the WebView2 browser process and its sandboxed children, or Electron's helper processes, and the crash handler) runs inside the guardian's kill-on-close Job without breakaway (ADR-0002 item 3). Killing the guardian leaves none of these processes running, and a crash injected into a web-engine process still writes a crash dump.
+
+11a. A candidate that fails a gate of item 11 is not chosen. The choice is recorded in a new ADR and reported to the owner, who may overrule it (owner decision, 2026-12-08). (settled on 2026-12-08)
+
+11b. If both candidates pass every gate, they are compared on these points, in this order: whether one shell can serve both Windows and a macOS port (item 14); the size of the installer on Windows; how long the shell can be supported on Windows 10; and the burden of shipping the security updates of its web engine (item 9). If neither candidate passes every gate, the failed gates are reported to the owner before anything else is decided. (proposed, awaiting owner review)
 
 Also settled now, whichever shell wins:
 
@@ -105,9 +113,7 @@ Also settled now, whichever shell wins:
 
     The exact policy string, including that IPC endpoint and the tile scheme, is fixed in the shell prototype (see Open questions). A CI check asserts these directives on every window page (`docs/dev/ui-audio-lint.md` rule 9). The security update policy for the bundled engine rests on this item (ADR-0018).
 
-Awaiting owner review:
-
-14. A macOS port also uses a web runtime whose version we pin, as item 8 requires on Windows. The shell layer stays thin and replaceable: the UI is web code that reaches core through the protocol of ADR-0003. A macOS port can therefore use Electron even if Windows uses Tauri. If the owner instead accepts Tauri's system WKWebView on macOS, it becomes a documented exception, and the scoring of the Mac-port row in item 9 changes with it. The owner's review is needed before the bake-off is scored (proposed, awaiting owner review).
+14. A macOS port does not use the system WKWebView (owner decision, 2026-12-07). It also uses a bundled web runtime whose version we pin, as item 8 requires on Windows, and runs the same web UI. The shell layer stays thin and replaceable: the UI is web code that reaches core through the protocol of ADR-0003. A macOS port can therefore use Electron even if Windows uses Tauri. The project recommends Electron for a macOS port.
 
 ## Consequences
 
@@ -125,17 +131,17 @@ Harder:
 - Interactive gestures cannot wait for a core round trip on every frame. v2 painted drag previews locally with the same integer maths as the commit and committed once on release; a similar pattern is expected here (inferred, to be confirmed in the prototype).
 - Keyboard focus and undo scope span several windows. Commands go to the focused pane (ADR-0007).
 - Both candidates add a large runtime and make us ship its security updates (sizes and cadence above; policy in ADR-0018).
-- The guardian must control the environment of the UI process, and the shell must check the loaded engine version at every start (item 8).
+- The guardian must control the environment of the UI process, and the shell must check the loaded engine version and the WebView2 policy values at every start (item 8).
 - Two prototypes cost time before feature work starts.
 
 Risks and how we watch them:
 
 - Whether each window really gets its own renderer process depends on the engine's process model; same-site pages may share a renderer. Gate 3 checks this on both candidates (unverified).
-- Whether the browser engine's child processes and its crash handler work inside the guardian's kill-on-close Job without breakaway is not verified. It must be tested before the process topology is fixed (ADR-0002).
-- The Fixed Version ACL grant may not survive a copied folder (inferred). The guardian re-applies it at start (item 10), and gate 4 checks this on Windows 10 and Windows 11. Whether the grant can be applied, or is needed at all, on FAT and exFAT volumes is untested.
+- Whether the browser engine's child processes and its crash handler work inside the guardian's kill-on-close Job without breakaway is not verified. Gate 13 tests it on both candidates before the process topology is fixed (ADR-0002).
+- The Fixed Version ACL grant may not survive a copied folder (inferred). The guardian re-applies it at start (item 10), and gate 4 checks this on Windows 10 and Windows 11. Whether the grant can be applied, or is needed at all, on FAT and exFAT volumes is untested; gate 4 records the result.
 - Fixed Version security builds for Windows 10 are guaranteed only until October 2028: Microsoft states updates on Windows 10 22H2 until at least that date. If Tauri wins, the Windows 10 floor must be reviewed before then. The Windows 10 horizon of Electron was not checked.
 - Electron's security depends on how quickly its team backports fixes to an older Chromium (inferred).
-- A macOS port may need a different shell from Windows (item 14), so shell-specific code must stay small. If the owner instead allows the system web view, the port inherits the out-of-order IME confirming Enter and canvas `lang` in preview only, and needs its own guard and its own run of gates 1 and 5.
+- A macOS port may need a different shell from Windows (item 14), so shell-specific code must stay small.
 - Whether Electron reports audible state while a webContents is muted is unverified. If it does not, the Electron half of the audio-state guard of item 12 can never fire. Gate 11 checks it with a tone in a muted test window.
 - An unhandled Alt+letter key plays the default beep in Win32 windows; whether a WebView2 window under Tauri does this is unverified. System sounds may play outside the app's audio session, so session enumeration may miss them; gate 11 therefore also checks for the beep.
 - Process loopback capture needs build 20348 or later, so on Windows 10 22H2 the UI-silence gate relies on session enumeration and the webview audio state alone.
@@ -152,12 +158,15 @@ Risks and how we watch them:
 - **Qt 6 through cxx-qt.** Mature IME and native floating docks (KDDockWidgets, GPL or commercial; the GPL option is likely open to us under ADR-0017, inferred), but cxx-qt is in early development, has no Rust bindings for QWidgets, and adds C++ and LGPL obligations.
 - **Avalonia (.NET, the toolkit of OpenUtau).** Mature IME, MIT docking with native floating windows, and OpenUtau's detachable piano roll as a precedent. It adds a .NET runtime and a second language, against the goal of few external dependencies.
 - **Choosing a shell now without prototypes.** Each candidate has one hard flaw, so the choice is left to the gates.
-- **The system web view for a macOS port, as a documented exception.** Not chosen: its version cannot be pinned, so item 14 does not take this route unless the owner chooses it (proposed, awaiting owner review).
+- **The system web view for a macOS port, as a documented exception.** Not chosen: its version cannot be pinned, and the owner ruled it out on 2026-12-07 (item 14).
 
 ## Open questions
 
-- Which shell wins. Decided by the bake-off and recorded in a new ADR.
+- Which shell wins. Decided by the bake-off under items 11a and 11b.
 - Which other panels (settings, component manager, plugin manager) can detach, and whether more than one editor can be docked at once.
 - Whether and how components contribute UI is open in ADR-0004. Web UI from a component is not content we bundle, so if it is allowed, item 13 and the security update policy of ADR-0018 must be reviewed.
 - The exact Content Security Policy of items 12 and 13 for the winning shell, including the endpoint its IPC needs and the tile scheme of ADR-0003 item 7a in `connect-src` (and in `img-src` if tiles are drawn as images). It is fixed in the shell prototype. Whether a shell exposes the tile scheme as an http(s) origin is unverified; the policy string depends on it.
-- The title bar form is open in ADR-0016.
+- The title bar on macOS is open in ADR-0016; the Windows form is ADR-0016 item 9a.
+- Whether the guardian also sets `WEBVIEW2_USER_DATA_FOLDER` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` itself, to the per-major user data folder and our own browser arguments, so that the WebView2 policy values for these settings are not consulted; and how the shell tells whether a policy value would change the runtime folder, the user data folder or the browser arguments (item 8). Whether the precedence stated in Context holds for each of the three settings, including when our own browser arguments are empty, is unverified, and no way to read the browser arguments actually in effect has been identified. The shell prototype settles this, and gate 9 checks the outcome.
+- Whether the CEF (Chromium Embedded Framework) runtime of Tauri 3, once it leaves pre-release, lets one Tauri shell ship a pinned engine on both Windows and macOS. As of 2026-12-08 it exists only in pre-releases (tauri 3.0.0-alpha, tauri-runtime-cef 3.0.0-alpha). It is reviewed when a stable release exists (ADR-0019 item 2).
+- How the data-root rule of ADR-0014 item 8 is shown when the bundled web runtime cannot start from the program folder (for example on a FAT or exFAT volume), for instance by the guardian's native window (ADR-0002 item 3), and whether that outcome fails gate 4 (item 11a).

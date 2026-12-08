@@ -39,7 +39,7 @@ External precedents (2026-12):
 
 3. Connections carry heartbeats. Heartbeat loss is acted on by the guardian's watchdog; which process receives each worker's heartbeats is open (ADR-0002). The interval and timeout values are set in ADR-0013.
 
-4. Protocol messages and heartbeats travel on a named pipe of their own, never on stdout or stderr. Each child's stdout and stderr are drained continuously on dedicated threads into rolling logs, as ADR-0002 assigns to the guardian, so a full pipe can never block a child.
+4. Protocol messages and heartbeats travel on named pipes of their own, never on stdout or stderr; whether heartbeats get a dedicated channel is open (see Open questions). Each child's stdout and stderr are drained continuously on dedicated threads into rolling logs, as ADR-0002 assigns to the guardian, so a full pipe can never block a child.
 
 5. Every long operation is a task:
    - it has an id, reports progress, and can be cancelled;
@@ -56,7 +56,7 @@ External precedents (2026-12):
 
 7b. Clock and meters to the UI. The audio process publishes a small, versioned clock record and meter values (ADR-0008). On WebView2 the record lives in shared memory: the shell creates it with CreateSharedBuffer and posts it read-only to every window. Script sees a plain ArrayBuffer, so the reader checks sequence numbers and a checksum, retries at most 3 times, and otherwise keeps the last good record. Where no shared memory reaches the renderer (Electron, a macOS shell), the same record arrives as a binary message on every change, plus a repeat of the record at 20 Hz, so that a stalled or dead audio process shows up. Tauri's JSON event system is not used for it. Discrete events that must not be lost (transport.stateChanged, device.changed, render.phraseState, product.ready, peaks.ready) travel as JSON-RPC notifications. Two points are unverified and are checked in the shell prototype: whether the audio process can map the duplicated buffer handle writable (research names a fallback: the shell copies an audio-owned mapping into the buffer), and whether a Tauri Channel carries raw binary.
 
-8. Components under the AGPL (the separately distributed SoVITS component, per owner decision) exchange data only as files and plain arrays. Their control messages use this protocol and never carry shared complex in-memory structures (ADR-0017).
+8. Components under the AGPL (the separately distributed SoVITS component) use this protocol for their control messages, within the licence boundary that ADR-0017 item 4 sets.
 
 9. This ADR owns the wire format of errors. Across a process boundary an error travels as `{code, params, englishDetail}`: a code from the one error-code table shared by Rust, TypeScript, Python, components and scripts (ADR-0013), its parameters, and an English detail text. User-facing texts come from the message catalogue (ADR-0016), never from englishDetail. A Python traceback travels inside englishDetail (or as a log reference); it is shown only in diagnostics and logs. Raw stderr and raw third-party messages go to the logs only. Data identifiers in messages are never translated strings.
 
@@ -88,7 +88,7 @@ Risks and how we watch them:
 - A heartbeat thread can be starved by a native call that holds the Python GIL, which would cause false hang kills. The timeouts set in ADR-0013 must allow for this.
 - A script write to the read-only shared buffer crashes that renderer, so the reader must never write to it.
 - The WebView2 reference pages for the shared buffer carry a "no longer being maintained" banner (pages updated 2026-11-22); whether this affects the API is unverified. The shell prototype checks it, and the binary-message path of item 7b is the fallback.
-- Shared memory that carries complex structures could make a copyleft component and the GPL-3.0-or-later application code (ADR-0017) one program under the GPL FAQ reading. Item 8 limits AGPL components to exchanging data as files and plain arrays. The owner decision recommends a legal review of the separation design before launch.
+- Shared memory that carries complex structures could make a copyleft component and the GPL-3.0-or-later application code (ADR-0017) one program under the GPL FAQ reading. The licence boundary of ADR-0017 item 4, which item 8 points to, rules this out for AGPL components. ADR-0017 item 9 calls for a legal review of the separation design before launch.
 
 ## Alternatives considered
 
@@ -112,3 +112,5 @@ Risks and how we watch them:
 - The mechanism and ownership rules for shared memory, and the per-block audio exchange with plugin-host (ADR-0002, ADR-0008; research points to shared memory plus named events).
 - The values of the maximum message size and of the control-traffic limit of item 7a (64 KB/s as the working figure, to be confirmed by the prototype).
 - The transport for a macOS port.
+- How a stalled clock publisher becomes visible on the shared-buffer path of item 7b without false alarms. The binary-message path repeats the record at 20 Hz for this; on the shared buffer the reader only keeps the last good record. Publishing follows device periods (ADR-0008 item 18), so while no stream runs (for example after a device loss or during sleep, ADR-0020) nothing is published, and while the transport is stopped or held the record may not change.
+- What the control-traffic limit of item 7a counts: whether the clock and meter stream of item 7b and the peak and spectrogram tiles count toward it, or each gets its own budget per window, so that both shells are measured alike. On WebView2 the clock record costs no message bytes, while on the binary-message path each window gets a message per change plus a 20 Hz repeat. The values belong to the open question on the maximum message size and the control-traffic limit above.

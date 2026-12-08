@@ -128,3 +128,5 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
 - Whether singer datasets are a shared resource referenced by several backends' training runs.
 - Whether a component that runs as a process also declares a protocol version range in its manifest, or relies only on the negotiation at connection (item 2, ADR-0003).
 - Worker granularity, including whether models of different backends share a lane worker and how third-party plugins are grouped into plugin-host processes, is owned by ADR-0002.
+- How content addressing under `components/` (item 11) fits the path budget of ADR-0011 item 11 is open in ADR-0014.
+- Note extraction from audio (audio to notes) as a kind of pipeline stage model. The reference tracks of ADR-0022 item 3 need it: an audio track becomes eligible as a reference once its notes are extracted, and the approved design starts the extraction as a command on an audio track (`docs/design`, section 8). How an audio track holds the extracted notes is open in ADR-0007. Which model fills this kind, and how it is distributed, are decided only after a candidate's current licence text and release location are checked.
