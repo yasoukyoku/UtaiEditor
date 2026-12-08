@@ -90,7 +90,7 @@ Risks and how we watch them:
 
 - The exact wording of the plugin exception in item 3 for components across process boundaries and for scripts. For legal review.
 - Where the source, releases and notices of the AGPL SoVITS component live.
-- The licence of user documentation, release notes, translations, themes, icons and first-party model weights. The inputs do not settle it.
+- The licence of user documentation, release notes, translations, themes, icons, first-party fonts, first-party model weights, the English technical documentation (`docs/dev/`, `docs/adr/`) and the files of `docs/design/` other than its code and the readout font (the documents, the tokens, the measured results, the screenshots and their manifest). These are non-code assets in the sense of item 1. The inputs do not settle it. Third-party fonts keep their upstream licences and are listed in the notices (see Consequences).
 - Contributor terms (for example DCO or CLA). Not decided.
 - The default vocoder is an open question that ADR-0005 owns; the widely used NSF-HiFiGAN weights are non-commercial.
 - Whether CI checks that every derived file has an SPDX header.

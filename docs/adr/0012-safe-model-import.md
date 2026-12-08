@@ -42,7 +42,7 @@ External facts as of 2026-12:
    - runs in a kill-on-close Job Object with memory and time limits;
    - has no network access;
    - can read only the quarantined copy and write only to a new, empty output directory.
-5. The converter first tries a data-only Rust reader for plain state_dicts. Because that reader skips unknown entries silently, the converted key set is checked against the set the architecture expects. If the data-only reader cannot read the file, or the key set does not match, the result is discarded and the converter uses a pinned torch 2.10 or later with weights_only=True and a per-architecture allowlist. On this default path the converter runs with TORCH_FORCE_WEIGHTS_ONLY_LOAD=1. If that also fails, item 8 applies.
+5. The converter first tries a data-only Rust reader for plain state_dicts. Because that reader skips unknown entries silently, the converted key set is checked against the set the architecture expects. If the data-only reader cannot read the file, or the key set does not match, the result is discarded and the converter uses torch, pinned exactly (2.10 or later required), with weights_only=True and a per-architecture allowlist. On this default path the converter runs with TORCH_FORCE_WEIGHTS_ONLY_LOAD=1. If that also fails, item 8 applies.
 6. Converter code comes only from UtaiEditor or from a trusted plugin. Code that arrives inside a model package is never run.
 7. The converter outputs ONNX or safetensors plus a draft manifest. The host then validates that output as untrusted data:
    - manifest schema, hashes and paths;
@@ -85,7 +85,7 @@ Harder:
 
 Risks and how we watch them:
 
-- Even weights_only=True is not a full boundary (CVE-2025-32434, CVE-2026-24747). Isolation is therefore mandatory, also on the consent path, and the converter's torch stays pinned at 2.10 or later.
+- Even weights_only=True is not a full boundary (CVE-2025-32434, CVE-2026-24747). Isolation is therefore mandatory, also on the consent path, and the converter's torch is pinned exactly (2.10 or later required).
 - "Safe" formats still carry parser and metadata risk. We use official parsers, check ONNX external data and treat all manifest and metadata text as untrusted.
 - DiffSinger's exporters and v2's converter rely on PyTorch's legacy TorchScript ONNX exporter, which stopped being the default in PyTorch 2.9; no removal date has been announced. Converter tests per architecture catch a removal.
 
@@ -111,3 +111,4 @@ Risks and how we watch them:
 - The default vocoder is an open question that ADR-0005 owns.
 - How unsigned community packages are presented (hash identity with a visible notice, or refused) is part of the trust policy that ADR-0004 owns.
 - Whether converting an ND-licensed model to another format counts as an adaptation is open in ADR-0017. It matters once zero-shot models are taken up.
+- Whether the converter uses the torch pinned for the lane it runs on (ADR-0019) or a pinned torch build of its own, which would need its own entry in ADR-0019. This is tied to the question above of which lane hosts conversion.

@@ -53,7 +53,7 @@ External facts as of 2026-12:
 4. Each lane has one flat environment: a copy of the PBS tree plus the lane's site-packages. All components on that lane share it. The Python lanes are cuda13 (torch 2.15 cu132), cuda12-legacy (torch 2.14.1 cu126, frozen), amd-rocm, intel (torch XPU on Arc graphics; Iris Xe has no training path) and cpu; coreml/mps is reserved for the Mac (ADR-0010). amd-rocm uses the TheRock stable release that ADR-0010 pins (therock-10.2: torch 2.15.0+rocm10.2.0, cp312, one device package per gfx target). Its packages are pinned by exact local version and hash and installed with per-package index rules, from our mirror only. The lane is optional and is never installed or selected by default. Training on cuda12-legacy and amd-rocm is experimental.
 5. A component's extra dependencies go into its own overlay directory, constrained by the lane lock. A component gets its own isolated environment only when its dependencies really conflict with the lane.
 6. Every install comes from a lockfile that carries a hash for every artefact. It can run online, from upstream or a mirror (for amd-rocm, our mirror only), or offline, from a wheelhouse with the same hashes. The torch build of each lane is fixed in its lock; no installer-side automatic backend detection is used. CI rejects any pre-release or development version in uv.lock unless it is on the approved exception list of ADR-0019. The Azure CUDA 12 feed of ADR-0010, for example, also carries .dev builds.
-7. On the user's machine only the host's component manager installs anything. Here, as in ADR-0002, the host means the guardian and core. Components and scripts never run pip or uv themselves.
+7. Who installs software on the user's machine is set by ADR-0004 item 10; for this runtime, only the host's component manager runs the pinned uv of item 3.
 8. An install is committed by a marker file written last; a large directory is never renamed into place. A lane becomes usable only after its self-test has passed inside that lane's own interpreter, started through the normal supervised path.
 
 ### Spawning
@@ -73,9 +73,9 @@ External facts as of 2026-12:
 
 13. The guardian turns off system error dialogs at start, and Python workers inherit its error mode, within the flag rule of ADR-0013 (item 5). Windows Error Reporting therefore stays active for Python workers: their Application Error records are kept, and the WER runtime exception module can capture their fast-fail dumps if ADR-0013 decides that Python workers register it (an open question there).
 14. Each Python worker is created suspended, assigned to the guardian's kill-on-close Job Object, which allows no breakaway (ADR-0002), and then resumed. Grandchildren, such as DataLoader workers, stay in the job. Whether each worker also gets a nested job of its own is open in ADR-0002.
-15. Dedicated threads drain each worker's stdout and stderr into rolling log files at all times. The protocol and the heartbeat use a separate named pipe, never stdout (ADR-0003).
+15. Dedicated threads drain each worker's stdout and stderr into rolling log files at all times. The protocol and the heartbeat travel on named pipes, never on stdout (ADR-0003 item 4).
 16. The first line of the bootstrap enables faulthandler, writing to the worker's log file. The bootstrap then installs sys.excepthook, threading.excepthook and sys.unraisablehook.
-17. Python workers report liveness by heartbeat over the protocol pipe; hang handling and the heartbeat values follow ADR-0013.
+17. Python workers report liveness by heartbeat, on the transport of item 15 and ADR-0003 (whether heartbeats get a dedicated channel is open in ADR-0003); hang handling and the heartbeat values follow ADR-0013.
 18. Every Python worker end is classified into one of the five process-end classes of ADR-0013; for a Python error, the traceback arrives over the protocol.
 19. File errors during download, extraction and install keep "cannot read" separate from "corrupt", show the OS error code, retry a bounded number of times and name antivirus software as a possible cause.
 

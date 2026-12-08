@@ -1,6 +1,6 @@
 # ADR-0018: Repository, releases and privacy
 
-- Status: Accepted
+- Status: Accepted; item 1 superseded by ADR-0022
 - Date: 2026-12-06
 
 ## Context
@@ -32,7 +32,7 @@ External facts as of 2026-12:
 
 Repository content:
 
-1. The product repository holds only product code, product tests, user documentation (ja, en, zh), release notes (ja, en, zh), English technical documentation (`docs/dev/`) and ADRs (`docs/adr/`, ADR-0001), licence files, README and SECURITY files, issue forms, and the build, CI and hook configuration (including lock files and the pinned toolchain file) needed to build and check the product. Development notes, design discussions, work logs, agent configuration and test ledgers are kept outside it. The split holds from the first commit.
+1. The product repository holds only product code, product tests, user documentation (ja, en, zh), release notes (ja, en, zh), English technical documentation (`docs/dev/`) and ADRs (`docs/adr/`, ADR-0001), licence files, README and SECURITY files, issue forms, and the build, CI and hook configuration (including lock files and the pinned toolchain file) needed to build and check the product. Development notes, design discussions, work logs, agent configuration and test ledgers are kept outside it. The split holds from the first commit. (superseded by ADR-0022)
 2. Layout (draft):
 
 ```
@@ -43,8 +43,9 @@ UtaiEditor/
   ui/              frontend
   shell/           UI shell, Tauri or Electron (ADR-0015)
   sdk/             SDK for components and script plugins, type declarations, examples
-  docs/adr/                              architecture decision records (ADR-0001)
+  docs/adr/                              architecture decision records (ADR-0021)
   docs/dev/                              English technical documentation
+  docs/design/                           approved visual design (ADR-0022)
   docs/{en,ja,zh}/                       user documentation, same structure in each language
   release-notes/<version>/{en,ja,zh}.md
   third_party/     third-party licences and notices, generated from lock files in CI
@@ -90,6 +91,9 @@ Privacy:
 
 23. The repository, commit messages and commit metadata, documents and built artefacts contain no local paths, no user or machine names, no personal data and no other sensitive details of a development environment.
 24. Commit author and committer fields, tagger fields and the identities of tag-signing keys use a project identity and a no-reply address, never personal data.
+
+24a. The project identity of item 24 is the GitHub account that owns the product repository, with that account's GitHub no-reply address (owner decision, 2026-12-08). The pre-push scan of item 26 accepts this identity in the author, committer and tagger fields. (settled on 2026-12-08)
+
 25. Release builds run in CI with source path prefixes remapped, so no build-machine path ends up in binaries, debug information or panic messages.
 26. A pre-push scan rejects absolute local paths, user and machine names, personal e-mail addresses, internal identifiers (including AI session links) and development-tool configuration folders. It checks file contents, commit messages, and the author, committer and tagger fields.
 
@@ -153,4 +157,5 @@ Risks and how we watch them:
 - Where large assets (runtime packs, models) are hosted; the archive of ADR-0019 item 10 is placed at the same time (item 28).
 - The signing route and its timing, deferred by the owner.
 - How development and test builds obtain component packs before the signed catalogue exists.
-- Which project identity and no-reply address commits and release tags use, and which key signs the tags.
+- Which key signs the release tags.
+- How the pre-push scan of item 26 treats contact addresses inside unmodified third-party licence and notice files, such as the font log of the readout font in `docs/design/fonts/` and the notices in `third_party/`: an allow-list of exact paths and hashes, or an exemption by location checked against a reviewed list. Whether the font log ships with the application is a question of the design document (`docs/design/`).

@@ -1,7 +1,7 @@
 # ADR-0019: Pinned dependencies: nothing nightly or self-updating
 
 - Status: Accepted
-- Status note: Item 13 (the web runtime of the macOS port) is proposed, awaiting owner review.
+- Owner review: 2026-12-07, item 13 confirmed
 - Date: 2026-12-06
 
 ## Context
@@ -10,7 +10,7 @@ The owner set one rule for the whole stack: the implementation language is free,
 
 Lessons from UTAI (v1) and UtaiSynthesizer (v2):
 
-- v2 ran all of its audio in the evergreen WebView2 runtime, which updated itself underneath the app and could never be pinned. The work against the browser took about half a year (commits from 2026-05-18 to 2026-11-30), and the owner stopped it on 2026-12-05. Browser audio changed between versions in ways the app could not control (ADR-0008).
+- v2 ran all of its audio in the evergreen WebView2 runtime, which updated itself underneath the app and could never be pinned. The related commits of the work against the browser run from 2026-05-18 to 2026-11-30; the owner stopped that work on 2026-12-05. Browser audio changed between versions in ways the app could not control (ADR-0008).
 - v2 set no webviewInstallMode, so Tauri's default Windows installer mode would install the evergreen runtime. v2 also shipped tauri-plugin-updater, a self-updater.
 - v2 declared npm dependencies with caret ranges and Tauri as "2" in Cargo.toml. It had no rust-toolchain file, only a minimum Rust version. v1 declared Electron with a caret range and required a pre-release Python package.
 - v2 called ONNX Runtime (ORT) through a release candidate of the ort crate with its default features on, so its lock carried the crate's machinery for downloading binaries at build time.
@@ -25,7 +25,7 @@ External facts as of 2026-12 (the planned stack):
 - Self-updating parts: the WebView2 Evergreen runtime; Tauri's default Windows installer mode (downloadBootstrapper), which installs it; tauri-plugin-updater, Electron's autoUpdater and electron-updater; `uv self update` for a uv from its standalone installer, and uv's default automatic Python downloads; and Windows ML catalogue EPs, which update themselves system-wide in the background.
 - Build-time downloads: the ort crate's default features include download-binaries. cpal's asio feature, when CPAL_ASIO_DIR is unset, downloads the ASIO SDK from an unpinned address into the system temp directory and checks no hash.
 - Toolchain overrides: `cargo +toolchain` and RUSTUP_TOOLCHAIN take precedence over rust-toolchain.toml, whose channel field accepts an exact major.minor.patch version. Rust 1.100.1 (2026-11-27) reverted a change that had broken stable code.
-- System-managed runtime: ORT's DLL imports MSVCP140 and the api-ms-win-crt DLLs. Microsoft requires the installed VC++ Redistributable to be the same as or later than the MSVC build tools used. rust-toolchain.toml does not pin the MSVC toolset or the Windows SDK, and C code built through cc (rquickjs-sys, WORLD, libopus) uses whatever the build machine has.
+- System-managed runtime: ORT's DLL imports MSVCP140 and the api-ms-win-crt DLLs. Microsoft requires the installed VC++ Redistributable to be the same as or later than the MSVC build tools used. rust-toolchain.toml does not pin the MSVC toolset or the Windows SDK, and C code built through cc (rquickjs-sys, libopus, and WORLD if the built-in resampler takes the WORLD-family or straycat-rs route of ADR-0009) uses whatever the build machine has.
 - Upstream availability: the microsoft/onnxruntime GitHub repository has returned 404 since about 2026-11-17 (cause unverified; ADR-0010). Microsoft hosts only the most-patched build of the latest and second-latest WebView2 majors, and a new major arrives every 2 weeks. GitHub limits one release asset to 2 GiB; the frozen torch 2.14.1 cu126 wheel is larger (ADR-0011).
 - Layers we cannot pin: GPU drivers; the Windows audio stack and audio-session state (a Volume Mixer mute persists across restarts by default, per-app device preferences exist, and communications ducking applies); Windows ML EPs; the VC++ runtime on the user's machine; and enterprise policies and WEBVIEW2_* environment variables that change web-engine behaviour, including which runtime folder loads (ADR-0015). v2 never checked whether a policy had changed a web-engine audio setting it relied on.
 
@@ -56,7 +56,7 @@ External facts as of 2026-12 (the planned stack):
     - GPU drivers, Windows ML EPs and the DirectML.dll version (ADR-0010);
     - the OS audio stack, logged at every stream open (ADR-0020 item 19), and audio-session state (a persisted mute, a per-app device preference, communications ducking), which the engine watches and shows as a reason for silence (ADR-0020 item 17);
     - the VC++ runtime (item 6);
-    - enterprise policies and environment variables that change web-engine behaviour (ADR-0015).
+    - enterprise policies and environment variables that change web-engine behaviour; the shell reads and logs the WebView2 policy values under HKLM and HKCU at every start (ADR-0015 item 8).
 
     A probe that fails is logged as unknown with its error code, never omitted. Where a fallback exists, it is taken visibly and logged as a fact (ADR-0010, ADR-0013); nothing degrades silently.
 
@@ -66,7 +66,7 @@ External facts as of 2026-12 (the planned stack):
 
 ### The macOS port
 
-13. No exception is made for the macOS port: it also uses a web runtime whose version we pin. The shell layer stays thin and replaceable, because the UI is web code that reaches core through the protocol (ADR-0003). A macOS port can therefore use Electron even if Windows uses Tauri (ADR-0015). If the owner instead accepts the system WKWebView for a Tauri port, that becomes a documented exception, and the scoring of the shell bake-off changes with it (proposed, awaiting owner review).
+13. No exception is made for the macOS port: it does not use the system WKWebView (owner decision, 2026-12-07) and also uses a bundled web runtime whose version we pin. The shell layer stays thin and replaceable, because the UI is web code that reaches core through the protocol (ADR-0003). A macOS port can therefore use Electron even if Windows uses Tauri; the project recommends Electron for it (ADR-0015 item 14).
 
 ### Pinned stack as of 2026-12-06
 
@@ -90,7 +90,7 @@ Audio engine (ADR-0008, ADR-0020):
 | opus-rs (preferred Opus codec) | =0.1.42 (2026-11-10, BSD-3-Clause), adopted only after our interop tests pass | high | First release 2026-02-28, 40 releases since, interop claims self-reported. Fallback: the opus crate =0.4.0 (2026-08-23), which binds C libopus through opusic-sys (C build pinned and vendored), with ogg =0.9.2 (2025-01-12, BSD-3-Clause). |
 | rtrb (SPSC ring) | =0.4.1 (2026-10-25, MIT OR Apache-2.0), vendored | low | 0.3.6 was published the same day; versions are not mixed. |
 | rubato (resampler) | =5.1.0 (2026-11-12, MIT OR Apache-2.0) | medium | Four major versions in 2026. Selects SIMD paths at run time, which affects cross-machine golden hashes (ADR-0008). |
-| flacenc | =0.5.1 (2025-12-18, Apache-2.0) | low | Output is checked by decoding it with Symphonia and comparing samples. |
+| flacenc (candidate FLAC export encoder) | =0.5.1 (2025-12-18, Apache-2.0), adopted only after its output passes the check in the note | low | The FLAC export encoder is open in ADR-0008. Adoption check: the encoder's output, decoded with Symphonia, matches the input samples exactly. |
 | ebur128 (loudness) | =0.1.11 (2026-10-26, MIT) | low | Checked against the EBU loudness test signals within 0.1 LU. |
 | assert_no_alloc (debug and CI only) | =1.1.2 (2021-08-03, BSD-1-Clause), vendored | low | Dormant since 2021 and test-only. A counting global allocator of our own is the alternative. |
 | audio_thread_priority | Not used | low | It joins the MMCSS task "Audio" instead of "Pro Audio" and logs and formats strings on the audio thread; the engine calls the MMCSS functions directly. |
@@ -106,7 +106,7 @@ Shell and UI (ADR-0015, ADR-0016):
 | Dependency | Pin | Risk | Note |
 | --- | --- | --- | --- |
 | Tauri 2 (shell candidate) | tauri and tauri-runtime-wry =2.13.0 (2026-11-28), wry =0.58.2 (2026-11-26), tao =0.38.0 (2026-11-24), webview2-com =0.39.1; npm @tauri-apps/api and @tauri-apps/cli exactly 2.13.0 | medium | wry 0.58.1 is yanked. The `unstable` feature is not enabled. 3.0.0-alpha releases are not tracked. webviewInstallMode is set to fixedRuntime explicitly. MSRV 1.92. |
-| WebView2 Fixed Version runtime | 158.0.4370.61 (2026-12-03), expanded into `app/<version>/webview2` with a sha256 per file | high | A new major every 2 weeks, and Microsoft hosts only the latest two, so every shipped runtime is archived (item 10). 21 Windows Stable security releases from 2026-09-02 to 2026-12-03, 3 of them for exploits in the wild. From runtime 159 the ACL grant is needed on Windows 10 and 11. No UNC paths. Environment and policy overrides are neutralised (ADR-0015). Updates on Windows 10 22H2 until at least October 2028. Licence text not checked (unverified). |
+| WebView2 Fixed Version runtime | 158.0.4370.61 (2026-12-03), expanded into `app/<version>/webview2` with a sha256 per file | high | A new major every 2 weeks, and Microsoft hosts only the latest two, so every shipped runtime is archived (item 10). 21 Windows Stable security releases from 2026-09-02 to 2026-12-03, 3 of them for exploits in the wild. From runtime 159 the ACL grant is needed on Windows 10 and 11. No UNC paths. The guardian controls the WEBVIEW2_* environment variables, and the shell checks the policy values at every start (ADR-0015 item 8). Updates on Windows 10 22H2 until at least October 2028. Licence text not checked (unverified). |
 | Electron (shell candidate) | electron =45.6.1 (2026-12-03; Chromium 156, Node 24); electron-builder =26.18.0 with the dir or zip target | medium | Majors every 8 weeks, three supported. Each Electron major takes every 4th Chromium major, so its security fixes are backports (inferred). 375.1 MB unpacked on Windows (158.65 MB zip). electron-builder 26.18.1 (2026-10-26) exists under the v26 tag and is reviewed before a choice. Never the portable target, never autoUpdater or electron-updater. |
 | dockview (docking) | =8.11.1 (2026-12-03, MIT) | medium | 46 stable releases in the 365 days to 2026-12-06 and four majors in 2026. Wrapped behind our own layout adapter and layout schema. The experimental dist-tag is never installed. Its same-heap pop-out is not used. |
 | Fluent (i18n) | fluent-bundle =0.16.0 and fluent =0.17.0 (Rust); @fluent/bundle 0.19.1, @fluent/syntax 0.19.0 and @fluent/langneg 0.7.0 (npm), all exact | low | No release in the last 365 days; Fluent Syntax 1.0 has been frozen since 2019. |
@@ -139,7 +139,7 @@ Later phases and UTAU (ADR-0008, ADR-0009):
 | --- | --- | --- | --- |
 | CLAP SDK and clack-host (later mixing and extensions phase) | CLAP tag 1.2.11 (commit authored 2026-12-02), headers vendored; clack-host =0.2.0 (2026-09-12) | medium | clack's APIs can still break. Plugin-host processes never open an audio device. |
 | VST3 SDK and vst3 crate (later mixing and extensions phase) | SDK tag v3.8.1_build_84 (2026-08-11, MIT), vendored; vst3 =0.3.0 (2025-12-07) | medium | The VST logo may be used only under Steinberg's guidelines. |
-| WORLD and straycat-rs (built-in UTAU resampler) | WORLD tag v1.0.1 and straycat-rs v1.1.0 (2025-02-19), both vendored, with bindings of our own | medium | rsworld and rsworld-sys (a single 2019 release) are not used. The code is ported onto our Symphonia and rubato pins and checked with golden-output tests against straycat-rs v1.1.0. |
+| WORLD and straycat-rs (candidate for the built-in UTAU resampler, if ADR-0009 chooses the WORLD-family or straycat-rs route; open there) | WORLD tag v1.0.1 and straycat-rs v1.1.0 (2025-02-19), both vendored, with bindings of our own | medium | rsworld and rsworld-sys (a single 2019 release) are not used. The code is ported onto our Symphonia and rubato pins and checked with golden-output tests against straycat-rs v1.1.0. |
 | ASIO SDK | Not used before recording exists (ADR-0020) | high | If ASIO is ever built, the SDK zip is vendored and hash-checked, with a file allow-list (ADR-0020). |
 | oxisynth (only if v2's SoundFont sampler is reused) | =0.1.0 (2025-05-25, LGPL-2.1), its only release | high | LGPL release obligations; it panicked on bad files in v2 (ADR-0008). |
 
@@ -156,7 +156,7 @@ Harder:
 - Every upgrade is our work: we watch upstream releases and security advisories ourselves, including the 2-week web-engine train (ADR-0018).
 - The archive grows by gigabytes for every lane and every runtime version, and its hosting is open until distribution is designed.
 - Frozen pins get no upstream fixes: the dml lane on ORT 1.24.4 and the cuda12-legacy lane on torch 2.14.1 cu126 (ADR-0010).
-- We maintain our own ORT binding (ADR-0010) and our own WORLD bindings, and vendored C builds (QuickJS-NG, WORLD, the libopus fallback) depend on the pinned MSVC toolset.
+- We maintain our own ORT binding (ADR-0010) and, if the built-in resampler takes the WORLD-family or straycat-rs route (ADR-0009), our own WORLD bindings. Vendored C builds (QuickJS-NG, the libopus fallback, and WORLD on that route) depend on the pinned MSVC toolset.
 - Fast-moving dependencies (wasapi, rubato, dockview, uv, Tauri) fall behind upstream between planned upgrades, and a catch-up may bring several breaking changes at once.
 - GPU drivers, Windows ML EPs, the OS audio stack and enterprise policies stay outside our control. We can only probe, log and fall back.
 
@@ -176,7 +176,7 @@ Risks and how we watch them:
 - A self-updater library (tauri-plugin-updater, Electron's autoUpdater, electron-updater). Rejected: they update the app by themselves; updates go only through the launcher (ADR-0018).
 - Relying on the VC++ Redistributable installed on the user's machine. Rejected: it is system-managed, and it must be at least as new as our build tools.
 - The Windows ML EP update APIs. Rejected: they need a pre-release SDK (ADR-0010).
-- Tauri on macOS with the system WKWebView as a documented exception for the community port. Not chosen: WKWebView is updated with the OS, cannot be pinned, and gets no WebKit updates on unsupported macOS versions (proposed, awaiting owner review).
+- Tauri on macOS with the system WKWebView as a documented exception for the community port. Not chosen: WKWebView is updated with the OS, cannot be pinned, and gets no WebKit updates on unsupported macOS versions; the owner ruled it out on 2026-12-07 (item 13).
 
 ## Open questions
 

@@ -17,7 +17,7 @@ Lessons from UTAI (v1):
 Lessons from UtaiSynthesizer (v2):
 
 - There was no native audio output. Mixing, scheduling, playback and export ran in WebView2 Web Audio, and export used an OfflineAudioContext. Both ran on Web Audio, but export used its own mix path (below). One engine for playback and export is the right idea; the browser was the wrong base.
-- The evergreen WebView2 runtime updated itself underneath the application, so its version could never be pinned. Work against the browser engine ran for about half a year: the related commits run from 2026-05-18 to 2026-11-30. The owner stopped the browser-audio work on 2026-12-05, and its open items were handed to this project on 2026-12-06.
+- The evergreen WebView2 runtime updated itself underneath the application, so its version could never be pinned. The related commits of the work against the browser engine run from 2026-05-18 to 2026-11-30. The owner stopped the browser-audio work on 2026-12-05, and its open items were handed to this project on 2026-12-06.
 - Browser audio changed between browser versions in ways the application could not control. Between WebView2 155 and Edge 156 the 32-channel limit flipped and Vorbis output changed. The browser's PCM decoder moved from FFmpeg to Symphonia in the same step; that switch, and float resampling, measured bit-identical on 178 test keys. The Edge 158 web-platform notes list incremental rendering for OfflineAudioContext, the API v2 exported with. On 158, exporting a WAV with a real SMV0 chunk and very short audio hung for 65 s and preview hung for 35 s, while 157 was fine; the cause inside the browser is unverified.
 - The shell IPC chose its transport at run time. A large raw-body request could fall back without notice to postMessage with a JSON number array (inferred from the shell framework's source). On the first real export the window vanished without a report; the cause is attributed to renderer memory exhaustion (inferred, not observed).
 - For a 30-minute clip, the separate peaks of three processes summed to about 15 GiB. They were not measured at the same moment; in the same launch, available memory dropped by 7.59 GB.
@@ -29,7 +29,7 @@ Lessons from UtaiSynthesizer (v2):
 - In a deliberately overloaded test run (40 sources, CPU throttle, 300 ms read delay per block), playback stalled for around 11 s. On 2026-11-20 the owner accepted the buffered stall by ear and rejected the variant that went silent.
 - From this the owner set a rule in v2: an occasional loading pause during playback is acceptable, silence is not, and export must be continuous. The owner then stopped the browser approach in favour of a pure Rust rebuild. For this project the owner leaves the implementation language open, as long as nothing depends on a runtime that cannot be pinned (ADR-0019); Rust is the choice made on that basis.
 
-The owner's principle for this project is to never depend on anything that updates itself and cannot be pinned (ADR-0019). The audio measures that follow from it (all audio native, no browser audio API in UI code, probes of the system audio stack) were adopted under that principle; the owner may veto them. The engine details below and the device layer in ADR-0020 were chosen on research evidence and reported to the owner, who may supersede them with a new ADR.
+The owner's principle for this project is to never depend on anything that updates itself and cannot be pinned (ADR-0019). The owner suggested on 2026-12-06 that audio playback be native. The further measures (all other audio native, no browser audio API in UI code, probes of the system audio stack) were adopted under that principle; the owner may veto them. The engine details below and the device layer in ADR-0020 were chosen on research evidence and reported to the owner, who may supersede them with a new ADR.
 
 External facts (as of 2026-12):
 
@@ -47,7 +47,7 @@ External facts (as of 2026-12):
 
 ### Process and threads
 
-1. The audio engine is native and written in pure Rust. It runs in its own `audio` process (ADR-0002). It owns device I/O, the mix graph, the transport, export, preview, audition, the metronome, level meters, waveform data and the built-in effects.
+1. The audio engine is native and written in Rust (the libopus fallback of item 31 is a pinned, vendored C build). It runs in its own `audio` process (ADR-0002). It owns device I/O, the mix graph, the transport, export, preview, audition, the metronome, level meters, waveform data and the built-in effects.
 2. The engine reaches the system audio API (WASAPI on Windows, CoreAudio in a macOS port) only through its own device layer, which ADR-0020 defines. No browser engine sits in the audio path.
 3. The UI makes no sound; all audio is native. UI code uses no browser audio or media decoding API: no Web Audio, no sound from audio or video elements, no decodeAudioData, no MediaSource. This ADR owns that rule. ADR-0016 lists the lint rules that enforce it (the detailed audio and media rules are in `docs/dev/ui-audio-lint.md`), and ADR-0015 forces every webview muted.
 4. Core sends the graph and parameters to the engine. It never sends bulk audio, and audio sample data never reaches the UI (ADR-0003). The engine opens files itself and streams render products from disk.
@@ -75,19 +75,19 @@ External facts (as of 2026-12):
 
 ### Sample rate
 
-20. The engine processes at the project sample rate, which is a property of the document (ADR-0007). A pinned resampler (rubato, exact version; ADR-0019) sits only at the device boundary, so the device rate never changes the project output. Export never passes through the device resampler. Test: the engine output before the device resampler is bit-identical on 44.1, 48 and 96 kHz devices.
+20. The engine processes at the project sample rate, which is a property of the document (ADR-0007). A pinned resampler (rubato, exact version; ADR-0019) is the only resampler between the engine output and the device, so the device rate never changes the project output. Export never passes through the device resampler. Test: the engine output before the device resampler is bit-identical on 44.1, 48 and 96 kHz devices.
 
 ### Voices: preview, audition, metronome
 
 21. The engine opens one device stream. Preview, audition, metronome and transport are voices or buses inside one graph, and each belongs to an owner token; the last request wins. When a new owner starts, the previous owner's voice goes silent. Decodes can be cancelled, and a missing or deleted file produces a typed error for its owner only.
-22. Live bus. Note audition, scrubbing and piano-key preview are mixed at device-callback time through a live bus that bypasses the ring's fill-ahead. It uses preallocated voices and a bounded voice count, and nothing is decoded in the callback. This is the stated exception to item 5; the real-time rules of item 7 still apply. Target: first sound within 30 ms p95 after pointer-down, on a wired default device in shared mode. The measurement includes the hop from the renderer to the shell and is taken at the engine mix, with the device class recorded.
-23. The engine releases a held audition voice when no keep-alive arrives within a timeout. The keep-alive is sent from the shell's main process (ADR-0002) or a worker thread, not from the renderer main thread. If it ever comes from the main thread, the timeout must exceed the measured long-task p99.
+22. Live bus. Note audition, scrubbing and piano-key preview are mixed at device-callback time through a live bus that bypasses the ring's fill-ahead. It uses preallocated voices and a bounded voice count, and nothing is decoded in the callback. This is the stated exception to item 5; the real-time rules of item 7 still apply. Target: first sound within 30 ms p95 after pointer-down, on a wired default device in shared mode. The measurement includes the hop from the renderer to the shell and is taken at the Windows shared-mode engine mix (what WASAPI loopback captures), with the device class recorded.
+23. The engine releases a held audition voice when no keep-alive arrives within a timeout. The keep-alive is sent from the shell's main process (ADR-0002) or a worker thread, not from the renderer main thread. If it ever comes from the main thread, the timeout must exceed the measured long-task p99. A keep-alive sent by the shell's main process stops as soon as the renderer that holds the audition is gone.
 24. The metronome is a click generator in the engine, placed sample-accurately from the tempo and meter maps (ADR-0007). It plays on a monitor bus that is left out of export unless the user includes it.
 25. Plugin-host processes never open an audio device. The engine owns all output.
 
 ### When the UI dies
 
-26. When the UI dies, held audition voices go silent within the keep-alive timeout of item 23, and the audio process keeps playing. The policy for a UI death is ADR-0002 item 3. What happens when the audio process itself dies is defined in ADR-0013 item 25.
+26. When the UI dies, held audition voices go silent within the keep-alive timeout of item 23 plus the release ramp, and the audio process keeps playing. The policy for a UI death is ADR-0002 item 3. What happens when the audio process itself dies is defined in ADR-0013 item 25.
 
 ### Memory
 
@@ -174,5 +174,7 @@ Risks and how we watch them:
 - Disk streaming: adopt a library (creek has had no release since 2025-09 and lacks AAC/MP4 support) or write our own.
 - Plugin hosting details for the later mixing and extensions phase: timeout behaviour, and storing plugin state as versioned blobs with a reload check on save. Process grouping is open in ADR-0002.
 - Inserts, sends and buses are in the first version by owner decision. When the full built-in effect set, the mixer UI and the script API (ADR-0006) ship, in the first version or in the later mixing and extensions phase, is not settled.
-- Encoders for FLAC and Opus export (for example flacenc, and opus-rs or the opus crate) need a decision after interop tests.
+- The FLAC export encoder needs a decision after its check: flacenc (pinned in ADR-0019) is the candidate, and the check decodes its output with Symphonia and requires it to return the input samples exactly.
 - Whether a muted video preview slaved to the engine clock is ever allowed in one window. If so, ADR-0015 item 12 gets a one-window `media-src` exception through a new decision; `docs/dev/ui-audio-lint.md` reserves an exempted video module for that case.
+- Where timeline sources and render products at a rate other than the project rate are converted to the project rate: when they are imported or cached, or when the engine reads them. The one-rate rule for sample frames is ADR-0007 item 17. For compressed sources, item 30 keeps the intermediate at the source's own rate and has peaks, playback and export read only that intermediate, so converting them at import or into a cache would change item 30.
+- The interval and timeout of the audition keep-alive (item 23), and the length of the release ramp that follows a missed keep-alive (item 26; 50 ms is the working figure), to be set from the prototype measurements.

@@ -44,7 +44,7 @@ External facts (2026-12):
 | guardian | The stable launcher executable (UtaiEditor.exe). Job Object, minidump server, child stdout and stderr logs, heartbeat watchdog, restart policy, crash records. Starts updates (ADR-0018). | Starts first, exits last. No GPU, no WebView, very few dependencies. |
 | ui | Interface shell (ADR-0015): the shell's main process, plus one renderer process per window (intended; bake-off gate 3 of ADR-0015 checks it). Main window and pop-out windows. | Holds view state only. Can be rebuilt at any time; after a restart it pulls state from core. Receives no audio sample data (ADR-0003) and makes no sound (ADR-0008). |
 | core (Rust) | Project document, undo, command journal (autosave, ADR-0007), task scheduling, component registry, settings, log aggregation. | Never loads an ML runtime, a GPU DLL, a third-party plugin or a user script. Runs without a window. |
-| audio (Rust) | Device I/O, mix graph, transport, export, preview and audition, built-in effects (ADR-0008; device layer in ADR-0020). | Streams render artefacts from disk. Core sends the graph and parameters, never bulk audio. |
+| audio (Rust) | Device I/O, mix graph, transport, export, preview and audition, metronome, level meters and waveform (peak) data, built-in effects (ADR-0008; device layer in ADR-0020). | Streams render artefacts from disk. Core sends the graph and parameters, never bulk audio. |
 | `infer-<lane>` | Inference. One lane per process (lane ids in ADR-0010), each with a private DLL directory; grouped per lane by default (see Open questions). | On demand, restartable. |
 | `probe` | GPU enumeration and probes that need a vendor library, and the sacrificial worker that measures a capability on first use (ADR-0010). | Short-lived. Keeps vendor libraries out of core. |
 | utau | Built-in resampler and wavtool; bridge to external resamplers, which run as one process per note, also inside the Job (ADR-0009). | On demand, restartable. |
@@ -81,7 +81,7 @@ External facts (2026-12):
    - a worker, script-host or plugin-host: the UI stays, and the affected task fails with a visible diagnostic;
    - audio: the UI stays, and the outcome of ADR-0013 item 25 holds;
    - core: the UI stays, core restarts and replays the command journal, and no committed command is lost;
-   - ui (the shell's main process): the outcome of item 3 holds. The restarted UI pulls state from core. Held audition voices go silent within the engine's keep-alive timeout (ADR-0008). The audio process is not restarted.
+   - ui (the shell's main process): the outcome of item 3 holds. The restarted UI pulls state from core. Held audition voices go silent as ADR-0008 item 26 sets out. The audio process is not restarted.
 
    In every case no document state is lost and the user sees the cause. The guardian case is listed under Open questions. If the gate fails, the topology changes through a new ADR.
 
@@ -104,7 +104,7 @@ Harder:
 Risks and how we watch them:
 - If the guardian itself dies, kill-on-close ends every child by design. The guardian is kept small, with few dependencies.
 - The guardian must stay small with very few dependencies, while updates need network access, signature checks and hash checks (ADR-0018). Running download and verification in a helper process that the guardian starts would keep that code out of the guardian; this is an open question.
-- Unverified: whether the WebView2 runtime (msedgewebview2.exe and its sandboxed children) and crashpad-style crash handlers work inside a kill-on-close Job without breakaway. The prototype gate must test this for each shell candidate (ADR-0015) before the topology is final.
+- Unverified: whether the WebView2 runtime (msedgewebview2.exe and its sandboxed children) and crashpad-style crash handlers work inside a kill-on-close Job without breakaway. The prototype gate must test this for each shell candidate (ADR-0015 gate 13) before the topology is final.
 - Job notifications alone would recreate silent deaths, because they are best effort and omit fast-fail codes. ADR-0013 classifies every exit from the exit code.
 - Security tools may flag a process that opens sibling processes and writes dumps (unverified). Watch for this in field reports.
 
@@ -127,3 +127,6 @@ Risks and how we watch them:
 - What the prototype gate expects when the guardian itself is killed. By design every child then ends, so "the UI does not vanish" cannot hold for that case.
 - The macOS equivalent of a kill-on-close job without breakaway. Research names process groups and parent-death watches.
 - Whether update download and verification run in a helper process that the guardian starts, and how the launcher itself is updated, are open in ADR-0018.
+- What happens to playback and to a running export when core dies. Item 8 states the core case for the document only (journal replay). An export is a task that core owns (item 3) and the audio process runs; whether it continues, is taken over by the restarted core, or ends as failed or lost is not stated (the difference between failed and lost is open in ADR-0003). Whether the UI can still control playback and audition while core restarts depends on ADR-0003's open question on a direct UI-to-audio path.
+- The quit sequence: which process starts a normal quit, how core flushes the command journal (its relation to the saved project file is open in ADR-0007), the order in which the guardian stops audio, core and the workers, what a quit does while an export runs, and how the guardian tells a quit from a UI death under item 3. ADR-0013 item 12 separates a clean exit from the other process ends, and ADR-0013 item 13 applies item 3 when the shell's main process dies. The removal of the WER value at a clean exit is part of that order (ADR-0013 item 7c).
+- Whether a UI start that the shell refuses because its pin check failed (ADR-0015 item 8) is final, so that the guardian does not start the UI again under item 3. Related: ADR-0018 item 15 rolls back automatically when a new version fails its start-up self-check (whether the pin check is part of that self-check is not stated), and the crash budget that would end a restart loop is open in ADR-0013, which also owns how such an exit is classified.
