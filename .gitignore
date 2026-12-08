@@ -26,3 +26,7 @@ desktop.ini
 .env.*
 *.pem
 *.key
+
+# Design outputs rendered on demand and kept outside the repository (docs/design/design-direction.md)
+/docs/design/shots/states/
+/docs/design/fonts/candidates/
