@@ -1,8 +1,8 @@
 # ADR-0015: UI shell and windowing
 
 - Status: Accepted
+- Owner review: 2026-12-08, item 11b amended by the owner
 - Owner review: 2026-12-07, item 14 confirmed
-- Status note: Item 11b (how the bake-off compares the candidates) is proposed, awaiting owner review.
 - Date: 2026-12-06
 
 ## Context
@@ -94,7 +94,7 @@ For both candidates, security updates of the bundled runtime follow ADR-0018 ite
 
 11a. A candidate that fails a gate of item 11 is not chosen. The choice is recorded in a new ADR and reported to the owner, who may overrule it (owner decision, 2026-12-08). (settled on 2026-12-08)
 
-11b. If both candidates pass every gate, they are compared on these points, in this order: whether one shell can serve both Windows and a macOS port (item 14); the size of the installer on Windows; how long the shell can be supported on Windows 10; and the burden of shipping the security updates of its web engine (item 9). If neither candidate passes every gate, the failed gates are reported to the owner before anything else is decided. (proposed, awaiting owner review)
+11b. If both candidates pass every gate, the project lead lists the advantages and disadvantages of each and chooses by weighing them; the owner also tries both prototypes (owner decision, 2026-12-08). The list covers at least the points named when the owner was asked: whether one shell can serve both Windows and a macOS port (item 14), the size of the installer on Windows, how long the shell can be supported on Windows 10, the burden of shipping the security updates of its web engine (item 9), and how the custom title bar behaves in use (ADR-0016 item 9a). Each point that can be measured is measured, and no point decides on its own. If neither candidate passes every gate, nothing can be chosen under item 11a, and the failed gates are reported to the owner first.
 
 Also settled now, whichever shell wins:
 

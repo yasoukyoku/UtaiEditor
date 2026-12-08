@@ -20,7 +20,7 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0012](0012-safe-model-import.md) | Safe model import | Accepted |
 | [0013](0013-crashes-errors-and-logging.md) | Crashes, errors and logging | Accepted |
 | [0014](0014-storage-and-portability.md) | Storage and portability | Accepted |
-| [0015](0015-ui-shell-and-windowing.md) | UI shell and windowing | Accepted, with items awaiting review |
+| [0015](0015-ui-shell-and-windowing.md) | UI shell and windowing | Accepted |
 | [0016](0016-design-system-i18n-and-fonts.md) | Design system, i18n and fonts | Accepted; items 4, 6 and 18 superseded by ADR-0022 |
 | [0017](0017-licensing.md) | Licensing | Accepted |
 | [0018](0018-repository-releases-and-privacy.md) | Repository, releases and privacy | Accepted; item 1 superseded by ADR-0022 |
