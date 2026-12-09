@@ -61,6 +61,7 @@ Commits:
 
 7. Commit messages are English Conventional Commits. The subject has at most 72 characters. The body says what changed, why, and what the user will notice. No part of a commit message (subject, body or trailers) carries work-log numbers, session numbers or links, tracking numbers or other internal identifiers. A Co-Authored-By trailer that credits AI assistance is allowed; trailers that link to an AI session are not.
 8. A commit-msg hook and CI enforce these rules, including the ban on session links.
+8a. CI, including the release builds of item 25, runs on GitHub Actions with GitHub-hosted runners. The product repository has been public since 2026-12-09, so those runners cost nothing and no CI load falls on the maintainer's machine (owner decision, 2026-12-09). (settled on 2026-12-09)
 9. Commits are pushed as development proceeds, so every commit must be publishable when it is made. Releases are tags, not pushes. Tracked tooling and configuration files never store commit hashes of this repository. Provenance records may name upstream commits (ADR-0017 item 5, ADR-0005 item 4). Any automated check for this rule exempts provenance headers and model manifests.
 
 Versions and releases:
@@ -159,3 +160,4 @@ Risks and how we watch them:
 - How development and test builds obtain component packs before the signed catalogue exists.
 - Which key signs the release tags.
 - How the pre-push scan of item 26 treats contact addresses inside unmodified third-party licence and notice files, such as the font log of the readout font in `docs/design/fonts/` and the notices in `third_party/`: an allow-list of exact paths and hashes, or an exemption by location checked against a reviewed list. Whether the font log ships with the application is a question of the design document (`docs/design/`).
+- Which runners count as the fixed CI runners on which golden outputs are checked (ADR-0008, reproducibility risk), and whether the GitHub-hosted runners of item 8a can serve as such.
