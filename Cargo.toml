@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/utai-audio-decode",
+    "crates/utai-audio-device",
+    "crates/utai-audio-engine",
+    "crates/utai-audio-wav",
+    "crates/utai-core",
+    "crates/utai-crash",
+    "crates/utai-doc",
+    "crates/utai-errors",
+    "crates/utai-gpu-registry",
+    "crates/utai-guardian",
+    "crates/utai-ipc",
+    "crates/utai-jobs",
+    "crates/utai-log",
+    "crates/utai-ort-sys",
+    "crates/utai-protocol",
+    "crates/utai-storage",
+    "crates/utai-supervise",
+    "crates/utai-wer-module",
+    "workers/fake-backend",
+    "workers/probe",
+    "workers/test-child",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/yasoukyoku/UtaiEditor"
+publish = false

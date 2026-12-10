@@ -1,0 +1,10 @@
+[package]
+name = "utai-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# Provisional: the licence boundary of the protocol crates is still an open
+# question (docs/adr/0017-licensing.md, Open questions).
+license = "MIT OR Apache-2.0"

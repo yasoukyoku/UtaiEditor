@@ -1,0 +1,69 @@
+# Building
+
+This document describes how to build UtaiEditor from a clone of this repository on Windows 10 or 11 (x64). So far the repository holds an empty skeleton: Rust crates that compile to empty libraries and programs, and a UI package without dependencies. The pinning rules themselves are owned by ADR-0019; where build outputs go is set by ADR-0018 item 3.
+
+## Toolchains
+
+| Tool | Pin | Pinned in |
+| --- | --- | --- |
+| Rust | 1.100.1 (stable), components rustfmt and clippy, target `x86_64-pc-windows-msvc` | `rust-toolchain.toml` |
+| Node.js (UI build) | 26.14.0 | `.node-version` and `engines` in `ui/package.json` |
+| MSVC linker and Windows SDK | Needed for linking. The exact versions are not pinned yet (ADR-0019 item 6). | - |
+
+Install the Rust toolchain with rustup:
+
+```
+rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+```
+
+## Selecting Rust 1.100.1
+
+rustup takes the toolchain from `rust-toolchain.toml` in the current working directory or one of its parents. It does not look at the folder given with `--manifest-path`.
+
+- With the repository root (or any folder inside the working tree) as the working directory, plain `cargo` uses 1.100.1, unless something with higher precedence overrides the file: a `+toolchain` argument, the `RUSTUP_TOOLCHAIN` variable, or a directory override set with `rustup override set` on the repository root or a folder inside it. Keep these unset for the repository.
+- With a working directory outside the repository, plain `cargo` uses whatever rustup selects for that folder (another `rust-toolchain.toml` in its parents, a directory override, or the default toolchain), which may be another version. Select the pin explicitly, for example `cargo +1.100.1 build --locked --manifest-path <repository>/Cargo.toml`, or set `RUSTUP_TOOLCHAIN=1.100.1` for that one process. CI asserts that `RUSTUP_TOOLCHAIN` and `RUSTC_BOOTSTRAP` are unset (ADR-0019 item 3), so the variable is for local use only. Even then `.cargo/config.toml` is not read from the repository (rule 1 below), so prefer the repository root as the working directory.
+
+Check the result with `rustc -V` from the same working directory and environment; it must print `rustc 1.100.1`.
+
+## Build outputs stay outside the working tree
+
+The Cargo target folder, `node_modules` and all other build outputs live outside the working tree, so that editor file watchers do not exhaust memory (ADR-0018 item 3).
+
+- Set `CARGO_TARGET_DIR` in the environment of the shell or script that runs cargo, pointing to a folder outside the working tree. Never set it in tracked configuration such as `.cargo/config.toml`, and never write a local path for it into any tracked file, because tracked files contain no local paths (ADR-0018 item 23). A tracked script may only derive it from an environment variable, such as the temporary folder of a CI runner.
+  - PowerShell: `$env:CARGO_TARGET_DIR = "<folder outside the working tree>\target"`
+  - Command Prompt: `set CARGO_TARGET_DIR=<folder outside the working tree>\target`
+  - Git Bash: `export CARGO_TARGET_DIR="<folder outside the working tree>/target"`
+- Without the variable, cargo writes `target/` into the repository root. The entries in `.gitignore` (`/target/`, `/build/`, `/dist/`, `/out/`, `node_modules/`) are only a safety net.
+- Outputs that later work adds (UI bundles, packaged application folders, `*.tsbuildinfo` files, download caches, the output of trial `cargo vendor` runs) also go outside the working tree. Where vendored sources finally live is an open question in ADR-0019. This document will say for each how it is pointed there, using only relative paths or environment variables.
+
+## Three rules for cargo
+
+1. **Run cargo with the repository root as the working directory.** Cargo reads `.cargo/config.toml` from the working directory and its parents, not from the folder given with `--manifest-path`, and rustup finds `rust-toolchain.toml` the same way. A build started from outside the repository with `--manifest-path` silently uses other settings: for example, it would miss a source replacement for vendored crates or a path remapping, and a check such as "the offline build passes" would then test the wrong configuration. In scripts, set the working directory of the child process (for example `cwd=` in Python's `subprocess`) instead of changing directory in the calling shell. The repository has no `.cargo/config.toml` yet.
+2. **Give each copy of the repository its own `CARGO_TARGET_DIR`.** Copies that share a target folder can reuse each other's build results, so paths compiled into binaries, such as `env!("CARGO_MANIFEST_DIR")`, can point at another copy.
+3. **Do not keep modification times when you copy changed source files into a build tree.** Cargo decides what to rebuild from modification times, so a copied file that keeps an older time can be skipped. PowerShell `Copy-Item` and `cp -p` keep the time; use `cp` without `-p`, or write the bytes. Then check that the build output shows a `Compiling` line for each changed crate.
+
+## Rust commands
+
+Run these from the repository root, with `CARGO_TARGET_DIR` set:
+
+```
+cargo build --locked --workspace
+cargo test --locked --workspace
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+Every build uses `--locked`, so a build never changes `Cargo.lock` (ADR-0019 item 3). Clippy warnings fail the check (`-D warnings`). After changing a dependency in a `Cargo.toml`, update the lock with `cargo update --workspace`, which leaves the existing entries alone, and commit `Cargo.lock`.
+
+## UI (Node.js)
+
+- Check the Node.js version with `node --version`; it must print `v26.14.0`. npm treats `engines` as advisory unless `engine-strict` is set, so a mismatch only prints an `EBADENGINE` warning and does not stop `npm ci`.
+- Install with `npm ci` only, so that `ui/package-lock.json` is used exactly as committed (ADR-0019 item 4). To change dependencies, write exact versions into `ui/package.json` (no `^`, `~`, `>=`, `*`, `x` or `latest`), run `npm install --package-lock-only --ignore-scripts` in a copy of `ui/` outside the working tree (see the next item), and copy `package.json` and `package-lock.json` back.
+- `node_modules` goes outside the working tree: copy `ui/` (its `package.json`, `package-lock.json` and sources) to a folder outside the working tree and run `npm ci` there, for example `npm ci --prefix "<folder outside the working tree>/ui"`. Copy again after the files in `ui/` change.
+- A directory junction from `ui/node_modules` to a folder outside the working tree is not used. Git follows the junction and lists `ui/node_modules/` as an ignored folder, so the tree no longer passes the check below, and other tools that walk the working tree may follow it as well.
+- While `ui/package.json` has no dependencies, `npm ci` creates no `node_modules` folder at all.
+- npm keeps its cache per user, outside the working tree.
+
+## Checking that the working tree stays clean
+
+A build adds nothing to the output of `git status --porcelain` (on a clean checkout it prints nothing), and `git status --porcelain --ignored` lists no build outputs (`target/`, `build/`, `dist/`, `out/`, `node_modules/`, `*.tsbuildinfo`, bundles). The design tools render `docs/design/shots/states/` and `docs/design/fonts/candidates/` on demand; these and `__pycache__/` folders are allowed in that list. Plain `git status` does not show ignored files, so always check with `--ignored`.
