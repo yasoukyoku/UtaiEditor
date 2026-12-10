@@ -1,0 +1,5 @@
+[workspace]
+resolver = "3"
+members = ["utai-guardian", "unapproved-fixture"]
+[workspace.package]
+version = "1.0.0"

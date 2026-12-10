@@ -1,0 +1,6 @@
+[package]
+name = "tauri-plugin-updater"
+edition = "2024"
+publish = false
+license = "MIT"
+version.workspace = true

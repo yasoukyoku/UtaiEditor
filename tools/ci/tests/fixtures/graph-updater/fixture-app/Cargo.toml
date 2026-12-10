@@ -1,0 +1,9 @@
+[package]
+name = "fixture-app"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+version.workspace = true
+
+[dependencies]
+tauri-plugin-updater = { path = "../tauri-plugin-updater" }

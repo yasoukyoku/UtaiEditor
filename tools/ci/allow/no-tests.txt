@@ -1,0 +1,21 @@
+# Empty skeleton packages; remove entries when real tests are added.
+utai-audio-decode
+utai-audio-device
+utai-audio-engine
+utai-audio-wav
+utai-core
+utai-crash
+utai-doc
+utai-fake-backend
+utai-gpu-registry
+utai-guardian
+utai-ipc
+utai-jobs
+utai-log
+utai-ort-sys
+utai-probe
+utai-protocol
+utai-storage
+utai-supervise
+utai-test-child
+utai-wer-module

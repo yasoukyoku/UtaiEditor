@@ -1,0 +1,2 @@
+one = First
+two = Second

@@ -1,0 +1,9 @@
+# Crates the guardian (utai-guardian) may depend on, directly or indirectly (ADR-0002: the guardian has very few dependencies).
+# One crate name per line. Adding a name needs review. The workspace crates below are the ones the phase-two layout plans for the guardian.
+utai-protocol
+utai-ipc
+utai-errors
+utai-log
+utai-crash
+utai-supervise
+utai-storage

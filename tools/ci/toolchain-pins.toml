@@ -1,0 +1,3 @@
+# These values are chosen by review after researching the build runner.
+msvc_toolset = "unpinned"
+windows_sdk = "unpinned"

@@ -1,0 +1,33 @@
+## Error messages (ADR-0013 item 14, ADR-0016 item 15).
+## Every code in protocol/schema/error-codes.tsv and crates/utai-errors/codes.tsv has a message
+## here with the id error-<code in lower case, underscores as hyphens> and an .action attribute.
+
+error-protocol-version-mismatch = UtaiEditor 的组成部分“{ $component }”使用的协议版本是 { $actual_version }，但需要的是 { $expected_version }。
+    .action = 请重新安装 UtaiEditor，使所有组成部分都来自同一个版本。
+
+error-protocol-capability-missing = UtaiEditor 的组成部分“{ $component }”缺少此操作所需的功能“{ $capability }”。
+    .action = 请重新安装 UtaiEditor，使所有组成部分都来自同一个版本。
+
+error-ipc-message-too-large = UtaiEditor 各组成部分之间的一条消息有 { $size_bytes } 字节，超过了 { $limit_bytes } 字节的上限，没有送达。
+    .action = 请再试一次。如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
+
+error-ipc-peer-gone = 与 UtaiEditor 的组成部分“{ $component }”的连接已断开。
+    .action = 请稍等它重新启动。如果这条消息一直不消失，请保存工作并重新启动 UtaiEditor。
+
+error-ipc-timeout = UtaiEditor 的组成部分“{ $component }”在 { $timeout_ms } 毫秒内没有响应。
+    .action = 请再试一次。如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
+
+error-ipc-frame-malformed = 从 UtaiEditor 的组成部分“{ $component }”收到一条格式错误的消息，已丢弃。
+    .action = 如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
+
+error-ui-audio-emitted = UtaiEditor 的一个窗口试图发出声音。窗口始终处于静音状态，所以没有声音播出。
+    .action = 请附上日志文件报告问题。通过音频引擎的播放不受影响。
+
+error-ui-audio-api-access = UtaiEditor 的一个窗口试图使用已被禁止的浏览器功能 { $api }。
+    .action = 请附上日志文件报告问题。通过音频引擎的播放不受影响。
+
+error-storage-cannot-read = 无法读取 { $path }（系统错误 { $os_error }）。该文件可能正被其他程序使用、被安全软件拦截，或者您没有访问权限。
+    .action = 请关闭可能正在使用该文件的程序，检查访问权限，然后再试一次。
+
+error-storage-corrupt = { $path } 已损坏，无法载入。
+    .action = 如果有备份，请从备份恢复该文件。详细信息在日志文件中。

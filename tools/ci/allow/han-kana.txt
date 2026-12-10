@@ -1,0 +1,13 @@
+# Files that may contain Han or kana characters although the source-text check (ADR-0016 item 14) scans them.
+# Format: <path relative to the repository root><TAB><reason>. Exact paths only, no globs.
+# An entry whose file no longer exists or no longer contains Han or kana fails the check, so the list stays narrow.
+docs/design/index.html	approved design: index of the trilingual mockup pages (language names)
+docs/design/comfort.json	approved design: measured comfort results quote the sample texts
+docs/design/mockups/component-manager.html	approved design: trilingual mockup texts
+docs/design/mockups/main-window.html	approved design: trilingual mockup texts and sample lyrics
+docs/design/mockups/mixer.html	approved design: trilingual mockup texts
+docs/design/mockups/piano-roll-window.html	approved design: trilingual mockup texts
+docs/design/mockups/mock.js	approved design: sample lyrics and Japanese particle rule of the mockups
+docs/design/mockups/sample-project.js	approved design: sample project lyrics
+docs/design/tools/check_sources.py	approved design tool: character class written with literal characters
+docs/design/tools/comfort_probe.js	approved design tool: character class written with literal characters

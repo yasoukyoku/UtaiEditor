@@ -1,0 +1,3 @@
+#!/bin/sh
+root=$(git rev-parse --show-toplevel) || exit 2
+exec "${UTAI_PYTHON:-python}" "$root/tools/ci/commit_msg.py" "$1"

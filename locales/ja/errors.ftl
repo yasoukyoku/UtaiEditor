@@ -1,0 +1,33 @@
+## Error messages (ADR-0013 item 14, ADR-0016 item 15).
+## Every code in protocol/schema/error-codes.tsv and crates/utai-errors/codes.tsv has a message
+## here with the id error-<code in lower case, underscores as hyphens> and an .action attribute.
+
+error-protocol-version-mismatch = UtaiEditor の構成要素「{ $component }」のプロトコルのバージョンは { $actual_version } ですが、{ $expected_version } が必要です。
+    .action = すべての構成要素が同じリリースのものになるよう、UtaiEditor を再インストールしてください。
+
+error-protocol-capability-missing = UtaiEditor の構成要素「{ $component }」には、この操作に必要な機能「{ $capability }」がありません。
+    .action = すべての構成要素が同じリリースのものになるよう、UtaiEditor を再インストールしてください。
+
+error-ipc-message-too-large = UtaiEditor の構成要素間のメッセージが { $size_bytes } バイトあり、上限の { $limit_bytes } バイトを超えたため、届けられませんでした。
+    .action = もう一度操作してください。繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。
+
+error-ipc-peer-gone = UtaiEditor の構成要素「{ $component }」との接続が切れました。
+    .action = 再起動するまで少しお待ちください。このメッセージが消えない場合は、作業を保存して UtaiEditor を再起動してください。
+
+error-ipc-timeout = UtaiEditor の構成要素「{ $component }」から { $timeout_ms } ミリ秒以内に応答がありませんでした。
+    .action = もう一度試してください。繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。
+
+error-ipc-frame-malformed = UtaiEditor の構成要素「{ $component }」から届いた不正な形式のメッセージを破棄しました。
+    .action = 繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。
+
+error-ui-audio-emitted = UtaiEditor のウィンドウが音を出そうとしました。ウィンドウは常にミュートされているため、何も聞こえていません。
+    .action = ログファイルを添えて問題を報告してください。オーディオエンジンによる再生には影響ありません。
+
+error-ui-audio-api-access = UtaiEditor のウィンドウが、ブロックされているブラウザー機能 { $api } を使おうとしました。
+    .action = ログファイルを添えて問題を報告してください。オーディオエンジンによる再生には影響ありません。
+
+error-storage-cannot-read = { $path } を読み込めません（システムエラー { $os_error }）。他のプログラムがファイルを使用しているか、セキュリティソフトがブロックしているか、アクセス権がない可能性があります。
+    .action = ファイルを使用している可能性のあるプログラムを閉じ、アクセス権を確認してから、もう一度試してください。
+
+error-storage-corrupt = { $path } は破損しているため、読み込めません。
+    .action = バックアップがあれば、そこからファイルを復元してください。詳しい情報はログファイルにあります。
