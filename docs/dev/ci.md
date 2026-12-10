@@ -257,6 +257,10 @@ Studio 2027 and began retiring the Visual Studio 2026 labels. The MSVC toolset
 and Windows SDK therefore stay unpinned here, and the toolchain check reports
 what the runner has. A real pin needs a toolset installed on every run or a
 runner whose image the project controls; ADR-0019 leaves that choice open.
+On 2026-12-10 the label resolved to the Visual Studio 2026 image, with MSVC
+toolset 14.52.37025 and Windows SDK 10.0.26100.0. The job ran in an interactive
+session with a desktop shell, so windowed shells can probably start there; no
+window has been opened yet.
 
 The design tools in `docs/design/tools/` do not run in CI. They render
 screenshots with a headless browser, and the generated `docs/design/shots/states/`
