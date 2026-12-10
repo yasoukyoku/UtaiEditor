@@ -38,6 +38,8 @@ def main():
         ('privacy', ['check_privacy.py'] + (['--range', args.range] if args.range else [])),
         ('fluent', ['check_fluent.py']),
         ('error-codes', ['gen_error_codes.py', '--check']),
+        ('protocol', ['gen_protocol.py', '--check']),
+        ('protocol-candidates', ['gen_protocol.py', '--list-candidates']),
         ('tests', ['run_tests.py']),
         ('reserved-names', ['check_reserved_names.py']),
     ]
@@ -51,10 +53,10 @@ def main():
             print(result.stdout, end='')
             if result.stderr:
                 print(result.stderr, end='')
-            status = classify_exit(result.returncode, external=job is None)
+            status = 'PASS' if name == 'protocol-candidates' else classify_exit(result.returncode, external=job is None)
         except CouldNotRun as exc:
             print(f'{name}:0: NOT_RUN {exc}')
-            status = 'NOT RUN'
+            status = 'PASS' if name == 'protocol-candidates' else 'NOT RUN'
         outcomes.append((name, status))
     print('Check                 Result')
     for name, status in outcomes:

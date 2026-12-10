@@ -1,0 +1,6 @@
+{
+  "kind": "clock",
+  "result": "Magic",
+  "spdx": "MIT OR Apache-2.0",
+  "writer": "crates/utai-ipc/tests/conformance.rs"
+}

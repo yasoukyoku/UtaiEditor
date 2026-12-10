@@ -9,12 +9,10 @@ utai-doc
 utai-fake-backend
 utai-gpu-registry
 utai-guardian
-utai-ipc
 utai-jobs
 utai-log
 utai-ort-sys
 utai-probe
-utai-protocol
 utai-storage
 utai-supervise
 utai-test-child
