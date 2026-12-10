@@ -1,0 +1,9 @@
+{
+  "name": "utai-ui",
+  "version": "0.0.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": "26.14.0"
+  }
+}

@@ -6,7 +6,11 @@ UtaiEditor is a singing voice synthesis editor. It is being built for Windows fi
 
 ## Status
 
-UtaiEditor is in early development. The architecture decisions are recorded in [docs/adr](docs/adr/). There is nothing to build or run yet.
+UtaiEditor is in early development. The architecture decisions are recorded in [docs/adr](docs/adr/). There is nothing to run yet.
+
+## Building
+
+The repository holds an empty skeleton so far. [docs/dev/building.md](docs/dev/building.md) describes the pinned toolchains, the build commands and where build outputs go.
 
 ## Planned
 
