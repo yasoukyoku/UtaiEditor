@@ -1,0 +1,99 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_DENY_VERSION: 0.20.2
+  CARGO_DENY_SHA256: 975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc
+  CARGO_ABOUT_VERSION: 0.9.2
+  CARGO_ABOUT_SHA256: 1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748
+
+jobs:
+  baseline:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+
+      - name: Set build folders outside the checkout
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'utai'
+          New-Item -ItemType Directory -Force (Join-Path $base 'target'), (Join-Path $base 'notices'), (Join-Path $base 'tools') | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$(Join-Path $base 'target')"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "UTAI_NOTICES=$(Join-Path $base 'notices')"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "UTAI_TOOLS=$(Join-Path $base 'tools')"
+
+      - name: Install the pinned cargo tools
+        run: |
+          $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+          $tools = @(
+            @{ Name = 'cargo-deny'; Version = $env:CARGO_DENY_VERSION; Sha256 = $env:CARGO_DENY_SHA256 },
+            @{ Name = 'cargo-about'; Version = $env:CARGO_ABOUT_VERSION; Sha256 = $env:CARGO_ABOUT_SHA256 }
+          )
+          foreach ($tool in $tools) {
+            $stem = "$($tool.Name)-$($tool.Version)-x86_64-pc-windows-msvc"
+            $archive = Join-Path $env:UTAI_TOOLS "$stem.tar.gz"
+            Invoke-WebRequest -Uri "https://github.com/EmbarkStudios/$($tool.Name)/releases/download/$($tool.Version)/$stem.tar.gz" -OutFile $archive
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+            if ($actual -ne $tool.Sha256) { throw "$($tool.Name) archive hash mismatch: $actual" }
+            & $tar -xzf $archive -C $env:UTAI_TOOLS
+            if ($LASTEXITCODE -ne 0) { throw "extracting $($tool.Name) failed" }
+            Add-Content -LiteralPath $env:GITHUB_PATH -Value (Join-Path $env:UTAI_TOOLS $stem)
+          }
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          rustc -V
+          cargo -V
+
+      - name: Record runner session facts
+        run: |
+          $session = (Get-Process -Id $PID).SessionId
+          $explorer = @(Get-Process -Name explorer -ErrorAction SilentlyContinue).Count -gt 0
+          "user interactive: $([Environment]::UserInteractive)"
+          "session id: $session"
+          "desktop shell running: $explorer"
+          "cargo-deny: $(cargo deny --version)"
+          "cargo-about: $(cargo about --version)"
+          "python: $(python -V)"
+
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Baseline checks
+        run: python -X utf8 -I -B tools/ci/run_all.py --range HEAD --notices-out $env:UTAI_NOTICES
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+
+      - name: Security advisories
+        run: cargo deny --locked check advisories
