@@ -36,6 +36,7 @@ The owner decided on 2026-12-06, following the research recommendation, with one
    - Apache-2.0 carries an explicit patent grant, which plugin authors (and we) can choose when they want that protection.
    - Both licences are compatible with the GPL-3.0-or-later application code.
    - The dual licence is common practice in the Rust ecosystem.
+2a. The protocol schema (`protocol/schema/`), the crate generated from it (`utai-protocol`) and the crate that frames and carries protocol messages (`utai-ipc`) fall under item 2. So do the error codes that the protocol layer itself reports, such as a version mismatch, an oversized message, a timeout or a malformed frame: they are defined with the protocol, and the application's error code table (ADR-0013 item 14) includes them. A crate under MIT OR Apache-2.0 never depends on a crate under GPL-3.0-or-later, and CI checks this. Every other crate, worker and shell, and the UI, is application code under item 1 (owner decision, 2026-12-10). (settled on 2026-12-10)
 3. Third-party components that connect across a process boundary (ADR-0002, ADR-0003) and scripts that use the script API (ADR-0006) may use any licence. Per the accepted licensing option, the SDK states this as a plugin exception. The exact wording goes to legal review.
 4. SoVITS support is a separately distributed AGPL-3.0 component. It runs out of process and exchanges only files and plain arrays with the rest of UtaiEditor; it does not share complex internal data structures, in shared memory or otherwise. The application code contains no code derived from so-vits-svc.
 5. Every file derived from upstream code carries an SPDX licence identifier and a provenance header (upstream repository, commit, original file). Upstream copyright and licence notices are reproduced, MIT notices included.
@@ -95,5 +96,5 @@ Risks and how we watch them:
 - The default vocoder is an open question that ADR-0005 owns; the widely used NSF-HiFiGAN weights are non-commercial.
 - Whether CI checks that every derived file has an SPDX header.
 - Checking every vendored MPL-2.0 file (Symphonia, and kuresampler if it is bundled; ADR-0009) for the 'Incompatible With Secondary Licenses' notice before release.
-- The exact licence boundary per directory and crate, for example for the protocol crate and the code generated from it.
+- Which crates that do not exist yet count as the SDK or as examples under item 2; item 2a settles the protocol crates.
 - Whether converting a model under a no-derivatives (ND) licence to another format, for example on import (ADR-0012), counts as an adaptation. This matters once zero-shot models are taken up; one of them is CC-BY-NC-ND-4.0 (ADR-0005).
