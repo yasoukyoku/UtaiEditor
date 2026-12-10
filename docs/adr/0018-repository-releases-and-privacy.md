@@ -129,7 +129,7 @@ Risks and how we watch them:
 - Without code signing, users see SmartScreen warnings, and machines with Smart App Control turned on block the app. Unsigned plugin and runtime binaries may also be blocked or quarantined by antivirus software. Reports of blocked starts are recorded as evidence for the signing decision, which stays with the owner to reopen.
 - Mirrors and proxies change and can serve wrong bytes. Hash checks against signed metadata make this a download failure, not a security problem.
 - A leak of a local path or identifier into the repository cannot be undone once public. The commit-msg hook, the pre-push scan and CI checks are the guard.
-- Until distribution starts, the archive of ADR-0019 item 10 exists only as the maintainers' local copies (item 28). A lost copy of a shipped WebView2 runtime may not be downloadable again, because Microsoft hosts only the latest two majors.
+- Until distribution starts, the archive of ADR-0019 item 10 exists only as the maintainers' local copies (item 28). A lost copy of a shipped WebView2 runtime may not be downloadable again, because Microsoft promises to host only the latest two majors.
 
 ## Alternatives considered
 
