@@ -53,6 +53,8 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `gen_error_codes.py --check` | The checked-in TypeScript catalogue equals the two error tables | ADR-0013 items 14-16; ADR-0016 item 15 |
 | `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
 | `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
+| `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
+| `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.1 |
 
 The dependency configuration is checked separately:
 
@@ -61,7 +63,9 @@ cargo deny --locked --offline check bans licenses sources
 ```
 
 It targets cargo-deny 0.20.2. The licence allow-list is MIT, Apache-2.0,
-BSD-2-Clause, BSD-3-Clause and MPL-2.0. `[licenses.private] ignore = true` skips
+BSD-2-Clause, BSD-3-Clause, MPL-2.0 and Unicode-3.0. Unicode-3.0 was added for
+unicode-ident, which serde's derive macros reach through proc-macro2; it is a
+permissive licence and that crate runs only at compile time. `[licenses.private] ignore = true` skips
 workspace packages with `publish = false`; it does not approve GPL for arbitrary
 third-party packages. Adding any licence is a reviewed change. Unknown Git
 sources and registries are denied. The crates.io registry remains the recognized

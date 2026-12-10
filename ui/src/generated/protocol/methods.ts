@@ -1,0 +1,203 @@
+// Generated from protocol/schema/protocol.json by tools/ci/gen_protocol.py. DO NOT EDIT BY HAND.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import type * as T from "./types.js";
+interface Definitions {
+  // Candidate: Settled by compatibility and byte-accounting conformance measurements.
+"session.hello": {params:T.Hello; result:T.HelloResult; notification:false};
+"task.updated": {params:T.TaskUpdated; result:void; notification:true};
+"task.cancel": {params:T.TaskCancel; result:T.TaskCancelResult; notification:false};
+  // Candidate: Settled by task service integration.
+"task.list": {params:T.Empty; result:T.TaskListResult; notification:false};
+  // Candidate: Settled by compatibility and byte-accounting conformance measurements.
+"session.stats": {params:T.Empty; result:T.SessionStatsResult; notification:false};
+"session.heartbeat": {params:T.Heartbeat; result:void; notification:true};
+"session.shutdown": {params:T.Shutdown; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"session.done": {params:T.Empty; result:void; notification:true};
+  // Candidate: Settled by oversized-message recovery measurements.
+"session.protocolError": {params:T.ProtocolError; result:void; notification:true};
+  // Candidate: Settled by process supervision and restart measurements.
+"session.expectBusy": {params:T.ExpectBusy; result:void; notification:true};
+"proc.started": {params:T.ProcStarted; result:void; notification:true};
+"proc.ended": {params:T.ProcEnded; result:void; notification:true};
+"proc.restarting": {params:T.ProcRestarting; result:void; notification:true};
+  // Candidate: Settled by process supervision and restart measurements.
+"worker.spawn": {params:T.WorkerSpawn; result:T.WorkerSpawnResult; notification:false};
+  // Candidate: Settled by process supervision and restart measurements.
+"worker.kill": {params:T.WorkerKill; result:T.Killed; notification:false};
+  // Candidate: Settled by process supervision and restart measurements.
+"app.prepareQuit": {params:T.PrepareQuit; result:T.PrepareQuitResult; notification:false};
+  // Candidate: Settled by device enumeration and capability measurements.
+"job.processes": {params:T.Empty; result:T.JobProcesses; notification:false};
+  // Candidate: Settled by process supervision and restart measurements.
+"diag.jobMembers": {params:T.Empty; result:T.JobMembers; notification:false};
+  // Candidate: Settled by process supervision and restart measurements.
+"diag.kill": {params:T.DiagKill; result:T.Killed; notification:false};
+  // Candidate: Settled by process supervision and restart measurements.
+"diag.inject": {params:T.DiagInject; result:T.Armed; notification:false};
+  // Candidate: Settled by the audio engine prototype and recovery measurements.
+"transport.stopAll": {params:T.StopAll; result:T.Stopped; notification:false};
+  // Candidate: Settled by the two shell prototypes and window isolation measurements.
+"clock.describe": {params:T.Empty; result:T.ClockDescription; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"doc.getSnapshot": {params:T.Empty; result:T.DocSnapshot; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"doc.getRange": {params:T.DocRange; result:T.DocRangeResult; notification:false};
+"doc.apply": {params:T.DocApply; result:T.DocApplied; notification:false};
+"doc.changed": {params:T.DocChanged; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"doc.newTestProject": {params:T.TestProject; result:T.Revision; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"settings.get": {params:T.SettingsGet; result:T.SettingsResult; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"settings.set": {params:T.SettingsSet; result:T.Empty; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"log.sources": {params:T.Empty; result:T.LogSources; notification:false};
+"log.read": {params:T.LogRead; result:T.LogReadResult; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"log.appended": {params:T.LogAppended; result:void; notification:true};
+"engine.status": {params:T.EngineStatus; result:void; notification:true};
+  // Candidate: Settled by the audio engine prototype and recovery measurements.
+"ui.engineStatus": {params:T.EngineStatus; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"render.phraseState": {params:T.PhraseState; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"product.ready": {params:T.ProductReady; result:void; notification:true};
+  // Candidate: Settled by the two shell prototypes and window isolation measurements.
+"shell.qpcSync": {params:T.Empty; result:T.QpcSync; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"shell.openWindow": {params:T.WindowOpen; result:T.WindowOpened; notification:false};
+"shell.pinCheck": {params:T.PinCheck; result:void; notification:true};
+"shell.refused": {params:T.ErrorParams; result:void; notification:true};
+"shell.rendererGone": {params:T.RendererGone; result:void; notification:true};
+"shell.uiAudioEmitted": {params:T.UiAudioEmitted; result:void; notification:true};
+  // Candidate: Settled by process supervision and restart measurements.
+"app.quitRequested": {params:T.QuitRequested; result:T.TaskCancelResult; notification:false};
+"transport.command": {params:T.TransportCommand; result:T.TransportResult; notification:false};
+"transport.stateChanged": {params:T.TransportChanged; result:void; notification:true};
+"engine.loadProject": {params:T.LoadProject; result:T.Epoch; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"engine.applyEdits": {params:T.ApplyEdits; result:T.AppliedAtBlock; notification:false};
+"engine.describe": {params:T.Empty; result:T.EngineDescription; notification:false};
+"engine.counters": {params:T.Empty; result:T.Counters; notification:false};
+"engine.glitches": {params:T.Counters; result:void; notification:true};
+  // Candidate: Settled by the audio engine prototype and recovery measurements.
+"engine.glitchEvents": {params:T.GlitchEvents; result:void; notification:true};
+  // Candidate: Settled by the audio engine prototype and recovery measurements.
+"audition.start": {params:T.AuditionStart; result:T.Started; notification:false};
+"audition.keepAlive": {params:T.Owner; result:void; notification:true};
+"audition.stop": {params:T.VoiceOwner; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"preview.start": {params:T.PreviewStart; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"preview.stop": {params:T.Owner; result:void; notification:true};
+"export.start": {params:T.ExportStart; result:T.TaskId; notification:false};
+"export.run": {params:T.ExportRun; result:T.TaskCancelResult; notification:false};
+"export.progress": {params:T.ExportProgress; result:void; notification:true};
+"export.finished": {params:T.ExportFinished; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"device.list": {params:T.Empty; result:T.DeviceList; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"device.select": {params:T.DeviceSelect; result:T.Empty; notification:false};
+"device.changed": {params:T.DeviceChanged; result:void; notification:true};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"peaks.request": {params:T.PathParams; result:T.TaskId; notification:false};
+"peaks.ready": {params:T.PeaksReady; result:void; notification:true};
+  // Candidate: Settled by import and intermediate-file measurements.
+"import.start": {params:T.ImportStart; result:T.TaskCancelResult; notification:false};
+  // Candidate: Settled by import and intermediate-file measurements.
+"import.finished": {params:T.ImportFinished; result:void; notification:true};
+  // Candidate: Settled by device enumeration and capability measurements.
+"probe.enumerate": {params:T.Empty; result:T.ProbeReport; notification:false};
+  // Candidate: Settled by device enumeration and capability measurements.
+"probe.measure": {params:T.ProbeMeasure; result:T.TaskId; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"probe.completed": {params:T.CapabilityCompleted; result:void; notification:true};
+  // Candidate: Settled by device enumeration and capability measurements.
+"gpu.fallback": {params:T.GpuFallback; result:void; notification:true};
+  // Candidate: Settled by device enumeration and capability measurements.
+"hw.subscribe": {params:T.HwSubscribe; result:T.SubscriptionId; notification:false};
+  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+"hw.unsubscribe": {params:T.SubscriptionId; result:T.Empty; notification:false};
+  // Candidate: Settled by device enumeration and capability measurements.
+"hw.usage": {params:T.HwUsage; result:void; notification:true};
+}
+export type MethodTable = {[M in keyof Definitions]: Definitions[M]};
+export type RequestMethod = {[M in keyof MethodTable]: MethodTable[M]["notification"] extends false ? M : never}[keyof MethodTable];
+export type NotificationMethod = Exclude<keyof MethodTable,RequestMethod>;
+export type ParamsOf<M extends keyof MethodTable> = MethodTable[M]["params"];
+export type ResultOf<M extends keyof MethodTable> = MethodTable[M]["result"];
+export const SESSION_HELLO = "session.hello" as const;
+export const TASK_UPDATED = "task.updated" as const;
+export const TASK_CANCEL = "task.cancel" as const;
+export const TASK_LIST = "task.list" as const;
+export const SESSION_STATS = "session.stats" as const;
+export const SESSION_HEARTBEAT = "session.heartbeat" as const;
+export const SESSION_SHUTDOWN = "session.shutdown" as const;
+export const SESSION_DONE = "session.done" as const;
+export const SESSION_PROTOCOL_ERROR = "session.protocolError" as const;
+export const SESSION_EXPECT_BUSY = "session.expectBusy" as const;
+export const PROC_STARTED = "proc.started" as const;
+export const PROC_ENDED = "proc.ended" as const;
+export const PROC_RESTARTING = "proc.restarting" as const;
+export const WORKER_SPAWN = "worker.spawn" as const;
+export const WORKER_KILL = "worker.kill" as const;
+export const APP_PREPARE_QUIT = "app.prepareQuit" as const;
+export const JOB_PROCESSES = "job.processes" as const;
+export const DIAG_JOB_MEMBERS = "diag.jobMembers" as const;
+export const DIAG_KILL = "diag.kill" as const;
+export const DIAG_INJECT = "diag.inject" as const;
+export const TRANSPORT_STOP_ALL = "transport.stopAll" as const;
+export const CLOCK_DESCRIBE = "clock.describe" as const;
+export const DOC_GET_SNAPSHOT = "doc.getSnapshot" as const;
+export const DOC_GET_RANGE = "doc.getRange" as const;
+export const DOC_APPLY = "doc.apply" as const;
+export const DOC_CHANGED = "doc.changed" as const;
+export const DOC_NEW_TEST_PROJECT = "doc.newTestProject" as const;
+export const SETTINGS_GET = "settings.get" as const;
+export const SETTINGS_SET = "settings.set" as const;
+export const LOG_SOURCES = "log.sources" as const;
+export const LOG_READ = "log.read" as const;
+export const LOG_APPENDED = "log.appended" as const;
+export const ENGINE_STATUS = "engine.status" as const;
+export const UI_ENGINE_STATUS = "ui.engineStatus" as const;
+export const RENDER_PHRASE_STATE = "render.phraseState" as const;
+export const PRODUCT_READY = "product.ready" as const;
+export const SHELL_QPC_SYNC = "shell.qpcSync" as const;
+export const SHELL_OPEN_WINDOW = "shell.openWindow" as const;
+export const SHELL_PIN_CHECK = "shell.pinCheck" as const;
+export const SHELL_REFUSED = "shell.refused" as const;
+export const SHELL_RENDERER_GONE = "shell.rendererGone" as const;
+export const SHELL_UI_AUDIO_EMITTED = "shell.uiAudioEmitted" as const;
+export const APP_QUIT_REQUESTED = "app.quitRequested" as const;
+export const TRANSPORT_COMMAND = "transport.command" as const;
+export const TRANSPORT_STATE_CHANGED = "transport.stateChanged" as const;
+export const ENGINE_LOAD_PROJECT = "engine.loadProject" as const;
+export const ENGINE_APPLY_EDITS = "engine.applyEdits" as const;
+export const ENGINE_DESCRIBE = "engine.describe" as const;
+export const ENGINE_COUNTERS = "engine.counters" as const;
+export const ENGINE_GLITCHES = "engine.glitches" as const;
+export const ENGINE_GLITCH_EVENTS = "engine.glitchEvents" as const;
+export const AUDITION_START = "audition.start" as const;
+export const AUDITION_KEEP_ALIVE = "audition.keepAlive" as const;
+export const AUDITION_STOP = "audition.stop" as const;
+export const PREVIEW_START = "preview.start" as const;
+export const PREVIEW_STOP = "preview.stop" as const;
+export const EXPORT_START = "export.start" as const;
+export const EXPORT_RUN = "export.run" as const;
+export const EXPORT_PROGRESS = "export.progress" as const;
+export const EXPORT_FINISHED = "export.finished" as const;
+export const DEVICE_LIST = "device.list" as const;
+export const DEVICE_SELECT = "device.select" as const;
+export const DEVICE_CHANGED = "device.changed" as const;
+export const PEAKS_REQUEST = "peaks.request" as const;
+export const PEAKS_READY = "peaks.ready" as const;
+export const IMPORT_START = "import.start" as const;
+export const IMPORT_FINISHED = "import.finished" as const;
+export const PROBE_ENUMERATE = "probe.enumerate" as const;
+export const PROBE_MEASURE = "probe.measure" as const;
+export const PROBE_COMPLETED = "probe.completed" as const;
+export const GPU_FALLBACK = "gpu.fallback" as const;
+export const HW_SUBSCRIBE = "hw.subscribe" as const;
+export const HW_UNSUBSCRIBE = "hw.unsubscribe" as const;
+export const HW_USAGE = "hw.usage" as const;

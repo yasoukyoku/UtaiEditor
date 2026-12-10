@@ -1,0 +1,761 @@
+# Generated from protocol/schema/protocol.json by tools/ci/gen_protocol.py. DO NOT EDIT BY HAND.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+from __future__ import annotations
+from typing import Literal, NotRequired, TypedDict
+type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
+class ProtocolVersion(TypedDict):
+    major: int
+    minor: int
+Role = Literal['guardian', 'core', 'audio', 'shell', 'probe', 'worker', 'test'] | str
+# Candidate: Settled by compatibility and byte-accounting conformance measurements.
+class Hello(TypedDict):
+    protocol: ProtocolVersion
+    role: Role
+    instance: str
+    pid: int
+    processStartTime: str
+    buildId: str
+    capabilities: list[str]
+    maxMessageBytes: int
+    qpcFrequency: int
+class ErrorObject(TypedDict):
+    code: str
+    params: dict[str, JsonValue]
+    englishDetail: str
+TaskKind = Literal['export', 'capability', 'peaks', 'testRender', 'import']
+TaskState = Literal['running', 'completed', 'failed', 'cancelled', 'lost']
+ProgressUnit = Literal['frames', 'steps']
+class Progress(TypedDict):
+    done: int
+    total: NotRequired[int]
+    unit: ProgressUnit
+class WorkerDiagnostic(TypedDict):
+    role: Role
+    pid: int
+    exitCode: str
+    exitCodeName: str
+    endClass: EndClass
+    lastLogLines: list[str]
+    dumpPath: NotRequired[str]
+class Task(TypedDict):
+    taskId: str
+    kind: TaskKind
+    state: TaskState
+    progress: Progress
+    startedAt: str
+    endedAt: NotRequired[str]
+    error: NotRequired[ErrorObject]
+    diagnostic: NotRequired[WorkerDiagnostic]
+class TaskUpdated(TypedDict):
+    task: Task
+class TaskCancel(TypedDict):
+    taskId: str
+class TaskCancelResult(TypedDict):
+    accepted: bool
+class Empty(TypedDict):
+    pass
+# Candidate: The draft omits the list result; use a tasks array pending task service integration.
+class TaskListResult(TypedDict):
+    tasks: list[Task]
+class MethodStats(TypedDict):
+    msgsIn: int
+    bytesIn: int
+    msgsOut: int
+    bytesOut: int
+    maxBytes: int
+# Candidate: Settled by compatibility and byte-accounting conformance measurements.
+class SessionStatsResult(TypedDict):
+    sinceQpc: int
+    byMethod: dict[str, MethodStats]
+# Candidate: Settled by compatibility and byte-accounting conformance measurements.
+class HelloResult(TypedDict):
+    protocol: ProtocolVersion
+    role: Role
+    instance: str
+    pid: int
+    processStartTime: str
+    buildId: str
+    capabilities: list[str]
+    maxMessageBytes: int
+    qpcFrequency: int
+    # Candidate: 128 random bits encoded as 32 lowercase hexadecimal characters.
+    runId: str
+class Busy(TypedDict):
+    reason: str
+    untilQpc: int
+class Heartbeat(TypedDict):
+    seq: int
+    sentQpc: int
+    busy: NotRequired[Busy]
+class Shutdown(TypedDict):
+    reason: str
+    deadlineMs: int
+# Candidate: Settled by oversized-message recovery measurements.
+class ProtocolError(TypedDict):
+    error: ErrorObject
+# Candidate: Settled by process supervision and restart measurements.
+class ExpectBusy(TypedDict):
+    reason: str
+    expectedMs: int
+class ProcStarted(TypedDict):
+    role: Role
+    instance: str
+    pid: int
+    processStartTime: str
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class ProcEnded(TypedDict):
+    role: Role
+    instance: str
+    pid: int
+    exitCode: str
+    exitCodeName: str
+    endClass: EndClass
+    dumpPath: NotRequired[str]
+    stdioLogPath: str
+    lastLogLines: list[str]
+    taskId: NotRequired[str]
+# Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
+EndClass = Literal['cleanExit', 'pythonError', 'nativeCrash', 'hang', 'silentExit']
+# Candidate: Settled by process supervision and restart measurements.
+Lifecycle = Literal['Spawned', 'InJob', 'Running', 'Ready', 'ShuttingDown', 'Ended']
+# Candidate: Settled by process supervision and restart measurements.
+class ProcRestarting(TypedDict):
+    role: Role
+    instance: str
+    attempt: int
+    budgetRemaining: int
+    backoffMs: int
+# Candidate: Settled by process supervision and restart measurements.
+class WorkerSpawn(TypedDict):
+    kind: Role
+    lane: NotRequired[Lane]
+    args: list[str]
+    env: dict[str, str]
+    nestedJob: bool
+class WorkerSpawnResult(TypedDict):
+    pid: int
+    processStartTime: str
+    pipeName: str
+class WorkerKill(TypedDict):
+    pid: int
+    processStartTime: str
+    reason: str
+class Killed(TypedDict):
+    killed: bool
+QuitReason = Literal['userQuit', 'update']
+class PrepareQuit(TypedDict):
+    reason: QuitReason
+    deadlineMs: int
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class PrepareQuitResult(TypedDict):
+    journalFlushed: bool
+    runningTasks: list[Task]
+class ProcessIdentity(TypedDict):
+    pid: int
+    processStartTime: str
+    role: Role
+# Candidate: Settled by device enumeration and capability measurements.
+class JobProcesses(TypedDict):
+    processes: list[ProcessIdentity]
+class JobMember(TypedDict):
+    pid: int
+    processStartTime: str
+    inOurJob: bool
+    inAnyJob: bool
+# Candidate: Settled by process supervision and restart measurements.
+class JobMembers(TypedDict):
+    members: list[JobMember]
+# Candidate: No default exit code until termination measurements establish it; callers must supply it.
+class DiagKill(TypedDict):
+    pid: int
+    processStartTime: str
+    exitCode: str
+# Candidate: Settled by process supervision and restart measurements.
+Fault = Literal['renderBusyWaitMs', 'renderSleepAtPhrase', 'failPhrase', 'diskFull', 'writerPanic', 'pauseClockPublisher', 'panicOutsideCatch', 'fastFail', 'hangControlThread', 'deviceRecoveryBackoff', 'resumeRebuild', 'blockingCallMs', 'journalDiskFull', 'panicInTask', 'panicInHandler', 'hangDispatchLoop', 'hangEventLoop', 'epFailure', 'deviceLost', 'missingHeaders', 'driverVersionUnreadable', 'computeCapabilityUnreadable', 'hang', 'accessViolation', 'heapCorruption', 'stackOverflow', 'abort', 'purecall', 'cppException']
+# Candidate: Command-line test modes are settled by crash and supervision experiments.
+TestChildMode = Literal['accessViolation', 'fastFail', 'abort', 'heapCorruption', 'stackOverflow', 'purecall', 'cppException', 'missingDll', 'busyLoop', 'holdLock', 'longNativeCall', 'floodStdout', 'spawnGrandchild', 'clockWriter']
+# Candidate: Settled by process supervision and restart measurements.
+class DiagInject(TypedDict):
+    fault: Fault
+    params: dict[str, JsonValue]
+class Armed(TypedDict):
+    armed: bool
+StopReason = Literal['reportWindowStop']
+class StopAll(TypedDict):
+    reason: StopReason
+class Stopped(TypedDict):
+    stopped: bool
+# Candidate: Settled by the two shell prototypes and window isolation measurements.
+class ClockDescription(TypedDict):
+    layoutVersion: int
+    recordBytes: int
+    sectionName: str
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class DocSnapshot(TypedDict):
+    revision: int
+    tracks: list[TrackSummary]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class TrackSummary(TypedDict):
+    trackId: str
+    name: str
+RangeKind = Literal['notes', 'pitch']
+class DocRange(TypedDict):
+    trackId: str
+    kind: RangeKind
+    tickStart: int
+    tickEnd: int
+    cursor: NotRequired[str]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class DocItem(TypedDict):
+    id: str
+    tick: int
+    lengthTicks: NotRequired[int]
+    value: NotRequired[float]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class DocRangeResult(TypedDict):
+    items: list[DocItem]
+    nextCursor: NotRequired[str]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class DocCommand(TypedDict):
+    op: str
+    targetId: NotRequired[str]
+    fields: dict[str, JsonValue]
+class DocApply(TypedDict):
+    clientSeq: int
+    command: DocCommand
+# Candidate: Committed must be true and means durable journal flush; settled by journal latency measurements.
+class DocApplied(TypedDict):
+    revision: int
+    committed: bool
+class DocChanged(TypedDict):
+    revision: int
+    changes: NotRequired[list[DocCommand]]
+    refetch: NotRequired[bool]
+TestTemplate = Literal['notes5000', 'clickTrack', 'wavPlayback', 'stems32', 'stems1GB']
+class TestProject(TypedDict):
+    template: TestTemplate
+    seed: int
+    params: dict[str, JsonValue]
+class Revision(TypedDict):
+    revision: int
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class SettingsGet(TypedDict):
+    key: NotRequired[str]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class SettingsSet(TypedDict):
+    key: str
+    value: JsonValue
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class SettingsResult(TypedDict):
+    values: dict[str, JsonValue]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class LogSource(TypedDict):
+    source: str
+    path: str
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class LogSources(TypedDict):
+    sources: list[LogSource]
+class LogRead(TypedDict):
+    source: str
+    fromOffset: int
+    maxBytes: int
+class LogReadResult(TypedDict):
+    lines: list[str]
+    nextOffset: int
+    eof: bool
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class LogAppended(TypedDict):
+    source: str
+    nextOffset: int
+EngineState = Literal['running', 'restarting', 'down']
+class EngineStatus(TypedDict):
+    state: EngineState
+    epoch: NotRequired[int]
+    error: NotRequired[ErrorObject]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class PhraseState(TypedDict):
+    phraseId: str
+    state: TaskState
+    error: NotRequired[ErrorObject]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class ProductReady(TypedDict):
+    phraseId: str
+    contentHash: str
+    path: str
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class QpcSync(TypedDict):
+    qpc: int
+    qpcFrequency: int
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class WindowOpen(TypedDict):
+    kind: str
+    params: dict[str, JsonValue]
+# Candidate: Settled by the two shell prototypes and window isolation measurements.
+class WindowOpened(TypedDict):
+    windowId: str
+    ownerToken: str
+ShellEngine = Literal['webview2', 'electron']
+Hive = Literal['HKLM', 'HKCU']
+PolicyEffect = Literal['runtimeFolder', 'userDataFolder', 'browserArgs', 'none']
+# Candidate: Settled by the two shell prototypes and window isolation measurements.
+class Policy(TypedDict):
+    hive: Hive
+    name: str
+    value: JsonValue
+    affects: PolicyEffect
+# Candidate: Settled by the two shell prototypes and window isolation measurements.
+class PinCheck(TypedDict):
+    engine: ShellEngine
+    loadedVersion: str
+    bundledVersion: str
+    loadedModulePaths: NotRequired[list[str]]
+    crashDumpFolder: str
+    userDataFolder: str
+    expectedUserDataFolder: str
+    policies: list[Policy]
+    ok: bool
+    error: NotRequired[ErrorObject]
+class ErrorParams(TypedDict):
+    error: ErrorObject
+RendererAction = Literal['reload', 'recreate', 'none']
+class RendererGone(TypedDict):
+    windowId: str
+    kind: str
+    reason: NotRequired[str]
+    pid: NotRequired[int]
+    exitCode: NotRequired[str]
+    action: RendererAction
+# Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
+class UiAudioEmitted(TypedDict):
+    windowId: str
+    error: ErrorObject
+class QuitRequested(TypedDict):
+    source: str
+TransportState = Literal['stopped', 'playing', 'paused', 'held']
+TransportOp = Literal['play', 'pause', 'stop', 'seek', 'setLoop']
+class FrameRange(TypedDict):
+    startFrame: int
+    endFrame: int
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class Loop(TypedDict):
+    enabled: bool
+    startFrame: int
+    endFrame: int
+class Hold(TypedDict):
+    error: ErrorObject
+    progress: NotRequired[Progress]
+class TransportChanged(TypedDict):
+    seq: int
+    state: TransportState
+    frame: int
+    epoch: int
+    hold: NotRequired[Hold]
+class TransportCommand(TypedDict):
+    seq: int
+    op: TransportOp
+    frame: NotRequired[int]
+    loop: NotRequired[Loop]
+class TransportResult(TypedDict):
+    seq: int
+    accepted: bool
+    state: TransportState
+class Clip(TypedDict):
+    clipId: str
+    sourcePath: str
+    sourceStartFrame: int
+    timelineStartFrame: int
+    lengthFrames: int
+    gainDb: float
+    fadeInFrames: int
+    fadeOutFrames: int
+class Track(TypedDict):
+    trackId: str
+    gainDb: float
+    pan: float
+    mute: bool
+    clips: list[Clip]
+# Candidate: Buses, sends and inserts are reserved empty arrays in this contract revision.
+class ReservedGraphNode(TypedDict):
+    id: str
+class Graph(TypedDict):
+    tracks: list[Track]
+    buses: list[ReservedGraphNode]
+    sends: list[ReservedGraphNode]
+    inserts: list[ReservedGraphNode]
+class Tempo(TypedDict):
+    tick: int
+    bpm: float
+class Meter(TypedDict):
+    bar: int
+    num: int
+    den: int
+class Metronome(TypedDict):
+    enabled: bool
+    includeInExport: bool
+class LoadProject(TypedDict):
+    revision: int
+    sampleRateHz: int
+    tempoMap: list[Tempo]
+    meterMap: list[Meter]
+    graph: Graph
+    metronome: Metronome
+class Epoch(TypedDict):
+    epoch: int
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class ApplyEdits(TypedDict):
+    revision: int
+    edits: list[DocCommand]
+class AppliedAtBlock(TypedDict):
+    appliedAtBlock: int
+class ExportProgress(TypedDict):
+    taskId: str
+    renderedFrames: int
+    totalFrames: int
+class CallbackUs(TypedDict):
+    p50: float
+    p99: float
+    max: float
+class Counters(TypedDict):
+    underruns: int
+    starvation: int
+    clockDiscontinuities: int
+    rebuildsByReason: dict[str, int]
+    poolBytes: int
+    readAheadFillFrames: int
+    callbackUs: CallbackUs
+class EngineDescription(TypedDict):
+    epoch: int
+    loadedRevision: int
+    transport: TransportChanged
+    exports: list[ExportProgress]
+    counters: Counters
+GlitchKind = Literal['underrun', 'starvation', 'clockDiscontinuity', 'rebuild', 'deviceStall', 'sessionMuted', 'volumeZero', 'ducked', 'redirected', 'btHandsFree', 'hold']
+# Candidate: Settled by the audio engine prototype and recovery measurements.
+class GlitchEvent(TypedDict):
+    seq: int
+    kind: GlitchKind
+    code: str
+    timelineFrame: int
+    epoch: int
+    qpc: int
+    count: int
+    endpointId: NotRequired[str]
+    hresult: NotRequired[str]
+# Candidate: Settled by the audio engine prototype and recovery measurements.
+class GlitchEvents(TypedDict):
+    events: list[GlitchEvent]
+    dropped: int
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class AuditionSource(TypedDict):
+    path: str
+    startFrame: NotRequired[int]
+# Candidate: Settled by the audio engine prototype and recovery measurements.
+class AuditionStart(TypedDict):
+    ownerToken: str
+    voiceId: str
+    source: AuditionSource
+    keepAliveTimeoutMs: int
+class Started(TypedDict):
+    started: bool
+class Owner(TypedDict):
+    ownerToken: str
+class VoiceOwner(TypedDict):
+    ownerToken: str
+    voiceId: str
+class PreviewStart(TypedDict):
+    ownerToken: str
+    path: str
+    startFrame: int
+ExportFormat = Literal['wav', 'rf64', 'w64']
+SampleFormat = Literal['int', 'float']
+class ExportStart(TypedDict):
+    outputPath: str
+    format: ExportFormat
+    bitDepth: int
+    sampleFormat: SampleFormat
+    rangeFrames: NotRequired[FrameRange]
+    includeMetronome: bool
+class TaskId(TypedDict):
+    taskId: str
+class ExportRun(TypedDict):
+    taskId: str
+    outputPath: str
+    tempPath: str
+    format: ExportFormat
+    bitDepth: int
+    sampleFormat: SampleFormat
+    rangeFrames: FrameRange
+    includeMetronome: bool
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+Outcome = Literal['completed', 'failed', 'cancelled', 'lost']
+class ExportFinished(TypedDict):
+    taskId: str
+    outcome: Outcome
+    error: NotRequired[ErrorObject]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class MixFormat(TypedDict):
+    sampleRateHz: int
+    channels: int
+    bitDepth: int
+    sampleFormat: SampleFormat
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class Endpoint(TypedDict):
+    endpointId: str
+    friendlyName: str
+    mixFormat: MixFormat
+    bluetooth: bool
+    isDefault: bool
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class DeviceList(TypedDict):
+    endpoints: list[Endpoint]
+DeviceMode = Literal['systemDefault', 'specific']
+class DeviceSelect(TypedDict):
+    mode: DeviceMode
+    endpointId: NotRequired[str]
+class DeviceChanged(TypedDict):
+    error: ErrorObject
+    endpointId: NotRequired[str]
+    newDefaultName: NotRequired[str]
+class PathParams(TypedDict):
+    path: str
+class PeaksReady(TypedDict):
+    contentHash: str
+    tileKind: str
+# Candidate: Settled by import and intermediate-file measurements.
+class ImportStart(TypedDict):
+    taskId: str
+    sourcePath: str
+    intermediatePath: str
+# Candidate: Settled by import and intermediate-file measurements; trim is a frame range.
+class ImportFinished(TypedDict):
+    taskId: str
+    outcome: Outcome
+    sampleRateHz: int
+    trimFrames: FrameRange
+    error: NotRequired[ErrorObject]
+# Candidate: Settled by logging, rotation and data-value encoding measurements.
+class LogRecord(TypedDict):
+    t: str
+    lvl: LogLevel
+    role: Role
+    pid: int
+    tid: int
+    run: str
+    evt: str
+    msg: str
+    f: dict[str, JsonValue]
+    code: NotRequired[str]
+    task: NotRequired[str]
+    qpc: NotRequired[int]
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+LogLevel = Literal['trace', 'debug', 'info', 'warn', 'error']
+DumpTrigger = Literal['crashHandler', 'panicHook', 'werModule', 'hangWatchdog']
+# Candidate: Settled by crash-dump size and retention measurements.
+class DumpMetadata(TypedDict):
+    role: Role
+    pid: int
+    processStartTime: str
+    exitCode: str
+    exitCodeName: str
+    endClass: EndClass
+    trigger: DumpTrigger
+    panicMessage: NotRequired[str]
+    logTail: list[str]
+    dumpBytes: int
+# Candidate: Numeric backoff arrays are forbidden; use named millisecond steps, settled by supervision measurements.
+class RestartPolicy(TypedDict):
+    maxRestarts: int
+    windowSec: int
+    backoff: list[BackoffStep]
+class BackoffStep(TypedDict):
+    delayMs: int
+# Candidate: The draft leaves journal magic and version unspecified; settled by durable journal experiments.
+class JournalHeader(TypedDict):
+    magic: str
+    formatVersion: int
+# Candidate: Length and checksum cover serialized command bytes; settled by durable journal experiments.
+class JournalRecord(TypedDict):
+    length: int
+    seq: int
+    crc32: int
+    command: DocCommand
+Lane = Literal['cpu', 'dml', 'cuda13']
+Precision = Literal['fp32', 'fp16']
+Vendor = Literal['nvidia', 'amd', 'intel', 'other']
+class ProbeUnknown(TypedDict):
+    unknown: ProbeFailure
+class ProbeFailure(TypedDict):
+    code: str
+    hresult: NotRequired[str]
+class BusLocation(TypedDict):
+    bus: int
+    device: int
+    function: int
+class VersionValue(TypedDict):
+    version: str
+class EpVersion(TypedDict):
+    name: str
+    packageIdVersion: str
+class ProbeStringValue(TypedDict):
+    value: str
+ProbedString = ProbeStringValue | ProbeUnknown
+class ProbeBusValue(TypedDict):
+    value: BusLocation
+ProbedBus = ProbeBusValue | ProbeUnknown
+class ProbeVersionValue(TypedDict):
+    value: VersionValue
+ProbedVersion = ProbeVersionValue | ProbeUnknown
+class ProbeEpsValue(TypedDict):
+    value: list[EpVersion]
+ProbedEps = ProbeEpsValue | ProbeUnknown
+class NotProbed(TypedDict):
+    notProbed: ProbeFailure
+WindowsMlEps = ProbeEpsValue | ProbeUnknown | NotProbed
+# Candidate: Settled by device enumeration and capability measurements.
+class DeviceEntry(TypedDict):
+    key: str
+    pciVendorId: str
+    pciDeviceId: str
+    pciSubsystemId: str
+    busLocation: ProbedBus
+    arch: str
+    vendor: Vendor
+    modelName: str
+    firstSeenAt: str
+    lastSeenAt: str
+# Candidate: Settled by device enumeration and capability measurements.
+class RuntimeMapping(TypedDict):
+    key: str
+    luid: str
+    dxgiOrdinal: int
+    cudaOrdinal: NotRequired[int]
+    integrated: bool
+    dedicatedVideoMemoryBytes: int
+    sharedSystemMemoryBytes: int
+    driverVersion: ProbedString
+# Candidate: Settled by device enumeration and capability measurements.
+class Adapter(TypedDict):
+    key: str
+    pciVendorId: str
+    pciDeviceId: str
+    pciSubsystemId: str
+    busLocation: ProbedBus
+    arch: str
+    vendor: Vendor
+    modelName: str
+    firstSeenAt: str
+    lastSeenAt: str
+    luid: str
+    dxgiOrdinal: int
+    cudaOrdinal: NotRequired[int]
+    integrated: bool
+    dedicatedVideoMemoryBytes: int
+    sharedSystemMemoryBytes: int
+    driverVersion: ProbedString
+SkipReason = Literal['softwareAdapter', 'shadowCopy']
+class SkippedAdapter(TypedDict):
+    luid: str
+    reason: SkipReason
+    resolvesTo: NotRequired[str]
+# Candidate: Settled by device enumeration and capability measurements.
+class ProbeReport(TypedDict):
+    schema: str
+    runId: str
+    probedAt: str
+    osBuild: str
+    adapters: list[Adapter]
+    skipped: list[SkippedAdapter]
+    directMlDll: ProbedVersion
+    windowsMlEps: WindowsMlEps
+    vcRuntime: ProbedString
+# Candidate: Settled by device enumeration and capability measurements.
+class CapabilityKey(TypedDict):
+    deviceKey: str
+    lane: Lane
+    modelHash: str
+    precision: Precision
+Verdict = Literal['supported', 'unsupported', 'failed']
+class TierResult(TypedDict):
+    nonFinite: int
+    ok: bool
+class CapabilityTiers(TypedDict):
+    zero: TierResult
+    tiny: TierResult
+# Candidate: Settled by device enumeration and capability measurements.
+class RuntimeVersions(TypedDict):
+    driver: str
+    ort: str
+    ortApi: int
+    directMl: NotRequired[str]
+    ep: NotRequired[str]
+class ProbeEnd(TypedDict):
+    exitCode: str
+    endClass: EndClass
+# Candidate: Settled by device enumeration and capability measurements.
+class CapabilityResult(TypedDict):
+    key: CapabilityKey
+    verdict: Verdict
+    reason: ErrorObject
+    tiers: CapabilityTiers
+    deviceUsed: str
+    laneUsed: Lane
+    versions: RuntimeVersions
+    measuredAt: str
+    durationMs: int
+    probeEnd: NotRequired[ProbeEnd]
+# Candidate: Settled by device enumeration and capability measurements.
+class ProbeMeasure(TypedDict):
+    key: CapabilityKey
+    modelPath: str
+    tiers: list[TierName]
+TierName = Literal['zero', 'tiny']
+# Candidate: Settled by device enumeration and capability measurements.
+class GpuFallback(TypedDict):
+    requested: CapabilityKey
+    used: CapabilityKey
+    because: ErrorObject
+# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+class CapabilityCompleted(TypedDict):
+    taskId: str
+    result: CapabilityResult
+UsageScope = Literal['all', 'statusBar']
+# Candidate: Settled by hardware sampling and visible-window measurements.
+class HwSubscribe(TypedDict):
+    windowId: str
+    cadenceMs: int
+    scope: UsageScope
+class SubscriptionId(TypedDict):
+    subscriptionId: str
+# Candidate: Unavailable nullable draft values use omitted optional fields under the common wire rule.
+class UsageLoad(TypedDict):
+    totalPct: float
+    appPct: NotRequired[float]
+    otherPct: NotRequired[float]
+    busiestEngine: NotRequired[str]
+# Candidate: Unavailable nullable draft values use omitted optional fields under the common wire rule.
+class UsageMemory(TypedDict):
+    usedBytes: int
+    totalBytes: int
+    appBytes: NotRequired[int]
+    shared: bool
+    sharedLimitBytes: NotRequired[int]
+# Candidate: Settled by device enumeration and capability measurements.
+class UsageDevice(TypedDict):
+    device: str
+    shortName: str
+    load: UsageLoad
+    memory: UsageMemory
+    unavailable: NotRequired[ErrorObject]
+# Candidate: Settled by device enumeration and capability measurements.
+class HwUsage(TypedDict):
+    sampledAtQpc: int
+    windowMs: int
+    devices: list[UsageDevice]
+class ClockReaderStats(TypedDict):
+    reads: int
+    retries: int
+    badChecksum: int
+    lastGoodAgeMs: float
+class QpcMapping(TypedDict):
+    offsetQpc: int
+    rttUs: float

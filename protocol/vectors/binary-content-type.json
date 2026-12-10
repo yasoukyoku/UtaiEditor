@@ -1,0 +1,9 @@
+{
+  "kind": "frame",
+  "maxBytes": 1024,
+  "results": [
+    "IPC_FRAME_MALFORMED"
+  ],
+  "spdx": "MIT OR Apache-2.0",
+  "writer": "crates/utai-ipc/tests/conformance.rs"
+}

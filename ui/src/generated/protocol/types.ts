@@ -1,0 +1,907 @@
+// Generated from protocol/schema/protocol.json by tools/ci/gen_protocol.py. DO NOT EDIT BY HAND.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+export type JsonValue = null | boolean | number | string | JsonValue[] | {[key:string]: JsonValue};
+export interface ProtocolVersion {
+  major: number;
+  minor: number;
+}
+export type Role = "guardian" | "core" | "audio" | "shell" | "probe" | "worker" | "test" | (string & {});
+// Candidate: Settled by compatibility and byte-accounting conformance measurements.
+export interface Hello {
+  protocol: ProtocolVersion;
+  role: Role;
+  instance: string;
+  pid: number;
+  processStartTime: string;
+  buildId: string;
+  capabilities: Array<string>;
+  maxMessageBytes: number;
+  qpcFrequency: number;
+}
+export interface ErrorObject {
+  code: string;
+  params: Record<string, JsonValue>;
+  englishDetail: string;
+}
+export type TaskKind = "export" | "capability" | "peaks" | "testRender" | "import";
+export type TaskState = "running" | "completed" | "failed" | "cancelled" | "lost";
+export type ProgressUnit = "frames" | "steps";
+export interface Progress {
+  done: number;
+  total?: number;
+  unit: ProgressUnit;
+}
+export interface WorkerDiagnostic {
+  role: Role;
+  pid: number;
+  exitCode: string;
+  exitCodeName: string;
+  endClass: EndClass;
+  lastLogLines: Array<string>;
+  dumpPath?: string;
+}
+export interface Task {
+  taskId: string;
+  kind: TaskKind;
+  state: TaskState;
+  progress: Progress;
+  startedAt: string;
+  endedAt?: string;
+  error?: ErrorObject;
+  diagnostic?: WorkerDiagnostic;
+}
+export interface TaskUpdated {
+  task: Task;
+}
+export interface TaskCancel {
+  taskId: string;
+}
+export interface TaskCancelResult {
+  accepted: boolean;
+}
+export interface Empty {
+}
+// Candidate: The draft omits the list result; use a tasks array pending task service integration.
+export interface TaskListResult {
+  tasks: Array<Task>;
+}
+export interface MethodStats {
+  msgsIn: number;
+  bytesIn: number;
+  msgsOut: number;
+  bytesOut: number;
+  maxBytes: number;
+}
+// Candidate: Settled by compatibility and byte-accounting conformance measurements.
+export interface SessionStatsResult {
+  sinceQpc: number;
+  byMethod: Record<string, MethodStats>;
+}
+// Candidate: Settled by compatibility and byte-accounting conformance measurements.
+export interface HelloResult {
+  protocol: ProtocolVersion;
+  role: Role;
+  instance: string;
+  pid: number;
+  processStartTime: string;
+  buildId: string;
+  capabilities: Array<string>;
+  maxMessageBytes: number;
+  qpcFrequency: number;
+  // Candidate: 128 random bits encoded as 32 lowercase hexadecimal characters.
+  runId: string;
+}
+export interface Busy {
+  reason: string;
+  untilQpc: number;
+}
+export interface Heartbeat {
+  seq: number;
+  sentQpc: number;
+  busy?: Busy;
+}
+export interface Shutdown {
+  reason: string;
+  deadlineMs: number;
+}
+// Candidate: Settled by oversized-message recovery measurements.
+export interface ProtocolError {
+  error: ErrorObject;
+}
+// Candidate: Settled by process supervision and restart measurements.
+export interface ExpectBusy {
+  reason: string;
+  expectedMs: number;
+}
+export interface ProcStarted {
+  role: Role;
+  instance: string;
+  pid: number;
+  processStartTime: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface ProcEnded {
+  role: Role;
+  instance: string;
+  pid: number;
+  exitCode: string;
+  exitCodeName: string;
+  endClass: EndClass;
+  dumpPath?: string;
+  stdioLogPath: string;
+  lastLogLines: Array<string>;
+  taskId?: string;
+}
+// Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
+export type EndClass = "cleanExit" | "pythonError" | "nativeCrash" | "hang" | "silentExit";
+// Candidate: Settled by process supervision and restart measurements.
+export type Lifecycle = "Spawned" | "InJob" | "Running" | "Ready" | "ShuttingDown" | "Ended";
+// Candidate: Settled by process supervision and restart measurements.
+export interface ProcRestarting {
+  role: Role;
+  instance: string;
+  attempt: number;
+  budgetRemaining: number;
+  backoffMs: number;
+}
+// Candidate: Settled by process supervision and restart measurements.
+export interface WorkerSpawn {
+  kind: Role;
+  lane?: Lane;
+  args: Array<string>;
+  env: Record<string, string>;
+  nestedJob: boolean;
+}
+export interface WorkerSpawnResult {
+  pid: number;
+  processStartTime: string;
+  pipeName: string;
+}
+export interface WorkerKill {
+  pid: number;
+  processStartTime: string;
+  reason: string;
+}
+export interface Killed {
+  killed: boolean;
+}
+export type QuitReason = "userQuit" | "update";
+export interface PrepareQuit {
+  reason: QuitReason;
+  deadlineMs: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface PrepareQuitResult {
+  journalFlushed: boolean;
+  runningTasks: Array<Task>;
+}
+export interface ProcessIdentity {
+  pid: number;
+  processStartTime: string;
+  role: Role;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface JobProcesses {
+  processes: Array<ProcessIdentity>;
+}
+export interface JobMember {
+  pid: number;
+  processStartTime: string;
+  inOurJob: boolean;
+  inAnyJob: boolean;
+}
+// Candidate: Settled by process supervision and restart measurements.
+export interface JobMembers {
+  members: Array<JobMember>;
+}
+// Candidate: No default exit code until termination measurements establish it; callers must supply it.
+export interface DiagKill {
+  pid: number;
+  processStartTime: string;
+  exitCode: string;
+}
+// Candidate: Settled by process supervision and restart measurements.
+export type Fault = "renderBusyWaitMs" | "renderSleepAtPhrase" | "failPhrase" | "diskFull" | "writerPanic" | "pauseClockPublisher" | "panicOutsideCatch" | "fastFail" | "hangControlThread" | "deviceRecoveryBackoff" | "resumeRebuild" | "blockingCallMs" | "journalDiskFull" | "panicInTask" | "panicInHandler" | "hangDispatchLoop" | "hangEventLoop" | "epFailure" | "deviceLost" | "missingHeaders" | "driverVersionUnreadable" | "computeCapabilityUnreadable" | "hang" | "accessViolation" | "heapCorruption" | "stackOverflow" | "abort" | "purecall" | "cppException";
+// Candidate: Command-line test modes are settled by crash and supervision experiments.
+export type TestChildMode = "accessViolation" | "fastFail" | "abort" | "heapCorruption" | "stackOverflow" | "purecall" | "cppException" | "missingDll" | "busyLoop" | "holdLock" | "longNativeCall" | "floodStdout" | "spawnGrandchild" | "clockWriter";
+// Candidate: Settled by process supervision and restart measurements.
+export interface DiagInject {
+  fault: Fault;
+  params: Record<string, JsonValue>;
+}
+export interface Armed {
+  armed: boolean;
+}
+export type StopReason = "reportWindowStop";
+export interface StopAll {
+  reason: StopReason;
+}
+export interface Stopped {
+  stopped: boolean;
+}
+// Candidate: Settled by the two shell prototypes and window isolation measurements.
+export interface ClockDescription {
+  layoutVersion: number;
+  recordBytes: number;
+  sectionName: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface DocSnapshot {
+  revision: number;
+  tracks: Array<TrackSummary>;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface TrackSummary {
+  trackId: string;
+  name: string;
+}
+export type RangeKind = "notes" | "pitch";
+export interface DocRange {
+  trackId: string;
+  kind: RangeKind;
+  tickStart: number;
+  tickEnd: number;
+  cursor?: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface DocItem {
+  id: string;
+  tick: number;
+  lengthTicks?: number;
+  value?: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface DocRangeResult {
+  items: Array<DocItem>;
+  nextCursor?: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface DocCommand {
+  op: string;
+  targetId?: string;
+  fields: Record<string, JsonValue>;
+}
+export interface DocApply {
+  clientSeq: number;
+  command: DocCommand;
+}
+// Candidate: Committed must be true and means durable journal flush; settled by journal latency measurements.
+export interface DocApplied {
+  revision: number;
+  committed: boolean;
+}
+export interface DocChanged {
+  revision: number;
+  changes?: Array<DocCommand>;
+  refetch?: boolean;
+}
+export type TestTemplate = "notes5000" | "clickTrack" | "wavPlayback" | "stems32" | "stems1GB";
+export interface TestProject {
+  template: TestTemplate;
+  seed: number;
+  params: Record<string, JsonValue>;
+}
+export interface Revision {
+  revision: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface SettingsGet {
+  key?: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface SettingsSet {
+  key: string;
+  value: JsonValue;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface SettingsResult {
+  values: Record<string, JsonValue>;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface LogSource {
+  source: string;
+  path: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface LogSources {
+  sources: Array<LogSource>;
+}
+export interface LogRead {
+  source: string;
+  fromOffset: number;
+  maxBytes: number;
+}
+export interface LogReadResult {
+  lines: Array<string>;
+  nextOffset: number;
+  eof: boolean;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface LogAppended {
+  source: string;
+  nextOffset: number;
+}
+export type EngineState = "running" | "restarting" | "down";
+export interface EngineStatus {
+  state: EngineState;
+  epoch?: number;
+  error?: ErrorObject;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface PhraseState {
+  phraseId: string;
+  state: TaskState;
+  error?: ErrorObject;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface ProductReady {
+  phraseId: string;
+  contentHash: string;
+  path: string;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface QpcSync {
+  qpc: number;
+  qpcFrequency: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface WindowOpen {
+  kind: string;
+  params: Record<string, JsonValue>;
+}
+// Candidate: Settled by the two shell prototypes and window isolation measurements.
+export interface WindowOpened {
+  windowId: string;
+  ownerToken: string;
+}
+export type ShellEngine = "webview2" | "electron";
+export type Hive = "HKLM" | "HKCU";
+export type PolicyEffect = "runtimeFolder" | "userDataFolder" | "browserArgs" | "none";
+// Candidate: Settled by the two shell prototypes and window isolation measurements.
+export interface Policy {
+  hive: Hive;
+  name: string;
+  value: JsonValue;
+  affects: PolicyEffect;
+}
+// Candidate: Settled by the two shell prototypes and window isolation measurements.
+export interface PinCheck {
+  engine: ShellEngine;
+  loadedVersion: string;
+  bundledVersion: string;
+  loadedModulePaths?: Array<string>;
+  crashDumpFolder: string;
+  userDataFolder: string;
+  expectedUserDataFolder: string;
+  policies: Array<Policy>;
+  ok: boolean;
+  error?: ErrorObject;
+}
+export interface ErrorParams {
+  error: ErrorObject;
+}
+export type RendererAction = "reload" | "recreate" | "none";
+export interface RendererGone {
+  windowId: string;
+  kind: string;
+  reason?: string;
+  pid?: number;
+  exitCode?: string;
+  action: RendererAction;
+}
+// Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
+export interface UiAudioEmitted {
+  windowId: string;
+  error: ErrorObject;
+}
+export interface QuitRequested {
+  source: string;
+}
+export type TransportState = "stopped" | "playing" | "paused" | "held";
+export type TransportOp = "play" | "pause" | "stop" | "seek" | "setLoop";
+export interface FrameRange {
+  startFrame: number;
+  endFrame: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface Loop {
+  enabled: boolean;
+  startFrame: number;
+  endFrame: number;
+}
+export interface Hold {
+  error: ErrorObject;
+  progress?: Progress;
+}
+export interface TransportChanged {
+  seq: number;
+  state: TransportState;
+  frame: number;
+  epoch: number;
+  hold?: Hold;
+}
+export interface TransportCommand {
+  seq: number;
+  op: TransportOp;
+  frame?: number;
+  loop?: Loop;
+}
+export interface TransportResult {
+  seq: number;
+  accepted: boolean;
+  state: TransportState;
+}
+export interface Clip {
+  clipId: string;
+  sourcePath: string;
+  sourceStartFrame: number;
+  timelineStartFrame: number;
+  lengthFrames: number;
+  gainDb: number;
+  fadeInFrames: number;
+  fadeOutFrames: number;
+}
+export interface Track {
+  trackId: string;
+  gainDb: number;
+  pan: number;
+  mute: boolean;
+  clips: Array<Clip>;
+}
+// Candidate: Buses, sends and inserts are reserved empty arrays in this contract revision.
+export interface ReservedGraphNode {
+  id: string;
+}
+export interface Graph {
+  tracks: Array<Track>;
+  buses: Array<ReservedGraphNode>;
+  sends: Array<ReservedGraphNode>;
+  inserts: Array<ReservedGraphNode>;
+}
+export interface Tempo {
+  tick: number;
+  bpm: number;
+}
+export interface Meter {
+  bar: number;
+  num: number;
+  den: number;
+}
+export interface Metronome {
+  enabled: boolean;
+  includeInExport: boolean;
+}
+export interface LoadProject {
+  revision: number;
+  sampleRateHz: number;
+  tempoMap: Array<Tempo>;
+  meterMap: Array<Meter>;
+  graph: Graph;
+  metronome: Metronome;
+}
+export interface Epoch {
+  epoch: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface ApplyEdits {
+  revision: number;
+  edits: Array<DocCommand>;
+}
+export interface AppliedAtBlock {
+  appliedAtBlock: number;
+}
+export interface ExportProgress {
+  taskId: string;
+  renderedFrames: number;
+  totalFrames: number;
+}
+export interface CallbackUs {
+  p50: number;
+  p99: number;
+  max: number;
+}
+export interface Counters {
+  underruns: number;
+  starvation: number;
+  clockDiscontinuities: number;
+  rebuildsByReason: Record<string, number>;
+  poolBytes: number;
+  readAheadFillFrames: number;
+  callbackUs: CallbackUs;
+}
+export interface EngineDescription {
+  epoch: number;
+  loadedRevision: number;
+  transport: TransportChanged;
+  exports: Array<ExportProgress>;
+  counters: Counters;
+}
+export type GlitchKind = "underrun" | "starvation" | "clockDiscontinuity" | "rebuild" | "deviceStall" | "sessionMuted" | "volumeZero" | "ducked" | "redirected" | "btHandsFree" | "hold";
+// Candidate: Settled by the audio engine prototype and recovery measurements.
+export interface GlitchEvent {
+  seq: number;
+  kind: GlitchKind;
+  code: string;
+  timelineFrame: number;
+  epoch: number;
+  qpc: number;
+  count: number;
+  endpointId?: string;
+  hresult?: string;
+}
+// Candidate: Settled by the audio engine prototype and recovery measurements.
+export interface GlitchEvents {
+  events: Array<GlitchEvent>;
+  dropped: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface AuditionSource {
+  path: string;
+  startFrame?: number;
+}
+// Candidate: Settled by the audio engine prototype and recovery measurements.
+export interface AuditionStart {
+  ownerToken: string;
+  voiceId: string;
+  source: AuditionSource;
+  keepAliveTimeoutMs: number;
+}
+export interface Started {
+  started: boolean;
+}
+export interface Owner {
+  ownerToken: string;
+}
+export interface VoiceOwner {
+  ownerToken: string;
+  voiceId: string;
+}
+export interface PreviewStart {
+  ownerToken: string;
+  path: string;
+  startFrame: number;
+}
+export type ExportFormat = "wav" | "rf64" | "w64";
+export type SampleFormat = "int" | "float";
+export interface ExportStart {
+  outputPath: string;
+  format: ExportFormat;
+  bitDepth: number;
+  sampleFormat: SampleFormat;
+  rangeFrames?: FrameRange;
+  includeMetronome: boolean;
+}
+export interface TaskId {
+  taskId: string;
+}
+export interface ExportRun {
+  taskId: string;
+  outputPath: string;
+  tempPath: string;
+  format: ExportFormat;
+  bitDepth: number;
+  sampleFormat: SampleFormat;
+  rangeFrames: FrameRange;
+  includeMetronome: boolean;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export type Outcome = "completed" | "failed" | "cancelled" | "lost";
+export interface ExportFinished {
+  taskId: string;
+  outcome: Outcome;
+  error?: ErrorObject;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface MixFormat {
+  sampleRateHz: number;
+  channels: number;
+  bitDepth: number;
+  sampleFormat: SampleFormat;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface Endpoint {
+  endpointId: string;
+  friendlyName: string;
+  mixFormat: MixFormat;
+  bluetooth: boolean;
+  isDefault: boolean;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface DeviceList {
+  endpoints: Array<Endpoint>;
+}
+export type DeviceMode = "systemDefault" | "specific";
+export interface DeviceSelect {
+  mode: DeviceMode;
+  endpointId?: string;
+}
+export interface DeviceChanged {
+  error: ErrorObject;
+  endpointId?: string;
+  newDefaultName?: string;
+}
+export interface PathParams {
+  path: string;
+}
+export interface PeaksReady {
+  contentHash: string;
+  tileKind: string;
+}
+// Candidate: Settled by import and intermediate-file measurements.
+export interface ImportStart {
+  taskId: string;
+  sourcePath: string;
+  intermediatePath: string;
+}
+// Candidate: Settled by import and intermediate-file measurements; trim is a frame range.
+export interface ImportFinished {
+  taskId: string;
+  outcome: Outcome;
+  sampleRateHz: number;
+  trimFrames: FrameRange;
+  error?: ErrorObject;
+}
+// Candidate: Settled by logging, rotation and data-value encoding measurements.
+export interface LogRecord {
+  t: string;
+  lvl: LogLevel;
+  role: Role;
+  pid: number;
+  tid: number;
+  run: string;
+  evt: string;
+  msg: string;
+  f: Record<string, JsonValue>;
+  code?: string;
+  task?: string;
+  qpc?: number;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
+export type DumpTrigger = "crashHandler" | "panicHook" | "werModule" | "hangWatchdog";
+// Candidate: Settled by crash-dump size and retention measurements.
+export interface DumpMetadata {
+  role: Role;
+  pid: number;
+  processStartTime: string;
+  exitCode: string;
+  exitCodeName: string;
+  endClass: EndClass;
+  trigger: DumpTrigger;
+  panicMessage?: string;
+  logTail: Array<string>;
+  dumpBytes: number;
+}
+// Candidate: Numeric backoff arrays are forbidden; use named millisecond steps, settled by supervision measurements.
+export interface RestartPolicy {
+  maxRestarts: number;
+  windowSec: number;
+  backoff: Array<BackoffStep>;
+}
+export interface BackoffStep {
+  delayMs: number;
+}
+// Candidate: The draft leaves journal magic and version unspecified; settled by durable journal experiments.
+export interface JournalHeader {
+  magic: string;
+  formatVersion: number;
+}
+// Candidate: Length and checksum cover serialized command bytes; settled by durable journal experiments.
+export interface JournalRecord {
+  length: number;
+  seq: number;
+  crc32: number;
+  command: DocCommand;
+}
+export type Lane = "cpu" | "dml" | "cuda13";
+export type Precision = "fp32" | "fp16";
+export type Vendor = "nvidia" | "amd" | "intel" | "other";
+export interface ProbeUnknown {
+  unknown: ProbeFailure;
+}
+export interface ProbeFailure {
+  code: string;
+  hresult?: string;
+}
+export interface BusLocation {
+  bus: number;
+  device: number;
+  function: number;
+}
+export interface VersionValue {
+  version: string;
+}
+export interface EpVersion {
+  name: string;
+  packageIdVersion: string;
+}
+export interface ProbeStringValue {
+  value: string;
+}
+export type ProbedString = ProbeStringValue | ProbeUnknown;
+export interface ProbeBusValue {
+  value: BusLocation;
+}
+export type ProbedBus = ProbeBusValue | ProbeUnknown;
+export interface ProbeVersionValue {
+  value: VersionValue;
+}
+export type ProbedVersion = ProbeVersionValue | ProbeUnknown;
+export interface ProbeEpsValue {
+  value: Array<EpVersion>;
+}
+export type ProbedEps = ProbeEpsValue | ProbeUnknown;
+export interface NotProbed {
+  notProbed: ProbeFailure;
+}
+export type WindowsMlEps = ProbeEpsValue | ProbeUnknown | NotProbed;
+// Candidate: Settled by device enumeration and capability measurements.
+export interface DeviceEntry {
+  key: string;
+  pciVendorId: string;
+  pciDeviceId: string;
+  pciSubsystemId: string;
+  busLocation: ProbedBus;
+  arch: string;
+  vendor: Vendor;
+  modelName: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface RuntimeMapping {
+  key: string;
+  luid: string;
+  dxgiOrdinal: number;
+  cudaOrdinal?: number;
+  integrated: boolean;
+  dedicatedVideoMemoryBytes: number;
+  sharedSystemMemoryBytes: number;
+  driverVersion: ProbedString;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface Adapter {
+  key: string;
+  pciVendorId: string;
+  pciDeviceId: string;
+  pciSubsystemId: string;
+  busLocation: ProbedBus;
+  arch: string;
+  vendor: Vendor;
+  modelName: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  luid: string;
+  dxgiOrdinal: number;
+  cudaOrdinal?: number;
+  integrated: boolean;
+  dedicatedVideoMemoryBytes: number;
+  sharedSystemMemoryBytes: number;
+  driverVersion: ProbedString;
+}
+export type SkipReason = "softwareAdapter" | "shadowCopy";
+export interface SkippedAdapter {
+  luid: string;
+  reason: SkipReason;
+  resolvesTo?: string;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface ProbeReport {
+  schema: string;
+  runId: string;
+  probedAt: string;
+  osBuild: string;
+  adapters: Array<Adapter>;
+  skipped: Array<SkippedAdapter>;
+  directMlDll: ProbedVersion;
+  windowsMlEps: WindowsMlEps;
+  vcRuntime: ProbedString;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface CapabilityKey {
+  deviceKey: string;
+  lane: Lane;
+  modelHash: string;
+  precision: Precision;
+}
+export type Verdict = "supported" | "unsupported" | "failed";
+export interface TierResult {
+  nonFinite: number;
+  ok: boolean;
+}
+export interface CapabilityTiers {
+  zero: TierResult;
+  tiny: TierResult;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface RuntimeVersions {
+  driver: string;
+  ort: string;
+  ortApi: number;
+  directMl?: string;
+  ep?: string;
+}
+export interface ProbeEnd {
+  exitCode: string;
+  endClass: EndClass;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface CapabilityResult {
+  key: CapabilityKey;
+  verdict: Verdict;
+  reason: ErrorObject;
+  tiers: CapabilityTiers;
+  deviceUsed: string;
+  laneUsed: Lane;
+  versions: RuntimeVersions;
+  measuredAt: string;
+  durationMs: number;
+  probeEnd?: ProbeEnd;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface ProbeMeasure {
+  key: CapabilityKey;
+  modelPath: string;
+  tiers: Array<TierName>;
+}
+export type TierName = "zero" | "tiny";
+// Candidate: Settled by device enumeration and capability measurements.
+export interface GpuFallback {
+  requested: CapabilityKey;
+  used: CapabilityKey;
+  because: ErrorObject;
+}
+// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+export interface CapabilityCompleted {
+  taskId: string;
+  result: CapabilityResult;
+}
+export type UsageScope = "all" | "statusBar";
+// Candidate: Settled by hardware sampling and visible-window measurements.
+export interface HwSubscribe {
+  windowId: string;
+  cadenceMs: number;
+  scope: UsageScope;
+}
+export interface SubscriptionId {
+  subscriptionId: string;
+}
+// Candidate: Unavailable nullable draft values use omitted optional fields under the common wire rule.
+export interface UsageLoad {
+  totalPct: number;
+  appPct?: number;
+  otherPct?: number;
+  busiestEngine?: string;
+}
+// Candidate: Unavailable nullable draft values use omitted optional fields under the common wire rule.
+export interface UsageMemory {
+  usedBytes: number;
+  totalBytes: number;
+  appBytes?: number;
+  shared: boolean;
+  sharedLimitBytes?: number;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface UsageDevice {
+  device: string;
+  shortName: string;
+  load: UsageLoad;
+  memory: UsageMemory;
+  unavailable?: ErrorObject;
+}
+// Candidate: Settled by device enumeration and capability measurements.
+export interface HwUsage {
+  sampledAtQpc: number;
+  windowMs: number;
+  devices: Array<UsageDevice>;
+}
+export interface ClockReaderStats {
+  reads: number;
+  retries: number;
+  badChecksum: number;
+  lastGoodAgeMs: number;
+}
+export interface QpcMapping {
+  offsetQpc: number;
+  rttUs: number;
+}
