@@ -1,0 +1,6 @@
+[package]
+name = "fixture-member"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+version = "1.0.0"

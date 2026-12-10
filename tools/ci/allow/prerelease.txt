@@ -1,0 +1,3 @@
+# Pre-release or development versions approved under ADR-0019 items 2 and 7.
+# Format: <lock file kind: cargo, npm or uv><TAB><package name><TAB><exact version><TAB><reason>.
+# Empty: no exception is approved.

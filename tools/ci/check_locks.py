@@ -1,0 +1,93 @@
+"""Exact dependency versions, synchronized locks and updater bans (ADR-0019)."""
+import re
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import Report, command, entries, exempt_test, files, json_file, parser, run, toml
+
+MAPS = ('dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies')
+EXACT = re.compile(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?')
+PRERELEASE = re.compile(r'(?:(?<![A-Za-z])(?:alpha|beta|rc|experimental|preview|next|pre|canary|nightly)(?:[.\d-]|$)|\.dev\d+)', re.IGNORECASE)
+NPM_BANS = {'electron-updater', 'update-electron-app', '@tauri-apps/plugin-updater'}
+
+
+def check(root):
+    report = Report('locks')
+    allowed = set()
+    for number, fields in entries(root / 'tools/ci/allow/prerelease.txt', optional=True):
+        if len(fields) != 4 or not fields[-1].strip() or fields[0] not in ('cargo', 'npm', 'uv'):
+            report.add('tools/ci/allow/prerelease.txt', number, 'LOCK_ALLOW_FORMAT', 'expected kind, name, exact version and reason')
+        else:
+            allowed.add(tuple(fields[:3]))
+
+    def prerelease(path, kind, name, version):
+        if PRERELEASE.search(version) and (kind, name, version) not in allowed:
+            report.add(path, 1, 'LOCK_PRERELEASE', f'unapproved development version for {name}: {version}')
+
+    def banned(path, name):
+        if name in NPM_BANS:
+            report.add(path, 1, 'NPM_UPDATER', f'forbidden self-updater dependency: {name}')
+
+    listed = [p for p in files(root) if not exempt_test(p)]
+    for path in listed:
+        if path.name == 'package.json':
+            package = json_file(root / path)
+            for group in MAPS:
+                for name, version in package.get(group, {}).items():
+                    banned(path, name)
+                    if not isinstance(version, str) or not EXACT.fullmatch(version):
+                        report.add(path, 1, 'NPM_EXACT', f'{group}.{name} must use an exact version')
+            lock_path = path.with_name('package-lock.json')
+            if not (root / lock_path).is_file():
+                report.add(path, 1, 'LOCK_MISSING', 'package-lock.json is missing')
+            else:
+                lock = json_file(root / lock_path)
+                package_root = lock.get('packages', {}).get('')
+                if not isinstance(package_root, dict):
+                    report.add(lock_path, 1, 'LOCK_SYNC', 'packages root is missing')
+                else:
+                    for group in MAPS:
+                        if package.get(group, {}) != package_root.get(group, {}):
+                            report.add(lock_path, 1, 'LOCK_SYNC', f'{group} differs from package.json')
+                    if package_root.get('version') != package.get('version') or lock.get('version') != package.get('version'):
+                        report.add(lock_path, 1, 'LOCK_SYNC', 'root versions differ from package.json')
+        elif path.name == 'package-lock.json':
+            lock = json_file(root / path)
+            for location, package in lock.get('packages', {}).items():
+                name = package.get('name') or location.rsplit('node_modules/', 1)[-1] or lock.get('name', '')
+                banned(path, name)
+                prerelease(path, 'npm', name, str(package.get('version', '')))
+                for group in MAPS:
+                    for dependency in package.get(group, {}):
+                        banned(path, dependency)
+            # Older locks store transitive dependencies recursively here.
+            def legacy(packages):
+                for name, package in packages.items():
+                    banned(path, name)
+                    prerelease(path, 'npm', name, str(package.get('version', '')))
+                    legacy(package.get('dependencies', {}))
+            legacy(lock.get('dependencies', {}))
+            prerelease(path, 'npm', lock.get('name', ''), str(lock.get('version', '')))
+        elif path.name in ('Cargo.lock', 'uv.lock'):
+            kind = 'cargo' if path.name == 'Cargo.lock' else 'uv'
+            for package in toml(root / path).get('package', []):
+                prerelease(path, kind, package.get('name', ''), str(package.get('version', '')))
+        elif path.name == 'pyproject.toml' and not (root / path.with_name('uv.lock')).is_file():
+            report.add(path, 1, 'LOCK_MISSING', 'uv.lock is missing')
+    if (root / 'Cargo.toml').is_file():
+        if not (root / 'Cargo.lock').is_file():
+            report.add('Cargo.toml', 1, 'LOCK_MISSING', 'Cargo.lock is missing')
+        else:
+            result = command(['cargo', 'metadata', '--format-version', '1', '--locked', '--offline'], root, ok=(0, 101))
+            if result.returncode:
+                if 'lock file' in result.stderr.lower() or 'lockfile' in result.stderr.lower():
+                    report.add('Cargo.lock', 1, 'LOCK_SYNC', 'cargo metadata rejected the locked dependency resolution')
+                else:
+                    report.error('cargo metadata could not run: ' + result.stderr.strip())
+    return report
+
+
+if __name__ == '__main__':
+    def main():
+        return check(parser(__doc__).parse_args().root.resolve()).finish()
+    raise SystemExit(run(main))

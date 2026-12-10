@@ -1,0 +1,40 @@
+# ADR-0017 and ADR-0019; advisories are added with network-enabled CI setup.
+[bans]
+deny = [
+  { name = "tauri-plugin-updater" },
+  { name = "cpal", wrappers = ["utai-audio-device"] },
+  { name = "wasapi", wrappers = ["utai-audio-device"] },
+  { name = "coreaudio-rs", wrappers = ["utai-audio-device"] },
+  { name = "symphonia", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-core", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-metadata", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-utils-xiph", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-codec-aac", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-codec-adpcm", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-codec-alac", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-codec-pcm", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-codec-vorbis", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-bundle-flac", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-bundle-mp3", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-format-caf", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-format-isomp4", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-format-mkv", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-format-ogg", wrappers = ["utai-audio-decode"] },
+  { name = "symphonia-format-riff", wrappers = ["utai-audio-decode"] },
+  { name = "asio-sys" },
+  { name = "rodio" },
+  { name = "kira" },
+  { name = "creek", wrappers = ["utai-audio-engine"] },
+  { name = "utai-audio-device", wrappers = ["utai-audio-engine"] },
+  { name = "utai-audio-decode", wrappers = ["utai-audio-engine", "utai-utau"] },
+]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0"]
+
+[licenses.private]
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

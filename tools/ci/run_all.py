@@ -1,0 +1,72 @@
+"""Run the full baseline; only an all-PASS table exits successfully."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import CouldNotRun, Report, command, parser, run
+
+
+def classify_exit(code, external=False):
+    if code == 0:
+        return 'PASS'
+    if external:
+        # cargo-deny uses bit 0 for operational failure and other bits for checks.
+        return 'NOT RUN' if code & 1 else 'FAIL'
+    return 'NOT RUN' if code == 2 else 'FAIL'
+
+
+def main():
+    ap = parser(__doc__)
+    ap.add_argument('--notices-out', type=Path, help='external notice output folder; defaults to a sibling of the repository')
+    ap.add_argument('--range', help='check commit messages and identities in this Git range')
+    ap.add_argument('--commit-files', nargs='+', help='check supplied full commit messages in a source archive without Git history')
+    args = ap.parse_args()
+    root = args.root.resolve()
+    scripts = Path(__file__).resolve().parent
+    if args.range and args.commit_files:
+        ap.error('--range and --commit-files are mutually exclusive')
+    revision = ['--files', *args.commit_files] if args.commit_files else ['--range', args.range] if args.range else ['--all']
+    jobs = [
+        ('han-kana', ['check_han_kana.py']),
+        ('locks', ['check_locks.py']),
+        ('cargo-deny', None),
+        ('crate-graph', ['check_crate_graph.py']),
+        ('notices', ['gen_notices.py', '--out', str((args.notices_out or root.parent / 'notices').resolve())]),
+        ('toolchain', ['check_toolchain.py']),
+        ('version', ['check_version.py']),
+        ('build-id', ['build_id.py']),
+        ('commit-msg', ['commit_msg.py'] + revision),
+        ('privacy', ['check_privacy.py'] + (['--range', args.range] if args.range else [])),
+        ('fluent', ['check_fluent.py']),
+        ('error-codes', ['gen_error_codes.py', '--check']),
+        ('tests', ['run_tests.py']),
+        ('reserved-names', ['check_reserved_names.py']),
+    ]
+    outcomes = []
+    for name, job in jobs:
+        print(f'Running {name}', flush=True)
+        cmd = (['cargo', 'deny', '--locked', '--offline', 'check', 'bans', 'licenses', 'sources']
+               if job is None else [sys.executable, '-I', '-B', str(scripts / job[0]), '--root', str(root)] + job[1:])
+        try:
+            result = command(cmd, root, ok=tuple(range(256)))
+            print(result.stdout, end='')
+            if result.stderr:
+                print(result.stderr, end='')
+            status = classify_exit(result.returncode, external=job is None)
+        except CouldNotRun as exc:
+            print(f'{name}:0: NOT_RUN {exc}')
+            status = 'NOT RUN'
+        outcomes.append((name, status))
+    print('Check                 Result')
+    for name, status in outcomes:
+        print(f'{name:<22}{status}')
+    report = Report('all')
+    for name, status in outcomes:
+        if status == 'NOT RUN':
+            report.error(name + ' could not run')
+        elif status == 'FAIL':
+            report.add(name, 1, 'BASELINE_FAIL', 'check failed')
+    return report.finish()
+
+
+if __name__ == '__main__':
+    raise SystemExit(run(main))

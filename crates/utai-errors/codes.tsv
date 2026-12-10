@@ -1,0 +1,14 @@
+# The application's error code table (ADR-0013 item 14). It also includes the protocol layer's
+# codes, which are defined in protocol/schema/error-codes.tsv (ADR-0017 item 2a); a code appears
+# in only one of the two files.
+# Format: one code per line, four columns separated by a single tab: code, status, params, summary.
+#   code     upper-case ASCII words joined by underscores
+#   status   candidate (name or params may still change) or settled
+#   params   comma-separated snake_case names, used as Fluent variables in the message texts; - for none
+#   summary  one English line for developers; the user-facing texts live in locales/<lang>/errors.ftl
+# Lines starting with # and empty lines are ignored. The header line below is required.
+code	status	params	summary
+UI_AUDIO_EMITTED	candidate	-	A UI window produced audio although the shell mutes every window (ADR-0013 item 4b).
+UI_AUDIO_API_ACCESS	candidate	api	UI code touched a blocked browser audio or media API; reported by the runtime tripwire.
+STORAGE_CANNOT_READ	candidate	path,os_error	A file could not be read (permissions, locks, security software); carries the OS error code (ADR-0013 item 16).
+STORAGE_CORRUPT	candidate	path	A file was read but failed parsing or validation; the detail goes to the log (ADR-0013 item 16).

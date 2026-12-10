@@ -1,0 +1,7 @@
+# Third-party dependencies; first-party workspace crates are not third-party notices.
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0"]
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+
+[private]
+ignore = true

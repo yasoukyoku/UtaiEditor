@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Error codes that the protocol layer itself reports (ADR-0017 item 2a). The application's
+# error code table (crates/utai-errors/codes.tsv, ADR-0013 item 14) includes these codes.
+# Format: one code per line, four columns separated by a single tab: code, status, params, summary.
+#   code     upper-case ASCII words joined by underscores
+#   status   candidate (name or params may still change) or settled
+#   params   comma-separated snake_case names, used as Fluent variables in the message texts; - for none
+#   summary  one English line for developers; the user-facing texts live in locales/<lang>/errors.ftl
+# Lines starting with # and empty lines are ignored. The header line below is required.
+code	status	params	summary
+PROTOCOL_VERSION_MISMATCH	candidate	component,expected_version,actual_version	The peer uses a different major protocol version; the connection is refused.
+PROTOCOL_CAPABILITY_MISSING	candidate	component,capability	The peer lacks a capability that the requested action needs.
+IPC_MESSAGE_TOO_LARGE	candidate	size_bytes,limit_bytes	A message exceeded the maximum message size and was not delivered.
+IPC_PEER_GONE	candidate	component	The connection to the peer closed or broke.
+IPC_TIMEOUT	candidate	component,timeout_ms	The peer did not answer within the deadline.
+IPC_FRAME_MALFORMED	candidate	component	A frame with a malformed header or body arrived and was discarded.

@@ -1,0 +1,225 @@
+# Baseline checks
+
+These checks use Python 3.12 or newer and its standard library. Rust checks use
+the channel in `rust-toolchain.toml`. Run commands from the repository root and
+set `CARGO_TARGET_DIR`, `CARGO_HOME`, `TMP` and `TEMP` to writable folders outside
+the repository. See [building.md](building.md) for the build environment.
+No check installs packages or updates a lock file. Set `PYTHONDONTWRITEBYTECODE=1`
+or use `python -I -B` to avoid Python cache files. Each executable script derives
+its default root from its own location and accepts `--root DIR` for another tree.
+
+Run the complete baseline with:
+
+```sh
+python -I -B tools/ci/run_all.py --notices-out ../notices
+```
+
+In CI, add `--range BASE..HEAD` to check commit messages, author and committer
+identities, and annotated tagger identities for that range. A source archive has
+no Git history. For such an archive, `--commit-files MESSAGE...` checks supplied
+complete messages instead; it does not claim to verify absent Git metadata.
+Without that option the unavailable history check is NOT RUN, and the complete
+baseline exits nonzero. To check all messages in a checkout, the default is
+`commit_msg.py --all`.
+
+Every finding is `path:line: CODE message`, followed by a summary. Exit 0 means
+clean, 1 means policy findings, and 2 means the check could not run. Missing
+tools, unreadable files and invalid input documents are never passes. The build
+id command prints only the id on success, so callers can capture it directly.
+Cargo-deny uses its own diagnostic codes and a nonzero bitmask on findings;
+`run_all.py` maps those to FAIL. The final table has PASS, FAIL and NOT RUN, and
+only all PASS succeeds. External tool warnings do not become policy findings.
+
+The shared file list uses `git ls-files -z` in a checkout. In a source archive it
+walks files while skipping `.git`, `target`, `node_modules`, `__pycache__` and
+directory patterns from `.gitignore`. Only tracked development-tool folders
+are rejected in a checkout; an ignored local editor folder is not a tracked leak.
+
+## Checks and their decisions
+
+| Command after `python -I -B tools/ci/` | Enforced rule | Authority |
+| --- | --- | --- |
+| `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0016 item 14; ADR-0018 item 4 |
+| `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases and npm updater packages fail | ADR-0019 items 4, 7, 8; UI audio lint rules 7 and 14 |
+| `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies | UI audio lint rule 13; ADR-0017 item 2a |
+| `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
+| `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 items 3, 6 |
+| `check_version.py` | Every workspace member inherits its version; UI, shell and Tauri JSON copies equal `workspace.package.version` | ADR-0018 items 9, 10 |
+| `build_id.py [--label LABEL]` | Use the single version plus an optional public label, rejecting a run of seven hex characters | ADR-0018 items 9, 10 |
+| `commit_msg.py FILE` | Conventional English subjects, length and body separation, no internal identifiers or session links | ADR-0018 items 7, 8, 11 |
+| `check_privacy.py` | Local paths, private words and roots, contact addresses, token shapes, internal identifiers in documentation and Markdown/TOML, tracked tool configuration, and optional Git identities | ADR-0018 items 23, 24, 24a, 26 |
+| `check_fluent.py` | Every catalogue exists in all three languages with matching messages, attributes and per-field variable sets | ADR-0016 item 15 |
+| `gen_error_codes.py --check` | The checked-in TypeScript catalogue equals the two error tables | ADR-0013 items 14-16; ADR-0016 item 15 |
+| `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
+| `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
+
+The dependency configuration is checked separately:
+
+```sh
+cargo deny --locked --offline check bans licenses sources
+```
+
+It targets cargo-deny 0.20.2. The licence allow-list is MIT, Apache-2.0,
+BSD-2-Clause, BSD-3-Clause and MPL-2.0. `[licenses.private] ignore = true` skips
+workspace packages with `publish = false`; it does not approve GPL for arbitrary
+third-party packages. Adding any licence is a reviewed change. Unknown Git
+sources and registries are denied. The crates.io registry remains the recognized
+default. The advisories check is added with CI, when its database can be fetched;
+it is deliberately absent from this offline command.
+
+Cargo-deny matches individual crate names rather than prefix patterns here.
+`deny.toml` enumerates known Symphonia core, metadata, utility, codec, format and
+bundle crates. Review that list on every Symphonia upgrade. The Python binary
+boundary check rejects every `symphonia-*` name, including new ones. Wrappers
+restrict direct dependents; the Python check independently covers transitive
+reachability. All tree and metadata commands are locked and offline, with the
+repository as their working directory, and normal binary trees use all targets.
+Licence traversal includes normal and build edges, excluding dev-only edges.
+
+`about.toml` accepts the same licences and ignores private first-party crates.
+`about.hbs` renders dependency notices with their licence texts. The generator
+uses cargo-about 0.9.2 with `--locked --offline --workspace --fail`. Failure to
+obtain a licence offline is NOT RUN. No network fallback is attempted. Fonts and
+other assets absent from Cargo locks still need reviewed notices of their own
+before a release; the generator cannot infer them from a Rust dependency graph.
+
+## Version and error code generation
+
+```sh
+python -I -B tools/ci/check_version.py --write
+python -I -B tools/ci/gen_error_codes.py
+```
+
+Version repair changes only JSON copies with two-space indentation, retained key
+order and a final newline. Rust manifest inheritance must be fixed explicitly.
+Build labels come from `--label` or `UTAI_BUILD_LABEL` and permit ASCII letters,
+digits, periods and hyphens. A supplied empty label is invalid.
+
+The error crate's build script calls `table_check.rs`, also used by its unit
+tests. It checks both TSV headers, columns, names, statuses, parameters and code
+uniqueness, then all error messages and action attributes in en, ja and zh. It
+rejects undeclared variables, variable-set differences between languages and
+unknown error messages, reporting all problems together. The Fluent subset is
+column-zero message assignments, indented attribute assignments and continuation
+lines, comments, and brace expressions containing variables. It is not a general
+Fluent implementation. The standalone Fluent check additionally compares every
+message's and attribute's variable set across every catalogue filename.
+
+The build script emits rerun directives for every input and generates only code
+identifiers and table data in `OUT_DIR/codes.rs`; it serializes no machine paths.
+Release CI must still apply the source-path remapping of ADR-0018 item 25 to all
+Rust debug information and compiler diagnostics. Rust debug builds alone do not
+promise path-free debug information.
+
+## Hook and history checks
+
+```sh
+git config core.hooksPath tools/hooks
+python -I -B tools/ci/commit_msg.py --range BASE..HEAD
+python -I -B tools/ci/commit_msg.py --all
+python -I -B tools/ci/commit_msg.py --files MESSAGE...
+```
+
+The POSIX hook takes its root from `git rev-parse --show-toplevel` and uses
+`UTAI_PYTHON` when set, otherwise `python`. Ensure the hook is executable on POSIX
+when adding it to Git. The body and trailers are scanned even for merge, revert,
+release and fixup subjects. Git comment lines beginning with `#` are removed.
+Coauthor credits are allowed. Version strings, ADR references, common sample
+formats and the Amazon/AWS storage service name are not internal session ids.
+Uppercase gap, risk and checkpoint ids are checked as uppercase identifiers;
+ordinary lowercase variables are not those identifiers.
+
+`--extra-patterns FILE` on the commit or privacy check loads private regular
+expressions, one per non-comment line. The file must be outside the repository.
+Do not publish private pattern files. Git history checks fail operationally when
+Git metadata is unavailable; a source archive cannot prove its original identities.
+
+## Privacy allowances
+
+```sh
+python -I -B tools/ci/check_privacy.py --private-words WORDS --private-roots ROOTS --extra-patterns PATTERNS --range BASE..HEAD
+python -I -B tools/ci/check_privacy.py --no-allow
+python -I -B tools/ci/check_han_kana.py --no-allow
+```
+
+The private word and folder lists are external files, one entry per line, matched
+without case. Environment user and computer names are always included. Words use
+word boundaries; folder roots use literal substring matching. Matches are reported
+by location and category without printing their values. Binary files have a NUL
+byte in their first 8 KiB; other files must be readable UTF-8 text.
+Expected author, committer and tagger values are in `project-identity.txt`.
+Only the project identity passes metadata checks. Public no-reply addresses are
+accepted in text; coauthor trailers accept the explicit AI and GitHub user
+no-reply address forms. This is a shape-based secret scanner, not a replacement
+for revoking a secret that was exposed.
+
+`allow/privacy.txt` has four tab-separated fields: rule, location, selector and
+review reason. It implements two contact-address policies for review:
+
+- `sha256`: an exact repository-relative path and a SHA-256 digest. Only email
+  findings in that file are exempt. A missing or changed file fails as a stale
+  allowance. The font log currently uses this policy. Updating its contents
+  requires reviewing the complete file and updating its digest.
+- `glob`: a reviewed location glob with selector `email`. Only email findings
+  there are exempt. This avoids digest updates for routine upstream changes,
+  but every new matching file and contact address needs location review. No
+  standing glob contact exception is enabled now.
+- `token`: an exact design-token text in one exact design file. It suppresses
+  only that token's email-shaped match, including its representation in this
+  allow-list. Every new spelling or location needs another reviewed entry.
+- `internal-token`: an exact musical pitch name in one exact design file.
+  It suppresses only that legitimate pitch's identifier-shaped match. The
+  remaining internal-identifier rules still apply to that file.
+
+No contact allowance suppresses secrets, paths, private words or identities.
+These policies implement the alternatives in ADR-0018's open question; choosing
+a permanent project-wide third-party contact policy is still a review decision.
+
+## Reviewed lists and native pins
+
+All lists live in `tools/ci/allow/`; blank lines and `#` comments are ignored.
+Changes need review of the underlying rule, rather than an attempt to silence a
+failure. Keep entries narrow and remove them as their reason stops applying.
+
+| File | Entry and review condition |
+| --- | --- |
+| `han-kana.txt` | exact relative path, tab, reason; the file must exist and still contain a scanned character |
+| `prerelease.txt` | kind (`cargo`, `npm`, `uv`), package, exact version, reason, separated by tabs; ADR-0019 item 2's optional experimental, tested and mirrored requirements still apply |
+| `guardian-deps.txt` | one crate name per line; includes every direct and transitive normal dependency, all targets |
+| `no-tests.txt` | one empty skeleton package per line; the error crate has tests and is excluded; remove an entry when tests are added |
+| `privacy.txt` | the reviewed rules described above |
+
+`toolchain-pins.toml` currently records `unpinned` for the MSVC toolset and
+Windows SDK. The check reports detected versions and a note; it does not invent
+a pin. Replace these values only after review. A real pin fails on a different
+or undetected version. Detection first uses `VCToolsVersion` and
+`WindowsSDKVersion`, then vswhere and the toolset default file, or the Installed
+Roots registry key and installed SDK include directories. Detection restrictions
+are printed explicitly.
+
+## Tests and positive controls
+
+```sh
+python -I -B -m unittest discover -s tools/ci/tests -v
+cargo build --locked --offline --workspace
+cargo test --locked --offline --workspace
+cargo fmt --all --check
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+```
+
+`run_tests.py` uses Cargo metadata target names to attribute unit and doc-test
+results to packages, including binary targets whose name differs from their
+package. Missing results fail separately from zero results. Ignored and filtered
+tests are not executed tests. Python discovery must execute at least one test.
+
+The positive controls are checked-in fixture trees under `tests/fixtures/`,
+isolated workspaces with committed offline locks, and temporary external copies
+for controls that modify files. `tests/prepare_fixtures.py --root DIR` can
+regenerate deterministic fixtures and their offline locks intentionally; normal
+test runs do not regenerate tracked inputs. Fixture builds use a `fixtures`
+folder inside `CARGO_TARGET_DIR`, or `target-fixtures` beside the repository when
+it is unset. Temporary trees go in the configured temporary folder and are removed
+after each test; set `UTAI_KEEP_TEST_TMP=1` to keep them for inspection. Reserved device-name tests exercise injected
+listings and actual scratch files and folders, using extended paths on Windows
+to make the names literal. `check_reserved_names.py --tree DIR` checks all file and folder names
+in a future packaged application, including empty folders, without ignore rules.
