@@ -14,8 +14,9 @@ Run the complete baseline with:
 python -I -B tools/ci/run_all.py --notices-out ../notices
 ```
 
-In CI, add `--range BASE..HEAD` to check commit messages, author and committer
-identities, and annotated tagger identities for that range. A source archive has
+Add `--range BASE..HEAD` to check commit messages, author and committer
+identities, and annotated tagger identities for that range; CI passes
+`--range HEAD`, which checks the whole history. A source archive has
 no Git history. For such an archive, `--commit-files MESSAGE...` checks supplied
 complete messages instead; it does not claim to verify absent Git metadata.
 Without that option the unavailable history check is NOT RUN, and the complete
@@ -223,3 +224,44 @@ after each test; set `UTAI_KEEP_TEST_TMP=1` to keep them for inspection. Reserve
 listings and actual scratch files and folders, using extended paths on Windows
 to make the names literal. `check_reserved_names.py --tree DIR` checks all file and folder names
 in a future packaged application, including empty folders, without ignore rules.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs one job, `baseline`, on GitHub's hosted
+`windows-2025` runner for every push, pull request and manual start. A pull
+request checks out its head commit rather than GitHub's merge commit, so the
+identity check sees only commits written for the change. The job:
+
+1. checks out the full history without keeping the token;
+2. installs Python 3.13.15;
+3. downloads the cargo-deny 0.20.2 and cargo-about 0.9.2 release archives and
+   compares their SHA-256 with the values in the workflow before using them;
+4. installs the channel of `rust-toolchain.toml` with rustup;
+5. prints runner session facts: whether the process is interactive, its session
+   id and whether a desktop shell is running;
+6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy and
+   the advisories check.
+
+Actions are pinned by full commit SHA with the release tag in a comment. A new
+action, runner label, Python or tool version is a reviewed change of the SHA or
+hash in the workflow. The summary runs with `python -X utf8` because the runner's
+legacy code page cannot print every character; the child checks print ASCII.
+
+The advisories check runs only in CI, because it fetches the RustSec database.
+It is the only check that needs the network. A new advisory can turn an
+unchanged commit red; that is intended.
+
+Hosted images are rebuilt every week and change Visual Studio versions: on
+2026-11-20 GitHub announced that its Windows Server 2025 images moved to Visual
+Studio 2027 and began retiring the Visual Studio 2026 labels. The MSVC toolset
+and Windows SDK therefore stay unpinned here, and the toolchain check reports
+what the runner has. A real pin needs a toolset installed on every run or a
+runner whose image the project controls; ADR-0019 leaves that choice open.
+
+The design tools in `docs/design/tools/` do not run in CI. They render
+screenshots with a headless browser, and the generated `docs/design/shots/states/`
+folder is not tracked, so `check_sources.py` reports missing screenshots on a
+clean checkout. They run by hand when the design changes.
+
+The UI lint, the protocol generator checks and a headless smoke test of the
+native processes join this workflow as they land.
