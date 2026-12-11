@@ -1,4 +1,4 @@
-# Files that may contain Han or kana characters although the source-text check (ADR-0016 item 14) scans them.
+# Files that may contain Han or kana characters although the source-text check (ADR-0023 item 3) scans them.
 # Format: <path relative to the repository root><TAB><reason>. Exact paths only, no globs.
 # An entry whose file no longer exists or no longer contains Han or kana fails the check, so the list stays narrow.
 docs/design/index.html	approved design: index of the trilingual mockup pages (language names)

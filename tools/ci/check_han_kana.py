@@ -1,4 +1,4 @@
-"""Scan source text including comments (ADR-0016 item 14, ADR-0018 item 4)."""
+"""Scan source text including comments (ADR-0023 item 3, ADR-0018 item 4)."""
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))

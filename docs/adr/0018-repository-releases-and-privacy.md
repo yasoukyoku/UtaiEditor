@@ -55,7 +55,7 @@ UtaiEditor/
 3. Build outputs (the Cargo `target` folder, `node_modules`) and large test assets and run outputs live outside the working tree, so that editor file watchers do not exhaust memory.
 4. Technical documentation and code comments are in English. The README, the user manual, release notes, issue forms and SECURITY are in English, Japanese and Chinese.
 5. Facts that change often, such as the GPU support matrix, live in one data file and are generated into all three languages of the user documentation.
-6. The repository commits the pinned Rust toolchain file (`rust-toolchain.toml`) and the lock files of every language (Cargo, npm or equivalent, Python). Release builds use exactly these pins and run in CI (item 25). The pinning rules themselves are owned by ADR-0019: the stable channel only, exact versions, the pre-release ban and its exception list, the self-updater ban, release builds with network access denied, the toolchain, MSVC toolset and runtime pins, and the archive of every binary we ship.
+6. The repository commits the pinned Rust toolchain file (`rust-toolchain.toml`) and the lock files of every language (Cargo, npm or equivalent, Python). Release builds use exactly these pins and run in CI (item 25). The pinning rules themselves are owned by ADR-0019: the stable channel only, exact versions, the pre-release ban and its exception list, the self-updater ban, release builds with network access denied, the toolchain and runtime pins, and the archive of every binary we ship. ADR-0024 decides that the MSVC toolset and Windows SDK are reported, not pinned.
 
 Commits:
 

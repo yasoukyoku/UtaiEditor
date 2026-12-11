@@ -106,7 +106,7 @@ Also settled now, whichever shell wins:
     - OS notifications are silent.
     - A change of "document playing audio" in any UI webview is logged and shown as the error `UI_AUDIO_EMITTED` (ADR-0013). WebView2 reports this state even while the webview is muted, so the guard works under the mute. Whether Electron reports it while the view is muted is unverified; gate 11 checks it.
 
-    The lint rules and the runtime tripwire for UI code are listed in `docs/dev/ui-audio-lint.md` (ADR-0016).
+    The lint rules and the runtime tripwire for UI code are listed in `docs/dev/ui-audio-lint.md` (ADR-0023 item 3).
 13. The UI shows only our own bundled local content. No window loads a remote web page. Script plugins run in QuickJS, not in a webview (ADR-0006). Manuals are local files. The shell locks this in two ways:
     - Navigation blocking: a window cannot navigate to, or open, any page outside the bundled content.
     - The Content Security Policy of item 12 also sets `default-src 'self'`. No directive, `img-src`, `font-src`, `style-src` and `connect-src` included, lists a wildcard, an `http:` or `https:` scheme source, or a remote host. `connect-src` (and `img-src`, if tiles are drawn as images) allows only the bundled content, the endpoint that the shell IPC needs and the tile scheme of ADR-0003 item 7a.
@@ -114,6 +114,7 @@ Also settled now, whichever shell wins:
     The exact policy string, including that IPC endpoint and the tile scheme, is fixed in the shell prototype (see Open questions). A CI check asserts these directives on every window page (`docs/dev/ui-audio-lint.md` rule 9). The security update policy for the bundled engine rests on this item (ADR-0018).
 
 14. A macOS port does not use the system WKWebView (owner decision, 2026-12-07). It also uses a bundled web runtime whose version we pin, as item 8 requires on Windows, and runs the same web UI. The shell layer stays thin and replaceable: the UI is web code that reaches core through the protocol of ADR-0003. A macOS port can therefore use Electron even if Windows uses Tauri. The project recommends Electron for a macOS port.
+15. ADR-0023 decides the UI framework and build tool (React with Vite). (settled on 2026-12-11)
 
 ## Consequences
 
@@ -173,4 +174,3 @@ Risks and how we watch them:
 - What the Electron shell checks at startup to show that it runs the bundled engine, beyond the checks of the loaded version, the user data folder and the bundled folder in item 8, and which variables the guardian removes from the UI process environment for Electron. Item 8 names the variables to remove and the policy values to read only for WebView2, and gate 9 uses only WebView2 values. The prototype phase measures which environment variables (for example `ELECTRON_*` and `NODE_OPTIONS`) and policy values change how Electron runs, and tries Electron fuses set at packaging time and a check by the guardian of the unpacked folder against a per-file hash list before it starts the shell, alone or together; which fuses are set, how much of the folder such a check covers, and what it adds to start time, are open.
 - How gate 8 is judged for Electron, and whether item 11a counts the result as a failed gate, if no later 45.x release exists when the gate runs. Gate 8 names the swap from 45.6.1 to the next 45.x and does not cover this case. Candidates include recording the Electron half as not run, or deferring the choice of shell until the swap can run.
 - Whether a gate 7 re-test that reproduces fully black frames, while the cause stays unexplained, fails gate 7 under item 11a. Gate 7 asks only for a re-test, while Risks states that if Electron wins, the black screen must be explained or shown absent on current versions.
-- Which UI framework and build tool the web UI uses. No ADR records this choice, yet the rule set listed in ADR-0016 item 14 includes `react/forbid-elements`, rule 4 of `docs/dev/ui-audio-lint.md` applies eslint-plugin-react to TSX, and its rule 10 names a Vite build check. The prototype phase compares at least two candidates, React with Vite among them, on the same minimal test page. A choice under which `react/forbid-elements` cannot be kept changes a rule that ADR-0016 item 14 lists, which needs a new ADR (ADR-0021 item 15).

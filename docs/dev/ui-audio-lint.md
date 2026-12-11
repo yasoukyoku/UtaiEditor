@@ -3,7 +3,7 @@
 This document lists the checks that keep sound and media out of the UI. It implements two decisions:
 
 - ADR-0008: the UI makes no sound. All audio (playback, export, preview, audition, metronome, level meters and waveform data) is native and runs in the audio process.
-- ADR-0016 item 14: CI rejects browser audio, media and speech APIs in UI code, from the first commit. ADR-0016 owns the UI lint list; this document holds the detailed audio and media rules.
+- ADR-0023 item 3, which replaces ADR-0016 item 14: CI rejects browser audio, media and speech APIs in UI code, from the first commit. ADR-0023 owns the UI lint list; this document holds the detailed audio and media rules.
 
 Lint cannot see everything: dynamic property access, component-contributed web UI (if it is ever allowed; open in ADR-0004, see ADR-0015 item 13), and sounds that the shell itself makes. Two runtime layers back the static rules. The tripwire module in every window and worker reports access to a forbidden API (rule 11). The shell's guard forces every webview muted and watches its audio state (rule 12, decided in ADR-0015 item 12). Both report through error codes. `UI_AUDIO_EMITTED`, for audio from a UI webview, is ADR-0013 item 4b. `UI_AUDIO_API_ACCESS`, for access to a forbidden API, is defined by rule 11 here and enters the ADR-0013 error-code table like every code (ADR-0013 item 14). The UI-silence gate of the shell bake-off (ADR-0015) checks the whole chain end to end.
 
@@ -29,6 +29,8 @@ The document also lists related checks that use the same tooling: the audio cloc
 - Pattern: ESLint `no-restricted-syntax` with these selectors:
   - `NewExpression[callee.name='Audio']`
   - `CallExpression[callee.property.name=/^createElement(NS)?$/][arguments.0.value=/^(audio|video|source|track|object|embed|bgsound)$/i]`
+  - `CallExpression[callee.name='createElement'][arguments.0.value=/^(audio|video|source|track|object|embed|bgsound)$/i]`, for a `createElement` imported under its own name, as from React; an import renamed with `as` is not caught
+  - `CallExpression[callee.property.name='createElementNS'][arguments.1.value=/^(audio|video|source|track|object|embed|bgsound)$/i]`, because `createElementNS` takes the tag as its second argument
   - `MemberExpression[property.name=/^(decodeAudioData|createMediaElementSource|createMediaStreamSource|createMediaStreamDestination|createOscillator|createBufferSource|createBuffer|createGain|createAnalyser|audioWorklet|setSinkId|sinkId|captureStream|getUserMedia|getDisplayMedia|enumerateDevices|selectAudioOutput|baseLatency|outputLatency|getOutputTimestamp)$/]`
   - `MemberExpression[object.name='navigator'][property.name=/^(mediaDevices|mediaSession|audioSession)$/]`
 - Scope: all UI code, including workers and the shell's preload and main TS. Our own APIs must not reuse these member names.
@@ -42,9 +44,9 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 4. Media elements in JSX
 
-- Pattern: eslint-plugin-react `react/forbid-elements` with `{forbid: [{element:'audio'},{element:'video'},{element:'source'},{element:'track'},{element:'object'},{element:'embed'}]}`.
+- Pattern: ESLint `no-restricted-syntax` with the selector `JSXOpeningElement[name.name=/^(audio|video|source|track|object|embed|bgsound)$/]`. It replaces eslint-plugin-react's `react/forbid-elements`, which does not install with ESLint 10 (eslint-plugin-react 7.37.5; ADR-0023). Calls of `createElement` with these tags, as a member such as `React.createElement` or imported under its own name, are caught by rule 2.
 - Scope: all UI TSX. The exempted video module may render exactly one muted, clock-slaved `<video>`.
-- Why: v1 played sound through `<audio>` elements in nine workflow nodes and in a training batch node. The rule checks JSX elements and `React.createElement` calls.
+- Why: v1 played sound through `<audio>` elements in nine workflow nodes and in a training batch node. Together with rule 2, the rule checks JSX elements and `createElement` calls.
 
 ### 5. Media tags in string content
 
@@ -78,7 +80,7 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 10. Media files in styles and the bundle
 
-- Pattern: Stylelint `declaration-property-value-disallowed-list` with `{'/.*/': ['/url\\([^)]*\\.(wav|mp3|ogg|oga|opus|flac|m4a|aac|weba|webm|mp4|m4v|mov|mkv|avi)\\b/i']}`, plus a Vite build check that fails when the UI bundle contains files with those extensions.
+- Pattern: Stylelint `declaration-property-value-disallowed-list` with `{'/.*/': ['/url\\([^)]*\\.(wav|mp3|ogg|oga|opus|flac|m4a|aac|weba|webm|mp4|m4v|mov|mkv|avi)\\b/i']}`, plus a check after the Vite build that scans the complete output folder and fails when it contains files with those extensions or `data:` URLs of audio or video types. Scanning the folder, rather than the bundler's asset list, also catches files copied unchanged from `public/`, and scanning the content of every emitted file catches small assets inlined as `data:` URLs (ADR-0023 item 4).
 - Scope: all UI CSS and the UI build output.
 - Why: keeps media files out of the UI bundle, where a later change could play them. Media belongs to the audio process and the cache.
 
@@ -120,7 +122,7 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 17. IME-safe Enter
 
-- Pattern: a custom ESLint rule flags any `keydown` or `keypress` handler that compares `e.key === 'Enter'` (or `keyCode` 13) unless the same handler first checks `e.isComposing || e.keyCode === 229`.
+- Pattern: a custom ESLint rule flags any `keydown` or `keypress` handler that compares the key with Enter (`key` or `code` `'Enter'`, or `keyCode` 13) unless the same handler first checks `isComposing` and `keyCode === 229`; the guard skips the key when either holds (`e.isComposing || e.keyCode === 229`). In a handler passed through a JSX prop (`onKeyDown`, `onKeyPress` and their Capture forms) the check must read `e.nativeEvent.isComposing` (`e.nativeEvent.isComposing || e.keyCode === 229`), because React's synthetic keyboard event has no `isComposing` (ADR-0023); `e.isComposing` on a synthetic event does not count.
 - Scope: all UI TS and TSX, especially lyric and text entry in the piano roll.
 - Why: v2's lyric box committed the lyric on Enter without a composition check. WebKit enabled a fix for the order of the confirming Enter in 2026-04 (bug 311717), and a change filed in 2026-06 (bug 317127) turned it off again after regression reports. Current Safari therefore most likely still delivers the events out of order (see https://bugs.webkit.org/show_bug.cgi?id=165004, a duplicate of bug 311717). Bake-off gate 1 of ADR-0015 checks the behaviour.
 
@@ -129,6 +131,7 @@ The document also lists related checks that use the same tooling: the audio cloc
 - ADR-0008: native audio engine; the UI makes no sound.
 - ADR-0013: the error-code table is ADR-0013 item 14, and `UI_AUDIO_EMITTED` is ADR-0013 item 4b. `UI_AUDIO_API_ACCESS` is defined by rule 11 and enters that table.
 - ADR-0015: UI shell; muted webviews, Content Security Policy, local content only, bake-off gates.
-- ADR-0016: design system and the UI lint list.
+- ADR-0016: design system; its item 14, the UI lint list, is replaced by ADR-0023 item 3.
 - ADR-0019: pinned dependencies, the pre-release exception list and the self-updater ban.
 - ADR-0020: audio device layer.
+- ADR-0023: UI framework and build tool (React with Vite) and the UI lint list.
