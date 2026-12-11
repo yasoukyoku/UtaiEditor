@@ -110,12 +110,16 @@ then runs, continuing after a failure so that one run lists every problem:
    and 15 to 17 of the UI audio lint; native form controls outside
    `ui/src/kit/`; colour literals in script strings outside `ui/src/generated/`
    (a colour function anywhere in a string; a string that is a hexadecimal
-   colour, except a selector, an element id or a URL fragment; in a colour
-   position, which is a style object, an element style or its `cssText`, a
-   canvas colour, a gradient stop or an SVG colour attribute, a hexadecimal
-   colour anywhere in the value, a named colour in a colour-bearing or custom
-   property, and a system colour in a colour-bearing property or a `--c-`
-   token); and every `var(--name)` in a script string defined by a style sheet
+   colour, except as a selector, an element id or an `href`, or as a fragment
+   compared with, switched on or assigned to `.hash`, assigned to `.href`, or
+   passed to `history.pushState`, `replaceState`, `location.assign` or
+   `replace`; in a colour position, a hexadecimal colour anywhere in the value,
+   a named colour in a colour-bearing or custom property, and a system colour
+   in a colour-bearing property or a `--c-` token. A colour position is a
+   style object (the `style` prop or a `style` property, an object annotated,
+   asserted or satisfying `CSSProperties`, or a later argument of
+   `Object.assign(element.style, ...)`), an element style or its `cssText`, a
+   canvas colour, a gradient stop or an SVG colour attribute); and every `var(--name)` in a script string defined by a style sheet
    under `ui/src/` or in the same file (a name built at run time fails). For
    HTML, through html-eslint: rule 9's tags and attributes, frames, declarative
    shadow roots, the form controls outside the control kit, colour literals in
@@ -139,8 +143,8 @@ time, a page count, a case count with no failures, a test count above zero (a
 test runner that finds no files exits 0). ESLint, Stylelint and `tsc` fail by
 themselves when they find no input, and the controls check that every source
 file and page of the package outside `node_modules`, `dist`, `tests` and the
-tooling gets the UI rules, failing on one that ESLint ignores. The build and the controls
-take a path argument, so they run with `node` directly instead of through
+tooling gets the UI rules, failing on one that ESLint ignores. The build and
+the controls take a path argument, so they run with `node` directly instead of through
 npm's `.cmd` launcher, whose `cmd.exe` would rewrite characters such as `&`
 and `%`; a work path holding such a character is refused.
 
@@ -173,8 +177,10 @@ rule tags expected there; every other message, including a parse error, fails
 the case. Positive files are also linted under paths where a rule must not
 apply (outside the clock folders, inside the control kit, inside the generated
 folder). The runner further checks that every page and source file of the
-package outside `node_modules`, `dist`, `tests` and the tooling that
-`eslint.config.js` names gets the UI rules (one that ESLint ignores fails),
+package outside `node_modules`, `dist`, `tests` and the tooling gets the UI
+rules (one that ESLint ignores fails; the runner keeps its own list of the
+tooling files and folders, so a folder exempted only in `eslint.config.js`
+fails), that its scratch-folder guard refuses a drive root and the package,
 that the generated token sheet and the design kit
 fail the colour rule under any other file name, that the rule lists of
 `ui-audio-lint.md` equal those of `ui/lint/`, and that real Vite builds with
@@ -384,9 +390,9 @@ hash in the workflow. The summary runs with `python -X utf8` because the runner'
 legacy code page cannot print every character; the child checks print ASCII.
 
 The advisories check runs only in CI, because it fetches the RustSec database.
-Besides the setup steps that download tools, the toolchain and the crates, it
-and the package install of `run_ui.py` are the only steps that need the
-network. A new advisory can turn an
+Besides checking out the commit and the setup steps that download tools, the
+toolchain and the crates, it and the package install of `run_ui.py` are the
+only steps that need the network. A new advisory can turn an
 unchanged commit red; that is intended.
 
 Hosted images are rebuilt every week and change Visual Studio versions: on

@@ -53,6 +53,7 @@ export function Conditional() {
   );
 }
 export const annotated: CSSProperties = { color: "red" }; // @expect colour
+export const maybe: CSSProperties | undefined = cond ? { border: "1px solid #abcdef" } : undefined; // @expect colour
 export const asserted = { color: "red" } as CSSProperties; // @expect colour
 export const satisfied = { borderColor: "navy" } satisfies React.CSSProperties; // @expect colour
 Object.assign(element.style, { color: "red" }); // @expect colour
@@ -76,6 +77,18 @@ export const byId = document.getElementById("#add");
 export const link = { href: "#add", id: "#bed" };
 location.hash = "#cafe";
 export const atTop = location.hash === "#face";
+export function route() {
+  switch (location.hash as string) {
+    case "#add":
+      return 1;
+    case "#bed":
+      return 2;
+    default:
+      return 0;
+  }
+}
+location.href = "#cab";
+element.closest("a")!.href = "#dab";
 history.pushState(null, "", "#beef");
 history.replaceState(null, "", "#dead");
 location.assign("#fade");

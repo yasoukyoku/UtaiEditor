@@ -36,5 +36,6 @@ export async function run(options: object) {
   notify({ title: "x", sound: "default" }); // @expect rule8
   tauriNotification.sendNotification({ title: "x", sound: "default" }); // @expect rule8
   notify("plain");
+  notify(`Saved ${flag}`);
   return spawn;
 }

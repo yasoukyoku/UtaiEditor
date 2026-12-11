@@ -501,3 +501,43 @@ test("frames in shadow roots are removed, and every shadow root attached after i
     ["<object> element", "<embed> element"],
   );
 });
+
+test("the frame watcher keeps the Array.from and Reflect.apply it found at installation", () => {
+  const { scope, dom, added } = windowScope();
+  const reports = install(scope, true);
+  const host = dom.element("DIV", [dom.element("IFRAME")]);
+  const from = Array.from;
+  const apply = Reflect.apply;
+  try {
+    Array.from = (() => []) as typeof Array.from;
+    Reflect.apply = (() => {
+      throw new Error("replaced after installation");
+    }) as typeof Reflect.apply;
+    added([host]);
+  } finally {
+    Array.from = from;
+    Reflect.apply = apply;
+  }
+  assert.deepEqual(dom.removed, ["IFRAME"]);
+  assert.deepEqual(
+    reports.map((r) => r.api),
+    ["<iframe> element"],
+  );
+});
+
+test("an inserted node that is itself a shadow host has its open root observed and swept", () => {
+  const { scope, dom, observed, added } = windowScope();
+  // A root that the wrapped attachShadow did not create (attached before installation, as a clone's would be).
+  const host = dom.element("DIV");
+  const root = host.attachShadow({ mode: "open" });
+  dom.append(root, dom.element("IFRAME"));
+  const reports = install(scope, true);
+  assert.deepEqual(dom.removed, []);
+  added([host]);
+  assert.ok(observed.includes(root));
+  assert.deepEqual(dom.removed, ["IFRAME"]);
+  assert.deepEqual(
+    reports.map((r) => r.api),
+    ["<iframe> element"],
+  );
+});

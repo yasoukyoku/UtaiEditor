@@ -12,9 +12,11 @@ def findings(result):
 
 class CspTests(CheckTest):
     def test_good_pages(self):
+        # Custom elements whose names start with meta, link, style or script; title, base, noscript and template
+        # before the policy do not end the head.
         result = self.cli('check_ui_csp.py', root=FIXTURES / 'ui-csp-good')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('checked 2 pages', result.stdout)
+        self.assertIn('checked 3 pages', result.stdout)
 
     def test_each_defect(self):
         result = self.cli('check_ui_csp.py', root=FIXTURES / 'ui-csp-bad')
@@ -54,9 +56,19 @@ class CspTests(CheckTest):
             'head-nbsp.html': 'CSP_PLACEMENT',           # a no-break space is not white space here
             'text-before-head.html': 'CSP_PLACEMENT',
             'body-head.html': 'CSP_PLACEMENT',           # a <head> after <body> is ignored
+            # </body>, </html> and </br> end the head, in it or before it.
+            'end-br-in-head.html': 'CSP_PLACEMENT',
+            'end-body-in-head.html': 'CSP_PLACEMENT',
+            'end-br-before-head.html': 'CSP_PLACEMENT',
+            'end-body-before-head.html': 'CSP_PLACEMENT',
+            'end-html-before-head.html': 'CSP_PLACEMENT',
             # What the standard library parser cannot read as browsers do fails the page.
             'cdata.html': 'CSP_PARSE',
             'svg-script.html': 'CSP_PARSE',
+            'pi.html': 'CSP_PARSE',
+            'meta-comment.html': 'CSP_PARSE',            # each counted tag on its own
+            'link-comment.html': 'CSP_PARSE',
+            'style-comment.html': 'CSP_PARSE',
             'src/tests/page.html': 'CSP_MISSING',        # only the top-level tests folder is exempt
         }
         for page, code in expected.items():
@@ -107,10 +119,21 @@ class TripwireTests(CheckTest):
             result = self.cli('check_ui_tripwire.py', root=root)
             self.assertEqual(findings(result), {('ui/src/main.ts', 'TRIPWIRE_NOT_FIRST')}, result.stdout)
 
+    def test_long_comment_runs_do_not_stall_the_check(self):
+        # A comment that ends with "import" followed by a banner of slashes, and "import" followed by many empty
+        # comments: a gap pattern that could split comments again would take exponential time on either.
+        page = '<html><head><title>t</title></head><body><script type="module" src="/src/main.ts"></script></body></html>'
+        main = ('import "./tripwire";\n// Start the editor after the import\n' + '/' * 120 + '\n'
+                + '// see import' + ' /**/' * 120 + '\n')
+        root = self.tree({'ui/index.html': page, 'ui/src/main.ts': main, 'ui/src/tripwire/index.ts': 'export {};\n'})
+        result = self.cli('check_ui_tripwire.py', root=root, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('checked 1 window entries and 0 workers', result.stdout)
+
     def test_bad_tree(self):
         result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-bad')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('checked 4 window entries and 13 workers', result.stdout)
+        self.assertIn('checked 4 window entries and 15 workers', result.stdout)
         # Every spelling of import.meta in an entry is found, and a comment that ends a sentence with "import." is not.
         self.assertEqual(len(re.findall(r'^ui/src/meta-entry\.ts:\d+: TRIPWIRE_IMPORT_META ', result.stdout, re.MULTILINE)), 5)
         self.assertEqual(findings(result), {
@@ -129,6 +152,9 @@ class TripwireTests(CheckTest):
             ('ui/src/meta-entry.ts', 'TRIPWIRE_IMPORT_META'),   # glob spellings with comments, parentheses, escapes
             ('ui/foreign.html', 'TRIPWIRE_PARSE'),              # a script in svg content
             ('ui/cdata.html', 'TRIPWIRE_PARSE'),                # a CDATA section
+            ('ui/pi.html', 'TRIPWIRE_PARSE'),                   # a processing instruction
+            ('ui/src/workers/gl.ts', 'TRIPWIRE_NOT_FIRST'),     # after a string compared on the same line
+            ('ui/src/workers/vk.ts', 'TRIPWIRE_NOT_FIRST'),     # after optional chaining on the same line
             ('ui/src/workers/query-a.ts', 'TRIPWIRE_NOT_FIRST'),  # a ?worker import in a template literal
             ('ui/src/workers/query-b.ts', 'TRIPWIRE_NOT_FIRST'),  # worker as a later query parameter
             ('ui/src/queries.ts', 'TRIPWIRE_UNRESOLVED'),       # a worker path built at run time

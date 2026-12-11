@@ -8,6 +8,8 @@ import { Key } from "./keys";
 
 declare function submit(): void;
 declare const box: HTMLElement;
+declare const widget: { onKeyDown: unknown; onkeyup: unknown };
+declare const eventName: string;
 type LyricKey = KeyboardEvent<HTMLDivElement>;
 
 // Positive: React handlers typed by their parameter or their context, checked where they are defined.
@@ -226,6 +228,75 @@ function keyUpNative(e: Readonly<globalThis.KeyboardEvent>) {
 export function Up() {
   box.addEventListener("keyup", keyUpNative);
   return <div onKeyUp={keyUp} />;
+}
+// Positive: a component's own prop of another name may deliver a keyboard event, and so may an object key of
+// another name; a camelCase .onKeyDown assignment is not another event. Each function is checked by its type.
+declare function LyricBox(props: { onInputKeyDown: KeyboardEventHandler<HTMLDivElement> }): null;
+function lyricKey(e: KeyboardEvent<HTMLDivElement>) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+export function Lyric() {
+  return <LyricBox onInputKeyDown={lyricKey} />;
+}
+function keyboardEnter(e: KeyboardEvent) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+export const lyricProps = { onKeyboardEnter: keyboardEnter };
+function widgetKey(e: globalThis.KeyboardEvent) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+widget.onKeyDown = widgetKey;
+// Positive: an event type that is not a literal could be keydown.
+function anyEvent(e: globalThis.KeyboardEvent) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+box.addEventListener(eventName, anyEvent);
+// Positive: an event type that is not a known DOM event could carry a keyboard event.
+function customEvent(e: globalThis.KeyboardEvent) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+box.addEventListener("lyric-commit", customEvent);
+// Positive: a function attached to keydown and to keyup is a keydown handler.
+function bothKeys(e: KeyboardEvent) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+export function Both() {
+  return <div onKeyDown={bothKeys} onKeyUp={bothKeys} />;
+}
+// Positive: an enum member initialised with "Enter", whatever its name.
+enum Action {
+  Submit = "Enter",
+}
+export function byEnumValue(e: KeyboardEvent) {
+  if (e.key === Action.Submit) submit(); // @expect rule17
+}
+// Negative: keyup through an object key, a lower-case assignment and a component's onKeyUp prop.
+function keyUpKey(e: KeyboardEvent) {
+  if (e.key === "Enter") submit();
+}
+export const keyUpProps = { onKeyUp: keyUpKey };
+function keyUpAssigned(e: globalThis.KeyboardEvent) {
+  if (e.key === "Enter") submit();
+}
+widget.onkeyup = keyUpAssigned;
+declare function Kit(props: { onKeyUp: KeyboardEventHandler<HTMLDivElement> }): null;
+function kitKeyUp(e: KeyboardEvent) {
+  if (e.key === "Enter") submit();
+}
+export function KitUp() {
+  return <Kit onKeyUp={kitKeyUp} />;
+}
+function keyUpCapture(e: KeyboardEvent) {
+  if (e.key === "Enter") submit();
+}
+export function UpCapture() {
+  return <div onKeyUpCapture={keyUpCapture} />;
+}
+// Negative: 229 through a const of the file.
+const IME = 229;
+export function imeConstant(e: KeyboardEvent) {
+  if (e.nativeEvent.isComposing || e.keyCode === IME) return;
+  if (e.key === "Enter") submit();
 }
 // Negative: names that refer to each other resolve to nothing, without looping.
 export const loopA: KeyboardEventHandler<HTMLDivElement> = loopB;

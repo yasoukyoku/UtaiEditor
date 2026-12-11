@@ -13,22 +13,27 @@
 // defined. A function that is not attached in the file is checked when its type says it is a keyboard handler: its
 // first parameter (after a `this` parameter) is typed as a keyboard event, or the function gets a handler type from
 // its context (a declarator's annotation, `satisfies`, `as`, or the type argument of a wrapper such as useCallback). A
-// function attached in the file only to other events (onKeyUp, addEventListener("keyup"), .onclick) is not checked by
-// its type. The type name is resolved through its binding: KeyboardEvent or KeyboardEventHandler imported from
-// "react" (under any local name, or through a React namespace) is React's, the global KeyboardEvent is the DOM's, a
-// type from another module accepts either form of the flag, and the type arguments of a type that is not resolved
-// (Readonly<KeyboardEvent>) are read in its place. An Enter comparison is one with the literal "Enter",
-// "NumpadEnter" or 13, a const or enum member of the same file initialised with one, or any member named Enter or
-// NumpadEnter (a constant of another module cannot be resolved). "First" means earlier in the source text of the same
-// handler.
+// function attached in the file only to other known events is not checked by its type: a JSX attribute, object key
+// or member assignment whose name, without "on" and a trailing "Capture" and in lower case, names a DOM event other
+// than keydown and keypress (onKeyUp, onClick, .onclick), or a literal addEventListener type that does ("keyup"). A
+// name or type of any other event (onInputKeyDown, onCommit, "lyric-commit") may deliver a keyboard event, so it
+// leaves the function to its type. The type name is resolved through its binding: KeyboardEvent or
+// KeyboardEventHandler imported from "react" (under any local name, or through a React namespace) is React's, the
+// global KeyboardEvent is the DOM's, a type from another module accepts either form of the flag, and the type
+// arguments of a type that is not resolved (Readonly<KeyboardEvent>) are read in its place; a keyboard event found in
+// the arguments of React's own generic types (SyntheticEvent<Element, KeyboardEvent>) is React's. An Enter comparison
+// is one with the literal "Enter", "NumpadEnter" or 13, a const or enum member of the same file initialised with one,
+// or any member named Enter or NumpadEnter (a constant of another module cannot be resolved); the keyCode check may
+// likewise compare with a const or enum member of the same file initialised with 229. "First" means earlier in the
+// source text of the same handler.
 //
 // utai/silent-notification (rule 8): every `new Notification(...)` passes an object literal whose last silent
 // property is the literal true, with no spread, and no computed key that is not a literal, after it. The constructor
 // is found as the global (or an ambient declaration of it), a member named Notification (window.Notification,
 // electron.Notification), an import of that name under any local name, a property of that name destructured from
-// anything, or a const initialised with one of these (one level); a class, function or other variable of the file
-// with that name is not it. Out of reach: a constructor passed through a parameter or a longer chain of names, and
-// Reflect.construct.
+// anything, or a const, let or var initialised with one of these (one level); a class, function or other variable of
+// the file with that name is not it. Out of reach: a constructor passed through a parameter or a longer chain of
+// names, and Reflect.construct.
 //
 // utai/no-notification-sound (rule 8, Tauri): a sendNotification call, found the same way (namespace imports
 // included), passes a string or an object literal without a sound property, a spread, or a computed key that is not
@@ -45,15 +50,18 @@
 //
 // utai/colour-literals (ADR-0023 item 3): colour literals in script strings. Any string holding a colour function
 // (rgb(, oklch(, ...), and any string that is a whole hexadecimal colour except in selector, id and fragment
-// positions (querySelector("#add"), href="#top", a comparison with or an assignment to .hash, the URL of
-// history.pushState and replaceState, location.assign and replace); anywhere else "#1234" is reported too. In colour
+// positions (querySelector("#add"), href="#top", a comparison with, a switch case on or an assignment to .hash, an
+// assignment to .href, the URL of history.pushState and replaceState, location.assign and replace); anywhere else
+// "#1234" is reported too. In colour
 // positions a hexadecimal colour anywhere in the value is reported, a CSS named colour in a colour-bearing property or
 // any custom property (--name), and a CSS system colour in a colour-bearing property or a --c- token. Colour
 // positions are style objects (the style prop or a style property, an object annotated, asserted or satisfying
-// CSSProperties, a later argument of Object.assign(element.style, ...), each through conditionals, logical
-// operators and TypeScript wrappers), element.style assignments, each declaration of a cssText assignment,
-// style.setProperty, canvas fillStyle, strokeStyle and shadowColor, addColorStop, and the JSX colour attributes.
-// Options: { namedColours, systemColours, message }.
+// CSSProperties or a union or intersection that contains it, a later argument of Object.assign(element.style, ...),
+// each through conditionals, logical operators and TypeScript wrappers), element.style assignments, each declaration
+// of a cssText assignment, style.setProperty, canvas fillStyle, strokeStyle and shadowColor, addColorStop, and the
+// JSX colour attributes. Out of reach: the values of a map typed Record<string, CSSProperties>, an object returned by
+// a function typed CSSProperties, and the result of useMemo<CSSProperties>. Options: { namedColours, systemColours,
+// message }.
 //
 // utai/css-variable-defined (ADR-0023 item 3): every var(--name) in a script string names a custom property that
 // the token source, a style sheet of the UI, or the same file defines (a "--name" key, setProperty("--name"), or
@@ -63,8 +71,26 @@
 const REACT_HANDLERS = new Set(["onKeyDown", "onKeyDownCapture", "onKeyPress", "onKeyPressCapture"]);
 const NATIVE_HANDLERS = new Set(["onkeydown", "onkeypress"]);
 const EVENT_TYPES = new Set(["keydown", "keypress"]);
-// Property and attribute names under which a function is attached to an event.
-const HANDLER_NAME = /^on[A-Za-z]+$/;
+// DOM events other than keydown and keypress. A function attached in a file only to these is not checked by its type;
+// a handler name that names none of them (a component's own prop such as onInputKeyDown) may deliver a keyboard event.
+const OTHER_EVENTS = new Set([
+  "keyup", "click", "dblclick", "doubleclick", "auxclick", "contextmenu",
+  "mousedown", "mouseup", "mousemove", "mouseenter", "mouseleave", "mouseover", "mouseout",
+  "pointerdown", "pointerup", "pointermove", "pointerenter", "pointerleave", "pointerover", "pointerout",
+  "pointercancel", "gotpointercapture", "lostpointercapture",
+  "touchstart", "touchend", "touchmove", "touchcancel", "wheel", "scroll", "scrollend",
+  "drag", "dragstart", "dragend", "dragenter", "dragleave", "dragover", "drop",
+  "focus", "blur", "focusin", "focusout", "input", "beforeinput", "change", "submit", "reset", "invalid", "select",
+  "compositionstart", "compositionupdate", "compositionend", "copy", "cut", "paste", "load", "error", "resize",
+  "animationstart", "animationend", "animationiteration",
+  "transitionstart", "transitionend", "transitionrun", "transitioncancel",
+]);
+
+// Whether a handler name names one of OTHER_EVENTS: "onKeyUp", "onKeyUpCapture" and "onkeyup" do.
+function namesOtherEvent(name) {
+  const match = /^on([A-Za-z]+)$/.exec(name ?? "");
+  return match != null && OTHER_EVENTS.has(match[1].replace(/(?<=.)Capture$/, "").toLowerCase());
+}
 const ENTER_KEYS = new Set(["Enter", "NumpadEnter"]);
 const KEY_PROPS = new Set(["key", "code"]);
 const KEYCODE_PROPS = new Set(["keyCode", "which", "charCode"]);
@@ -394,11 +420,13 @@ function typeKind(node, sourceCode, depth = 0) {
 
 // The kind of the first type argument that has one, for a type reference that is not resolved itself:
 // Readonly<KeyboardEvent> is a keyboard event.
-function argumentKind(node, sourceCode, depth) {
+// The type arguments of a generic that is not resolved are read in its place. A keyboard event in the arguments of
+// one of React's own generics (SyntheticEvent<Element, KeyboardEvent>) arrives as nativeEvent of React's event.
+function argumentKind(node, sourceCode, depth, react = false) {
   for (const argument of (node.typeArguments ?? node.typeParameters)?.params ?? []) {
     const kind = typeKind(argument, sourceCode, depth + 1);
     if (kind != null) {
-      return kind;
+      return react ? { ...kind, mode: "react" } : kind;
     }
   }
   return null;
@@ -418,7 +446,7 @@ function referenceKind(node, sourceCode, depth) {
     if (binding != null) {
       const what = whatOf(binding.imported);
       if (what == null) {
-        return argumentKind(node, sourceCode, depth);
+        return argumentKind(node, sourceCode, depth, REACT_SOURCES.has(binding.source));
       }
       return { what, mode: REACT_SOURCES.has(binding.source) ? "react" : "either" };
     }
@@ -430,20 +458,18 @@ function referenceKind(node, sourceCode, depth) {
     return null;
   }
   if (typeName.type === "TSQualifiedName" && typeName.left.type === "Identifier") {
-    const what = whatOf(typeName.right.name);
-    if (what == null) {
-      return argumentKind(node, sourceCode, depth);
-    }
     const variable = findVariable(scope, typeName.left.name);
     const binding = importOf(variable);
-    if (binding != null) {
-      return { what, mode: REACT_SOURCES.has(binding.source) ? "react" : "either" };
+    // A namespace imported from "react", or the global React namespace of @types/react.
+    const react =
+      binding != null
+        ? REACT_SOURCES.has(binding.source)
+        : (variable == null || variable.defs.length === 0) && typeName.left.name === "React";
+    const what = whatOf(typeName.right.name);
+    if (what == null) {
+      return argumentKind(node, sourceCode, depth, react);
     }
-    // The global React namespace of @types/react.
-    if ((variable == null || variable.defs.length === 0) && typeName.left.name === "React") {
-      return { what, mode: "react" };
-    }
-    return { what, mode: "either" };
+    return { what, mode: react ? "react" : "either" };
   }
   return null;
 }
@@ -636,13 +662,13 @@ const imeSafeEnter = {
       ArrowFunctionExpression: noteTyped,
       JSXAttribute(node) {
         const name = staticName(node.name);
-        if (node.value == null || !HANDLER_NAME.test(name ?? "")) {
+        if (node.value == null) {
           return;
         }
         if (REACT_HANDLERS.has(name) || NATIVE_HANDLERS.has(name)) {
           // JSX handler props always receive React's synthetic event, whatever their spelling.
           attach(node.value, name, "react");
-        } else {
+        } else if (namesOtherEvent(name)) {
           attachElsewhere(node.value);
         }
       },
@@ -655,7 +681,7 @@ const imeSafeEnter = {
           attach(node.value, name, "react");
         } else if (NATIVE_HANDLERS.has(name)) {
           attach(node.value, name, "native");
-        } else if (HANDLER_NAME.test(name ?? "")) {
+        } else if (namesOtherEvent(name)) {
           attachElsewhere(node.value);
         }
       },
@@ -668,8 +694,9 @@ const imeSafeEnter = {
         const type = literalValue(node.arguments[0]);
         if (EVENT_TYPES.has(type)) {
           attach(node.arguments[1], type, "native");
-        } else if (typeof type === "string") {
-          // Another event. A type that is not a literal could be keydown, so the function is then left to its type.
+        } else if (OTHER_EVENTS.has(type)) {
+          // Another event. A type that is not a literal, or not a known event, could deliver a keyboard event, so the
+          // function is then left to its type.
           attachElsewhere(node.arguments[1]);
         }
       },
@@ -677,7 +704,7 @@ const imeSafeEnter = {
         const name = memberPropName(unwrap(node.left));
         if (NATIVE_HANDLERS.has(name)) {
           attach(node.right, name, "native");
-        } else if (HANDLER_NAME.test(name ?? "")) {
+        } else if (namesOtherEvent(name)) {
           attachElsewhere(node.right);
         }
       },
@@ -985,6 +1012,9 @@ function stringsOf(node) {
 
 // Whether a type annotation names CSSProperties (React's or another module's, under any qualifier).
 function isStyleType(type) {
+  if (type?.type === "TSUnionType" || type?.type === "TSIntersectionType") {
+    return type.types.some(isStyleType);
+  }
   const name = type?.type === "TSTypeReference" ? type.typeName : null;
   return (
     (name?.type === "Identifier" && name.name === STYLE_TYPE) ||
@@ -1062,7 +1092,7 @@ function stringPosition(node) {
     if (CANVAS_COLOURS.has(name)) {
       return { kind: "style", key: "color" };
     }
-    if (name === "hash") {
+    if (name === "hash" || name === "href") {
       return { kind: "selector" };
     }
     if (name === "cssText") {
@@ -1076,6 +1106,9 @@ function stringPosition(node) {
   if (parent?.type === "BinaryExpression" && EQUALITY.has(parent.operator)) {
     const other = parent.left === value ? parent.right : parent.left;
     return memberPropName(unwrap(other)) === "hash" ? { kind: "selector" } : null;
+  }
+  if (parent?.type === "SwitchCase" && parent.test === value) {
+    return memberPropName(unwrap(parent.parent?.discriminant)) === "hash" ? { kind: "selector" } : null;
   }
   if (parent?.type === "CallExpression") {
     const callee = unwrap(parent.callee);

@@ -14,8 +14,9 @@
 //      Stylelint and this package's configuration. Lines marked "@expect <tag> ..." name the rule tags that must be
 //      reported on that line ("rule1" ... "rule17", "form", "colour", "cssvar", "dupattr" for a repeated HTML
 //      attribute, and "undef" for ESLint's no-undef). Every other message fails the case, including parse errors and messages of other rules.
-//   2. Coverage: every source file and page of the package, outside node_modules, dist, tests and the tooling that
-//      eslint.config.js names, gets the UI rules; one that ESLint ignores fails.
+//   2. Coverage: every source file and page of the package, outside node_modules, dist, tests and the tooling listed
+//      below (the same list as TOOLING in eslint.config.js, kept here so that a folder exempted only there fails),
+//      gets the UI rules; one that ESLint ignores fails. The scratch-folder guard refuses what it must.
 //   3. Token sources: the real generated style sheets fail the colour rule when they are not token sources.
 //   4. The rule lists of docs/dev/ui-audio-lint.md equal the lists in lint/.
 //   5. Rule 10: the output scan on prepared folders, and real builds with this package's Vite configuration.
@@ -27,7 +28,6 @@ import stylelint from "stylelint";
 import { build } from "vite";
 import { MEDIA_EXTENSIONS, scanOutputFolder } from "../lint/bundle-scan.js";
 import * as rules from "../lint/rules.js";
-import { TOOLING } from "../eslint.config.js";
 
 const UI = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const CONTROLS = path.join(UI, "tests", "lint-controls");
@@ -58,6 +58,17 @@ function within(child, parent) {
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
+// Why a folder may not serve as the scratch folder, or null when it may.
+function scratchRefusal(folder) {
+  if (within(folder, UI) || within(UI, folder)) {
+    return "the scratch folder must lie outside the UI package and must not contain it";
+  }
+  if (path.parse(folder).root === folder) {
+    return "the scratch folder must not be the root of a drive or network share";
+  }
+  return null;
+}
+
 function scratchFolder() {
   const index = process.argv.indexOf("--scratch");
   const value = index >= 0 ? process.argv[index + 1] : undefined;
@@ -65,11 +76,9 @@ function scratchFolder() {
     throw new Error("--scratch <folder> is required; the rule 10 controls write builds there");
   }
   const folder = path.resolve(value);
-  if (within(folder, UI) || within(UI, folder)) {
-    throw new Error("the scratch folder must lie outside the UI package and must not contain it");
-  }
-  if (path.parse(folder).root === folder) {
-    throw new Error("the scratch folder must not be the root of a drive or network share");
+  const refusal = scratchRefusal(folder);
+  if (refusal != null) {
+    throw new Error(refusal);
   }
   fs.mkdirSync(folder, { recursive: true });
   return fs.mkdtempSync(path.join(folder, "lint-controls-"));
@@ -176,8 +185,9 @@ function walk(folder, skip, out = []) {
   return out;
 }
 
-// Folders of the package whose files are not UI code.
+// Folders of the package whose files are not UI code, and the build and lint tooling.
 const NOT_UI = new Set(["node_modules", "dist", "tests"]);
+const TOOLING = ["eslint.config.js", "stylelint.config.js", "vite.config.ts", "lint/**", "scripts/**", "tests/**"];
 
 async function coverage(eslint) {
   // Every page and source file of the package except the folders above and the tooling.
@@ -387,9 +397,34 @@ async function viteBuilds(scratch) {
   }
 }
 
+// The guard refuses a drive or share root, the package and folders inside or above it, and accepts a folder beside
+// it. Checked on paths only; nothing is created. The root of the package's own drive also contains the package, so
+// on Windows the root check is reached through another drive letter and a network share.
+function scratchGuard() {
+  const problems = [];
+  const folders = [
+    [path.parse(UI).root, true],
+    [UI, true],
+    [path.join(UI, "src"), true],
+    [path.dirname(UI), true],
+    [path.join(path.dirname(UI), "lint-scratch"), false],
+  ];
+  if (process.platform === "win32") {
+    const drive = path.parse(UI).root[0].toUpperCase() === "Z" ? "Y" : "Z";
+    folders.push([`${drive}:\\`, true], ["\\\\server\\share\\", true], [`${drive}:\\scratch`, false]);
+  }
+  for (const [folder, refused] of folders) {
+    if ((scratchRefusal(folder) != null) !== refused) {
+      problems.push(`${folder}: ${refused ? "accepted" : "refused"}`);
+    }
+  }
+  caseResult("the scratch-folder guard", problems);
+}
+
 async function main() {
   const scratch = scratchFolder();
   const eslint = new ESLint({ cwd: UI });
+  scratchGuard();
   await manifestCases(eslint);
   await coverage(eslint);
   await tokenSources();

@@ -15,8 +15,8 @@ import * as rules from "./lint/rules.js";
 
 const CODE = ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 // Build and lint tooling and Node tests: the general rules only. The UI rules do not apply to them.
-// scripts/check-lint-controls.js reads this list for its coverage case.
-export const TOOLING = ["eslint.config.js", "stylelint.config.js", "vite.config.ts", "lint/**", "scripts/**", "tests/**"];
+// scripts/check-lint-controls.js keeps the same list for its coverage case; a folder added only here fails it.
+const TOOLING = ["eslint.config.js", "stylelint.config.js", "vite.config.ts", "lint/**", "scripts/**", "tests/**"];
 // Rule 3: the modules that draw the playhead, meters or audition state.
 const CLOCK = ["**/{transport,playhead,timeline,audition,meter}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 // Shell TS (preload and main process). The shells will have their own packages; until then only the positive
