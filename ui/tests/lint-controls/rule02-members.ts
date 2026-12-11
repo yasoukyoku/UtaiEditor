@@ -10,5 +10,10 @@ export function use(buffer: ArrayBuffer) {
   ctx["createOscillator"](); // @expect rule2
   element.setSinkId("default"); // @expect rule2
   document.createElement("div");
+  document.createElement(`audio`); // @expect rule2
+  ctx[`decodeAudioData`](buffer); // @expect rule2
   return navigator.mediaDevices; // @expect rule2
 }
+
+export const devices = navigator["mediaDevices"]; // @expect rule2
+export const session = navigator[`mediaSession`]; // @expect rule2

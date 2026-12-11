@@ -3,6 +3,7 @@
 // and every worker imports this module first. Reports go to the console and to the sink that the shell bridge sets
 // (setTripwireSink); reports made before a sink exists are kept, up to a limit, and handed over when it is set.
 import { installTripwire, type TripwireReport } from "./install";
+import { strictFor } from "./mode";
 
 const PENDING_LIMIT = 256;
 const pending: TripwireReport[] = [];
@@ -21,7 +22,7 @@ export function setTripwireSink(next: (report: TripwireReport) => void): void {
 }
 
 installTripwire(globalThis, {
-  strict: import.meta.env.DEV || import.meta.env.MODE === "test",
+  strict: strictFor(import.meta.env),
   report(report) {
     console.error(`${report.code} ${report.api}\n${report.stack}`);
     if (sink != null) {

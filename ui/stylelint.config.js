@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Stylelint configuration of the UI: colour literals only in the token source, defined CSS variables only
 // (ADR-0023 item 3), and no media files in styles (docs/dev/ui-audio-lint.md rule 10). Run it with --config, because
-// the design's kit.css, which the drills load as bundled content, lies outside this folder.
+// the design kit's kit.css, a second token source that is linted with the UI style sheets, lies outside this folder.
 import { fileURLToPath } from "node:url";
 import { MEDIA_EXTENSIONS } from "./lint/bundle-scan.js";
 

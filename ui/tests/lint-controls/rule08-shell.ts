@@ -8,6 +8,7 @@ declare class Notification {
   constructor(options?: object);
 }
 declare function sendNotification(options: unknown): void;
+declare const require: (name: string) => unknown;
 
 export async function run(options: object) {
   shell.beep(); // @expect rule8
@@ -20,6 +21,9 @@ export async function run(options: object) {
   sendNotification(options); // @expect rule8
   sendNotification({ title: "y" });
   sendNotification("plain");
+  sendNotification({ ...options, title: "x" }); // @expect rule8
   await import("child_process"); // @expect rule8
+  await import(`node:child_process`); // @expect rule8
+  require(`child_process`); // @expect rule8
   return spawn;
 }

@@ -6,8 +6,15 @@
 
 import audioPackages from "./audio-packages.json" with { type: "json" };
 import mediaGlobals from "./media-globals.json" with { type: "json" };
+import namedColours from "./named-colours.json" with { type: "json" };
 
 export const MEDIA_TAGS = ["audio", "video", "source", "track", "object", "embed", "bgsound"];
+
+// Rule 11: frames. A child window has its own globals, which the tripwire of this window does not reach.
+export const FRAME_TAGS = ["iframe", "frame", "frameset"];
+
+// The CSS named colours (the list of Stylelint's color-named rule), for the colour-literal rules.
+export const NAMED_COLOURS = namedColours;
 
 // Native form controls (ADR-0016 item 5: the control kit replaces them; the list of docs/design/design-direction.md).
 export const FORM_CONTROLS = ["select", "input", "textarea", "button", "progress", "meter"];
@@ -51,8 +58,10 @@ export const CHILD_PROCESS_PACKAGES = ["child_process", "node:child_process"];
 // Files that the rules exempt. Each list is reviewed; keep them narrow.
 // Rule 6: the one settings import and export module that may read and write files (none exists yet).
 export const FILE_ACCESS_ALLOWED = [];
-// Rule 3: the ClockReader module, and the ClockSlave of the exempted video module (neither exists yet).
-export const CLOCK_EXEMPT = [];
+// Rule 3: the ClockReader module is exempt from the whole rule; the ClockSlave of the exempted video module only
+// from the currentTime and playbackRate ban (neither exists yet).
+export const CLOCK_READER = [];
+export const CLOCK_SLAVE = [];
 // Rule 15: the shell's window-manager bridge (does not exist yet).
 export const POPOUT_ALLOWED = [];
 // Form controls: the control kit and the test pages that need a native control (none yet).
@@ -61,7 +70,23 @@ export const FORM_CONTROL_ALLOWED = [];
 
 const alternation = (names) => names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 const MEDIA = alternation(MEDIA_TAGS);
+const FRAMES = alternation(FRAME_TAGS);
 const CONTROLS = alternation(FORM_CONTROLS);
+// Selectors for a string test at `path`, written as a string literal or as a template literal without
+// substitutions (`audio`), which has no .value of its own.
+const strings = (prefix, path, pattern, message) => [
+  { selector: `${prefix}[${path}.value=${pattern}]`, message },
+  {
+    selector: `${prefix}[${path}.type='TemplateLiteral'][${path}.expressions.length=0][${path}.quasis.0.value.cooked=${pattern}]`,
+    message,
+  },
+];
+// createElement and createElementNS with one of the tags, as a member or as a function imported under its own name.
+const tagFactories = (tags, message) => [
+  ...strings("CallExpression[callee.property.name=/^createElement(NS)?$/]", "arguments.0", `/^(${tags})$/i`, message),
+  ...strings("CallExpression[callee.name='createElement']", "arguments.0", `/^(${tags})$/i`, message),
+  ...strings("CallExpression[callee.property.name='createElementNS']", "arguments.1", `/^(${tags})$/i`, message),
+];
 // A module specifier pattern for esquery: the names (a "*" in a name matches anything) and their subpaths.
 const MODULE_PATTERN = (names) =>
   `/^(?:${alternation(names).replace(/\\\*/g, ".*").replace(/\//g, "\\/")})(?:\\/.*)?$/`;
@@ -76,6 +101,7 @@ export const MESSAGES = {
   rule7: "UI lint rule 7: nothing updates itself (ADR-0019).",
   rule8: "UI lint rule 8: the shell stays silent and starts no process (ADR-0015 item 12).",
   rule9: "UI lint rule 9: media tags and media attributes are banned in UI HTML (ADR-0008).",
+  rule11: "UI lint rule 11: frames are banned in UI code; the tripwire cannot reach the globals of a child window (ADR-0008).",
   rule15: "UI lint rule 15: no same-heap pop-outs; the shell opens detached panels (ADR-0015 item 5).",
   rule16: "UI lint rule 16: no browser storage; settings and layouts live in config/ through core (ADR-0015 item 4).",
   formControls:
@@ -123,8 +149,8 @@ export function restrictedImports({ fileAccess = true, childProcess = false } = 
 function moduleLoadSelectors(names, message) {
   const pattern = MODULE_PATTERN(names);
   return [
-    { selector: `ImportExpression[source.value=${pattern}]`, message },
-    { selector: `CallExpression[callee.name='require'][arguments.0.value=${pattern}]`, message },
+    ...strings("ImportExpression", "source", pattern, message),
+    ...strings("CallExpression[callee.name='require']", "arguments.0", pattern, message),
   ];
 }
 
@@ -132,32 +158,18 @@ function moduleLoadSelectors(names, message) {
 // own rule name, so that a group of files can switch one kind off or on without replacing the others: ESLint replaces
 // a rule's options, rather than merging them, when a later configuration object matches the same file.
 
-// Rules 2, 4, 5, 7 and the member part of rule 16: all UI code.
+// Rules 2, 4, 5, 7, the frame part of rule 11 and the member part of rule 16: all UI code. Every string test also
+// matches a template literal without substitutions.
 export function syntaxBase() {
+  const navigatorMedia = "/^(mediaDevices|mediaSession|audioSession)$/";
   return [
     // Rule 2.
     { selector: "NewExpression[callee.name='Audio']", message: MESSAGES.rule2 },
-    {
-      selector: `CallExpression[callee.property.name=/^createElement(NS)?$/][arguments.0.value=/^(${MEDIA})$/i]`,
-      message: MESSAGES.rule2,
-    },
-    {
-      selector: `CallExpression[callee.name='createElement'][arguments.0.value=/^(${MEDIA})$/i]`,
-      message: MESSAGES.rule2,
-    },
-    {
-      selector: `CallExpression[callee.property.name='createElementNS'][arguments.1.value=/^(${MEDIA})$/i]`,
-      message: MESSAGES.rule2,
-    },
+    ...tagFactories(MEDIA, MESSAGES.rule2),
     { selector: `MemberExpression[property.name=/^(${alternation(MEDIA_MEMBERS)})$/]`, message: MESSAGES.rule2 },
-    {
-      selector: `MemberExpression[computed=true][property.value=/^(${alternation(MEDIA_MEMBERS)})$/]`,
-      message: MESSAGES.rule2,
-    },
-    {
-      selector: "MemberExpression[object.name='navigator'][property.name=/^(mediaDevices|mediaSession|audioSession)$/]",
-      message: MESSAGES.rule2,
-    },
+    ...strings("MemberExpression[computed=true]", "property", `/^(${alternation(MEDIA_MEMBERS)})$/`, MESSAGES.rule2),
+    { selector: `MemberExpression[object.name='navigator'][property.name=${navigatorMedia}]`, message: MESSAGES.rule2 },
+    ...strings("MemberExpression[object.name='navigator'][computed=true]", "property", navigatorMedia, MESSAGES.rule2),
     // Rule 4. eslint-plugin-react's react/forbid-elements does not install with ESLint 10 (ADR-0023).
     { selector: `JSXOpeningElement[name.name=/^(${MEDIA})$/]`, message: MESSAGES.rule4 },
     // Rule 5.
@@ -167,9 +179,16 @@ export function syntaxBase() {
     { selector: "MemberExpression[object.name='autoUpdater']", message: MESSAGES.rule7 },
     { selector: "ImportSpecifier[imported.name='autoUpdater']", message: MESSAGES.rule7 },
     { selector: "ObjectPattern > Property[key.name='autoUpdater']", message: MESSAGES.rule7 },
+    // Rule 11: frames, in JSX, from the element factories and in string content.
+    { selector: `JSXOpeningElement[name.name=/^(${FRAMES})$/]`, message: MESSAGES.rule11 },
+    ...tagFactories(FRAMES, MESSAGES.rule11),
+    { selector: `Literal[value=/<\\s*(${FRAMES})\\b/i]`, message: MESSAGES.rule11 },
+    { selector: `TemplateElement[value.raw=/<\\s*(${FRAMES})\\b/i]`, message: MESSAGES.rule11 },
     // Rule 16 (member part).
     { selector: "MemberExpression[object.name='document'][property.name='cookie']", message: MESSAGES.rule16 },
+    ...strings("MemberExpression[object.name='document'][computed=true]", "property", "'cookie'", MESSAGES.rule16),
     { selector: "MemberExpression[object.name='navigator'][property.name='storage']", message: MESSAGES.rule16 },
+    ...strings("MemberExpression[object.name='navigator'][computed=true]", "property", "'storage'", MESSAGES.rule16),
   ];
 }
 
@@ -192,12 +211,15 @@ export function syntaxPopout() {
   ];
 }
 
-// Rule 3: the modules that draw the playhead, meters or audition state.
-export function syntaxClock() {
+// Rule 3: the modules that draw the playhead, meters or audition state. media: false leaves out the currentTime and
+// playbackRate ban, for the ClockSlave.
+export function syntaxClock({ media = true } = {}) {
   return [
     { selector: "MemberExpression[object.name='performance'][property.name='now']", message: MESSAGES.rule3 },
     { selector: "MemberExpression[object.name='Date'][property.name='now']", message: MESSAGES.rule3 },
-    { selector: "MemberExpression[property.name=/^(currentTime|playbackRate)$/]", message: MESSAGES.rule3 },
+    ...(media
+      ? [{ selector: "MemberExpression[property.name=/^(currentTime|playbackRate)$/]", message: MESSAGES.rule3 }]
+      : []),
   ];
 }
 
@@ -205,36 +227,18 @@ export function syntaxClock() {
 export function syntaxFormControls() {
   return [
     { selector: `JSXOpeningElement[name.name=/^(${CONTROLS})$/]`, message: MESSAGES.formControls },
-    {
-      selector: `CallExpression[callee.property.name=/^createElement(NS)?$/][arguments.0.value=/^(${CONTROLS})$/i]`,
-      message: MESSAGES.formControls,
-    },
-    {
-      selector: `CallExpression[callee.name='createElement'][arguments.0.value=/^(${CONTROLS})$/i]`,
-      message: MESSAGES.formControls,
-    },
-    {
-      selector: `CallExpression[callee.property.name='createElementNS'][arguments.1.value=/^(${CONTROLS})$/i]`,
-      message: MESSAGES.formControls,
-    },
+    ...tagFactories(CONTROLS, MESSAGES.formControls),
   ];
 }
 
-// Colour literals in script strings: a whole string that is a hexadecimal colour, or that starts a colour function.
-export function syntaxColourLiterals() {
-  const hex = "#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})";
-  const fn = "(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\(";
-  return [
-    { selector: `Literal[value=/^\\s*${hex}\\s*$/]`, message: MESSAGES.colourLiterals },
-    { selector: `Literal[value=/^\\s*${fn}/i]`, message: MESSAGES.colourLiterals },
-    { selector: `TemplateElement[value.raw=/^\\s*${hex}\\s*$/]`, message: MESSAGES.colourLiterals },
-    { selector: `TemplateElement[value.raw=/^\\s*${fn}/i]`, message: MESSAGES.colourLiterals },
-  ];
+// Options of the local rule utai/colour-literals (colour literals in script strings, ADR-0023 item 3).
+export function colourLiteralOptions() {
+  return { namedColours: NAMED_COLOURS, message: MESSAGES.colourLiterals };
 }
 
-// Rule 8 for shell code. The pattern of docs/dev/ui-audio-lint.md bans setAudioMuted(false); here any argument other
-// than the literal true is banned, because the webview is never unmuted. The notification checks are the local
-// rules utai/silent-notification and utai/no-notification-sound; child_process imports are in restrictedImports.
+// Rule 8 for shell code, as docs/dev/ui-audio-lint.md gives it: any setAudioMuted argument other than the literal
+// true is banned. The notification checks are the local rules utai/silent-notification and
+// utai/no-notification-sound; child_process imports are in restrictedImports.
 export function syntaxShell() {
   return [
     { selector: "MemberExpression[property.name='beep']", message: MESSAGES.rule8 },
@@ -250,7 +254,10 @@ export function syntaxShell() {
 const anyCase = (word) =>
   [...word].map((c) => (/[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : c)).join("");
 export function htmlRestrictedTags({ formControls = true } = {}) {
-  const options = [{ tagPatterns: MEDIA_TAGS.map((tag) => `^${anyCase(tag)}$`), message: MESSAGES.rule9 }];
+  const options = [
+    { tagPatterns: MEDIA_TAGS.map((tag) => `^${anyCase(tag)}$`), message: MESSAGES.rule9 },
+    { tagPatterns: FRAME_TAGS.map((tag) => `^${anyCase(tag)}$`), message: MESSAGES.rule11 },
+  ];
   if (formControls) {
     options.push({ tagPatterns: FORM_CONTROLS.map((tag) => `^${anyCase(tag)}$`), message: MESSAGES.formControls });
   }
@@ -262,6 +269,28 @@ export function htmlRestrictedAttrs() {
       tagPatterns: [".*"],
       attrPatterns: ["autoplay", "muted", "controls"].map((attr) => `^${anyCase(attr)}$`),
       message: MESSAGES.rule9,
+    },
+  ];
+}
+// Colour literals in HTML attributes (html-eslint compiles these patterns with the u flag only, so letters are
+// matched in either case through character classes). Colour attributes and style may hold no hexadecimal colour,
+// colour function or named colour; a content attribute (theme-color) may not be one. url(#id) is a fragment.
+export function htmlColourValues() {
+  const hex = "(?<![Uu][Rr][Ll]\\(\\s*['\"]?)#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})(?![0-9a-zA-Z_-])";
+  const functions = ["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color"].map(anyCase).join("|");
+  const named = NAMED_COLOURS.map(anyCase).join("|");
+  return [
+    {
+      attrPatterns: ["fill", "stroke", "color", "stop-color", "flood-color", "lighting-color", "bgcolor", "style"].map(
+        (attr) => `^${anyCase(attr)}$`,
+      ),
+      attrValuePatterns: [hex, `(?:^|[^0-9a-zA-Z_-])(?:${functions})\\(`, `(?:^|[\\s,(:])(?:${named})(?=$|[\\s,);])`],
+      message: MESSAGES.colourLiterals,
+    },
+    {
+      attrPatterns: [`^${anyCase("content")}$`],
+      attrValuePatterns: [`^\\s*${hex}\\s*$`, `^\\s*(?:${functions})\\(`, `^\\s*(?:${named})\\s*$`],
+      message: MESSAGES.colourLiterals,
     },
   ];
 }

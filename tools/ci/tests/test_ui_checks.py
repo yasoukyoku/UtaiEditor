@@ -32,12 +32,30 @@ class CspTests(CheckTest):
             'worker-blob.html': 'CSP_DIRECTIVE',
             'duplicate.html': 'CSP_DUPLICATE',
             'late.html': 'CSP_LATE',
+            'default-none.html': 'CSP_DIRECTIVE',
+            'frame-missing.html': 'CSP_DIRECTIVE',
+            'script-no-self.html': 'CSP_DIRECTIVE',
+            'script-data.html': 'CSP_SCRIPT_SOURCE',
+            'link-first.html': 'CSP_LATE',
+            'style-first.html': 'CSP_LATE',
+            'script-src-elem.html': 'CSP_DIRECTIVE',     # would override script-src for scripts and worklets
+            'trusted-types.html': 'CSP_DIRECTIVE',       # not part of the policy; not a host source either
+            'body-meta.html': 'CSP_PLACEMENT',
+            'noscript-meta.html': 'CSP_PLACEMENT',
+            'template-meta.html': 'CSP_PLACEMENT',
+            'equiv-space.html': 'CSP_MISSING',           # browsers do not trim the http-equiv value
+            'nbsp.html': 'CSP_DIRECTIVE',                # U+00A0 does not separate tokens
+            'duplicate-content.html': 'CSP_WILDCARD',    # the first of two content attributes counts
         }
         for page, code in expected.items():
             self.assertIn(('ui/' + page, code), found, result.stdout)
         # img-src and connect-src also fail their allow-lists.
         self.assertIn(('ui/https-image.html', 'CSP_SOURCE'), found)
         self.assertIn(('ui/connect-dev.html', 'CSP_SOURCE'), found)
+        # A misread policy must not pass for another reason: the trusted-types names are not read as hosts, and
+        # the U+00A0 page also loses media-src.
+        self.assertNotIn(('ui/trusted-types.html', 'CSP_REMOTE'), found)
+        self.assertIn('media-src is missing', [line for line in result.stdout.splitlines() if 'nbsp.html' in line][-1])
         # Every bad page fails; no page passes by accident.
         self.assertEqual({path for path, _ in found}, {'ui/' + page for page in expected})
 
@@ -58,23 +76,32 @@ class TripwireTests(CheckTest):
     def test_good_tree(self):
         result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-good')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('checked 1 window entries and 2 workers', result.stdout)
+        # The help page outside ui/src and its worker count; the Node tooling under ui/scripts is not scanned.
+        self.assertIn('checked 2 window entries and 3 workers', result.stdout)
 
     def test_bad_tree(self):
         result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-bad')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        found = findings(result)
-        for item in [
+        self.assertIn('checked 3 window entries and 10 workers', result.stdout)
+        self.assertEqual(findings(result), {
             ('ui/index.html', 'TRIPWIRE_SCRIPT'),               # an inline classic script
+            ('ui/classic.html', 'TRIPWIRE_SCRIPT'),             # a classic script with src
             ('ui/index.html', 'TRIPWIRE_UNRESOLVED'),           # an entry module that does not exist
+            ('ui/src/evil.ts', 'TRIPWIRE_NOT_FIRST'),           # the first of two src attributes counts
             ('ui/src/main.tsx', 'TRIPWIRE_NOT_FIRST'),          # another import comes first
             ('ui/src/start.ts', 'TRIPWIRE_UNRESOLVED'),         # new Worker(url) cannot be checked
             ('ui/src/start.ts', 'TRIPWIRE_IMPORT_SCRIPTS'),
             ('ui/src/workers/plain.ts', 'TRIPWIRE_NOT_FIRST'),  # a worker without the tripwire
             ('ui/src/workers/reexport.ts', 'TRIPWIRE_NOT_FIRST'),  # a re-export is evaluated first
             ('ui/src/workers/late.ts', 'TRIPWIRE_NOT_FIRST'),   # a ?worker import
-        ]:
-            self.assertIn(item, found, result.stdout)
+            ('ui/src/workers/commented.ts', 'TRIPWIRE_NOT_FIRST'),  # a worker named in a comment is checked too
+            ('ui/src/workers/glob.ts', 'TRIPWIRE_GLOB'),        # Vite hoists eager glob imports above the tripwire
+            ('ui/src/workers/typed.ts', 'TRIPWIRE_NOT_FIRST'),  # a type-only import before the tripwire
+            ('ui/src/workers/template.ts', 'TRIPWIRE_NOT_FIRST'),   # import text inside a template literal
+            ('ui/src/workers/regex.ts', 'TRIPWIRE_NOT_FIRST'),  # a quote in a regex literal, then a comment
+            ('ui/src/workers/same-line.ts', 'TRIPWIRE_NOT_FIRST'),  # an import that does not start its line
+            ('ui/help/search.ts', 'TRIPWIRE_NOT_FIRST'),        # a worker of a page outside ui/src
+        }, result.stdout)
 
 
 class TokenTests(CheckTest):
@@ -118,14 +145,22 @@ class TokenTests(CheckTest):
 class UiWorkFolderTests(CheckTest):
     """run_ui.py clears only folders outside the repository that carry its marker."""
 
-    def prepare(self, work):
+    def prepare(self, work, **options):
         import run_ui
         from _common import CouldNotRun
         try:
-            run_ui.prepare(ROOT, work)
+            run_ui.prepare(ROOT, work, **options)
         except CouldNotRun as exc:
             return str(exc)
         return None
+
+    def test_cmd_special_characters_are_refused_on_windows(self):
+        # cmd.exe would cut "R&D" at the & and hand npm another folder.
+        for name in ('R&D', 'a^b', 'x%OS%y', 'a!b', 'a(b)'):
+            work = self.scratch() / name
+            self.assertIn('cmd.exe', self.prepare(work, windows=True) or '', name)
+            self.assertFalse(work.exists(), name)
+        self.assertIsNone(self.prepare(self.scratch() / 'plain-name', windows=True))
 
     def test_inside_the_repository_is_refused(self):
         self.assertIn('outside the repository', self.prepare(ROOT / 'ui' / 'work'))

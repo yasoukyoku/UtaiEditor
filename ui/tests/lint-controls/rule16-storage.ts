@@ -5,3 +5,5 @@ export const c = indexedDB; // @expect rule16
 export const d = caches; // @expect rule16
 export const e = document.cookie; // @expect rule16
 export const f = navigator.storage; // @expect rule16
+export const g = document["cookie"]; // @expect rule16
+export const h = navigator[`storage`]; // @expect rule16

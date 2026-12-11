@@ -11,3 +11,5 @@
 .j { color: var(--c-pane-well); background: transparent; border-color: currentColor; }
 .k { --mine: 1px; padding: var(--mine); }
 .l { font-family: "Canvas Sans", sans-serif; }
+.m { --fade: background 120ms ease, color 120ms ease; --panel-area: menu; }
+.n { --c-thing: Canvas; } /* @expect colour */

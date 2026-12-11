@@ -15,3 +15,4 @@ export function Form() {
 export const select = createElement("select"); // @expect form
 export const area = document.createElement("textarea"); // @expect form
 export const meter = document.createElementNS("http://www.w3.org/1999/xhtml", "meter"); // @expect form
+export const field = document.createElement(`input`); // @expect form
