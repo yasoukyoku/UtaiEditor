@@ -13,7 +13,8 @@
     "lint:controls": "node scripts/check-lint-controls.js",
     "test:tripwire": "node --test \"tests/tripwire/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",
-    "build": "vite build"
+    "build": "vite build",
+    "dev": "vite"
   },
   "dependencies": {
     "react": "19.3.1",

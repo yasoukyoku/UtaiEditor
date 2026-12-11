@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import stylelint from "stylelint";
+import SYSTEM_COLOURS from "./system-colours.json" with { type: "json" };
 
 const {
   createPlugin,
@@ -20,19 +21,13 @@ const {
 const HEADER = /\bGENERATED\b[\s\S]*\bSource:\s*tokens\.json\b/;
 const HEX = /(^|[^\w#&-])#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?![\w-])/i;
 const COLOUR_FUNCTION = /(^|[^\w-])(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i;
-// CSS system colours (current and deprecated), checked in colour-bearing properties and in custom properties whose
-// names look like colours (the --c- tokens), because the same words can be custom identifiers elsewhere (an
-// animation called "highlight", a grid area called "menu", "background" in a transition list).
-const SYSTEM_COLOURS = [
-  "AccentColor", "AccentColorText", "ActiveText", "ButtonBorder", "ButtonFace", "ButtonText", "Canvas", "CanvasText",
-  "Field", "FieldText", "GrayText", "Highlight", "HighlightText", "LinkText", "Mark", "MarkText", "SelectedItem",
-  "SelectedItemText", "VisitedText", "ActiveBorder", "ActiveCaption", "AppWorkspace", "Background", "ButtonHighlight",
-  "ButtonShadow", "CaptionText", "InactiveBorder", "InactiveCaption", "InactiveCaptionText", "InfoBackground",
-  "InfoText", "Menu", "MenuText", "Scrollbar", "ThreeDDarkShadow", "ThreeDFace", "ThreeDHighlight",
-  "ThreeDLightShadow", "ThreeDShadow", "Window", "WindowFrame", "WindowText",
-];
+// CSS system colours (current and deprecated; lint/system-colours.json, shared with the ESLint plugin), checked in
+// colour-bearing properties and in custom properties whose names look like colours (the --c- tokens), because the
+// same words can be custom identifiers elsewhere (an animation called "highlight", a grid area called "menu",
+// "background" in a transition list).
 const SYSTEM_COLOUR = new RegExp(`(^|[\\s,(/])(${SYSTEM_COLOURS.join("|")})(?=$|[\\s,)/])`, "i");
-const COLOUR_PROPERTY = /color|background|border|outline|fill|stroke|shadow|caret|accent|column-rule|text-decoration|scrollbar/i;
+const COLOUR_PROPERTY =
+  /color|background|border|outline|fill|stroke|shadow|caret|accent|column-rule|text-decoration|scrollbar|filter|mask/i;
 const COLOUR_TOKEN = /^--c-/;
 const VAR_USE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const VAR_DEF = /(--[A-Za-z0-9_-]+)\s*:/g;

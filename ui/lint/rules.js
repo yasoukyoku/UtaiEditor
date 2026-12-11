@@ -7,6 +7,7 @@
 import audioPackages from "./audio-packages.json" with { type: "json" };
 import mediaGlobals from "./media-globals.json" with { type: "json" };
 import namedColours from "./named-colours.json" with { type: "json" };
+import systemColours from "./system-colours.json" with { type: "json" };
 
 export const MEDIA_TAGS = ["audio", "video", "source", "track", "object", "embed", "bgsound"];
 
@@ -15,6 +16,8 @@ export const FRAME_TAGS = ["iframe", "frame", "frameset"];
 
 // The CSS named colours (the list of Stylelint's color-named rule), for the colour-literal rules.
 export const NAMED_COLOURS = namedColours;
+// CSS system colours (current and deprecated), shared with the Stylelint plugin.
+export const SYSTEM_COLOURS = systemColours;
 
 // Native form controls (ADR-0016 item 5: the control kit replaces them; the list of docs/design/design-direction.md).
 export const FORM_CONTROLS = ["select", "input", "textarea", "button", "progress", "meter"];
@@ -102,6 +105,8 @@ export const MESSAGES = {
   rule8: "UI lint rule 8: the shell stays silent and starts no process (ADR-0015 item 12).",
   rule9: "UI lint rule 9: media tags and media attributes are banned in UI HTML (ADR-0008).",
   rule11: "UI lint rule 11: frames are banned in UI code; the tripwire cannot reach the globals of a child window (ADR-0008).",
+  rule11ShadowRoot:
+    "UI lint rule 11: declarative shadow roots are banned in pages; the tripwire does not see the shadow roots that the page parser creates, so a frame inside one would escape it (ADR-0008).",
   rule15: "UI lint rule 15: no same-heap pop-outs; the shell opens detached panels (ADR-0015 item 5).",
   rule16: "UI lint rule 16: no browser storage; settings and layouts live in config/ through core (ADR-0015 item 4).",
   formControls:
@@ -233,7 +238,7 @@ export function syntaxFormControls() {
 
 // Options of the local rule utai/colour-literals (colour literals in script strings, ADR-0023 item 3).
 export function colourLiteralOptions() {
-  return { namedColours: NAMED_COLOURS, message: MESSAGES.colourLiterals };
+  return { namedColours: NAMED_COLOURS, systemColours: SYSTEM_COLOURS, message: MESSAGES.colourLiterals };
 }
 
 // Rule 8 for shell code, as docs/dev/ui-audio-lint.md gives it: any setAudioMuted argument other than the literal
@@ -269,6 +274,11 @@ export function htmlRestrictedAttrs() {
       tagPatterns: [".*"],
       attrPatterns: ["autoplay", "muted", "controls"].map((attr) => `^${anyCase(attr)}$`),
       message: MESSAGES.rule9,
+    },
+    {
+      tagPatterns: [".*"],
+      attrPatterns: ["shadowrootmode", "shadowroot"].map((attr) => `^${anyCase(attr)}$`),
+      message: MESSAGES.rule11ShadowRoot,
     },
   ];
 }

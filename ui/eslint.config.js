@@ -15,7 +15,8 @@ import * as rules from "./lint/rules.js";
 
 const CODE = ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 // Build and lint tooling and Node tests: the general rules only. The UI rules do not apply to them.
-const TOOLING = ["eslint.config.js", "stylelint.config.js", "vite.config.ts", "lint/**", "scripts/**", "tests/**"];
+// scripts/check-lint-controls.js reads this list for its coverage case.
+export const TOOLING = ["eslint.config.js", "stylelint.config.js", "vite.config.ts", "lint/**", "scripts/**", "tests/**"];
 // Rule 3: the modules that draw the playhead, meters or audition state.
 const CLOCK = ["**/{transport,playhead,timeline,audition,meter}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 // Shell TS (preload and main process). The shells will have their own packages; until then only the positive
@@ -23,7 +24,9 @@ const CLOCK = ["**/{transport,playhead,timeline,audition,meter}/**/*.{ts,tsx,mts
 const SHELL = ["**/shell/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 const GENERATED = ["src/generated/**"];
 
-const scoped = (configs) => configs.map((config) => ({ ...config, files: CODE }));
+// Shared configurations apply to the code files; an entry that names its own files keeps them (typescript-eslint's
+// override that turns off no-undef and similar rules applies to TypeScript files only).
+const scoped = (configs) => configs.map((config) => ({ ...config, files: config.files ?? CODE }));
 
 // Custom properties that script strings may read with var(): those the style sheets under src/ define (the generated
 // token source among them), as declarations or with @property. A missing src/ defines none, so every var() fails.
@@ -126,8 +129,9 @@ export default defineConfig([
       }
     : {},
   {
-    // Rule 9, the frame part of rule 11, the form-control rule and colour literals in HTML. Browsers use the first
-    // of repeated attributes, which the CSP and tripwire checks read the same way; repeated attributes are rejected.
+    // Rule 9, the frame and shadow-root part of rule 11, the form-control rule and colour literals in HTML. Browsers
+    // use the first of repeated attributes, which the CSP and tripwire checks read the same way; repeated attributes
+    // are rejected.
     files: ["**/*.html"],
     plugins: { html },
     language: "html/html",
@@ -139,9 +143,24 @@ export default defineConfig([
     },
   },
   {
+    // The form-control exemption for pages: a page under the control kit or an allowed path ([folder, pages] pairs
+    // match a file only when it matches both).
+    files: [...rules.CONTROL_KIT, ...rules.FORM_CONTROL_ALLOWED].map((pattern) => [pattern, "**/*.html"]),
+    rules: { "html/no-restricted-tags": ["error", ...rules.htmlRestrictedTags({ formControls: false })] },
+  },
+  {
     files: TOOLING,
     languageOptions: {
-      globals: { process: "readonly", console: "readonly", URL: "readonly" },
+      globals: {
+        process: "readonly",
+        console: "readonly",
+        URL: "readonly",
+        Buffer: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+        TextEncoder: "readonly",
+        TextDecoder: "readonly",
+      },
     },
   },
 ]);

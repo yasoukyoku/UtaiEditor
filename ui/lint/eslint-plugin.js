@@ -7,40 +7,64 @@
 // named onKeyDown, onKeyPress and their Capture forms) receive React's synthetic event, which has no isComposing;
 // there the flag must be read from the native event (e.nativeEvent.isComposing, or isComposing destructured from
 // it). Handlers added with addEventListener("keydown" | "keypress") or assigned to .onkeydown or .onkeypress receive
-// the native event and read e.isComposing. A function that is not attached in the file is checked when its type
-// says it is a keyboard handler: its first parameter is typed as a keyboard event, or the function gets a handler
-// type from its context (a declarator's annotation, `satisfies`, `as`, or the type argument of a wrapper such as
-// useCallback). The type name is resolved through its binding: KeyboardEvent or KeyboardEventHandler imported from
-// "react" (under any local name, or through a React namespace) is React's, the global KeyboardEvent is the DOM's, and
-// a type that cannot be resolved accepts either form of the flag. "First" means earlier in the source text of the
-// same handler.
+// the native event and read e.isComposing. A handler is found through a function written in place, a name declared
+// in the file as a function or as a variable initialised with one (directly or through a wrapper call such as
+// useCallback), never through a parameter or a destructured name: a prop passed through is checked where it is
+// defined. A function that is not attached in the file is checked when its type says it is a keyboard handler: its
+// first parameter (after a `this` parameter) is typed as a keyboard event, or the function gets a handler type from
+// its context (a declarator's annotation, `satisfies`, `as`, or the type argument of a wrapper such as useCallback). A
+// function attached in the file only to other events (onKeyUp, addEventListener("keyup"), .onclick) is not checked by
+// its type. The type name is resolved through its binding: KeyboardEvent or KeyboardEventHandler imported from
+// "react" (under any local name, or through a React namespace) is React's, the global KeyboardEvent is the DOM's, a
+// type from another module accepts either form of the flag, and the type arguments of a type that is not resolved
+// (Readonly<KeyboardEvent>) are read in its place. An Enter comparison is one with the literal "Enter",
+// "NumpadEnter" or 13, a const or enum member of the same file initialised with one, or any member named Enter or
+// NumpadEnter (a constant of another module cannot be resolved). "First" means earlier in the source text of the same
+// handler.
 //
 // utai/silent-notification (rule 8): every `new Notification(...)` passes an object literal whose last silent
-// property is the literal true, with no spread or computed key after it that could override it.
+// property is the literal true, with no spread, and no computed key that is not a literal, after it. The constructor
+// is found as the global (or an ambient declaration of it), a member named Notification (window.Notification,
+// electron.Notification), an import of that name under any local name, a property of that name destructured from
+// anything, or a const initialised with one of these (one level); a class, function or other variable of the file
+// with that name is not it. Out of reach: a constructor passed through a parameter or a longer chain of names, and
+// Reflect.construct.
 //
-// utai/no-notification-sound (rule 8, Tauri): a sendNotification call passes a string or an object literal without
-// a sound property, a spread or a computed key.
+// utai/no-notification-sound (rule 8, Tauri): a sendNotification call, found the same way (namespace imports
+// included), passes a string or an object literal without a sound property, a spread, or a computed key that is not
+// a literal.
 //
 // utai/worker-form (rule 11): a worker is started only as `new Worker(new URL("<string>", import.meta.url), ...)` or
-// the same with SharedWorker, written in that form, or through Vite's ?worker and ?sharedworker imports, so that
-// tools/ci/check_ui_tripwire.py finds every worker and checks that it imports the tripwire first. Every other value
-// reference to the Worker and SharedWorker globals (window.Worker, an alias, Reflect.construct, new Worker(url)),
-// import.meta.glob calls that name workers, and service workers are reported.
+// the same with SharedWorker, written in that form, or through an import whose source is a plain string ending in
+// exactly ?worker or ?sharedworker, so that tools/ci/check_ui_tripwire.py finds every worker and checks that it
+// imports the tripwire first. Every other value reference to the Worker and SharedWorker globals (window.Worker, also
+// through TypeScript wrappers, an alias, Reflect.construct, new Worker(url)), any destructured Worker, SharedWorker
+// or serviceWorker property, any other import source (static, dynamic or re-export) whose query names worker or
+// sharedworker, import.meta.glob calls that name workers, and service workers are reported. `typeof Worker` in a
+// type is not a value reference.
 //
 // utai/colour-literals (ADR-0023 item 3): colour literals in script strings. Any string holding a colour function
-// (rgb(, oklch(, ...), and any string that is a whole hexadecimal colour except in selector and id positions
-// (querySelector("#add"), href="#top"). In colour positions (style objects, element.style assignments,
-// style.setProperty, canvas fillStyle, strokeStyle and shadowColor, addColorStop, and the JSX colour attributes) a
-// hexadecimal colour anywhere in the value is reported, and so is a CSS named colour in a colour-bearing property.
-// Options: { namedColours, message }.
+// (rgb(, oklch(, ...), and any string that is a whole hexadecimal colour except in selector, id and fragment
+// positions (querySelector("#add"), href="#top", a comparison with or an assignment to .hash, the URL of
+// history.pushState and replaceState, location.assign and replace); anywhere else "#1234" is reported too. In colour
+// positions a hexadecimal colour anywhere in the value is reported, a CSS named colour in a colour-bearing property or
+// any custom property (--name), and a CSS system colour in a colour-bearing property or a --c- token. Colour
+// positions are style objects (the style prop or a style property, an object annotated, asserted or satisfying
+// CSSProperties, a later argument of Object.assign(element.style, ...), each through conditionals, logical
+// operators and TypeScript wrappers), element.style assignments, each declaration of a cssText assignment,
+// style.setProperty, canvas fillStyle, strokeStyle and shadowColor, addColorStop, and the JSX colour attributes.
+// Options: { namedColours, systemColours, message }.
 //
 // utai/css-variable-defined (ADR-0023 item 3): every var(--name) in a script string names a custom property that
 // the token source, a style sheet of the UI, or the same file defines (a "--name" key, setProperty("--name"), or
-// "--name:" in a CSS text). Options: { defined }.
+// "--name:" in a CSS text). A var( whose name does not end inside the same string, before a comma or a closing
+// parenthesis, is built at run time and cannot be checked; it is reported. Options: { defined }.
 
 const REACT_HANDLERS = new Set(["onKeyDown", "onKeyDownCapture", "onKeyPress", "onKeyPressCapture"]);
 const NATIVE_HANDLERS = new Set(["onkeydown", "onkeypress"]);
 const EVENT_TYPES = new Set(["keydown", "keypress"]);
+// Property and attribute names under which a function is attached to an event.
+const HANDLER_NAME = /^on[A-Za-z]+$/;
 const ENTER_KEYS = new Set(["Enter", "NumpadEnter"]);
 const KEY_PROPS = new Set(["key", "code"]);
 const KEYCODE_PROPS = new Set(["keyCode", "which", "charCode"]);
@@ -108,6 +132,8 @@ function propertyKey(property) {
   return staticName(property.key);
 }
 
+const TS_WRAPPERS = new Set(["TSAsExpression", "TSNonNullExpression", "TSSatisfiesExpression", "TSTypeAssertion"]);
+
 function unwrap(node) {
   // TypeScript wrappers such as `x as KeyboardEvent` or `x!` keep the same value.
   let current = node;
@@ -132,36 +158,76 @@ function keyName(node) {
   return memberPropName(node);
 }
 
+// The value of a literal, or of a const or enum member of this file initialised with one; undefined otherwise.
+function constantValue(node, sourceCode, depth = 0) {
+  const value = unwrap(node);
+  const direct = literalValue(value);
+  if (direct !== undefined || value == null || depth > 4) {
+    return direct;
+  }
+  if (value.type === "Identifier") {
+    const variable = findVariable(sourceCode.getScope(value), value.name);
+    for (const def of variable?.defs ?? []) {
+      if (def.type === "Variable" && def.parent?.kind === "const" && def.name.parent === def.node) {
+        return constantValue(def.node.init, sourceCode, depth + 1);
+      }
+    }
+    return undefined;
+  }
+  const object = value.type === "MemberExpression" ? unwrap(value.object) : null;
+  const name = memberPropName(value);
+  if (object?.type === "Identifier" && name != null) {
+    const variable = findVariable(sourceCode.getScope(object), object.name);
+    for (const def of variable?.defs ?? []) {
+      if (def.node?.type === "TSEnumDeclaration") {
+        const members = def.node.body?.members ?? def.node.members ?? [];
+        const member = members.find((m) => staticName(m.id) === name);
+        return member?.initializer == null ? undefined : constantValue(member.initializer, sourceCode, depth + 1);
+      }
+    }
+  }
+  return undefined;
+}
+
+// Whether a value names Enter: a constant "Enter", "NumpadEnter" or 13 (by the property compared), or a member named
+// Enter or NumpadEnter, such as an enum member of another module.
+function isEnterValue(node, props, sourceCode) {
+  const value = constantValue(node, sourceCode);
+  if (value !== undefined) {
+    return props === KEY_PROPS ? ENTER_KEYS.has(value) : value === 13;
+  }
+  return ENTER_KEYS.has(memberPropName(unwrap(node)));
+}
+
 function comparesMember(node, props, accept) {
   if (node.type !== "BinaryExpression" || !EQUALITY.has(node.operator)) {
     return false;
   }
   const pairs = [
-    [unwrap(node.left), unwrap(node.right)],
-    [unwrap(node.right), unwrap(node.left)],
+    [unwrap(node.left), node.right],
+    [unwrap(node.right), node.left],
   ];
-  return pairs.some(([a, b]) => props.has(keyName(a)) && accept(literalValue(b)));
+  return pairs.some(([a, b]) => props.has(keyName(a)) && accept(b));
 }
 
-function isEnterComparison(node) {
+function isEnterComparison(node, sourceCode) {
   return (
-    comparesMember(node, KEY_PROPS, (v) => ENTER_KEYS.has(v)) ||
-    comparesMember(node, KEYCODE_PROPS, (v) => v === 13)
+    comparesMember(node, KEY_PROPS, (b) => isEnterValue(b, KEY_PROPS, sourceCode)) ||
+    comparesMember(node, KEYCODE_PROPS, (b) => isEnterValue(b, KEYCODE_PROPS, sourceCode))
   );
 }
 
-function isEnterSwitchCase(node, parent) {
-  return (
-    node.type === "SwitchCase" &&
-    parent != null &&
-    parent.type === "SwitchStatement" &&
-    (KEY_PROPS.has(keyName(unwrap(parent.discriminant))) || KEYCODE_PROPS.has(keyName(unwrap(parent.discriminant)))) &&
-    (ENTER_KEYS.has(literalValue(node.test)) || literalValue(node.test) === 13)
-  );
+function isEnterSwitchCase(node, parent, sourceCode) {
+  if (node.type !== "SwitchCase" || node.test == null || parent?.type !== "SwitchStatement") {
+    return false;
+  }
+  const name = keyName(unwrap(parent.discriminant));
+  const props = KEY_PROPS.has(name) ? KEY_PROPS : KEYCODE_PROPS.has(name) ? KEYCODE_PROPS : null;
+  return props != null && isEnterValue(node.test, props, sourceCode);
 }
 
-function is229Check(node) {
-  return comparesMember(node, KEYCODE_PROPS, (v) => v === 229);
+function is229Check(node, sourceCode) {
+  return comparesMember(node, KEYCODE_PROPS, (b) => constantValue(b, sourceCode) === 229);
 }
 
 function findVariable(scope, name) {
@@ -318,16 +384,24 @@ function typeKind(node, sourceCode, depth = 0) {
     }
     case "TSFunctionType": {
       // (e: KeyboardEvent) => void is a handler of that event.
-      let param = node.params?.[0];
-      if (param?.type === "AssignmentPattern") {
-        param = param.left;
-      }
-      const kind = typeKind(param?.typeAnnotation?.typeAnnotation, sourceCode, depth + 1);
+      const kind = typeKind(firstParameterType(node.params ?? []), sourceCode, depth + 1);
       return kind?.what === "event" ? { what: "handler", mode: kind.mode } : null;
     }
     default:
       return null;
   }
+}
+
+// The kind of the first type argument that has one, for a type reference that is not resolved itself:
+// Readonly<KeyboardEvent> is a keyboard event.
+function argumentKind(node, sourceCode, depth) {
+  for (const argument of (node.typeArguments ?? node.typeParameters)?.params ?? []) {
+    const kind = typeKind(argument, sourceCode, depth + 1);
+    if (kind != null) {
+      return kind;
+    }
+  }
+  return null;
 }
 
 function referenceKind(node, sourceCode, depth) {
@@ -338,12 +412,15 @@ function referenceKind(node, sourceCode, depth) {
     const variable = findVariable(scope, typeName.name);
     if (variable == null || variable.defs.length === 0) {
       // A global of the DOM library.
-      return typeName.name === KEYBOARD_EVENT ? { what: "event", mode: "native" } : null;
+      return typeName.name === KEYBOARD_EVENT ? { what: "event", mode: "native" } : argumentKind(node, sourceCode, depth);
     }
     const binding = importOf(variable);
     if (binding != null) {
       const what = whatOf(binding.imported);
-      return what == null ? null : { what, mode: REACT_SOURCES.has(binding.source) ? "react" : "either" };
+      if (what == null) {
+        return argumentKind(node, sourceCode, depth);
+      }
+      return { what, mode: REACT_SOURCES.has(binding.source) ? "react" : "either" };
     }
     for (const def of variable.defs) {
       if (def.node?.type === "TSTypeAliasDeclaration") {
@@ -355,7 +432,7 @@ function referenceKind(node, sourceCode, depth) {
   if (typeName.type === "TSQualifiedName" && typeName.left.type === "Identifier") {
     const what = whatOf(typeName.right.name);
     if (what == null) {
-      return null;
+      return argumentKind(node, sourceCode, depth);
     }
     const variable = findVariable(scope, typeName.left.name);
     const binding = importOf(variable);
@@ -371,12 +448,17 @@ function referenceKind(node, sourceCode, depth) {
   return null;
 }
 
-function parameterAnnotation(fn) {
-  let param = fn.params[0];
+// The type annotation of the first parameter that is not a `this` parameter.
+function firstParameterType(params) {
+  let param = params[0]?.type === "Identifier" && params[0].name === "this" ? params[1] : params[0];
   if (param?.type === "AssignmentPattern") {
     param = param.left;
   }
   return param?.typeAnnotation?.typeAnnotation ?? null;
+}
+
+function parameterAnnotation(fn) {
+  return firstParameterType(fn.params);
 }
 
 // The type a function gets from its context: `fn as T`, `fn satisfies T`, the type argument of a wrapper call such as
@@ -405,13 +487,16 @@ function contextualType(fn) {
   return null;
 }
 
-function resolveHandler(node, sourceCode) {
+// The function a handler value names: one written in place, the first argument of a wrapper call, or the function a
+// name of this file is declared as or initialised with. A parameter or a destructured name is not followed: what it
+// holds comes from elsewhere and is checked there.
+function resolveHandler(node, sourceCode, seen = new Set()) {
   const value = unwrap(node);
   if (value == null) {
     return null;
   }
   if (value.type === "JSXExpressionContainer") {
-    return resolveHandler(value.expression, sourceCode);
+    return resolveHandler(value.expression, sourceCode, seen);
   }
   if (isFunctionNode(value)) {
     return value;
@@ -423,15 +508,16 @@ function resolveHandler(node, sourceCode) {
   }
   if (value.type === "Identifier") {
     const variable = findVariable(sourceCode.getScope(value), value.name);
-    if (variable == null) {
+    if (variable == null || seen.has(variable)) {
       return null;
     }
+    seen.add(variable);
     for (const def of variable.defs) {
-      if (isFunctionNode(def.node)) {
+      if (def.type === "FunctionName" && isFunctionNode(def.node)) {
         return def.node;
       }
-      if (def.node.type === "VariableDeclarator") {
-        const resolved = resolveHandler(def.node.init, sourceCode);
+      if (def.type === "Variable" && def.name.parent === def.node) {
+        const resolved = resolveHandler(def.node.init, sourceCode, seen);
         if (resolved) {
           return resolved;
         }
@@ -477,10 +563,12 @@ const imeSafeEnter = {
   },
   create(context) {
     const sourceCode = context.sourceCode;
-    // Handlers attached in this file, with the event each attachment delivers, and functions typed as handlers.
-    // Both are checked at the end of the file, so that the order in which they are visited does not matter: an
-    // attachment decides the event; the type decides only for a function that is not attached here.
+    // Handlers attached in this file to keydown or keypress, with the event each attachment delivers; functions
+    // attached only to other events; and functions typed as keyboard handlers. All are checked at the end of the
+    // file, so that the order in which they are visited does not matter: an attachment decides the event, and the
+    // type decides only for a function that is not attached here.
     const attached = new Map();
+    const elsewhere = new Set();
     const typed = new Map();
 
     function attach(valueNode, kind, mode) {
@@ -496,9 +584,15 @@ const imeSafeEnter = {
       }
     }
 
+    function attachElsewhere(valueNode) {
+      const fn = resolveHandler(valueNode, sourceCode);
+      if (fn != null) {
+        elsewhere.add(fn);
+      }
+    }
+
     function noteTyped(fn) {
-      const annotation = parameterAnnotation(fn);
-      const param = typeKind(annotation, sourceCode);
+      const param = typeKind(parameterAnnotation(fn), sourceCode);
       if (param?.what === "event") {
         typed.set(fn, { mode: param.mode, kind: param.mode === "react" ? "React keyboard event" : "keyboard event" });
         return;
@@ -506,11 +600,6 @@ const imeSafeEnter = {
       const context = typeKind(contextualType(fn), sourceCode);
       if (context?.what === "handler") {
         typed.set(fn, { mode: context.mode, kind: context.mode === "react" ? "React keyboard event" : "keyboard event" });
-        return;
-      }
-      // An annotation that names a keyboard event in a form not resolved above is still checked, with either flag.
-      if (param == null && annotation != null && /KeyboardEvent/.test(sourceCode.getText(annotation))) {
-        typed.set(fn, { mode: "either", kind: "keyboard event" });
       }
     }
 
@@ -519,14 +608,14 @@ const imeSafeEnter = {
       const composingChecks = [];
       const keyCodeChecks = [];
       walk(fn.body, fn, sourceCode.visitorKeys, (node, parent) => {
-        if (isEnterComparison(node) || isEnterSwitchCase(node, parent)) {
+        if (isEnterComparison(node, sourceCode) || isEnterSwitchCase(node, parent, sourceCode)) {
           enters.push(node);
         }
         const read = composingRead(node, parent, sourceCode);
         if (read != null && (mode === "either" || read === mode)) {
           composingChecks.push(node.range[0]);
         }
-        if (is229Check(node)) {
+        if (is229Check(node, sourceCode)) {
           keyCodeChecks.push(node.range[0]);
         }
       });
@@ -547,9 +636,14 @@ const imeSafeEnter = {
       ArrowFunctionExpression: noteTyped,
       JSXAttribute(node) {
         const name = staticName(node.name);
-        if ((REACT_HANDLERS.has(name) || NATIVE_HANDLERS.has(name)) && node.value != null) {
+        if (node.value == null || !HANDLER_NAME.test(name ?? "")) {
+          return;
+        }
+        if (REACT_HANDLERS.has(name) || NATIVE_HANDLERS.has(name)) {
           // JSX handler props always receive React's synthetic event, whatever their spelling.
           attach(node.value, name, "react");
+        } else {
+          attachElsewhere(node.value);
         }
       },
       Property(node) {
@@ -561,6 +655,8 @@ const imeSafeEnter = {
           attach(node.value, name, "react");
         } else if (NATIVE_HANDLERS.has(name)) {
           attach(node.value, name, "native");
+        } else if (HANDLER_NAME.test(name ?? "")) {
+          attachElsewhere(node.value);
         }
       },
       CallExpression(node) {
@@ -572,16 +668,24 @@ const imeSafeEnter = {
         const type = literalValue(node.arguments[0]);
         if (EVENT_TYPES.has(type)) {
           attach(node.arguments[1], type, "native");
+        } else if (typeof type === "string") {
+          // Another event. A type that is not a literal could be keydown, so the function is then left to its type.
+          attachElsewhere(node.arguments[1]);
         }
       },
       AssignmentExpression(node) {
         const name = memberPropName(unwrap(node.left));
         if (NATIVE_HANDLERS.has(name)) {
           attach(node.right, name, "native");
+        } else if (HANDLER_NAME.test(name ?? "")) {
+          attachElsewhere(node.right);
         }
       },
       "Program:exit"() {
         for (const fn of new Set([...attached.keys(), ...typed.keys()])) {
+          if (!attached.has(fn) && elsewhere.has(fn)) {
+            continue;
+          }
           const modes = attached.get(fn) ?? new Map([[typed.get(fn).mode, typed.get(fn).kind]]);
           for (const [mode, kind] of modes) {
             if (checkFunction(fn, kind, mode)) {
@@ -594,6 +698,42 @@ const imeSafeEnter = {
   },
 };
 
+// Whether a callee names the given API: a member of that name, the global itself (or an ambient declaration of it),
+// an import of that name under any local name, a property of that name destructured from anything, or a const
+// initialised with one of these (one level). A class, function or other variable of the file is not the API.
+function namesApi(node, api, sourceCode, depth = 0) {
+  const value = unwrap(node);
+  if (value?.type === "MemberExpression") {
+    return memberPropName(value) === api;
+  }
+  if (value?.type !== "Identifier") {
+    return false;
+  }
+  const variable = findVariable(sourceCode.getScope(value), value.name);
+  if (variable == null || variable.defs.length === 0) {
+    return value.name === api;
+  }
+  const binding = importOf(variable);
+  if (binding != null) {
+    return binding.imported === api || value.name === api;
+  }
+  for (const def of variable.defs) {
+    if (def.node?.declare === true || def.parent?.declare === true || def.node?.type === "TSDeclareFunction") {
+      return value.name === api;
+    }
+    if (def.type === "Variable") {
+      const path = bindingPath(def.name);
+      if (path != null && path.keys.length > 0) {
+        return path.keys.at(-1) === api;
+      }
+      if (path?.init != null && depth === 0) {
+        return namesApi(path.init, api, sourceCode, depth + 1);
+      }
+    }
+  }
+  return false;
+}
+
 /** @type {import("eslint").Rule.RuleModule} */
 const silentNotification = {
   meta: {
@@ -601,10 +741,11 @@ const silentNotification = {
     docs: { description: "Require silent: true in every new Notification(...) of UI and shell code (UI lint rule 8)" },
     schema: [],
     messages: {
-      missing: `${RULE8} Every new Notification(...) passes an options object literal whose last silent property is the literal true, with no spread or computed key after it.`,
+      missing: `${RULE8} Every new Notification(...) passes an options object literal whose last silent property is the literal true, with no spread, and no computed key that is not a literal, after it.`,
     },
   },
   create(context) {
+    const sourceCode = context.sourceCode;
     // Properties are applied in order, so the last silent property wins, and a later spread or computed key may
     // override it.
     function silentIsTrue(object) {
@@ -625,7 +766,7 @@ const silentNotification = {
     }
     return {
       NewExpression(node) {
-        if (staticName(unwrap(node.callee)) !== "Notification" && memberPropName(unwrap(node.callee)) !== "Notification") {
+        if (!namesApi(node.callee, "Notification", sourceCode)) {
           return;
         }
         const silent = node.arguments.some((arg) => unwrap(arg)?.type === "ObjectExpression" && silentIsTrue(unwrap(arg)));
@@ -645,14 +786,14 @@ const noNotificationSound = {
     schema: [],
     messages: {
       sound: `${RULE8} Tauri notification options carry no sound property.`,
-      unverifiable: `${RULE8} pass sendNotification a string or an object literal without spreads or computed keys, so the absence of a sound property can be checked.`,
+      unverifiable: `${RULE8} pass sendNotification a string or an object literal with no spread and no computed key that is not a literal, so the absence of a sound property can be checked.`,
     },
   },
   create(context) {
+    const sourceCode = context.sourceCode;
     return {
       CallExpression(node) {
-        const callee = unwrap(node.callee);
-        if (staticName(callee) !== "sendNotification" && memberPropName(callee) !== "sendNotification") {
+        if (!namesApi(node.callee, "sendNotification", sourceCode)) {
           return;
         }
         for (const raw of node.arguments) {
@@ -674,7 +815,13 @@ const noNotificationSound = {
 };
 
 const WORKER_GLOBALS = new Set(["Worker", "SharedWorker"]);
+const WORKER_KEYS = new Set([...WORKER_GLOBALS, "serviceWorker"]);
 const GLOBAL_OBJECTS = new Set(["window", "self", "globalThis"]);
+// Vite makes a worker of an import whose query has a parameter worker or sharedworker.
+const WORKER_QUERY = /[?&](?:shared)?worker(?:&|$)/;
+const PLAIN_WORKER_QUERY = /^[^?]*\?(?:shared)?worker$/;
+// The same in the source text of an import that is not a plain string (a template with substitutions, a sum).
+const WORKER_QUERY_TEXT = /[?&](?:shared)?worker(?:&|$|['"`])/;
 // The text form that tools/ci/check_ui_tripwire.py recognises.
 const WORKER_TEXT = /^new\s+(?:Shared)?Worker\s*\(\s*new\s+URL\s*\(\s*(['"])[^'"]+\1\s*,\s*import\.meta\.url\s*\)/;
 
@@ -691,6 +838,7 @@ const workerForm = {
     messages: {
       form: `${RULE11} start a worker only as new Worker(new URL("./file", import.meta.url), ...) or new SharedWorker in the same form, or through a ?worker or ?sharedworker import, so that CI can check that the worker imports the tripwire first.`,
       glob: `${RULE11} import.meta.glob does not load workers; import each worker with ?worker or new Worker(new URL(...)).`,
+      query: `${RULE11} import a worker only from a plain string ending in exactly ?worker or ?sharedworker, with no other query parameter and nothing built at run time, so that CI can find it and check that it imports the tripwire first.`,
       service: `${RULE11} service workers are banned; CI cannot check that they import the tripwire.`,
     },
   },
@@ -712,6 +860,27 @@ const workerForm = {
       return literal && importMetaUrl && WORKER_TEXT.test(sourceCode.getText(construction));
     }
 
+    // Whether an identifier is the operand of `typeof` in a type (typeof Worker, typeof Worker.prototype).
+    function inTypeQuery(identifier) {
+      let node = identifier;
+      while (node.parent?.type === "TSQualifiedName" && node.parent.left === node) {
+        node = node.parent;
+      }
+      return node.parent?.type === "TSTypeQuery";
+    }
+
+    function checkSource(source) {
+      if (source == null) {
+        return;
+      }
+      const value = literalValue(source);
+      const carries =
+        typeof value === "string" ? WORKER_QUERY.test(value) : WORKER_QUERY_TEXT.test(sourceCode.getText(source));
+      if (carries && !(typeof value === "string" && PLAIN_WORKER_QUERY.test(value))) {
+        context.report({ node: source, messageId: "query" });
+      }
+    }
+
     function references(scope, name) {
       return [
         ...(scope.set.get(name)?.references ?? []),
@@ -724,7 +893,8 @@ const workerForm = {
         const globalScope = sourceCode.getScope(program);
         for (const name of WORKER_GLOBALS) {
           for (const reference of references(globalScope, name)) {
-            if (reference.isTypeReference === true && reference.isValueReference !== true) {
+            if ((reference.isTypeReference === true && reference.isValueReference !== true) ||
+                inTypeQuery(reference.identifier)) {
               continue;
             }
             if (!allowed(reference.identifier)) {
@@ -734,9 +904,13 @@ const workerForm = {
         }
         for (const name of GLOBAL_OBJECTS) {
           for (const reference of references(globalScope, name)) {
-            const member = reference.identifier.parent;
-            if (member?.type === "MemberExpression" && member.object === reference.identifier &&
-                WORKER_GLOBALS.has(memberPropName(member))) {
+            // (window as typeof globalThis).Worker and window!.Worker are the same member.
+            let object = reference.identifier;
+            while (TS_WRAPPERS.has(object.parent?.type) && object.parent.expression === object) {
+              object = object.parent;
+            }
+            const member = object.parent;
+            if (member?.type === "MemberExpression" && member.object === object && WORKER_GLOBALS.has(memberPropName(member))) {
               context.report({ node: member, messageId: "form" });
             }
           }
@@ -746,6 +920,24 @@ const workerForm = {
         if (memberPropName(node) === "serviceWorker") {
           context.report({ node, messageId: "service" });
         }
+      },
+      Property(node) {
+        const key = node.parent?.type === "ObjectPattern" ? propertyKey(node) : null;
+        if (WORKER_KEYS.has(key)) {
+          context.report({ node, messageId: key === "serviceWorker" ? "service" : "form" });
+        }
+      },
+      ImportDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportAllDeclaration(node) {
+        checkSource(node.source);
+      },
+      ImportExpression(node) {
+        checkSource(node.source);
       },
       CallExpression(node) {
         const callee = unwrap(node.callee);
@@ -762,11 +954,19 @@ const COLOUR_FUNCTION = /(?:^|[^\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|colo
 const HEX_WHOLE = /^\s*#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\s*$/i;
 const HEX_ANY = /(?:^|[^\w#&-])#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?![\w-])/i;
 // Style properties that carry colours (camelCase and kebab-case).
-const COLOUR_KEY = /colou?r|background|border|outline|fill|stroke|shadow|caret|accent|column-?rule|text-?decoration|scrollbar/i;
+const COLOUR_KEY =
+  /colou?r|background|border|outline|fill|stroke|shadow|caret|accent|column-?rule|text-?decoration|scrollbar|filter|mask/i;
 const CANVAS_COLOURS = new Set(["fillStyle", "strokeStyle", "shadowColor"]);
 const JSX_COLOUR_ATTRIBUTES = new Set(["fill", "stroke", "color", "stopColor", "floodColor", "lightingColor"]);
 const SELECTOR_CALLS = new Set(["querySelector", "querySelectorAll", "closest", "matches", "getElementById"]);
 const ID_ATTRIBUTES = new Set(["href", "id", "htmlFor", "xlinkHref"]);
+// Calls whose argument at this index is a URL, where "#..." is a fragment.
+const URL_CALLS = new Map([
+  ["pushState", 2],
+  ["replaceState", 2],
+]);
+const LOCATION_CALLS = new Set(["assign", "replace"]);
+const STYLE_TYPE = "CSSProperties";
 
 // url(...) and quoted strings inside a CSS value are opaque: "#abc" in url(#abc) is a fragment, not a colour.
 function opaque(value) {
@@ -783,35 +983,75 @@ function stringsOf(node) {
   return node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw);
 }
 
-// Where a string literal is used, through value-preserving wrappers: { kind: "style", key } in a colour position, or
-// { kind: "selector" } where a "#..." string is a selector or an id; otherwise null.
-function stringPosition(node) {
+// Whether a type annotation names CSSProperties (React's or another module's, under any qualifier).
+function isStyleType(type) {
+  const name = type?.type === "TSTypeReference" ? type.typeName : null;
+  return (
+    (name?.type === "Identifier" && name.name === STYLE_TYPE) ||
+    (name?.type === "TSQualifiedName" && name.right.name === STYLE_TYPE)
+  );
+}
+
+// Climb from a value through the wrappers that pass it on: TypeScript wrappers, the branches of a conditional and the
+// operands of a logical operator. styleTyped is true when a wrapper on the way asserts CSSProperties.
+function climb(node) {
   let value = node;
   let parent = node.parent;
+  let styleTyped = false;
   while (
     parent != null &&
-    (parent.type === "TSAsExpression" ||
-      parent.type === "TSSatisfiesExpression" ||
-      parent.type === "TSNonNullExpression" ||
+    (TS_WRAPPERS.has(parent.type) ||
       (parent.type === "ConditionalExpression" && parent.test !== value) ||
       parent.type === "LogicalExpression")
   ) {
+    if (parent.type !== "TSNonNullExpression" && isStyleType(parent.typeAnnotation)) {
+      styleTyped = true;
+    }
     value = parent;
     parent = parent.parent;
   }
+  return { value, parent, styleTyped };
+}
+
+// Whether an object literal is a style object: the style prop or a style property, an object annotated, asserted
+// or satisfying CSSProperties, or a later argument of Object.assign(element.style, ...).
+function isStyleObject(object) {
+  const { value, parent: holder, styleTyped } = climb(object);
+  if (styleTyped) {
+    return true;
+  }
+  if (holder?.type === "JSXExpressionContainer") {
+    return holder.parent?.type === "JSXAttribute" && staticName(holder.parent.name) === "style";
+  }
+  if (holder?.type === "Property" && holder.value === value) {
+    return propertyKey(holder) === "style";
+  }
+  if (holder?.type === "VariableDeclarator" && holder.init === value) {
+    return isStyleType(holder.id.typeAnnotation?.typeAnnotation);
+  }
+  if (holder?.type === "CallExpression" && holder.arguments.indexOf(value) > 0) {
+    const callee = unwrap(holder.callee);
+    return (
+      memberPropName(callee) === "assign" &&
+      staticName(unwrap(callee.object)) === "Object" &&
+      memberPropName(unwrap(holder.arguments[0])) === "style"
+    );
+  }
+  return false;
+}
+
+// Where a string literal is used, through value-preserving wrappers: { kind: "style", key } in a colour position,
+// { kind: "css" } for the text of a cssText assignment, or { kind: "selector" } where a "#..." string is a selector,
+// an id or a fragment; otherwise null.
+function stringPosition(node) {
+  let { value, parent } = climb(node);
   if (parent?.type === "JSXExpressionContainer") {
     value = parent;
     parent = parent.parent;
   }
   if (parent?.type === "Property" && parent.value === value && parent.parent?.type === "ObjectExpression") {
     const key = propertyKey(parent);
-    const object = parent.parent;
-    const holder = object.parent;
-    const styleObject =
-      (holder?.type === "JSXExpressionContainer" && holder.parent?.type === "JSXAttribute" &&
-        staticName(holder.parent.name) === "style") ||
-      (holder?.type === "Property" && holder.value === object && propertyKey(holder) === "style");
-    if (styleObject && key != null) {
+    if (key != null && isStyleObject(parent.parent)) {
       return { kind: "style", key };
     }
     return ID_ATTRIBUTES.has(key) ? { kind: "selector" } : null;
@@ -822,10 +1062,20 @@ function stringPosition(node) {
     if (CANVAS_COLOURS.has(name)) {
       return { kind: "style", key: "color" };
     }
+    if (name === "hash") {
+      return { kind: "selector" };
+    }
+    if (name === "cssText") {
+      return { kind: "css" };
+    }
     if (left?.type === "MemberExpression" && memberPropName(unwrap(left.object)) === "style" && name != null) {
       return { kind: "style", key: name };
     }
     return null;
+  }
+  if (parent?.type === "BinaryExpression" && EQUALITY.has(parent.operator)) {
+    const other = parent.left === value ? parent.right : parent.left;
+    return memberPropName(unwrap(other)) === "hash" ? { kind: "selector" } : null;
   }
   if (parent?.type === "CallExpression") {
     const callee = unwrap(parent.callee);
@@ -840,6 +1090,13 @@ function stringPosition(node) {
     if (SELECTOR_CALLS.has(name) && index === 0) {
       return { kind: "selector" };
     }
+    if (URL_CALLS.get(name) === index) {
+      return { kind: "selector" };
+    }
+    const owner = callee?.type === "MemberExpression" ? unwrap(callee.object) : null;
+    if (LOCATION_CALLS.has(name) && index === 0 && (staticName(owner) === "location" || memberPropName(owner) === "location")) {
+      return { kind: "selector" };
+    }
     return null;
   }
   if (parent?.type === "JSXAttribute" && parent.value === value) {
@@ -852,6 +1109,17 @@ function stringPosition(node) {
   return null;
 }
 
+// The declarations of a CSS text, as [property, value] pairs.
+function declarations(text) {
+  return opaque(text)
+    .split(";")
+    .map((part) => {
+      const at = part.indexOf(":");
+      return at < 0 ? null : [part.slice(0, at).trim(), part.slice(at + 1)];
+    })
+    .filter(Boolean);
+}
+
 /** @type {import("eslint").Rule.RuleModule} */
 const colourLiterals = {
   meta: {
@@ -862,24 +1130,38 @@ const colourLiterals = {
         type: "object",
         properties: {
           namedColours: { type: "array", items: { type: "string" } },
+          systemColours: { type: "array", items: { type: "string" } },
           message: { type: "string" },
         },
-        required: ["namedColours", "message"],
+        required: ["namedColours", "systemColours", "message"],
         additionalProperties: false,
       },
     ],
   },
   create(context) {
-    const { namedColours, message } = context.options[0];
-    const named = new RegExp(`(?:^|[\\s,(/])(?:${namedColours.join("|")})(?=$|[\\s,)/;])`, "i");
+    const { namedColours, systemColours, message } = context.options[0];
+    const words = (list) => new RegExp(`(?:^|[\\s,(/])(?:${list.join("|")})(?=$|[\\s,)/;])`, "i");
+    const named = words(namedColours);
+    const system = words(systemColours);
+    // A value in a colour position: any hexadecimal colour; a named colour in a colour-bearing or custom property; a
+    // system colour in a colour-bearing property or a --c- token (elsewhere the same words can be identifiers).
+    function colourValue(key, text) {
+      const css = opaque(text);
+      const colourKey = COLOUR_KEY.test(key);
+      return (
+        HEX_ANY.test(css) ||
+        ((colourKey || key.startsWith("--")) && named.test(css)) ||
+        ((colourKey || key.startsWith("--c-")) && system.test(css))
+      );
+    }
     function check(node) {
       const position = stringPosition(node);
       for (const text of stringsOf(node)) {
-        const css = opaque(text);
         const found =
           COLOUR_FUNCTION.test(text) ||
           (position?.kind !== "selector" && HEX_WHOLE.test(text)) ||
-          (position?.kind === "style" && (HEX_ANY.test(css) || (COLOUR_KEY.test(position.key) && named.test(css))));
+          (position?.kind === "style" && colourValue(position.key, text)) ||
+          (position?.kind === "css" && declarations(text).some(([key, value]) => colourValue(key, value)));
         if (found) {
           context.report({ node, message });
           return;
@@ -890,7 +1172,9 @@ const colourLiterals = {
   },
 };
 
-const VAR_USE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+// A var( and the name after it; the name is complete only when a comma or a closing parenthesis follows it in the
+// same string.
+const VAR_USE = /var\(\s*(--[A-Za-z0-9_-]*)?(\s*[,)])?/g;
 const VAR_DEF = /(--[A-Za-z0-9_-]+)\s*:/g;
 
 /** @type {import("eslint").Rule.RuleModule} */
@@ -909,6 +1193,8 @@ const cssVariableDefined = {
     messages: {
       undefined:
         "UI lint CSS variables: {{name}} is not defined by the token source, a style sheet of the UI or this file (ADR-0023 item 3).",
+      unverifiable:
+        "UI lint CSS variables: this var() name is built at run time and cannot be checked; write the whole var(--name) in one string (ADR-0023 item 3).",
     },
   },
   create(context) {
@@ -920,7 +1206,8 @@ const cssVariableDefined = {
           defined.add(match[1]);
         }
         for (const match of text.matchAll(VAR_USE)) {
-          uses.push({ node, name: match[1] });
+          const complete = match[1] != null && match[1].length > 2 && match[2] != null;
+          uses.push({ node, name: complete ? match[1] : null });
         }
       }
     }
@@ -942,7 +1229,9 @@ const cssVariableDefined = {
       },
       "Program:exit"() {
         for (const { node, name } of uses) {
-          if (!defined.has(name)) {
+          if (name == null) {
+            context.report({ node, messageId: "unverifiable" });
+          } else if (!defined.has(name)) {
             context.report({ node, messageId: "undefined", data: { name } });
           }
         }

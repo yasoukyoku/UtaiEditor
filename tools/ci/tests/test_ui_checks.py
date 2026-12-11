@@ -46,6 +46,18 @@ class CspTests(CheckTest):
             'equiv-space.html': 'CSP_MISSING',           # browsers do not trim the http-equiv value
             'nbsp.html': 'CSP_DIRECTIVE',                # U+00A0 does not separate tokens
             'duplicate-content.html': 'CSP_WILDCARD',    # the first of two content attributes counts
+            # Browsers end the head at an element or text that does not belong there, and then drop the policy.
+            'head-element.html': 'CSP_PLACEMENT',
+            'head-custom.html': 'CSP_PLACEMENT',
+            'head-img.html': 'CSP_PLACEMENT',
+            'head-text.html': 'CSP_PLACEMENT',
+            'head-nbsp.html': 'CSP_PLACEMENT',           # a no-break space is not white space here
+            'text-before-head.html': 'CSP_PLACEMENT',
+            'body-head.html': 'CSP_PLACEMENT',           # a <head> after <body> is ignored
+            # What the standard library parser cannot read as browsers do fails the page.
+            'cdata.html': 'CSP_PARSE',
+            'svg-script.html': 'CSP_PARSE',
+            'src/tests/page.html': 'CSP_MISSING',        # only the top-level tests folder is exempt
         }
         for page, code in expected.items():
             self.assertIn(('ui/' + page, code), found, result.stdout)
@@ -76,13 +88,31 @@ class TripwireTests(CheckTest):
     def test_good_tree(self):
         result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-good')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # The help page outside ui/src and its worker count; the Node tooling under ui/scripts is not scanned.
+        # The help page outside ui/src and its worker count; the Node tooling under ui/scripts and the top-level
+        # ui/tests are not scanned.
         self.assertIn('checked 2 window entries and 3 workers', result.stdout)
+
+    def tree(self, files):
+        root = self.scratch()
+        for relative, content in files.items():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(content, encoding='utf-8')
+        return root
+
+    def test_a_second_file_that_vite_could_load_is_not_the_tripwire(self):
+        page = '<html><head><title>t</title></head><body><script type="module" src="/src/main.ts"></script></body></html>'
+        for extra in ('ui/src/tripwire/index.js', 'ui/src/tripwire.json'):
+            root = self.tree({'ui/index.html': page, 'ui/src/main.ts': 'import "./tripwire";\n',
+                              'ui/src/tripwire/index.ts': 'export {};\n', extra: '{}\n'})
+            result = self.cli('check_ui_tripwire.py', root=root)
+            self.assertEqual(findings(result), {('ui/src/main.ts', 'TRIPWIRE_NOT_FIRST')}, result.stdout)
 
     def test_bad_tree(self):
         result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-bad')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('checked 3 window entries and 10 workers', result.stdout)
+        self.assertIn('checked 4 window entries and 13 workers', result.stdout)
+        # Every spelling of import.meta in an entry is found, and a comment that ends a sentence with "import." is not.
+        self.assertEqual(len(re.findall(r'^ui/src/meta-entry\.ts:\d+: TRIPWIRE_IMPORT_META ', result.stdout, re.MULTILINE)), 5)
         self.assertEqual(findings(result), {
             ('ui/index.html', 'TRIPWIRE_SCRIPT'),               # an inline classic script
             ('ui/classic.html', 'TRIPWIRE_SCRIPT'),             # a classic script with src
@@ -95,7 +125,15 @@ class TripwireTests(CheckTest):
             ('ui/src/workers/reexport.ts', 'TRIPWIRE_NOT_FIRST'),  # a re-export is evaluated first
             ('ui/src/workers/late.ts', 'TRIPWIRE_NOT_FIRST'),   # a ?worker import
             ('ui/src/workers/commented.ts', 'TRIPWIRE_NOT_FIRST'),  # a worker named in a comment is checked too
-            ('ui/src/workers/glob.ts', 'TRIPWIRE_GLOB'),        # Vite hoists eager glob imports above the tripwire
+            ('ui/src/workers/glob.ts', 'TRIPWIRE_IMPORT_META'),  # Vite hoists eager glob imports above the tripwire
+            ('ui/src/meta-entry.ts', 'TRIPWIRE_IMPORT_META'),   # glob spellings with comments, parentheses, escapes
+            ('ui/foreign.html', 'TRIPWIRE_PARSE'),              # a script in svg content
+            ('ui/cdata.html', 'TRIPWIRE_PARSE'),                # a CDATA section
+            ('ui/src/workers/query-a.ts', 'TRIPWIRE_NOT_FIRST'),  # a ?worker import in a template literal
+            ('ui/src/workers/query-b.ts', 'TRIPWIRE_NOT_FIRST'),  # worker as a later query parameter
+            ('ui/src/queries.ts', 'TRIPWIRE_UNRESOLVED'),       # a worker path built at run time
+            ('ui/src/queries.ts', 'TRIPWIRE_AMBIGUOUS'),        # two files that Vite could load
+            ('ui/src/tests/unguarded.ts', 'TRIPWIRE_NOT_FIRST'),  # only the top-level ui/tests is exempt
             ('ui/src/workers/typed.ts', 'TRIPWIRE_NOT_FIRST'),  # a type-only import before the tripwire
             ('ui/src/workers/template.ts', 'TRIPWIRE_NOT_FIRST'),   # import text inside a template literal
             ('ui/src/workers/regex.ts', 'TRIPWIRE_NOT_FIRST'),  # a quote in a regex literal, then a comment

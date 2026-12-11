@@ -20,5 +20,7 @@
     <div style="color: red"></div> <!-- @expect colour -->
     <svg><rect fill="url(#abc)" /></svg>
     <div id="a" id="b"></div> <!-- @expect dupattr -->
+    <template shadowrootmode="open"><p>x</p></template> <!-- @expect rule11 -->
+    <div><template SHADOWROOT="closed"></template></div> <!-- @expect rule11 -->
   </body>
 </html>

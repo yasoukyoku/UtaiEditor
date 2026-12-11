@@ -1,28 +1,41 @@
 """Every UI window entry and worker imports the runtime tripwire first (UI lint rule 11).
 
-Window entries are the module scripts of the HTML pages under ui/ (tests and fixtures excepted); a page may hold
-no other script. Workers are found in the UI sources, every non-test source under ui/ except the Node tooling:
-`new Worker(new URL("...", import.meta.url))`, the same for SharedWorker, and Vite's `?worker` and `?sharedworker`
-imports. The ESLint rule utai/worker-form makes that constructor form the only way UI code may start a worker;
-importScripts() is a finding here. The scan reads the raw text, comments included, so that no misread comment or
-string can hide a worker; a worker named in a comment is checked too.
+Window entries are the module scripts of the HTML pages under ui/ (the top-level ui/tests excepted); a page may hold
+no other script. The standard library parser does not model every rule of HTML (svg and math content, CDATA
+sections), so a page fails when its raw text holds more script tags than the parser saw (a comment that mentions one
+included), and when it holds a CDATA section or a processing instruction.
+
+Workers are found in every source under ui/ except ui/tests and the Node tooling: `new Worker(new URL("...",
+import.meta.url))`, the same for SharedWorker, and every quoted module specifier (quotes or backticks) whose query
+holds a worker or sharedworker parameter, which Vite turns into a worker. A specifier that cannot be resolved to a
+tracked file, a template with a substitution among them, is a finding. The ESLint rule utai/worker-form allows only
+the constructor form above and plain `?worker` and `?sharedworker` imports; importScripts() is a finding here. The
+scan reads the raw text, comments included, so that no misread comment or string can hide a worker; a worker named in
+a comment is checked too.
+
+Specifiers resolve in Vite's order (the file itself, then the extensions .mjs .js .mts .ts .jsx .tsx .json, then the
+same as index files of a folder); a specifier that more than one tracked file could satisfy is a finding.
 
 An entry's first statement must be the tripwire import itself, `import "<specifier of ui/src/tripwire/index.ts>";`,
 with nothing but white space and comments before it; a type-only import before it is a finding too. An entry module
-must not use import.meta.glob: Vite moves the imports of an eager glob above the module's own imports, so the
-globbed modules would run before the tripwire.
+must not use import.meta at all: Vite moves the imports of an eager import.meta.glob above the module's own imports,
+so the globbed modules would run before the tripwire, and it accepts the glob call in spellings that no simple pattern
+catches (comments, parentheses, escapes). The check looks for import . meta across white space and comments; meta
+cannot be written with escapes.
 """
 from html.parser import HTMLParser
 import re
 import sys
 from pathlib import Path, PurePosixPath
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import Report, exempt_test, files, parser, read, run
+from _common import Report, files, parser, read, run
 
 UI = PurePosixPath('ui')
 TRIPWIRE = PurePosixPath('ui/src/tripwire/index.ts')
 SOURCE_SUFFIXES = ('.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs')
-RESOLVE_SUFFIXES = ('', '.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js')
+# Vite's default resolve.extensions, tried after the exact file, then as index files of a folder.
+EXTENSIONS = ('.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json')
+RESOLVE_SUFFIXES = ('', *EXTENSIONS, *(f'/index{extension}' for extension in EXTENSIONS))
 # Node tooling of the UI package (the TOOLING list of ui/eslint.config.js, tests aside): there `new Worker` would be
 # node:worker_threads, not a UI worker.
 TOOLING_FILES = {PurePosixPath('ui/eslint.config.js'), PurePosixPath('ui/stylelint.config.js'),
@@ -30,11 +43,16 @@ TOOLING_FILES = {PurePosixPath('ui/eslint.config.js'), PurePosixPath('ui/styleli
 TOOLING_FOLDERS = (('ui', 'lint'), ('ui', 'scripts'))
 
 SIDE_EFFECT_IMPORT = re.compile(r'import\s*(?P<q>[\'"])(?P<spec>[^\'"\n]+)(?P=q)')
-GLOB = re.compile(r'\bimport\s*\.\s*meta\s*\.\s*glob\b')
+GAP = r'(?:\s|/\*[\s\S]*?\*/|//[^\n]*)*'
+IMPORT_META = re.compile(rf'\bimport{GAP}\.{GAP}meta\b')
 WORKER_NEW = re.compile(r'\bnew\s+(?P<kind>Shared)?Worker\s*\(')
 WORKER_URL = re.compile(r'\s*new\s+URL\s*\(\s*(?P<q>[\'"])(?P<spec>[^\'"]+)(?P=q)\s*,\s*import\.meta\.url\s*\)')
-WORKER_IMPORT = re.compile(r'(?P<q>[\'"])(?P<spec>[^\'"?]+)\?(?:shared)?worker\b[^\'"]*(?P=q)')
+# A quoted specifier with a query, on one line; Vite makes a worker of it when a query parameter is exactly worker or
+# sharedworker (its test is (?:\?|&)(worker|sharedworker)(?:&|$)).
+QUOTED_QUERY = re.compile(r'(?P<q>[\'"`])(?P<spec>[^\'"`?\n]*)\?(?P<query>[^\'"`\n]*)(?P=q)')
+WORKER_PARAMETERS = {'worker', 'sharedworker'}
 IMPORT_SCRIPTS = re.compile(r'\bimportScripts\s*\(')
+RAW_SCRIPT = re.compile(r'<script\b', re.IGNORECASE)
 
 
 def line_of(text, index):
@@ -42,27 +60,41 @@ def line_of(text, index):
 
 
 def resolve(base, spec, tracked):
-    """Resolve a relative or root-relative module specifier to a tracked path, or None."""
+    """Resolve a relative or root-relative module specifier to the tracked paths it could name, in Vite's order."""
     if spec.startswith('/'):
         target = UI / spec.lstrip('/')
     elif spec.startswith(('./', '../')):
         target = base.parent / spec
     else:
-        return None
+        return []
     parts = []
     for part in target.parts:
         if part == '..':
             if not parts:
-                return None
+                return []
             parts.pop()
         elif part != '.':
             parts.append(part)
+    if not parts:
+        return []
     target = PurePosixPath(*parts)
-    for suffix in RESOLVE_SUFFIXES:
-        candidate = PurePosixPath(str(target) + suffix)
-        if candidate in tracked:
-            return candidate
-    return None
+    if target in tracked:
+        return [target]
+    return [PurePosixPath(str(target) + suffix) for suffix in RESOLVE_SUFFIXES[1:]
+            if PurePosixPath(str(target) + suffix) in tracked]
+
+
+def resolve_one(report, base, line, spec, tracked, what):
+    """The one tracked file a specifier names, or None after reporting why not."""
+    found = resolve(base, spec, tracked) if '${' not in spec else []
+    if not found:
+        report.add(base, line, 'TRIPWIRE_UNRESOLVED', f'cannot find the {what} {spec}')
+        return None
+    if len(found) > 1:
+        report.add(base, line, 'TRIPWIRE_AMBIGUOUS', f'the {what} {spec} could be any of '
+                   f'{", ".join(p.as_posix() for p in found)}; name the file')
+        return None
+    return found[0]
 
 
 def first_statement(text):
@@ -95,19 +127,23 @@ def check_entry(report, root, path, tracked, kind):
         report.add(path, line_of(text, position), 'TRIPWIRE_NOT_FIRST',
                    f'{kind}: the first statement must be `import "<specifier>";` of the tripwire module ({TRIPWIRE}), '
                    'with only white space and comments before it')
-    elif resolve(path, spec, tracked) != TRIPWIRE:
-        report.add(path, line_of(text, position), 'TRIPWIRE_NOT_FIRST',
-                   f'{kind}: the first import is {spec}, not the tripwire module ({TRIPWIRE})')
-    for match in GLOB.finditer(text):
-        report.add(path, line_of(text, match.start()), 'TRIPWIRE_GLOB',
-                   f'{kind} uses import.meta.glob; Vite moves the imports of an eager glob above the tripwire import, '
-                   'so a glob belongs in a module that the entry imports')
+    else:
+        found = resolve(path, spec, tracked)
+        if found != [TRIPWIRE]:
+            named = ', '.join(p.as_posix() for p in found) or 'no tracked file'
+            report.add(path, line_of(text, position), 'TRIPWIRE_NOT_FIRST',
+                       f'{kind}: the first import is {spec} ({named}), not the tripwire module ({TRIPWIRE}) alone')
+    for match in IMPORT_META.finditer(text):
+        report.add(path, line_of(text, match.start()), 'TRIPWIRE_IMPORT_META',
+                   f'{kind} uses import.meta; Vite moves the imports of an eager import.meta.glob above the tripwire '
+                   'import, so import.meta belongs in a module that the entry imports')
 
 
 class ScriptParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.scripts = []
+        self.unparsed = []
 
     def handle_starttag(self, tag, attrs):
         if tag == 'script':
@@ -116,6 +152,12 @@ class ScriptParser(HTMLParser):
             for name, value in attrs:
                 values.setdefault(name.lower(), value or '')
             self.scripts.append((self.getpos()[0], values))
+
+    def unknown_decl(self, data):
+        self.unparsed.append((self.getpos()[0], 'a CDATA section or another declaration'))
+
+    def handle_pi(self, data):
+        self.unparsed.append((self.getpos()[0], 'a processing instruction'))
 
 
 def worker_source(path):
@@ -127,7 +169,7 @@ def worker_source(path):
 def check(root):
     report = Report('ui-tripwire')
     tracked = {PurePosixPath(p.as_posix()) for p in files(root)}
-    ui_files = sorted(p for p in tracked if p.parts[:1] == ('ui',) and not exempt_test(Path(p)))
+    ui_files = sorted(p for p in tracked if p.parts[:1] == ('ui',) and p.parts[1:2] != ('tests',))
     if TRIPWIRE not in tracked and any(p.suffix in ('.html', *SOURCE_SUFFIXES) for p in ui_files):
         report.add(TRIPWIRE.as_posix(), 1, 'TRIPWIRE_MISSING', 'the tripwire module is missing')
     checked = set()
@@ -141,17 +183,23 @@ def check(root):
     for path in ui_files:
         if path.suffix.lower() not in ('.html', '.htm'):
             continue
+        text = read(root / path)
         page = ScriptParser()
-        page.feed(read(root / path))
+        page.feed(text)
         page.close()
+        for line, what in page.unparsed:
+            report.add(path, line, 'TRIPWIRE_PARSE', f'the page holds {what}, which this check cannot read as browsers do')
+        raw = len(RAW_SCRIPT.findall(text))
+        if raw != len(page.scripts):
+            report.add(path, 1, 'TRIPWIRE_PARSE', f'the page holds {raw} <script> tags but the parser saw '
+                       f'{len(page.scripts)} (inside svg or math content, or in a comment); browsers may run them')
         for line, attrs in page.scripts:
             src = attrs.get('src', '')
             if attrs.get('type', '').lower() != 'module' or not src:
                 report.add(path, line, 'TRIPWIRE_SCRIPT', 'every script of a window page is a module entry with src')
                 continue
-            target = resolve(path, src, tracked)
+            target = resolve_one(report, path, line, src, tracked, 'entry module')
             if target is None:
-                report.add(path, line, 'TRIPWIRE_UNRESOLVED', f'cannot find the entry module {src}')
                 continue
             entry(target, 'window entry')
             entries += 1
@@ -165,17 +213,20 @@ def check(root):
         for match in WORKER_NEW.finditer(text):
             kind = 'shared worker' if match.group('kind') else 'worker'
             url = WORKER_URL.match(text, match.end())
-            target = resolve(path, url.group('spec'), tracked) if url else None
-            if target is None:
+            if url is None:
                 report.add(path, line_of(text, match.start()), 'TRIPWIRE_UNRESOLVED',
                            f'{kind} source must be new URL("./relative-path", import.meta.url) naming a file of this tree')
                 continue
+            target = resolve_one(report, path, line_of(text, match.start()), url.group('spec'), tracked, f'{kind} module')
+            if target is None:
+                continue
             entry(target, kind)
             workers += 1
-        for match in WORKER_IMPORT.finditer(text):
-            target = resolve(path, match.group('spec'), tracked)
+        for match in QUOTED_QUERY.finditer(text):
+            if not WORKER_PARAMETERS & set(match.group('query').split('&')):
+                continue
+            target = resolve_one(report, path, line_of(text, match.start()), match.group('spec'), tracked, 'worker module')
             if target is None:
-                report.add(path, line_of(text, match.start()), 'TRIPWIRE_UNRESOLVED', f'cannot find the worker module {match.group("spec")}')
                 continue
             entry(target, 'worker')
             workers += 1

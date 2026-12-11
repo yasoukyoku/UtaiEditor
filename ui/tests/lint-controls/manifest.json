@@ -25,11 +25,14 @@
     {"file": "rule17-react-types.tsx", "as": "src/editor/lyric.tsx"},
     {"file": "form-controls.tsx", "as": "src/controls/form.tsx"},
     {"file": "form-controls.tsx", "as": "src/kit/form.tsx", "none": true},
+    {"file": "form-page.html", "as": "src/controls/form.html"},
+    {"file": "form-page.html", "as": "src/kit/form.html", "none": true},
     {"file": "colour-literals.ts", "as": "src/controls/colour.ts"},
     {"file": "colour-literals.ts", "as": "src/generated/palette.ts", "none": true},
     {"file": "colour-positions.tsx", "as": "src/controls/colour-positions.tsx"},
     {"file": "colour-positions.tsx", "as": "src/generated/palette-view.tsx", "none": true},
     {"file": "cssvar.tsx", "as": "src/controls/cssvar.tsx"},
+    {"file": "undef.js", "as": "src/controls/undef.js"},
     {"file": "styles.css", "as": "src/controls/styles.css"}
   ]
 }

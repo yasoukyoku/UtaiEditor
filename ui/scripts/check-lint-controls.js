@@ -7,14 +7,15 @@
 //
 // The build-output controls of rule 10 write into a new subfolder (lint-controls-XXXXXX) that the script creates in
 // the scratch folder and removes when every case passes; it is kept for inspection when a case fails. The script
-// never clears the scratch folder itself, and refuses one that lies inside the UI package or contains it
-// (tools/ci/run_ui.py passes a folder of its work folder).
+// never clears the scratch folder itself, and refuses one that lies inside the UI package or contains it, and the
+// root of a drive or network share (tools/ci/run_ui.py passes a folder of its work folder).
 // Groups of cases:
 //   1. tests/lint-controls/manifest.json: each control file is linted under a virtual path with ESLint or
 //      Stylelint and this package's configuration. Lines marked "@expect <tag> ..." name the rule tags that must be
-//      reported on that line ("rule1" ... "rule17", "form", "colour", "cssvar", and "dupattr" for a repeated HTML
-//      attribute). Every other message fails the case, including parse errors and messages of other rules.
-//   2. Coverage: every source file and page of the package gets the UI rules.
+//      reported on that line ("rule1" ... "rule17", "form", "colour", "cssvar", "dupattr" for a repeated HTML
+//      attribute, and "undef" for ESLint's no-undef). Every other message fails the case, including parse errors and messages of other rules.
+//   2. Coverage: every source file and page of the package, outside node_modules, dist, tests and the tooling that
+//      eslint.config.js names, gets the UI rules; one that ESLint ignores fails.
 //   3. Token sources: the real generated style sheets fail the colour rule when they are not token sources.
 //   4. The rule lists of docs/dev/ui-audio-lint.md equal the lists in lint/.
 //   5. Rule 10: the output scan on prepared folders, and real builds with this package's Vite configuration.
@@ -26,6 +27,7 @@ import stylelint from "stylelint";
 import { build } from "vite";
 import { MEDIA_EXTENSIONS, scanOutputFolder } from "../lint/bundle-scan.js";
 import * as rules from "../lint/rules.js";
+import { TOOLING } from "../eslint.config.js";
 
 const UI = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const CONTROLS = path.join(UI, "tests", "lint-controls");
@@ -66,13 +68,16 @@ function scratchFolder() {
   if (within(folder, UI) || within(UI, folder)) {
     throw new Error("the scratch folder must lie outside the UI package and must not contain it");
   }
+  if (path.parse(folder).root === folder) {
+    throw new Error("the scratch folder must not be the root of a drive or network share");
+  }
   fs.mkdirSync(folder, { recursive: true });
   return fs.mkdtempSync(path.join(folder, "lint-controls-"));
 }
 
 const TAG = /UI lint (?:rule (\d+)|(form controls)|(colour literals)|(CSS variables)):/;
 // Rules of other packages whose messages carry no tag.
-const RULE_TAGS = { "html/no-duplicate-attrs": "dupattr" };
+const RULE_TAGS = { "html/no-duplicate-attrs": "dupattr", "no-undef": "undef" };
 function tagOf(text) {
   const match = TAG.exec(text);
   if (match == null) {
@@ -171,18 +176,27 @@ function walk(folder, skip, out = []) {
   return out;
 }
 
+// Folders of the package whose files are not UI code.
+const NOT_UI = new Set(["node_modules", "dist", "tests"]);
+
 async function coverage(eslint) {
-  // Window pages at the package root and everything under src/.
-  const pages = fs.readdirSync(UI).filter((name) => name.endsWith(".html")).map((name) => path.join(UI, name));
-  const sources = walk(path.join(UI, "src"), () => false).filter((file) => CODE.test(file) || file.endsWith(".html"));
+  // Every page and source file of the package except the folders above and the tooling.
+  const relativeOf = (file) => path.relative(UI, file).split(path.sep).join("/");
+  const skip = (full) => {
+    const relative = relativeOf(full);
+    return NOT_UI.has(relative) || TOOLING.some((pattern) => path.matchesGlob(relative, pattern));
+  };
+  const files = walk(UI, skip).filter((file) => CODE.test(file) || file.endsWith(".html"));
+  const pages = files.filter((file) => file.endsWith(".html"));
+  const sources = files.filter((file) => !file.endsWith(".html"));
   const problems = [];
   const on = (config, name) => {
     const setting = config.rules?.[name];
     const level = Array.isArray(setting) ? setting[0] : setting;
     return level === 2 || level === "error";
   };
-  for (const file of [...pages, ...sources]) {
-    const relative = path.relative(UI, file).split(path.sep).join("/");
+  for (const file of files) {
+    const relative = relativeOf(file);
     if (await eslint.isPathIgnored(file)) {
       problems.push(`${relative} is ignored by ESLint`);
       continue;

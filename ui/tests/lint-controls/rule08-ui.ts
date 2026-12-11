@@ -17,3 +17,25 @@ export function notify() {
   sendNotification({ [key]: "x" }); // @expect rule8
   shell.beep();
 }
+
+const Alias = Notification;
+export function more() {
+  new Notification("Saved", { get silent() { return true; } }); // @expect rule8
+  new window.Notification("Saved"); // @expect rule8
+  new Notification("Saved", { silent: true, ["silent"]: false }); // @expect rule8
+  new Notification(`Saved ${key}`, { silent: true });
+  new Alias("Saved"); // @expect rule8
+}
+// Negative: a class or function of the file with the same name is not the API.
+export function localClass() {
+  class Notification {
+    title = "local";
+  }
+  return new Notification();
+}
+export function localSend() {
+  function sendNotification(options: { sound: string }) {
+    return options;
+  }
+  return sendNotification({ sound: "local" });
+}
