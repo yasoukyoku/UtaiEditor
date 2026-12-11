@@ -5,6 +5,7 @@ import Shared from "./shared.ts?sharedworker";
 import Inline from "./inline.ts?worker&inline"; // @expect rule11
 import Typed from "./typed.ts?type=module&worker"; // @expect rule11
 export { default as Again } from "./again.ts?worker";
+export { default as Bad } from "./bad.ts?worker&inline"; // @expect rule11
 export * from "./all.ts?worker&url"; // @expect rule11
 
 declare const url: string;

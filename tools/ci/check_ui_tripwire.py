@@ -3,7 +3,8 @@
 Window entries are the module scripts of the HTML pages under ui/ (the top-level ui/tests excepted); a page may hold
 no other script. The standard library parser does not model every rule of HTML (svg and math content, CDATA
 sections), so a page fails when its raw text holds more script tags than the parser saw (a comment that mentions one
-included), and when it holds a CDATA section or a processing instruction.
+included; a tag name ends at white space, / or >, so a custom element such as <script-view> is not one), and when it
+holds a CDATA section or a processing instruction.
 
 Workers are found in every source under ui/ except ui/tests and the Node tooling: `new Worker(new URL("...",
 import.meta.url))`, the same for SharedWorker, and every quoted module specifier (quotes or backticks) whose query
@@ -11,7 +12,8 @@ holds a worker or sharedworker parameter, which Vite turns into a worker. A spec
 tracked file, a template with a substitution among them, is a finding. The ESLint rule utai/worker-form allows only
 the constructor form above and plain `?worker` and `?sharedworker` imports; importScripts() is a finding here. The
 scan reads the raw text, comments included, so that no misread comment or string can hide a worker; a worker named in
-a comment is checked too.
+a comment is checked too. A specifier does not span lines, as in Vite, and a quote that closes one string may open
+the next, so that a string compared just before a worker import cannot hide it.
 
 Specifiers resolve in Vite's order (the file itself, then the extensions .mjs .js .mts .ts .jsx .tsx .json, then the
 same as index files of a folder); a specifier that more than one tracked file could satisfy is a finding.
@@ -21,7 +23,8 @@ with nothing but white space and comments before it; a type-only import before i
 must not use import.meta at all: Vite moves the imports of an eager import.meta.glob above the module's own imports,
 so the globbed modules would run before the tripwire, and it accepts the glob call in spellings that no simple pattern
 catches (comments, parentheses, escapes). The check looks for import . meta across white space and comments; meta
-cannot be written with escapes.
+cannot be written with escapes. Each comment in that gap is matched once and never split again, so that a long run of
+slashes or empty comments cannot make the search take exponential time.
 """
 from html.parser import HTMLParser
 import re
@@ -43,16 +46,19 @@ TOOLING_FILES = {PurePosixPath('ui/eslint.config.js'), PurePosixPath('ui/styleli
 TOOLING_FOLDERS = (('ui', 'lint'), ('ui', 'scripts'))
 
 SIDE_EFFECT_IMPORT = re.compile(r'import\s*(?P<q>[\'"])(?P<spec>[^\'"\n]+)(?P=q)')
-GAP = r'(?:\s|/\*[\s\S]*?\*/|//[^\n]*)*'
+# White space and comments; atomic and possessive (Python 3.11+), so that a failed match never splits a comment again.
+GAP = r'(?>\s|/\*[\s\S]*?\*/|//[^\n]*+)*+'
 IMPORT_META = re.compile(rf'\bimport{GAP}\.{GAP}meta\b')
 WORKER_NEW = re.compile(r'\bnew\s+(?P<kind>Shared)?Worker\s*\(')
 WORKER_URL = re.compile(r'\s*new\s+URL\s*\(\s*(?P<q>[\'"])(?P<spec>[^\'"]+)(?P=q)\s*,\s*import\.meta\.url\s*\)')
 # A quoted specifier with a query, on one line; Vite makes a worker of it when a query parameter is exactly worker or
-# sharedworker (its test is (?:\?|&)(worker|sharedworker)(?:&|$)).
-QUOTED_QUERY = re.compile(r'(?P<q>[\'"`])(?P<spec>[^\'"`?\n]*)\?(?P<query>[^\'"`\n]*)(?P=q)')
+# sharedworker (its test is (?:\?|&)(worker|sharedworker)(?:&|$)). The closing quote is not consumed: a quote that
+# closes one string (`mode === "on" ? import("./w.ts?worker")`) can still open the next.
+QUOTED_QUERY = re.compile(r'(?P<q>[\'"`])(?P<spec>[^\'"`?\n]*)\?(?P<query>[^\'"`\n]*)(?=(?P=q))')
 WORKER_PARAMETERS = {'worker', 'sharedworker'}
 IMPORT_SCRIPTS = re.compile(r'\bimportScripts\s*\(')
-RAW_SCRIPT = re.compile(r'<script\b', re.IGNORECASE)
+# A tag name ends at white space, / or >; <script-view> is a custom element.
+RAW_SCRIPT = re.compile(r'<script(?=[\t\n\f\r />])', re.IGNORECASE)
 
 
 def line_of(text, index):

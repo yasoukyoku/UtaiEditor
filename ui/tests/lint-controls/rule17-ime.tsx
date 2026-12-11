@@ -1,5 +1,5 @@
 // Rule 17: IME-safe Enter. Lines without an expectation marker must not be reported.
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, SyntheticEvent } from "react";
 import React, { useCallback } from "react";
 
 declare function submit(): void;
@@ -92,3 +92,12 @@ box.addEventListener("keypress", ({ isComposing, which, key }) => {
   if (key === "Enter") submit();
 });
 box.addEventListener("click", () => submit());
+// Negative: React's generic event that carries the DOM keyboard event is React's; the flag is read from nativeEvent.
+export function synthetic(e: SyntheticEvent<HTMLDivElement, KeyboardEvent>) {
+  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+  if (e.nativeEvent.key === "Enter") submit();
+}
+export function syntheticNamespace(e: React.SyntheticEvent<HTMLDivElement, KeyboardEvent>) {
+  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+  if (e.nativeEvent.key === "Enter") submit();
+}

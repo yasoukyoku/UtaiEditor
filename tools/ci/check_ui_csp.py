@@ -4,14 +4,16 @@ Each HTML page under ui/ and shell/ (their top-level tests folders excepted), or
 folder given with --tree, must carry a Content-Security-Policy meta element before any script, style sheet or style
 element. Browsers apply that meta element only as a child of <head>, so the parser follows the head phase of the HTML
 parsing algorithm: an explicit <head> start tag must come before any other element or text, and the head ends at
-</head>, at any element that does not belong in head (an <img> or a <p>, for example), or at text other than ASCII
-white space outside title, script, style, noscript and template. A policy meta seen after that, or inside noscript or
+</head>, at any element that does not belong in head (an <img> or a <p>, for example), at an end tag </body>, </html>
+or </br> (in the head or before it), or at text other than ASCII white space outside title, script, style, noscript
+and template. A policy meta seen after that, or inside noscript or
 template, is a finding. A policy meta right after </head>, which browsers move back into the head, is a finding too.
 Of repeated attributes the first counts, as in browsers.
 
 The standard library parser does not model every rule of HTML (svg and math content, CDATA sections), so a page fails
 when the raw text holds more meta, link, style or script tags than the parser saw, and when it holds a CDATA section
-or a processing instruction. A comment that mentions such a tag therefore fails too.
+or a processing instruction. A comment that mentions such a tag therefore fails too. A tag name ends at white space,
+/ or >, so a custom element such as <link-card> is not such a tag.
 
 The policy may use only the directives in ALLOWED. Any other directive is a finding: script-src-elem, for example,
 would override script-src for scripts and worklets, and report-uri, sandbox and frame-ancestors have no effect in a
@@ -58,7 +60,10 @@ HEAD_TAGS = {'base', 'basefont', 'bgsound', 'link', 'meta', 'noframes', 'noscrip
 # Elements whose content does not end the head: raw text, and the contents of template and noscript.
 HEAD_CONTENT = {'title', 'script', 'style', 'noscript', 'template'}
 COUNTED = ('meta', 'link', 'style', 'script')
-RAW_TAG = {tag: re.compile(rf'<{tag}\b', re.IGNORECASE) for tag in COUNTED}
+# A tag name ends at white space, / or >; <link-card> is a custom element.
+RAW_TAG = {tag: re.compile(rf'<{tag}(?=[\t\n\f\r />])', re.IGNORECASE) for tag in COUNTED}
+# End tags that the "before head" and "in head" modes treat like content: the head ends and the body begins.
+HEAD_ENDING_END_TAGS = ('body', 'html', 'br')
 
 
 class PageParser(HTMLParser):
@@ -111,6 +116,8 @@ class PageParser(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag == 'head' and self.phase == 'head' and self.open[-1:] == ['head']:
+            self.phase = 'after'
+        elif tag in HEAD_ENDING_END_TAGS and self.phase != 'after' and not self.nested():
             self.phase = 'after'
         if tag in self.open:
             while self.open.pop() != tag:

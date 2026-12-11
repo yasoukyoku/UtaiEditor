@@ -24,6 +24,7 @@ export function more() {
   new window.Notification("Saved"); // @expect rule8
   new Notification("Saved", { silent: true, ["silent"]: false }); // @expect rule8
   new Notification(`Saved ${key}`, { silent: true });
+  sendNotification(`Saved ${key}`);
   new Alias("Saved"); // @expect rule8
 }
 // Negative: a class or function of the file with the same name is not the API.
