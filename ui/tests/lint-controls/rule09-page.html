@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>control</title>
+  </head>
+  <body>
+    <audio src="a"></audio> <!-- @expect rule9 -->
+    <VIDEO></VIDEO> <!-- @expect rule9 -->
+    <div autoplay></div> <!-- @expect rule9 -->
+    <div data-x="1" MUTED controls></div> <!-- @expect rule9 rule9 -->
+    <select></select> <!-- @expect form -->
+    <input /> <!-- @expect form -->
+    <div data-autoplay="1"></div>
+  </body>
+</html>

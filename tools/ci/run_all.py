@@ -40,6 +40,9 @@ def main():
         ('error-codes', ['gen_error_codes.py', '--check']),
         ('protocol', ['gen_protocol.py', '--check']),
         ('protocol-candidates', ['gen_protocol.py', '--list-candidates']),
+        ('ui-tokens', ['gen_ui_tokens.py', '--check']),
+        ('ui-csp', ['check_ui_csp.py']),
+        ('ui-tripwire', ['check_ui_tripwire.py']),
         ('tests', ['run_tests.py']),
         ('reserved-names', ['check_reserved_names.py']),
     ]

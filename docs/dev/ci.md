@@ -41,7 +41,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | Command after `python -I -B tools/ci/` | Enforced rule | Authority |
 | --- | --- | --- |
 | `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0023 item 3; ADR-0018 item 4 |
-| `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases and npm updater packages fail | ADR-0019 items 4, 7, 8; UI audio lint rules 7 and 14 |
+| `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases, npm updater packages and the audio and media packages of `ui/lint/audio-packages.json` (also as transitive entries) fail | ADR-0019 items 4, 7, 8; UI audio lint rules 6, 7 and 14 |
 | `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies | UI audio lint rule 13; ADR-0017 item 2a |
 | `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
 | `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0024 item 2 |
@@ -55,6 +55,9 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
 | `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.1 |
+| `gen_ui_tokens.py --check` | `ui/src/generated/tokens.css` equals the output of the design kit's own variable generator for the current tokens | ADR-0016 item 2; ADR-0023 item 3 |
+| `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside tests and fixtures, or every page of a build output, carries the Content Security Policy of UI lint rule 9 before any script or style | UI audio lint rule 9; ADR-0015 items 12, 13 |
+| `check_ui_tripwire.py` | Every module entry of a UI page and every worker imports the tripwire module first; other scripts and unverifiable workers fail | UI audio lint rule 11 |
 
 The dependency configuration is checked separately:
 
@@ -87,6 +90,80 @@ uses cargo-about 0.9.2 with `--locked --offline --workspace --fail`. Failure to
 obtain a licence offline is NOT RUN. No network fallback is attempted. Fonts and
 other assets absent from Cargo locks still need reviewed notices of their own
 before a release; the generator cannot infer them from a Rust dependency graph.
+
+## UI checks
+
+The UI lint of ADR-0023 item 3 and [ui-audio-lint.md](ui-audio-lint.md) needs
+Node.js 26.14.0 (the version in `.node-version`) and the packages of
+`ui/package-lock.json`. One command runs all of it outside the working tree:
+
+```sh
+python -I -B tools/ci/run_ui.py --work <folder outside the repository>
+```
+
+It copies the tracked files of `ui/`, `docs/design/mockups/kit.css`,
+`docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
+with `npm ci --ignore-scripts` (add `--offline` to use only the npm cache), and
+then runs, continuing after a failure so that one run lists every problem:
+
+1. ESLint over the package: rules 1 to 8 and 15 to 17 of the UI audio lint,
+   native form controls outside `ui/src/kit/`, and colour literals in script
+   strings outside `ui/src/generated/`; for HTML, rule 9's tags and attributes
+   and the form controls, through html-eslint;
+2. Stylelint over every style sheet of the package and the design kit: colour
+   literals only in custom property definitions of a generated token source
+   (a file listed in `stylelint.config.js` whose first comment is the generator
+   header), every `var(--name)` defined, no media files in `url()` (rule 10);
+3. the type check of the sources, the build configuration and the Node tests;
+4. the production build into `<folder>/dist`, whose last step scans the whole
+   output folder for media files and audio or video `data:` URLs (rule 10);
+5. `check_ui_csp.py --tree` on the built pages;
+6. the lint controls (`ui/scripts/check-lint-controls.js`);
+7. the tripwire tests (`node --test`).
+
+A step passes only when it exits with status 0 and its output shows that it
+checked something: a build time, a page count, a case count with no failures, a
+test count above zero. A test runner that finds no files also exits 0.
+
+The rule lists live in `ui/lint/`, one source each: `media-globals.json` (rule 1,
+also guarded by the runtime tripwire), `audio-packages.json` (rule 6, also read
+by `check_locks.py`), and `rules.js` for the rest; `eslint-plugin.js` and
+`stylelint-plugin.js` hold the local rules. Each kind of selector check is its
+own local rule (`utai/syntax-*`), because a later ESLint configuration object
+replaces a rule's options instead of merging them; a group of files can then
+switch one kind off without dropping the others. Exemptions are named lists in
+`rules.js`, empty until the module they name exists, except the control kit
+folder for form controls. Shell rules (rule 8's beep, `setAudioMuted` and
+`child_process` bans) apply under any `shell/` folder; the notification rules
+of rule 8 apply to all UI code.
+
+The controls are the positive controls of these rules. Each file in
+`ui/tests/lint-controls/` is linted under a virtual path named in its
+`manifest.json`, and each line that must be reported carries `@expect` and the
+rule tags expected there; every other message, including a parse error, fails
+the case. Positive files are also linted under paths where a rule must not
+apply (outside the clock folders, inside the control kit, inside the generated
+folder). The runner further checks that every page and source file of the
+package gets the UI rules, that the generated token sheet and the design kit
+fail the colour rule under any other file name, that the rule lists of
+`ui-audio-lint.md` equal those of `ui/lint/`, and that real Vite builds with
+this package's configuration fail on a media file in `public/` and on a small
+audio file inlined as a `data:` URL, while a clean project builds.
+
+The tripwire module (`ui/src/tripwire/`) is imported first by every window entry
+and worker, which `check_ui_tripwire.py` checks. Its tests run on fake global
+objects: every guarded name throws in strict builds and returns `undefined` in
+release builds, reports go out in both, accessors cannot be replaced, and
+`play()` rejects unless the element is muted and marked as the clock slave. A
+global that cannot be replaced is reported during installation instead of
+stopping it.
+
+The work folder must lie outside the repository. The script writes a marker
+file into it and refuses a folder that is not empty and has no marker, so it
+only clears folders that it created. `gen_ui_tokens.py` writes the token sheet;
+it imports `build_variables()` from `docs/design/tools/build_kit.py`, so the UI
+and the design kit share one generator and no second implementation needs an
+equality check.
 
 ## Version and error code generation
 
@@ -231,10 +308,11 @@ in a future packaged application, including empty folders, without ignore rules.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs one job, `baseline`, on GitHub's hosted
-`windows-2025` runner for every push, pull request and manual start. A pull
-request checks out its head commit rather than GitHub's merge commit, so the
-identity check sees only commits written for the change. The job:
+`.github/workflows/ci.yml` runs two jobs, `baseline` and `ui`, on GitHub's
+hosted `windows-2025` runner for every push, pull request and manual start. A
+pull request checks out its head commit rather than GitHub's merge commit, so
+the identity check sees only commits written for the change. The `baseline`
+job:
 
 1. checks out the full history without keeping the token;
 2. installs Python 3.13.15;
@@ -245,6 +323,12 @@ identity check sees only commits written for the change. The job:
    id and whether a desktop shell is running;
 6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy and
    the advisories check.
+
+The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
+version of `.node-version` (without setup-node's package cache), prints the
+tool versions and runs `run_ui.py` with its work folder in the runner's
+temporary folder. `npm ci` downloads the locked packages from the npm registry
+and checks them against the integrity hashes of the lock.
 
 Actions are pinned by full commit SHA with the release tag in a comment. A new
 action, runner label, Python or tool version is a reviewed change of the SHA or
@@ -273,7 +357,7 @@ window has been opened yet.
 The design tools in `docs/design/tools/` do not run in CI. They render
 screenshots with a headless browser, and the generated `docs/design/shots/states/`
 folder is not tracked, so `check_sources.py` reports missing screenshots on a
-clean checkout. They run by hand when the design changes.
+clean checkout. They run by hand when the design changes. The one exception is
+the variable generator of `build_kit.py`, which `gen_ui_tokens.py --check` calls.
 
-The UI lint, the protocol generator checks and a headless smoke test of the
-native processes join this workflow as they land.
+A headless smoke test of the native processes joins this workflow when it lands.

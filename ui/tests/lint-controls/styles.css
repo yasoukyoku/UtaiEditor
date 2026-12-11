@@ -1,0 +1,13 @@
+/* Colour literals, undefined variables and media files in UI styles. */
+.a { color: #fff; } /* @expect colour */
+.b { background: rgb(0 0 0 / 50%); } /* @expect colour */
+.c { border-color: red; } /* @expect colour */
+.d { --local: #123456; } /* @expect colour */
+.e { outline-color: Highlight; } /* @expect colour */
+.f { color: var(--nope); } /* @expect cssvar */
+.g { background: url("../sound.wav"); } /* @expect rule10 */
+.h { mask: url("icons.svg#fff"); }
+.i { animation-name: highlight; }
+.j { color: var(--c-pane-well); background: transparent; border-color: currentColor; }
+.k { --mine: 1px; padding: var(--mine); }
+.l { font-family: "Canvas Sans", sans-serif; }

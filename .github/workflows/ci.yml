@@ -97,3 +97,36 @@ jobs:
 
       - name: Security advisories
         run: cargo deny --locked check advisories
+
+  ui:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Record tool versions
+        run: |
+          "node: $(node --version)"
+          "npm: $(npm --version)"
+          "python: $(python -V)"
+
+      - name: UI lint, type check, build and controls
+        run: python -X utf8 -I -B tools/ci/run_ui.py --work (Join-Path $env:RUNNER_TEMP 'utai-ui')

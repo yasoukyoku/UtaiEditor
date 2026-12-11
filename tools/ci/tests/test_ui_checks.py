@@ -1,0 +1,148 @@
+import json
+import re
+import shutil
+
+from support import CheckTest, FIXTURES, ROOT
+
+
+def findings(result):
+    """(path, code) pairs of a check's output."""
+    return {(m.group(1), m.group(2)) for m in re.finditer(r'^(\S+?):\d+: ([A-Z_]+) ', result.stdout, re.MULTILINE)}
+
+
+class CspTests(CheckTest):
+    def test_good_pages(self):
+        result = self.cli('check_ui_csp.py', root=FIXTURES / 'ui-csp-good')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('checked 2 pages', result.stdout)
+
+    def test_each_defect(self):
+        result = self.cli('check_ui_csp.py', root=FIXTURES / 'ui-csp-bad')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        found = findings(result)
+        expected = {
+            'missing.html': 'CSP_MISSING',
+            'no-media.html': 'CSP_DIRECTIVE',
+            'https-image.html': 'CSP_REMOTE',
+            'wildcard.html': 'CSP_WILDCARD',
+            'blob-script.html': 'CSP_SCRIPT_SOURCE',
+            'connect-dev.html': 'CSP_REMOTE',
+            'host.html': 'CSP_REMOTE',
+            'data-image.html': 'CSP_SOURCE',
+            'worker-blob.html': 'CSP_DIRECTIVE',
+            'duplicate.html': 'CSP_DUPLICATE',
+            'late.html': 'CSP_LATE',
+        }
+        for page, code in expected.items():
+            self.assertIn(('ui/' + page, code), found, result.stdout)
+        # img-src and connect-src also fail their allow-lists.
+        self.assertIn(('ui/https-image.html', 'CSP_SOURCE'), found)
+        self.assertIn(('ui/connect-dev.html', 'CSP_SOURCE'), found)
+        # Every bad page fails; no page passes by accident.
+        self.assertEqual({path for path, _ in found}, {'ui/' + page for page in expected})
+
+    def test_build_output_tree(self):
+        tree = self.scratch()
+        shutil.copy(FIXTURES / 'ui-csp-good/ui/index.html', tree / 'index.html')
+        shutil.copy(FIXTURES / 'ui-csp-bad/ui/no-media.html', tree / 'page.html')
+        result = self.cli('check_ui_csp.py', '--tree', str(tree))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(findings(result), {('page.html', 'CSP_DIRECTIVE')})
+
+    def test_empty_build_output_is_not_a_pass(self):
+        result = self.cli('check_ui_csp.py', '--tree', str(self.scratch()))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+
+class TripwireTests(CheckTest):
+    def test_good_tree(self):
+        result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-good')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('checked 1 window entries and 2 workers', result.stdout)
+
+    def test_bad_tree(self):
+        result = self.cli('check_ui_tripwire.py', root=FIXTURES / 'ui-tripwire-bad')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        found = findings(result)
+        for item in [
+            ('ui/index.html', 'TRIPWIRE_SCRIPT'),               # an inline classic script
+            ('ui/index.html', 'TRIPWIRE_UNRESOLVED'),           # an entry module that does not exist
+            ('ui/src/main.tsx', 'TRIPWIRE_NOT_FIRST'),          # another import comes first
+            ('ui/src/start.ts', 'TRIPWIRE_UNRESOLVED'),         # new Worker(url) cannot be checked
+            ('ui/src/start.ts', 'TRIPWIRE_IMPORT_SCRIPTS'),
+            ('ui/src/workers/plain.ts', 'TRIPWIRE_NOT_FIRST'),  # a worker without the tripwire
+            ('ui/src/workers/reexport.ts', 'TRIPWIRE_NOT_FIRST'),  # a re-export is evaluated first
+            ('ui/src/workers/late.ts', 'TRIPWIRE_NOT_FIRST'),   # a ?worker import
+        ]:
+            self.assertIn(item, found, result.stdout)
+
+
+class TokenTests(CheckTest):
+    def tree(self):
+        root = self.scratch()
+        for relative in ('docs/design/tokens.json', 'docs/design/tools/build_kit.py', 'docs/design/tools/tokenlib.py',
+                         'ui/src/generated/tokens.css'):
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / relative, root / relative)
+        return root
+
+    def test_checked_in_file_is_current(self):
+        result = self.cli('gen_ui_tokens.py', '--check')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_token_change_without_regeneration_fails(self):
+        root = self.tree()
+        path = root / 'docs/design/tokens.json'
+        tokens = json.loads(path.read_text(encoding='utf-8'))
+        tokens['meta']['version'] = tokens['meta']['version'] + '-changed'
+        path.write_text(json.dumps(tokens), encoding='utf-8')
+        self.assert_cli_finding(self.cli('gen_ui_tokens.py', '--check', root=root), 'UI_TOKENS_DRIFT')
+
+    def test_hand_edit_fails(self):
+        root = self.tree()
+        path = root / 'ui/src/generated/tokens.css'
+        path.write_text(path.read_text(encoding='utf-8').replace('--c-pane-well: #', '--c-pane-well: #0', 1), encoding='utf-8')
+        self.assert_cli_finding(self.cli('gen_ui_tokens.py', '--check', root=root), 'UI_TOKENS_DRIFT')
+
+    def test_generator_header_and_values(self):
+        text = (ROOT / 'ui/src/generated/tokens.css').read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('/* GENERATED FILE. Do not edit.\n   Source: tokens.json'))
+        kit = (ROOT / 'docs/design/mockups/kit.css').read_text(encoding='utf-8')
+        # The colour variables of the UI and of the design kit come from the same code and the same tokens.
+        colour = re.compile(r'^\s*(--c-[\w-]+):\s*([^;]+);', re.MULTILINE)
+        ui_colours = dict(colour.findall(text))
+        self.assertGreater(len(ui_colours), 100)
+        self.assertEqual(ui_colours, {k: v for k, v in colour.findall(kit) if k in ui_colours})
+
+
+class UiWorkFolderTests(CheckTest):
+    """run_ui.py clears only folders outside the repository that carry its marker."""
+
+    def prepare(self, work):
+        import run_ui
+        from _common import CouldNotRun
+        try:
+            run_ui.prepare(ROOT, work)
+        except CouldNotRun as exc:
+            return str(exc)
+        return None
+
+    def test_inside_the_repository_is_refused(self):
+        self.assertIn('outside the repository', self.prepare(ROOT / 'ui' / 'work'))
+        self.assertFalse((ROOT / 'ui' / 'work').exists())
+
+    def test_a_folder_that_holds_the_repository_is_refused(self):
+        self.assertIn('outside the repository', self.prepare(ROOT.parent))
+
+    def test_unmarked_folder_with_files_is_refused(self):
+        work = self.scratch()
+        (work / 'keep.txt').write_text('user data', encoding='utf-8')
+        self.assertIn('no .utai-ui-work marker', self.prepare(work))
+        self.assertEqual((work / 'keep.txt').read_text(encoding='utf-8'), 'user data')
+
+    def test_empty_or_marked_folder_is_accepted(self):
+        work = self.scratch() / 'new'
+        self.assertIsNone(self.prepare(work))
+        self.assertTrue((work / '.utai-ui-work').is_file())
+        (work / 'tree').mkdir()
+        self.assertIsNone(self.prepare(work))

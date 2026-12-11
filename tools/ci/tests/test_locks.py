@@ -14,6 +14,16 @@ class LockTests(CheckTest):
     def test_updater(self):
         self.assert_cli_finding(self.cli('check_locks.py', root=FIXTURES / 'npm-updater'), 'NPM_UPDATER')
 
+    def test_audio_package(self):
+        # UI lint rule 6: a direct audio library dependency.
+        self.assert_cli_finding(self.cli('check_locks.py', root=FIXTURES / 'npm-audio'), 'NPM_AUDIO')
+
+    def test_audio_package_pattern(self):
+        # UI lint rule 6: a transitive package matched by a name pattern (@ffmpeg/*), nested in the lock.
+        result = self.cli('check_locks.py', root=FIXTURES / 'npm-audio-pattern')
+        self.assert_cli_finding(result, 'NPM_AUDIO')
+        self.assertIn('@ffmpeg/ffmpeg', result.stdout)
+
     def test_clean(self):
         result = self.cli('check_locks.py', root=FIXTURES / 'npm-clean')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -1,0 +1,25 @@
+{
+  "names": [
+    "wavesurfer.js",
+    "howler",
+    "tone",
+    "standardized-audio-context",
+    "pizzicato",
+    "soundtouchjs",
+    "peaks.js",
+    "waveform-data",
+    "audiobuffer-to-wav",
+    "node-web-audio-api",
+    "speaker",
+    "naudiodon",
+    "play-sound",
+    "sound-play",
+    "audic",
+    "react-player",
+    "video.js",
+    "hls.js",
+    "dashjs",
+    "ffmpeg.wasm"
+  ],
+  "patterns": ["web-audio-*", "@ffmpeg/*"]
+}

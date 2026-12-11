@@ -3,7 +3,33 @@
   "version": "0.0.0",
   "private": true,
   "license": "GPL-3.0-or-later",
+  "type": "module",
   "engines": {
     "node": "26.14.0"
+  },
+  "scripts": {
+    "lint": "eslint --max-warnings 0 .",
+    "lint:css": "stylelint --config stylelint.config.js --max-warnings 0 \"**/*.css\" \"../docs/design/mockups/kit.css\"",
+    "lint:controls": "node scripts/check-lint-controls.js",
+    "test:tripwire": "node --test \"tests/tripwire/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@html-eslint/eslint-plugin": "0.69.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.16.0",
+    "stylelint": "18.2.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2"
   }
 }

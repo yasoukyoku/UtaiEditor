@@ -1,6 +1,6 @@
 # Building
 
-This document describes how to build UtaiEditor from a clone of this repository on Windows 10 or 11 (x64). So far the repository holds an empty skeleton: Rust crates that compile to empty libraries and programs, and a UI package without dependencies. The pinning rules themselves are owned by ADR-0019; where build outputs go is set by ADR-0018 item 3.
+This document describes how to build UtaiEditor from a clone of this repository on Windows 10 or 11 (x64). So far the repository holds a skeleton: Rust crates that compile to empty libraries and programs, and a UI package (React with Vite, ADR-0023) whose window shows nothing yet, together with its lint rules and their controls. The pinning rules themselves are owned by ADR-0019; where build outputs go is set by ADR-0018 item 3.
 
 ## Toolchains
 
@@ -59,9 +59,11 @@ Every build uses `--locked`, so a build never changes `Cargo.lock` (ADR-0019 ite
 
 - Check the Node.js version with `node --version`; it must print `v26.14.0`. npm treats `engines` as advisory unless `engine-strict` is set, so a mismatch only prints an `EBADENGINE` warning and does not stop `npm ci`.
 - Install with `npm ci` only, so that `ui/package-lock.json` is used exactly as committed (ADR-0019 item 4). To change dependencies, write exact versions into `ui/package.json` (no `^`, `~`, `>=`, `*`, `x` or `latest`), run `npm install --package-lock-only --ignore-scripts` in a copy of `ui/` outside the working tree (see the next item), and copy `package.json` and `package-lock.json` back.
-- `node_modules` goes outside the working tree: copy `ui/` (its `package.json`, `package-lock.json` and sources) to a folder outside the working tree and run `npm ci` there, for example `npm ci --prefix "<folder outside the working tree>/ui"`. Copy again after the files in `ui/` change.
+- `node_modules` and the UI bundle go outside the working tree. `python -I -B tools/ci/run_ui.py --work <folder outside the working tree>` does this for you: it copies the tracked files of `ui/` (and the few files beside it that the UI checks read) into `<folder>/tree`, runs `npm ci --ignore-scripts` there, and builds into `<folder>/dist`; [ci.md](ci.md) lists everything it checks. It refuses a folder inside the repository, and a folder that is not empty unless an earlier run marked it. Run it again after the files in `ui/` change; it keeps the installed packages while the lock file and the Node.js version stay the same.
+- By hand, the same layout works: copy `ui/` to a folder outside the working tree, run `npm ci --ignore-scripts` there, and build with `npm run build -- --outDir <folder outside the working tree> --emptyOutDir`. Vite's default output folder, `ui/dist`, would be inside the working tree in a plain checkout.
 - A directory junction from `ui/node_modules` to a folder outside the working tree is not used. Git follows the junction and lists `ui/node_modules/` as an ignored folder, so the tree no longer passes the check below, and other tools that walk the working tree may follow it as well.
-- While `ui/package.json` has no dependencies, `npm ci` creates no `node_modules` folder at all.
+- No package of the current lock needs an install script on Windows (the only one, `fsevents`, is macOS-only and optional), so installs run with `--ignore-scripts`. A new dependency that needs one is a reviewed change.
+- The type check runs `tsc` with `noEmit`, so it writes no `*.tsbuildinfo` file.
 - npm keeps its cache per user, outside the working tree.
 
 ## Checking that the working tree stays clean
