@@ -181,6 +181,17 @@ def main():
             for pattern in expected:
                 if not re.search(pattern, output, re.MULTILINE):
                     report.add('ui', 1, code, f'{label} exited 0, but its output lacks /{pattern}/; it may have checked nothing')
+    # The controls must refuse a scratch folder inside the package before they write anything: their own guard case
+    # checks the refusal rules, and this step checks that the script applies them.
+    inside = ui / 'src'
+    label = 'lint controls refuse a scratch folder inside the package'
+    status, output = step(label, [node, 'scripts/check-lint-controls.js', '--scratch', str(inside)], ui, env)
+    left = sorted(p.name for p in inside.glob('lint-controls-*'))
+    refused = 'must lie outside the UI package' in output
+    if status != 2 or not refused or left:
+        report.add('ui', 1, 'UI_LINT_CONTROLS_GUARD',
+                   f'{label}: exit {status} (2 expected), refusal message {"present" if refused else "missing"}'
+                   + (f', folders left in src: {", ".join(left)}' if left else ''))
     return report.finish()
 
 

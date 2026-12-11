@@ -97,6 +97,15 @@ export function synthetic(e: SyntheticEvent<HTMLDivElement, KeyboardEvent>) {
   if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
   if (e.nativeEvent.key === "Enter") submit();
 }
+// Positive: the same event without the guard.
+export function syntheticUnguarded(e: SyntheticEvent<HTMLDivElement, KeyboardEvent>) {
+  if (e.nativeEvent.key === "Enter") submit(); // @expect rule17
+}
+// Negative: a DOM handler type inside a React generic keeps the DOM's flag.
+export const handlerRef: React.MutableRefObject<(e: KeyboardEvent) => void> = React.useRef((e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") submit();
+});
 export function syntheticNamespace(e: React.SyntheticEvent<HTMLDivElement, KeyboardEvent>) {
   if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
   if (e.nativeEvent.key === "Enter") submit();

@@ -54,6 +54,7 @@ export function Conditional() {
 }
 export const annotated: CSSProperties = { color: "red" }; // @expect colour
 export const maybe: CSSProperties | undefined = cond ? { border: "1px solid #abcdef" } : undefined; // @expect colour
+export const custom: CSSProperties & Record<`--${string}`, string> = { "--accent": "red" }; // @expect colour
 export const asserted = { color: "red" } as CSSProperties; // @expect colour
 export const satisfied = { borderColor: "navy" } satisfies React.CSSProperties; // @expect colour
 Object.assign(element.style, { color: "red" }); // @expect colour
@@ -83,6 +84,14 @@ export function route() {
       return 1;
     case "#bed":
       return 2;
+    default:
+      return 0;
+  }
+}
+export function byColour(value: string) {
+  switch (value) {
+    case "#abc": // @expect colour
+      return 1;
     default:
       return 0;
   }
