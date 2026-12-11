@@ -5,9 +5,10 @@
 // rejects unless the element is muted and marked as the clock slave of the exempted video module, both read through
 // the native accessors taken at installation. A child window has its own globals, which this tripwire does not
 // reach, so in a window the frame accessors (contentWindow, contentDocument, getSVGDocument) trip as well, and any
-// frame, object or embed element that enters the document is reported and removed. The accessors cannot be
-// redefined. This module has no side effects; src/tripwire/index.ts installs it, and every window entry and worker
-// imports that module first (checked by tools/ci/check_ui_tripwire.py).
+// frame, object or embed element that enters the document or a shadow root is reported and removed. The HTML
+// parsing methods that can create declarative shadow roots (setHTMLUnsafe, parseHTMLUnsafe) trip too. The accessors
+// cannot be redefined. This module has no side effects; src/tripwire/index.ts installs it, and every window entry and
+// worker imports that module first (checked by tools/ci/check_ui_tripwire.py).
 import mediaGlobals from "../../lint/media-globals.json" with { type: "json" };
 
 export const TRIPWIRE_CODE = "UI_AUDIO_API_ACCESS";
@@ -46,7 +47,14 @@ export const FRAME_ELEMENTS: readonly string[] = [
   "HTMLEmbedElement",
 ];
 export const FRAME_MEMBERS: readonly string[] = ["contentWindow", "contentDocument", "getSVGDocument"];
-const FRAME_SELECTOR = "iframe, frame, frameset, object, embed";
+export const FRAME_TAGS: readonly string[] = ["iframe", "frame", "frameset", "object", "embed"];
+const FRAME_SELECTOR = FRAME_TAGS.join(", ");
+// HTML parsing methods that can create declarative shadow roots, which no observer sees being attached.
+export const PARSING_MEMBERS: readonly (readonly [string, string, string])[] = [
+  ["Element", "prototype", "setHTMLUnsafe"],
+  ["ShadowRoot", "prototype", "setHTMLUnsafe"],
+  ["Document", "", "parseHTMLUnsafe"],
+];
 
 const CLOCK_SLAVE_ATTRIBUTE = "data-utai-clock-slave";
 const INSTALLED = Symbol.for("utai.tripwire.installed");
@@ -54,13 +62,7 @@ const INSTALLED = Symbol.for("utai.tripwire.installed");
 type Target = typeof globalThis & { [INSTALLED]?: true };
 type Lookup = Record<string, unknown>;
 
-interface FrameNode {
-  readonly nodeType: number;
-  readonly tagName: string;
-  matches(selector: string): boolean;
-  querySelectorAll(selector: string): ArrayLike<FrameNode>;
-  remove(): void;
-}
+type Method = (...args: unknown[]) => unknown;
 
 /**
  * Install the tripwire on a global object (a window or a worker scope). Installing twice on the same object does
@@ -159,7 +161,14 @@ export function installTripwire(target: typeof globalThis, options: TripwireOpti
       }
     }
   }
-  watchFrames(lookup, notify);
+  for (const [owner, member, name] of PARSING_MEMBERS) {
+    const target = member === "" ? lookup[owner] : prototypeOf(lookup[owner]);
+    if (target != null && (typeof target === "object" || typeof target === "function") &&
+        Object.prototype.hasOwnProperty.call(target, name)) {
+      guard(target, name, `${owner}${member === "" ? "" : ".prototype"}.${name}`, trip, gap);
+    }
+  }
+  watchFrames(lookup, notify, gap);
 
   Object.defineProperty(scope, INSTALLED, { value: true, configurable: false, enumerable: false, writable: false });
 }
@@ -173,47 +182,126 @@ function prototypeOf(value: unknown): object | undefined {
 }
 
 // In a window, report and remove every frame, object and embed element: at installation, and whenever one enters
-// the document. Code that reads window[0] or frames[0] right after inserting a frame still reaches the child window
-// once; the report makes that visible, and the shell's mute (rule 12) stays the backstop. Frames inside shadow roots
-// are not observed; their accessors still trip.
-function watchFrames(lookup: Lookup, notify: (api: string, error: TripwireError) => void): void {
-  const documentObject = lookup["document"] as (FrameNode & object) | undefined;
+// the document or a shadow root. Every shadow root that attachShadow creates, closed ones included, is observed, and
+// the sweep descends into open shadow roots. The watcher reads the DOM only through the native methods and accessors
+// taken at installation, so that an element's own properties cannot hide it. Code that reads window[0] or frames[0]
+// right after inserting a frame still reaches the child window once; the report makes that visible, and the shell's
+// mute (rule 12) stays the backstop. Not covered: declarative shadow roots that the page parser creates from the
+// page's own HTML (banned by the HTML lint), and page code that replaces the DOM's own prototypes.
+function watchFrames(
+  lookup: Lookup,
+  notify: (api: string, error: TripwireError) => void,
+  gap: (api: string) => void,
+): void {
+  const documentObject = lookup["document"];
   const Observer = lookup["MutationObserver"] as
-    | (new (callback: (records: ArrayLike<{ addedNodes: ArrayLike<FrameNode> }>) => void) => {
-        observe(target: object, init: { childList: boolean; subtree: boolean }): void;
+    | (new (callback: (records: ArrayLike<{ addedNodes: ArrayLike<unknown> }>) => void) => {
+        observe(target: unknown, init: { childList: boolean; subtree: boolean }): void;
       })
     | undefined;
-  if (documentObject == null || typeof documentObject !== "object" || typeof Observer !== "function") {
+  const nodePrototype = prototypeOf(lookup["Node"]);
+  const elementPrototype = prototypeOf(lookup["Element"]);
+  if (documentObject == null || typeof documentObject !== "object" || typeof Observer !== "function" ||
+      nodePrototype == null || elementPrototype == null) {
     return;
   }
-  const remove = (element: FrameNode): void => {
-    const api = `<${String(element.tagName).toLowerCase()}> element`;
+  const apply = Reflect.apply;
+  const toArray = Array.from as (list: ArrayLike<unknown>) => unknown[];
+  const getter = (prototype: object | undefined, name: string): Method | undefined =>
+    prototype == null ? undefined : (Object.getOwnPropertyDescriptor(prototype, name)?.get as Method | undefined);
+  const method = (prototype: object | undefined, name: string): Method | undefined => {
+    const value = prototype == null ? undefined : Object.getOwnPropertyDescriptor(prototype, name)?.value;
+    return typeof value === "function" ? (value as Method) : undefined;
+  };
+  const nodeType = getter(nodePrototype, "nodeType");
+  const tagName = getter(elementPrototype, "tagName");
+  const matches = method(elementPrototype, "matches");
+  const remove = method(elementPrototype, "remove");
+  const shadowRoot = getter(elementPrototype, "shadowRoot");
+  // querySelectorAll is defined separately on elements, documents and document fragments (shadow roots among them).
+  const query = new Map<number, Method | undefined>([
+    [1, method(elementPrototype, "querySelectorAll")],
+    [9, method(prototypeOf(lookup["Document"]), "querySelectorAll")],
+    [11, method(prototypeOf(lookup["DocumentFragment"]), "querySelectorAll")],
+  ]);
+  if (nodeType == null || tagName == null || matches == null || remove == null) {
+    gap("frame watcher (native DOM methods missing)");
+    return;
+  }
+  const typeOf = (node: unknown): number => {
+    try {
+      return apply(nodeType, node, []) as number;
+    } catch {
+      return 0;
+    }
+  };
+  const all = (root: unknown, selector: string): unknown[] => {
+    const select = query.get(typeOf(root));
+    return select == null ? [] : toArray(apply(select, root, [selector]) as ArrayLike<unknown>);
+  };
+  const removeFrame = (element: unknown): void => {
+    const api = `<${String(apply(tagName, element, [])).toLowerCase()}> element`;
     notify(api, new TripwireError(api));
     try {
-      element.remove();
+      apply(remove, element, []);
     } catch {
       // Removal failed; the report stands.
     }
   };
-  const sweep = (root: FrameNode, self: boolean): void => {
-    if (self && root.nodeType === 1 && root.matches(FRAME_SELECTOR)) {
-      remove(root);
-      return;
-    }
-    for (const element of Array.from(root.querySelectorAll(FRAME_SELECTOR))) {
-      remove(element);
+  let observer: { observe(target: unknown, init: { childList: boolean; subtree: boolean }): void } | null = null;
+  const observed = new WeakSet<object>();
+  const watchRoot = (root: unknown): void => {
+    if (root != null && typeof root === "object" && !observed.has(root)) {
+      observed.add(root);
+      observer?.observe(root, { childList: true, subtree: true });
+      sweep(root, false);
     }
   };
-  new Observer((records) => {
-    for (const record of Array.from(records)) {
-      for (const node of Array.from(record.addedNodes)) {
-        if (node.nodeType === 1) {
+  const openRoot = (element: unknown): unknown => (shadowRoot == null ? null : apply(shadowRoot, element, []));
+  const sweep = (root: unknown, self: boolean): void => {
+    if (self && typeOf(root) === 1) {
+      if (apply(matches, root, [FRAME_SELECTOR]) === true) {
+        removeFrame(root);
+        return;
+      }
+      watchRoot(openRoot(root));
+    }
+    for (const element of all(root, FRAME_SELECTOR)) {
+      removeFrame(element);
+    }
+    for (const element of all(root, "*")) {
+      watchRoot(openRoot(element));
+    }
+  };
+  observer = new Observer((records) => {
+    for (const record of toArray(records) as { addedNodes: ArrayLike<unknown> }[]) {
+      for (const node of toArray(record.addedNodes)) {
+        if (typeOf(node) === 1) {
           sweep(node, true);
         }
       }
     }
-  }).observe(documentObject, { childList: true, subtree: true });
+  });
+  observer.observe(documentObject, { childList: true, subtree: true });
   sweep(documentObject, false);
+
+  const attachShadow = method(elementPrototype, "attachShadow");
+  if (attachShadow != null) {
+    if (Object.getOwnPropertyDescriptor(elementPrototype, "attachShadow")?.configurable === false) {
+      gap("Element.prototype.attachShadow");
+    } else {
+      Object.defineProperty(elementPrototype, "attachShadow", {
+        configurable: false,
+        enumerable: false,
+        writable: false,
+        value: function guardedAttachShadow(this: unknown, ...args: unknown[]): unknown {
+          const root = apply(attachShadow, this, args);
+          watchRoot(root);
+          return root;
+        },
+      });
+    }
+  }
 }
 
 function guard(

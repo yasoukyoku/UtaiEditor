@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   FRAME_ELEMENTS,
   FRAME_MEMBERS,
+  FRAME_TAGS,
   GUARDED_GLOBALS,
   TRIPWIRE_CODE,
   TripwireError,
@@ -226,16 +227,119 @@ test("a play() that cannot be replaced is reported during installation", () => {
   assert.throws(() => scope["AudioContext"], TripwireError);
 });
 
-interface FakeNode {
-  readonly nodeType: number;
-  readonly tagName: string;
-  matches(selector: string): boolean;
-  querySelectorAll(selector: string): FakeNode[];
-  remove(): void;
+interface DomState {
+  readonly type: number;
+  readonly tag: string;
+  readonly children: object[];
+  parent: object | null;
+  shadow: object | null;
+  shadowMode: string;
 }
 
-// A window with frame element classes (functions with a prototype, as in a browser), a document and a
-// MutationObserver whose callback the test calls.
+// A small DOM in which, as in a browser, nodeType, tagName and shadowRoot are accessors and matches,
+// querySelectorAll, remove and attachShadow methods of the prototypes. querySelectorAll does not enter shadow roots.
+function fakeDom() {
+  const states = new WeakMap<object, DomState>();
+  const removed: string[] = [];
+  const state = (node: object): DomState => {
+    const value = states.get(node);
+    assert.ok(value != null, "a node of this fake DOM");
+    return value;
+  };
+  const select = (root: object, selector: string): object[] => {
+    const names = selector.split(", ");
+    const found: object[] = [];
+    const walk = (parent: object): void => {
+      for (const child of state(parent).children) {
+        if (selector === "*" || names.includes(state(child).tag.toLowerCase())) {
+          found.push(child);
+        }
+        walk(child);
+      }
+    };
+    walk(root);
+    return found;
+  };
+  const append = (parent: object, child: object): void => {
+    state(parent).children.push(child);
+    state(child).parent = parent;
+  };
+  class FakeNodeBase {
+    get nodeType(): number {
+      return state(this).type;
+    }
+  }
+  class FakeDocumentFragment extends FakeNodeBase {
+    querySelectorAll(selector: string): object[] {
+      return select(this, selector);
+    }
+  }
+  class FakeShadowRoot extends FakeDocumentFragment {
+    setHTMLUnsafe(): void {}
+  }
+  class FakeDomElement extends FakeNodeBase {
+    get tagName(): string {
+      return state(this).tag;
+    }
+    get shadowRoot(): object | null {
+      const own = state(this);
+      return own.shadowMode === "open" ? own.shadow : null;
+    }
+    matches(selector: string): boolean {
+      return selector.split(", ").includes(state(this).tag.toLowerCase());
+    }
+    querySelectorAll(selector: string): object[] {
+      return select(this, selector);
+    }
+    remove(): void {
+      const own = state(this);
+      removed.push(own.tag);
+      if (own.parent != null) {
+        const siblings = state(own.parent).children;
+        siblings.splice(siblings.indexOf(this), 1);
+        own.parent = null;
+      }
+    }
+    attachShadow(init: { mode: string }): object {
+      const root = make(new FakeShadowRoot(), 11, "#shadow-root");
+      const own = state(this);
+      own.shadow = root;
+      own.shadowMode = init.mode;
+      return root;
+    }
+    setHTMLUnsafe(): void {}
+  }
+  class FakeDocument extends FakeNodeBase {
+    querySelectorAll(selector: string): object[] {
+      return select(this, selector);
+    }
+    static parseHTMLUnsafe(): object {
+      return {};
+    }
+  }
+  const make = <T extends object>(node: T, type: number, tag: string, children: object[] = []): T => {
+    states.set(node, { type, tag, children: [], parent: null, shadow: null, shadowMode: "open" });
+    for (const child of children) {
+      append(node, child);
+    }
+    return node;
+  };
+  const element = (tag: string, children: object[] = []): FakeDomElement =>
+    make(new FakeDomElement(), 1, tag, children);
+  const body = element("BODY");
+  const documentNode = make(new FakeDocument(), 9, "#document", [element("HTML", [body])]);
+  const classes = {
+    Node: FakeNodeBase,
+    Element: FakeDomElement,
+    Document: FakeDocument,
+    DocumentFragment: FakeDocumentFragment,
+    ShadowRoot: FakeShadowRoot,
+  };
+  return { classes, element, append, body, documentNode, removed };
+}
+
+// A window with frame element classes (functions with a prototype, as in a browser), the fake DOM, and a
+// MutationObserver that records what it observes and whose callback the test calls.
 function windowScope() {
   const { scope } = fakeScope();
   const framePrototypes = new Map<string, object>();
@@ -248,30 +352,25 @@ function windowScope() {
     framePrototypes.set(name, prototype);
     scope[name] = FrameClass;
   }
-  const removed: string[] = [];
-  const node = (tagName: string, children: FakeNode[] = []): FakeNode => ({
-    nodeType: 1,
-    tagName,
-    matches: (selector: string) => selector.split(", ").includes(tagName.toLowerCase()),
-    querySelectorAll(selector: string): FakeNode[] {
-      return children.flatMap((child) => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
-    },
-    remove: () => removed.push(tagName),
-  });
-  const initialFrame = node("IFRAME");
-  const documentNode = { ...node("#document", [node("BODY", [initialFrame])]), nodeType: 9 };
+  const dom = fakeDom();
+  Object.assign(scope, dom.classes);
+  scope["document"] = dom.documentNode;
+  const observed: unknown[] = [];
   let callback: ((records: { addedNodes: unknown[] }[]) => void) | null = null;
-  scope["document"] = documentNode;
   scope["MutationObserver"] = class {
     constructor(observer: (records: { addedNodes: unknown[] }[]) => void) {
       callback = observer;
     }
     observe(target: unknown, init: { childList: boolean; subtree: boolean }) {
-      assert.equal(target, documentNode);
       assert.deepEqual(init, { childList: true, subtree: true });
+      observed.push(target);
     }
   };
-  return { scope, framePrototypes, node, removed, added: (nodes: unknown[]) => callback?.([{ addedNodes: nodes }]) };
+  const added = (nodes: unknown[]): void => {
+    assert.ok(callback != null, "the tripwire created an observer");
+    callback([{ addedNodes: nodes }]);
+  };
+  return { scope, framePrototypes, dom, observed, added };
 }
 
 test("the frame accessors trip, because the tripwire does not reach a child window", () => {
@@ -290,20 +389,115 @@ test("the frame accessors trip, because the tripwire does not reach a child wind
         }
       }
     }
-    const frameReports = reports.filter((r) => r.api.includes(".prototype."));
+    const frameReports = reports.filter((r) => r.api.startsWith("HTML") && r.api.includes(".prototype."));
     assert.equal(frameReports.length, FRAME_ELEMENTS.length * FRAME_MEMBERS.length, `strict ${strict}`);
+    assert.equal(reports.length, frameReports.length, "installing a window reports nothing else");
+  }
+});
+
+test("the HTML parsing methods that create declarative shadow roots trip", () => {
+  for (const strict of [true, false]) {
+    const { scope, dom } = windowScope();
+    const reports = install(scope, strict);
+    const reads: [string, () => unknown][] = [
+      ["Element.prototype.setHTMLUnsafe", () => Reflect.get(dom.classes.Element.prototype, "setHTMLUnsafe")],
+      ["ShadowRoot.prototype.setHTMLUnsafe", () => Reflect.get(dom.classes.ShadowRoot.prototype, "setHTMLUnsafe")],
+      ["Document.parseHTMLUnsafe", () => Reflect.get(dom.classes.Document, "parseHTMLUnsafe")],
+    ];
+    for (const [api, read] of reads) {
+      if (strict) {
+        assert.throws(read, TripwireError, api);
+      } else {
+        assert.equal(read(), undefined, api);
+      }
+    }
+    assert.deepEqual(
+      reports.map((r) => r.api),
+      reads.map(([api]) => api),
+    );
   }
 });
 
 test("frame elements are reported and removed at installation and when they enter the document", () => {
-  const { scope, node, removed, added } = windowScope();
+  const { scope, dom, observed, added } = windowScope();
+  dom.append(dom.body, dom.element("IFRAME"));
   const reports = install(scope, true);
-  assert.deepEqual(removed, ["IFRAME"], "the frame that was there before installation");
-  added([node("FRAME"), node("DIV", [node("SECTION", [node("EMBED")])]), node("SPAN")]);
-  added([{ nodeType: 3 }]);
-  assert.deepEqual(removed, ["IFRAME", "FRAME", "EMBED"]);
+  assert.deepEqual(dom.removed, ["IFRAME"], "the frame that was there before installation");
+  assert.deepEqual(observed, [dom.documentNode]);
+  added([
+    dom.element("FRAME"),
+    dom.element("DIV", [dom.element("SECTION", [dom.element("EMBED")]), dom.element("OBJECT")]),
+    dom.element("FRAMESET", [dom.element("FRAME")]),
+    dom.element("SPAN"),
+  ]);
+  added([{ nodeType: 3 }, null]);
+  assert.deepEqual(dom.removed, ["IFRAME", "FRAME", "EMBED", "OBJECT", "FRAMESET"]);
   assert.deepEqual(
     reports.map((r) => r.api),
-    ["<iframe> element", "<frame> element", "<embed> element"],
+    ["<iframe> element", "<frame> element", "<embed> element", "<object> element", "<frameset> element"],
+  );
+});
+
+test("every frame tag is removed, whatever its case", () => {
+  const { scope, dom, added } = windowScope();
+  install(scope, false);
+  for (const tag of FRAME_TAGS) {
+    added([dom.element(tag.toUpperCase())]);
+    added([dom.element(tag)]);
+  }
+  assert.deepEqual(
+    dom.removed.map((tag) => tag.toLowerCase()),
+    FRAME_TAGS.flatMap((tag) => [tag, tag]),
+  );
+});
+
+test("the frame watcher reads the DOM through the native accessors, not a node's own properties", () => {
+  const { scope, dom, added } = windowScope();
+  dom.append(dom.body, dom.element("IFRAME"));
+  Object.defineProperty(dom.documentNode, "querySelectorAll", { value: () => [] });
+  const reports = install(scope, true);
+  const disguised = dom.element("IFRAME");
+  Object.defineProperty(disguised, "nodeType", { value: 3 });
+  Object.defineProperty(disguised, "tagName", { value: "DIV" });
+  Object.defineProperty(disguised, "matches", { value: () => false });
+  Object.defineProperty(disguised, "remove", { value: () => undefined });
+  const host = dom.element("DIV", [dom.element("EMBED")]);
+  Object.defineProperty(host, "querySelectorAll", { value: () => [] });
+  added([disguised, host]);
+  assert.deepEqual(dom.removed, ["IFRAME", "IFRAME", "EMBED"]);
+  assert.deepEqual(
+    reports.map((r) => r.api),
+    ["<iframe> element", "<iframe> element", "<embed> element"],
+  );
+});
+
+test("frames in shadow roots are removed, and every shadow root attached after installation is observed", () => {
+  const { scope, dom, observed, added } = windowScope();
+  // An open root attached before installation, in the document, holding an object element.
+  const early = dom.element("DIV");
+  const earlyRoot = early.attachShadow({ mode: "open" });
+  dom.append(earlyRoot, dom.element("OBJECT"));
+  dom.append(dom.body, early);
+  // An open root attached before installation to an element that enters the document later.
+  const later = dom.element("SPAN");
+  const laterRoot = later.attachShadow({ mode: "open" });
+  dom.append(laterRoot, dom.element("EMBED"));
+  const reports = install(scope, true);
+  assert.deepEqual(dom.removed, ["OBJECT"]);
+  assert.ok(observed.includes(earlyRoot));
+  added([dom.element("SECTION", [later])]);
+  assert.deepEqual(dom.removed, ["OBJECT", "EMBED"]);
+  assert.ok(observed.includes(laterRoot));
+  // Roots attached after installation, closed ones included, are observed as they are created.
+  const closedRoot = dom.element("DIV").attachShadow({ mode: "closed" });
+  const openRoot = dom.element("DIV").attachShadow({ mode: "open" });
+  assert.ok(observed.includes(closedRoot) && observed.includes(openRoot));
+  assert.throws(
+    () => Object.defineProperty(dom.classes.Element.prototype, "attachShadow", { value: () => null }),
+    TypeError,
+  );
+  assert.deepEqual(
+    reports.map((r) => r.api),
+    ["<object> element", "<embed> element"],
   );
 });

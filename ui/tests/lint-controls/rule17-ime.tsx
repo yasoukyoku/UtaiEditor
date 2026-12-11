@@ -59,7 +59,7 @@ addEventListener("keydown", (e) => {
   if (e.key === "Enter") submit(); // @expect rule17
 });
 export const viaFactory = React.createElement("div", {
-  onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
+  onKeyDown: (e) => {
     if (e.key === "Enter") submit(); // @expect rule17
   },
 });
