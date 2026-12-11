@@ -9,6 +9,10 @@ Every step runs even when an earlier one fails, so one run lists every problem; 
 WORK must lie outside the repository. The script writes a marker file into it and refuses a folder that is not
 empty and has no marker, so it only ever clears folders that it created. The installed packages are kept between
 runs while the lock file and the Node version stay the same.
+
+On Windows npm is a .cmd launcher, which runs through cmd.exe, and cmd.exe rewrites unquoted arguments that hold
+characters such as & or %. So the steps that take a path (the build and the lint controls) run their tools with
+node directly, and a work path that holds any of those characters is refused.
 """
 import hashlib
 import os
@@ -21,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import CouldNotRun, Report, files, parser, read, run
 
 MARKER = '.utai-ui-work'
+# Characters that cmd.exe interprets in an unquoted argument.
+CMD_SPECIAL = set('&|<>^%!()"')
 STAMP = 'node_modules.stamp'
 # Files outside ui/ that the UI checks read: the design kit is linted with the UI style sheets, and the lint
 # controls compare the rule lists of the documentation with the implementation.
@@ -35,9 +41,11 @@ def inside(path, parent):
         return False
 
 
-def prepare(root, work):
+def prepare(root, work, windows=os.name == 'nt'):
     if inside(work, root) or inside(root, work):
         raise CouldNotRun('the work folder must lie outside the repository, and the repository outside it')
+    if windows and CMD_SPECIAL & set(str(work)):
+        raise CouldNotRun('the work path holds a character that cmd.exe interprets (& | < > ^ % ! ( ) "); choose another')
     if work.exists():
         if not work.is_dir():
             raise CouldNotRun('the work path exists and is not a folder')
@@ -141,17 +149,22 @@ def main():
     controls = work / 'controls'
     clear(dist)
     clear(controls)
-    # Each step passes only on exit status 0 and when its output shows that it checked something: a test runner
-    # that finds no test files, or a controls run that loads no case, also exits 0.
+    # Each step passes only on exit status 0, and the steps whose tools can exit 0 without checking anything (a test
+    # runner that finds no test file, a controls run that loads no case) must also print what they checked. ESLint,
+    # Stylelint and tsc fail by themselves when they find no input, and the coverage case of the lint controls checks
+    # that every source file and page gets the UI rules. The build and the controls take a path and run with node
+    # directly, not through npm.cmd and cmd.exe; they run the same commands as the package's build and lint:controls
+    # scripts.
+    vite = str(ui / 'node_modules' / 'vite' / 'bin' / 'vite.js')
     steps = [
         ('UI_ESLINT', 'ESLint', [npm, 'run', 'lint'], ()),
         ('UI_STYLELINT', 'Stylelint', [npm, 'run', 'lint:css'], ()),
         ('UI_TYPECHECK', 'type check', [npm, 'run', 'typecheck'], ()),
-        ('UI_BUILD', 'build', [npm, 'run', 'build', '--', '--outDir', str(dist), '--emptyOutDir'], (r'built in ',)),
+        ('UI_BUILD', 'build', [node, vite, 'build', '--outDir', str(dist), '--emptyOutDir'], (r'built in ',)),
         ('UI_DIST_CSP', 'CSP of the built pages',
          [sys.executable, '-I', '-B', str(Path(__file__).resolve().parent / 'check_ui_csp.py'), '--root', str(root),
           '--tree', str(dist)], (r'^ui-csp: checked [1-9]\d* pages in the build output$',)),
-        ('UI_LINT_CONTROLS', 'lint controls', [npm, 'run', 'lint:controls', '--', '--scratch', str(controls)],
+        ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'],
          # The summary lines of node --test start with a symbol ("tests 11", "fail 0").

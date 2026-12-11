@@ -2,6 +2,9 @@
 <html lang="en">
   <head>
     <title>control</title>
+    <meta name="theme-color" content="#101820" /> <!-- @expect colour -->
+    <meta name="description" content="A red editor" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
   </head>
   <body>
     <audio src="a"></audio> <!-- @expect rule9 -->
@@ -11,5 +14,11 @@
     <select></select> <!-- @expect form -->
     <input /> <!-- @expect form -->
     <div data-autoplay="1"></div>
+    <iframe src="about:blank"></iframe> <!-- @expect rule11 -->
+    <svg><rect fill="#ff0000" /></svg> <!-- @expect colour -->
+    <svg><rect stroke="rgb(0 0 0)" /></svg> <!-- @expect colour -->
+    <div style="color: red"></div> <!-- @expect colour -->
+    <svg><rect fill="url(#abc)" /></svg>
+    <div id="a" id="b"></div> <!-- @expect dupattr -->
   </body>
 </html>

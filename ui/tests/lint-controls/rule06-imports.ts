@@ -12,3 +12,5 @@ declare const require: (name: string) => unknown;
 export const howl = Howl;
 export const stream = () => import("hls.js"); // @expect rule6
 export const files = require("fs"); // @expect rule6
+export const streamTemplate = () => import(`hls.js`); // @expect rule6
+export const filesTemplate = require(`fs`); // @expect rule6

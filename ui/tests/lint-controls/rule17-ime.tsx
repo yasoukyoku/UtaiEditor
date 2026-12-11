@@ -50,6 +50,20 @@ export const typedReact = (e: React.KeyboardEvent<HTMLInputElement>) => {
   if (e.key === "Enter") submit(); // @expect rule17
 };
 
+// Positive: a handler typed through an aliased React type and attached in another file, a bare addEventListener,
+// and a handler passed as an object property.
+export function aliasTyped(e: ReactKeyboardEvent<HTMLInputElement>) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submit(); // @expect rule17
+});
+export const viaFactory = React.createElement("div", {
+  onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter") submit(); // @expect rule17
+  },
+});
+
 // Negative: guarded handlers.
 export function GoodReact() {
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {

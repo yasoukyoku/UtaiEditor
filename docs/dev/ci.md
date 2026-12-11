@@ -4,7 +4,7 @@ These checks use Python 3.12 or newer and its standard library. Rust checks use
 the channel in `rust-toolchain.toml`. Run commands from the repository root and
 set `CARGO_TARGET_DIR`, `CARGO_HOME`, `TMP` and `TEMP` to writable folders outside
 the repository. See [building.md](building.md) for the build environment.
-No check installs packages or updates a lock file. Set `PYTHONDONTWRITEBYTECODE=1`
+No check updates a lock file, and only `run_ui.py` installs packages: from the lock, into its work folder outside the repository. Set `PYTHONDONTWRITEBYTECODE=1`
 or use `python -I -B` to avoid Python cache files. Each executable script derives
 its default root from its own location and accepts `--root DIR` for another tree.
 
@@ -56,8 +56,8 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
 | `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.1 |
 | `gen_ui_tokens.py --check` | `ui/src/generated/tokens.css` equals the output of the design kit's own variable generator for the current tokens | ADR-0016 item 2; ADR-0023 item 3 |
-| `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside tests and fixtures, or every page of a build output, carries the Content Security Policy of UI lint rule 9 before any script or style | UI audio lint rule 9; ADR-0015 items 12, 13 |
-| `check_ui_tripwire.py` | Every module entry of a UI page and every worker imports the tripwire module first; other scripts and unverifiable workers fail | UI audio lint rule 11 |
+| `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside tests and fixtures, or every page of a build output, carries the Content Security Policy of UI lint rule 9 as a direct child of `<head>` before any script, style or link, with only the directives of that policy | UI audio lint rule 9; ADR-0015 items 12, 13 |
+| `check_ui_tripwire.py` | The first statement of every module entry of a UI page and of every worker imports the tripwire module, and no entry uses `import.meta.glob`; classic scripts and workers in any other form fail | UI audio lint rule 11 |
 
 The dependency configuration is checked separately:
 
@@ -95,7 +95,7 @@ before a release; the generator cannot infer them from a Rust dependency graph.
 
 The UI lint of ADR-0023 item 3 and [ui-audio-lint.md](ui-audio-lint.md) needs
 Node.js 26.14.0 (the version in `.node-version`) and the packages of
-`ui/package-lock.json`. One command runs all of it outside the working tree:
+`ui/package-lock.json`. One command runs the checks that need Node.js, outside the working tree:
 
 ```sh
 python -I -B tools/ci/run_ui.py --work <folder outside the repository>
@@ -106,14 +106,22 @@ It copies the tracked files of `ui/`, `docs/design/mockups/kit.css`,
 with `npm ci --ignore-scripts` (add `--offline` to use only the npm cache), and
 then runs, continuing after a failure so that one run lists every problem:
 
-1. ESLint over the package: rules 1 to 8 and 15 to 17 of the UI audio lint,
-   native form controls outside `ui/src/kit/`, and colour literals in script
-   strings outside `ui/src/generated/`; for HTML, rule 9's tags and attributes
-   and the form controls, through html-eslint;
+1. ESLint over the package: rules 1 to 8, 11 (frames and the worker forms)
+   and 15 to 17 of the UI audio lint; native form controls outside
+   `ui/src/kit/`; colour literals in script strings outside `ui/src/generated/`
+   (a colour function anywhere in a string; a string that is a hexadecimal
+   colour, except a selector or an element id; any hexadecimal or named colour
+   in a style object, an element style, a canvas colour, a gradient stop or an
+   SVG colour attribute); and every `var(--name)` in a script string defined by
+   a style sheet under `ui/src/` or in the same file. For HTML, through
+   html-eslint: rule 9's tags and attributes, frames, the form controls, colour
+   literals in colour attributes and `style` and in a `content` attribute that
+   is a colour, and repeated attributes;
 2. Stylelint over every style sheet of the package and the design kit: colour
    literals only in custom property definitions of a generated token source
    (a file listed in `stylelint.config.js` whose first comment is the generator
-   header), every `var(--name)` defined, no media files in `url()` (rule 10);
+   header), system colours in colour properties and `--c-` tokens, every
+   `var(--name)` defined, no media files in `url()` (rule 10);
 3. the type check of the sources, the build configuration and the Node tests;
 4. the production build into `<folder>/dist`, whose last step scans the whole
    output folder for media files and audio or video `data:` URLs (rule 10);
@@ -121,13 +129,26 @@ then runs, continuing after a failure so that one run lists every problem:
 6. the lint controls (`ui/scripts/check-lint-controls.js`);
 7. the tripwire tests (`node --test`).
 
-A step passes only when it exits with status 0 and its output shows that it
-checked something: a build time, a page count, a case count with no failures, a
-test count above zero. A test runner that finds no files also exits 0.
+A step passes only when it exits with status 0, and the steps whose tools can
+exit 0 without checking anything must also show what they checked: a build
+time, a page count, a case count with no failures, a test count above zero (a
+test runner that finds no files exits 0). ESLint, Stylelint and `tsc` fail by
+themselves when they find no input, and the controls check that every source
+file and page of the package gets the UI rules. The build and the controls
+take a path argument, so they run with `node` directly instead of through
+npm's `.cmd` launcher, whose `cmd.exe` would rewrite characters such as `&`
+and `%`; a work path holding such a character is refused.
+
+The Python checks of the UI (`gen_ui_tokens.py --check`, `check_ui_csp.py`
+and `check_ui_tripwire.py`) need no Node.js and run in `run_all.py`;
+`run_ui.py` runs `check_ui_csp.py --tree` again on the build output.
 
 The rule lists live in `ui/lint/`, one source each: `media-globals.json` (rule 1,
 also guarded by the runtime tripwire), `audio-packages.json` (rule 6, also read
-by `check_locks.py`), and `rules.js` for the rest; `eslint-plugin.js` and
+by `check_locks.py`), `named-colours.json` (the CSS named colours, taken from
+Stylelint's own list), `bundle-scan.js` (the media file extensions of rule 10,
+shared by the Stylelint rule and the output scan), the system colours in
+`stylelint-plugin.js`, and `rules.js` for the rest; `eslint-plugin.js` and
 `stylelint-plugin.js` hold the local rules. Each kind of selector check is its
 own local rule (`utai/syntax-*`), because a later ESLint configuration object
 replaces a rule's options instead of merging them; a group of files can then
@@ -147,16 +168,29 @@ folder). The runner further checks that every page and source file of the
 package gets the UI rules, that the generated token sheet and the design kit
 fail the colour rule under any other file name, that the rule lists of
 `ui-audio-lint.md` equal those of `ui/lint/`, and that real Vite builds with
-this package's configuration fail on a media file in `public/` and on a small
-audio file inlined as a `data:` URL, while a clean project builds.
+this package's configuration fail on a media file in `public/` and on an audio
+file inlined as a `data:` URL with `?inline` (the configuration itself inlines
+no asset, which the Content Security Policy would block), while a clean project
+builds. These builds write into a new folder that the runner creates inside
+the scratch folder it is given and removes when every case passes; it keeps
+the folder of a failed run for inspection, never clears the scratch folder
+itself, and refuses one that lies inside the UI package or contains it.
 
-The tripwire module (`ui/src/tripwire/`) is imported first by every window entry
-and worker, which `check_ui_tripwire.py` checks. Its tests run on fake global
-objects: every guarded name throws in strict builds and returns `undefined` in
-release builds, reports go out in both, accessors cannot be replaced, and
-`play()` rejects unless the element is muted and marked as the clock slave. A
+The tripwire module (`ui/src/tripwire/`) is imported by the first statement of
+every window entry and worker, which `check_ui_tripwire.py` checks. Its tests
+run on fake global objects shaped as a window and as a worker: every guarded
+name throws in strict builds and returns `undefined` in release builds, reports
+go out in both, accessors cannot be replaced, `play()` rejects unless the
+element is muted and marked as the clock slave as the native accessors read
+them, the frame accessors trip, and frame elements are reported and removed. A
 global that cannot be replaced is reported during installation instead of
-stopping it.
+stopping it. Which builds are strict is a small function with its own test.
+
+In the development server, Vite injects the page's CSS as `<style>` elements,
+which the page's `style-src 'self'` would block. A plugin of
+`ui/vite.config.ts` that runs only in the development server gives those
+elements a fresh nonce (Vite's `html.cspNonce`) and adds it to `style-src` in
+the page's policy; built pages keep their policy unchanged.
 
 The work folder must lie outside the repository. The script writes a marker
 file into it and refuses a folder that is not empty and has no marker, so it
@@ -328,7 +362,8 @@ The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
 version of `.node-version` (without setup-node's package cache), prints the
 tool versions and runs `run_ui.py` with its work folder in the runner's
 temporary folder. `npm ci` downloads the locked packages from the npm registry
-and checks them against the integrity hashes of the lock.
+and checks them against the integrity hashes of the lock. Its steps print
+ASCII as well.
 
 Actions are pinned by full commit SHA with the release tag in a comment. A new
 action, runner label, Python or tool version is a reviewed change of the SHA or
@@ -336,7 +371,8 @@ hash in the workflow. The summary runs with `python -X utf8` because the runner'
 legacy code page cannot print every character; the child checks print ASCII.
 
 The advisories check runs only in CI, because it fetches the RustSec database.
-It is the only check that needs the network. A new advisory can turn an
+It and the package install of `run_ui.py` are the only steps that need the
+network. A new advisory can turn an
 unchanged commit red; that is intended.
 
 Hosted images are rebuilt every week and change Visual Studio versions: on

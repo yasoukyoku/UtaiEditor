@@ -3,14 +3,17 @@
 // never fires passes every build, so each rule must be shown to fire on code that breaks it, for the right reason
 // and on the right line, and to stay quiet where it must not apply. Usage:
 //
-//   node scripts/check-lint-controls.js --scratch <folder outside the UI package>
+//   node scripts/check-lint-controls.js --scratch <folder>
 //
-// The scratch folder receives the build-output controls of rule 10 (tools/ci/run_ui.py passes one).
+// The build-output controls of rule 10 write into a new subfolder (lint-controls-XXXXXX) that the script creates in
+// the scratch folder and removes when every case passes; it is kept for inspection when a case fails. The script
+// never clears the scratch folder itself, and refuses one that lies inside the UI package or contains it
+// (tools/ci/run_ui.py passes a folder of its work folder).
 // Groups of cases:
 //   1. tests/lint-controls/manifest.json: each control file is linted under a virtual path with ESLint or
 //      Stylelint and this package's configuration. Lines marked "@expect <tag> ..." name the rule tags that must be
-//      reported on that line ("rule1" ... "rule17", "form", "colour", "cssvar"). Every other message fails the case,
-//      including parse errors and messages of other rules.
+//      reported on that line ("rule1" ... "rule17", "form", "colour", "cssvar", and "dupattr" for a repeated HTML
+//      attribute). Every other message fails the case, including parse errors and messages of other rules.
 //   2. Coverage: every source file and page of the package gets the UI rules.
 //   3. Token sources: the real generated style sheets fail the colour rule when they are not token sources.
 //   4. The rule lists of docs/dev/ui-audio-lint.md equal the lists in lint/.
@@ -47,6 +50,12 @@ function caseResult(name, problems) {
   }
 }
 
+// Whether `child` is `parent` or lies inside it.
+function within(child, parent) {
+  const relative = path.relative(parent, child);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
 function scratchFolder() {
   const index = process.argv.indexOf("--scratch");
   const value = index >= 0 ? process.argv[index + 1] : undefined;
@@ -54,16 +63,16 @@ function scratchFolder() {
     throw new Error("--scratch <folder> is required; the rule 10 controls write builds there");
   }
   const folder = path.resolve(value);
-  const relative = path.relative(UI, folder);
-  if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) {
-    throw new Error("the scratch folder must lie outside the UI package");
+  if (within(folder, UI) || within(UI, folder)) {
+    throw new Error("the scratch folder must lie outside the UI package and must not contain it");
   }
-  fs.rmSync(folder, { recursive: true, force: true });
   fs.mkdirSync(folder, { recursive: true });
-  return folder;
+  return fs.mkdtempSync(path.join(folder, "lint-controls-"));
 }
 
 const TAG = /UI lint (?:rule (\d+)|(form controls)|(colour literals)|(CSS variables)):/;
+// Rules of other packages whose messages carry no tag.
+const RULE_TAGS = { "html/no-duplicate-attrs": "dupattr" };
 function tagOf(text) {
   const match = TAG.exec(text);
   if (match == null) {
@@ -123,7 +132,7 @@ async function lintCase(eslint, entry, text) {
   }
   const [result] = await eslint.lintText(text, { filePath: target, warnIgnored: true });
   return result.messages.map((m) => ({
-    key: `${m.line}:${m.ruleId == null ? "fatal" : (tagOf(m.message) ?? `other(${m.ruleId})`)}`,
+    key: `${m.line}:${m.ruleId == null ? "fatal" : (tagOf(m.message) ?? RULE_TAGS[m.ruleId] ?? `other(${m.ruleId})`)}`,
     line: m.line,
     text: m.message,
   }));
@@ -179,10 +188,12 @@ async function coverage(eslint) {
       continue;
     }
     const config = await eslint.calculateConfigForFile(file);
+    const generated = relative.startsWith("src/generated/");
     const needed = file.endsWith(".html")
-      ? ["html/no-restricted-tags", "html/no-restricted-attrs"]
+      ? ["html/no-restricted-tags", "html/no-restricted-attrs", "html/no-restricted-attr-values", "html/no-duplicate-attrs"]
       : ["no-restricted-globals", "no-restricted-imports", "utai/syntax-base", "utai/syntax-module-loads",
-          "utai/syntax-popout", "utai/ime-safe-enter", "utai/silent-notification", "utai/no-notification-sound"];
+          "utai/syntax-popout", "utai/ime-safe-enter", "utai/silent-notification", "utai/no-notification-sound",
+          "utai/worker-form", "utai/css-variable-defined", ...(generated ? [] : ["utai/colour-literals"])];
     for (const name of needed) {
       if (!on(config, name)) {
         problems.push(`${relative}: ${name} is not on`);
@@ -329,8 +340,9 @@ async function viteBuilds(scratch) {
   const page = '<!doctype html>\n<html lang="en"><head><title>c</title></head><body><script type="module" src="/main.js"></script></body></html>\n';
   const projects = [
     ["a media file in public/", { "index.html": page, "main.js": "document.title = 'c';\n", "public/x.wav": tinyWav() }, "x.wav"],
-    ["a small audio import inlined as a data URL",
-      { "index.html": page, "main.js": "import tone from './tone.wav';\ndocument.title = tone;\n", "tone.wav": tinyWav() }, "data:audio/"],
+    // The configuration inlines no asset by itself (assetsInlineLimit 0); ?inline still does.
+    ["an audio import inlined as a data URL",
+      { "index.html": page, "main.js": "import tone from './tone.wav?inline';\ndocument.title = tone;\n", "tone.wav": tinyWav() }, "data:audio/"],
     ["a clean project", { "index.html": page, "main.js": "document.title = 'c';\n" }, null],
   ];
   for (const [index, [label, files, wanted]] of projects.entries()) {
@@ -371,6 +383,11 @@ async function main() {
   await outputScan(scratch);
   await viteBuilds(scratch);
   console.log(`lint controls: ${cases} cases, ${failures.length} failed`);
+  if (failures.length === 0) {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  } else {
+    console.log(`the build-output controls are kept in ${scratch}`);
+  }
   process.exitCode = failures.length > 0 ? 1 : 0;
 }
 

@@ -20,8 +20,9 @@ const {
 const HEADER = /\bGENERATED\b[\s\S]*\bSource:\s*tokens\.json\b/;
 const HEX = /(^|[^\w#&-])#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})(?![\w-])/i;
 const COLOUR_FUNCTION = /(^|[^\w-])(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i;
-// CSS system colours (current and deprecated), checked in colour-bearing properties only, because the same words
-// can be custom identifiers elsewhere (an animation called "highlight").
+// CSS system colours (current and deprecated), checked in colour-bearing properties and in custom properties whose
+// names look like colours (the --c- tokens), because the same words can be custom identifiers elsewhere (an
+// animation called "highlight", a grid area called "menu", "background" in a transition list).
 const SYSTEM_COLOURS = [
   "AccentColor", "AccentColorText", "ActiveText", "ButtonBorder", "ButtonFace", "ButtonText", "Canvas", "CanvasText",
   "Field", "FieldText", "GrayText", "Highlight", "HighlightText", "LinkText", "Mark", "MarkText", "SelectedItem",
@@ -32,6 +33,7 @@ const SYSTEM_COLOURS = [
 ];
 const SYSTEM_COLOUR = new RegExp(`(^|[\\s,(/])(${SYSTEM_COLOURS.join("|")})(?=$|[\\s,)/])`, "i");
 const COLOUR_PROPERTY = /color|background|border|outline|fill|stroke|shadow|caret|accent|column-rule|text-decoration|scrollbar/i;
+const COLOUR_TOKEN = /^--c-/;
 const VAR_USE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const VAR_DEF = /(--[A-Za-z0-9_-]+)\s*:/g;
 
@@ -102,7 +104,7 @@ const colourRule = (primary, options) => (root, result) => {
     const found =
       value.match(HEX)?.[0]?.trim() ??
       value.match(COLOUR_FUNCTION)?.[0]?.trim() ??
-      (COLOUR_PROPERTY.test(decl.prop) || decl.prop.startsWith("--") ? value.match(SYSTEM_COLOUR)?.[2] : undefined);
+      (COLOUR_PROPERTY.test(decl.prop) || COLOUR_TOKEN.test(decl.prop) ? value.match(SYSTEM_COLOUR)?.[2] : undefined);
     if (found != null) {
       report({ ruleName: COLOUR_RULE, result, node: decl, message: colourMessages.rejected(found), word: found });
     }

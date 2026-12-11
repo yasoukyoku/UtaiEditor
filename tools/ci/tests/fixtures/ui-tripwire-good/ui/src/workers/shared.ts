@@ -1,2 +1,2 @@
-export type { Options } from "../types";
 import "../tripwire";
+export type { Options } from "../types";

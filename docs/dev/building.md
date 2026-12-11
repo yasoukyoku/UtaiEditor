@@ -64,6 +64,8 @@ Every build uses `--locked`, so a build never changes `Cargo.lock` (ADR-0019 ite
 - A directory junction from `ui/node_modules` to a folder outside the working tree is not used. Git follows the junction and lists `ui/node_modules/` as an ignored folder, so the tree no longer passes the check below, and other tools that walk the working tree may follow it as well.
 - No package of the current lock needs an install script on Windows (the only one, `fsevents`, is macOS-only and optional), so installs run with `--ignore-scripts`. A new dependency that needs one is a reviewed change.
 - The type check runs `tsc` with `noEmit`, so it writes no `*.tsbuildinfo` file.
+- `run_ui.py` runs the build and the lint controls with `node` directly (`node node_modules/vite/bin/vite.js build ...`), not through `npm run`, because npm's `.cmd` launcher passes its arguments through `cmd.exe`, which rewrites characters such as `&` and `%` in a path.
+- The development server (`npm run dev` in the copy) gives the `<style>` elements it injects a fresh nonce and adds that nonce to `style-src` in the page's Content Security Policy; without it the page's `style-src 'self'` would block the CSS. Built pages keep their policy unchanged, and the configuration inlines no asset as a `data:` URL.
 - npm keeps its cache per user, outside the working tree.
 
 ## Checking that the working tree stays clean
