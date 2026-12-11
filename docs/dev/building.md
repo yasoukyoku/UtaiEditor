@@ -8,7 +8,7 @@ This document describes how to build UtaiEditor from a clone of this repository 
 | --- | --- | --- |
 | Rust | 1.100.1 (stable), components rustfmt and clippy, target `x86_64-pc-windows-msvc` | `rust-toolchain.toml` |
 | Node.js (UI build) | 26.14.0 | `.node-version` and `engines` in `ui/package.json` |
-| MSVC linker and Windows SDK | Needed for linking. The exact versions are not pinned yet (ADR-0019 item 6). | - |
+| MSVC linker and Windows SDK | Needed for linking. Not pinned (ADR-0024): `python -I -B tools/ci/check_toolchain.py` prints the versions it detects, and CI prints them in the log of every run, including runs that build a release. | - |
 
 Install the Rust toolchain with rustup:
 

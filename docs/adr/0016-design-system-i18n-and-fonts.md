@@ -1,6 +1,6 @@
 # ADR-0016: Design system, i18n and fonts
 
-- Status: Accepted; items 4, 6 and 18 superseded by ADR-0022
+- Status: Accepted; items 4, 6 and 18 superseded by ADR-0022; item 14 superseded by ADR-0023
 - Date: 2026-12-06
 
 ## Context
@@ -76,7 +76,7 @@ Canvas:
 
 Lint, enforced in CI from the first commit:
 
-14. CI rejects colour literals outside the token source, undefined CSS variables, native form controls outside the control kit, and Han or kana characters in source strings outside tests and language data. The Han and kana check covers TS, Rust and Python, including panic and assert messages. CI also rejects browser audio, media and speech APIs in UI code. This implements the rule of ADR-0008 that the UI makes no sound and all audio is native. The rule set is listed in `docs/dev/ui-audio-lint.md`. It includes: no-restricted-globals with checkGlobalObject; member and createElement selectors; react/forbid-elements; string-literal media tags; import and package denylists; worker sources; the HTML and CSP checks; and bundle asset checks. A runtime tripwire in every window and worker (`docs/dev/ui-audio-lint.md` rule 11) and the shell's muting and audio-state guard (ADR-0015 item 12, ADR-0013 item 4b) back these rules for code that lint cannot see. The same document lists the related UI checks for the audio clock source, window pop-outs, browser storage and IME-safe Enter (ADR-0008, ADR-0015), and dependency checks owned by ADR-0019 (rules 7 and 14) and ADR-0020 (rule 13).
+14. CI rejects colour literals outside the token source, undefined CSS variables, native form controls outside the control kit, and Han or kana characters in source strings outside tests and language data. The Han and kana check covers TS, Rust and Python, including panic and assert messages. CI also rejects browser audio, media and speech APIs in UI code. This implements the rule of ADR-0008 that the UI makes no sound and all audio is native. The rule set is listed in `docs/dev/ui-audio-lint.md`. It includes: no-restricted-globals with checkGlobalObject; member and createElement selectors; react/forbid-elements; string-literal media tags; import and package denylists; worker sources; the HTML and CSP checks; and bundle asset checks. A runtime tripwire in every window and worker (`docs/dev/ui-audio-lint.md` rule 11) and the shell's muting and audio-state guard (ADR-0015 item 12, ADR-0013 item 4b) back these rules for code that lint cannot see. The same document lists the related UI checks for the audio clock source, window pop-outs, browser storage and IME-safe Enter (ADR-0008, ADR-0015), and dependency checks owned by ADR-0019 (rules 7 and 14) and ADR-0020 (rule 13). (superseded by ADR-0023)
 
 i18n:
 

@@ -40,11 +40,11 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 
 | Command after `python -I -B tools/ci/` | Enforced rule | Authority |
 | --- | --- | --- |
-| `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0016 item 14; ADR-0018 item 4 |
+| `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0023 item 3; ADR-0018 item 4 |
 | `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases and npm updater packages fail | ADR-0019 items 4, 7, 8; UI audio lint rules 7 and 14 |
 | `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies | UI audio lint rule 13; ADR-0017 item 2a |
 | `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
-| `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 items 3, 6 |
+| `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0024 item 2 |
 | `check_version.py` | Every workspace member inherits its version; UI, shell and Tauri JSON copies equal `workspace.package.version` | ADR-0018 items 9, 10 |
 | `build_id.py [--label LABEL]` | Use the single version plus an optional public label, rejecting a run of seven hex characters | ADR-0018 items 9, 10 |
 | `commit_msg.py FILE` | Conventional English subjects, length and body separation, no internal identifiers or session links | ADR-0018 items 7, 8, 11 |
@@ -194,9 +194,9 @@ failure. Keep entries narrow and remove them as their reason stops applying.
 | `no-tests.txt` | one empty skeleton package per line; the error crate has tests and is excluded; remove an entry when tests are added |
 | `privacy.txt` | the reviewed rules described above |
 
-`toolchain-pins.toml` currently records `unpinned` for the MSVC toolset and
-Windows SDK. The check reports detected versions and a note; it does not invent
-a pin. Replace these values only after review. A real pin fails on a different
+`toolchain-pins.toml` records `unpinned` for the MSVC toolset and Windows SDK:
+ADR-0024 decides that they are reported, not pinned. The check reports detected
+versions and a note; it does not invent a pin. A value here needs a new ADR. A real pin fails on a different
 or undetected version. Detection first uses `VCToolsVersion` and
 `WindowsSDKVersion`, then vswhere and the toolset default file, or the Installed
 Roots registry key and installed SDK include directories. Detection restrictions
@@ -256,11 +256,15 @@ It is the only check that needs the network. A new advisory can turn an
 unchanged commit red; that is intended.
 
 Hosted images are rebuilt every week and change Visual Studio versions: on
-2026-11-20 GitHub announced that its Windows Server 2025 images moved to Visual
-Studio 2027 and began retiring the Visual Studio 2026 labels. The MSVC toolset
-and Windows SDK therefore stay unpinned here, and the toolchain check reports
-what the runner has. A real pin needs a toolset installed on every run or a
-runner whose image the project controls; ADR-0019 leaves that choice open.
+2026-11-20 GitHub announced that its Windows Server 2025 images had been
+upgraded to what it then called Visual Studio 2027, and that the
+version-specific Visual Studio 2026 labels would begin deprecation on
+2026-12-01; on 2026-12-03 it explained that this was version 18.12 of Visual
+Studio 2026, whose rename Microsoft had paused. The MSVC toolset and Windows
+SDK therefore stay unpinned here, and the toolchain check reports what the
+runner has. A real pin needs a side-by-side toolset that the image keeps, a
+toolset installed on every run, or a runner whose image the project controls;
+ADR-0024 decides against all three.
 On 2026-12-10 the label resolved to the Visual Studio 2026 image, with MSVC
 toolset 14.52.37025 and Windows SDK 10.0.26100.0. The job ran in an interactive
 session with a desktop shell, so windowed shells can probably start there; no

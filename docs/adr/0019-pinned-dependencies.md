@@ -1,6 +1,6 @@
 # ADR-0019: Pinned dependencies: nothing nightly or self-updating
 
-- Status: Accepted
+- Status: Accepted; items 1 and 6 superseded by ADR-0024
 - Owner review: 2026-12-07, item 13 confirmed
 - Date: 2026-12-06
 
@@ -33,7 +33,7 @@ External facts as of 2026-12 (the planned stack):
 
 ### The rule
 
-1. The implementation language is not fixed by this rule. Nothing nightly, pre-release or self-updating is used, in the product or in its build, except as item 2 allows, and nothing whose version can change without our action. Every dependency is pinned to an exact version and, where its package system allows, to a hash.
+1. The implementation language is not fixed by this rule. Nothing nightly, pre-release or self-updating is used, in the product or in its build, except as item 2 allows, and nothing whose version can change without our action. Every dependency is pinned to an exact version and, where its package system allows, to a hash. (superseded by ADR-0024)
 2. A dependency that exists only as a nightly or pre-release build may be used only when all of these hold: it is pinned to one tested build, mirrored by us, labelled experimental, optional and never a default, and it never follows a nightly channel. Such a use needs an entry on the exception list of item 7. A pre-release is never chosen when a stable release exists.
 
 ### Toolchains and lockfiles
@@ -41,7 +41,7 @@ External facts as of 2026-12 (the planned stack):
 3. Rust uses the stable channel only, with no nightly features. rust-toolchain.toml pins the exact patch version (currently 1.100.1), with its components and targets. CI asserts that `rustc -V` equals the pin and that RUSTUP_TOOLCHAIN and RUSTC_BOOTSTRAP are unset, and every build uses `--locked`. Cargo.lock is committed.
 4. npm dependencies use exact versions: no `^`, `~`, `>=`, `*`, `x` or `latest`. Installs run `npm ci` only, and package-lock.json is committed. The Node.js version of the UI build is pinned in `engines` and in a toolchain file.
 5. Python lane dependencies are locked in uv.lock with a hash for every artefact, and uv itself is a hash-pinned binary that never updates itself (ADR-0011).
-6. The MSVC toolset and Windows SDK versions of the build machines are recorded and asserted in CI, like the Rust version. The VC++ runtime ships app-local, or Rust binaries link with `+crt-static`. Processes that load ORT need the VC++ runtime DLLs app-local in any case (inferred; ORT imports MSVCP140). The system VC++ runtime version is probed and logged at start (item 11).
+6. The MSVC toolset and Windows SDK versions of the build machines are recorded and asserted in CI, like the Rust version. The VC++ runtime ships app-local, or Rust binaries link with `+crt-static`. Processes that load ORT need the VC++ runtime DLLs app-local in any case (inferred; ORT imports MSVCP140). The system VC++ runtime version is probed and logged at start (item 11). (superseded by ADR-0024)
 
 ### Enforcement
 
@@ -55,7 +55,7 @@ External facts as of 2026-12 (the planned stack):
 11. Layers that we cannot pin are probed and logged at start, and problems in them stay diagnosable:
     - GPU drivers, Windows ML EPs and the DirectML.dll version (ADR-0010);
     - the OS audio stack, logged at every stream open (ADR-0020 item 19), and audio-session state (a persisted mute, a per-app device preference, communications ducking), which the engine watches and shows as a reason for silence (ADR-0020 item 17);
-    - the VC++ runtime (item 6);
+    - the VC++ runtime (ADR-0024 item 2);
     - enterprise policies and environment variables that change web-engine behaviour; the shell reads and logs the WebView2 policy values under HKLM and HKCU at every start (ADR-0015 item 8).
 
     A probe that fails is logged as unknown with its error code, never omitted. Where a fallback exists, it is taken visibly and logged as a fact (ADR-0010, ADR-0013); nothing degrades silently.
@@ -70,7 +70,7 @@ External facts as of 2026-12 (the planned stack):
 
 ### Pinned stack as of 2026-12-06
 
-14. The tables below record the pins chosen on 2026-12-06 and the risk rating (low, medium or high) from the dependency research. Dates are release dates. From then on, the lockfiles and toolchain files in the repository are the source of truth, and a pin changes only through item 12. Versions named in these tables and in the Decision text of other ADRs record the pins of 2026-12-06. A planned upgrade under item 12 changes the lockfiles and toolchain files and needs no superseding ADR, unless it changes a rule.
+14. The tables below record the pins chosen on 2026-12-06 and the risk rating (low, medium or high) from the dependency research. Dates are release dates. From then on, the lockfiles and toolchain files in the repository are the source of truth, and a pin changes only through item 12. Versions named in these tables, and in the Decision text of other ADRs that give no other date, record the pins of 2026-12-06. A planned upgrade under item 12 changes the lockfiles and toolchain files and needs no superseding ADR, unless it changes a rule.
 
 Build toolchains:
 
@@ -147,7 +147,7 @@ Later phases and UTAU (ADR-0008, ADR-0009):
 
 Easier:
 
-- Nothing in the product changes unless we change it. A report names the exact version of every part that ran, including the layers we cannot pin (item 11).
+- Nothing in the product changes unless we change it, apart from what the MSVC toolset and Windows SDK of the build machine contribute, which are reported, not pinned (ADR-0024). A report names the exact version of every part that ran, including the layers we cannot pin (item 11).
 - A release can be rebuilt from the repository, the vendored sources and the archive, with no network access (items 9 and 10).
 - A runtime that misbehaves after an upgrade can be rolled back, because the previous build stays in the archive and the launcher keeps the previous version (ADR-0018).
 
@@ -156,7 +156,7 @@ Harder:
 - Every upgrade is our work: we watch upstream releases and security advisories ourselves, including the 2-week web-engine train (ADR-0018).
 - The archive grows by gigabytes for every lane and every runtime version, and its hosting is open until distribution is designed.
 - Frozen pins get no upstream fixes: the dml lane on ORT 1.24.4 and the cuda12-legacy lane on torch 2.14.1 cu126 (ADR-0010).
-- We maintain our own ORT binding (ADR-0010) and, if the built-in resampler takes the WORLD-family or straycat-rs route (ADR-0009), our own WORLD bindings. Vendored C builds (QuickJS-NG, the libopus fallback, and WORLD on that route) depend on the pinned MSVC toolset.
+- We maintain our own ORT binding (ADR-0010) and, if the built-in resampler takes the WORLD-family or straycat-rs route (ADR-0009), our own WORLD bindings. Vendored C builds (QuickJS-NG, the libopus fallback, and WORLD on that route) depend on the MSVC toolset of the build machine, which is reported, not pinned (ADR-0024).
 - Fast-moving dependencies (wasapi, rubato, dockview, uv, Tauri) fall behind upstream between planned upgrades, and a catch-up may bring several breaking changes at once.
 - GPU drivers, Windows ML EPs, the OS audio stack and enterprise policies stay outside our control. We can only probe, log and fall back.
 
@@ -180,7 +180,6 @@ Risks and how we watch them:
 
 ## Open questions
 
-- Which MSVC toolset and Windows SDK versions are pinned. No version has been researched yet.
 - Which binaries ship the VC++ runtime app-local and which link `+crt-static`. ORT's DLLs import MSVCP140, so every lane that loads ORT needs the runtime DLLs whatever the Rust binaries do (inferred). The redistribution terms for an app-local runtime are still to be checked.
 - How an entry is approved for the exception list, and where the list lives in the repository.
 - Where the archive is hosted and how long it keeps each version. This is decided with distribution (ADR-0018).

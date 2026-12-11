@@ -90,7 +90,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
     - Source separation (MSST/VR) and audio cover conversion are optional components in the node workflow. There is no yt-dlp download tool. Video input and output, if added later, would be an optional component because it needs an external dependency such as ffmpeg.
     - MP3 encoding is an optional component.
     - Zero-shot singing models come later; the interface stays open for them.
-14. Component UI contributions are bound by the rule that the UI makes no sound and all audio is native (ADR-0008), backed by the lint of ADR-0016 and the webview muting of ADR-0015.
+14. Component UI contributions are bound by the rule that the UI makes no sound and all audio is native (ADR-0008), backed by the lint of ADR-0023 item 3 and the webview muting of ADR-0015.
 
 ## Consequences
 
