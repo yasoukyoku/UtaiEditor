@@ -110,16 +110,23 @@ then runs, continuing after a failure so that one run lists every problem:
    and 15 to 17 of the UI audio lint; native form controls outside
    `ui/src/kit/`; colour literals in script strings outside `ui/src/generated/`
    (a colour function anywhere in a string; a string that is a hexadecimal
-   colour, except as a selector, an element id or an `href`, or as a fragment
-   compared with, switched on or assigned to `.hash`, assigned to `.href`, or
-   passed to `history.pushState`, `replaceState`, `location.assign` or
-   `replace`; in a colour position, a hexadecimal colour anywhere in the value,
-   a named colour in a colour-bearing or custom property, and a system colour
-   in a colour-bearing property or a `--c-` token. A colour position is a
-   style object (the `style` prop or a `style` property, an object annotated,
-   asserted or satisfying `CSSProperties`, or a later argument of
-   `Object.assign(element.style, ...)`), an element style or its `cssText`, a
-   canvas colour, a gradient stop or an SVG colour attribute); and every `var(--name)` in a script string defined by a style sheet
+   colour, except as the first argument of `querySelector`,
+   `querySelectorAll`, `closest`, `matches` or `getElementById`, as an `href`,
+   `id`, `htmlFor` or `xlinkHref` object key or JSX attribute, or as a
+   fragment compared with, switched on or assigned to `.hash`, assigned to
+   `.href`, or passed to `history.pushState`, `replaceState`,
+   `location.assign` or `replace` (elsewhere, `setAttribute` and `.id`
+   included, it is reported); in a colour position, a hexadecimal colour
+   anywhere in the value, a named colour in a colour-bearing or custom
+   property, and a system colour in a colour-bearing property or a `--c-`
+   token. A colour position is a style object (the `style` prop or a `style`
+   property, an object annotated, asserted or satisfying `CSSProperties` or a
+   union or intersection that contains it, or a later argument of
+   `Object.assign(element.style, ...)`; the values of a
+   `Record<string, CSSProperties>` map, an object returned by a function typed
+   `CSSProperties` and the result of `useMemo<CSSProperties>` are not read),
+   an element style or its `cssText`, a canvas colour, a gradient stop or an
+   SVG colour attribute); and every `var(--name)` in a script string defined by a style sheet
    under `ui/src/` or in the same file (a name built at run time fails). For
    HTML, through html-eslint: rule 9's tags and attributes, frames, declarative
    shadow roots, the form controls outside the control kit, colour literals in
@@ -135,7 +142,9 @@ then runs, continuing after a failure so that one run lists every problem:
    output folder for media files and audio or video `data:` URLs (rule 10);
 5. `check_ui_csp.py --tree` on the built pages;
 6. the lint controls (`ui/scripts/check-lint-controls.js`);
-7. the tripwire tests (`node --test`).
+7. the tripwire tests (`node --test`);
+8. the lint controls once more with a scratch folder inside the package, which
+   they must refuse before writing anything.
 
 A step passes only when it exits with status 0, and the steps whose tools can
 exit 0 without checking anything must also show what they checked: a build

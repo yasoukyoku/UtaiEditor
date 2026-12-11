@@ -13,11 +13,12 @@
 // defined. A function that is not attached in the file is checked when its type says it is a keyboard handler: its
 // first parameter (after a `this` parameter) is typed as a keyboard event, or the function gets a handler type from
 // its context (a declarator's annotation, `satisfies`, `as`, or the type argument of a wrapper such as useCallback). A
-// function attached in the file only to other known events is not checked by its type: a JSX attribute, object key
-// or member assignment whose name, without "on" and a trailing "Capture" and in lower case, names a DOM event other
-// than keydown and keypress (onKeyUp, onClick, .onclick), or a literal addEventListener type that does ("keyup"). A
-// name or type of any other event (onInputKeyDown, onCommit, "lyric-commit") may deliver a keyboard event, so it
-// leaves the function to its type. The type name is resolved through its binding: KeyboardEvent or
+// function attached in the file only to other known events is not checked by its type: a JSX attribute or object key
+// whose name, without "on" (with or without a trailing "Capture") and in lower case, names a DOM event other than
+// keydown and keypress (onKeyUp, onClick, onGotPointerCapture), a member assignment of such a name in lower case
+// (.onclick), or a literal addEventListener type that names one ("keyup"). Any other name or type (onInputKeyDown,
+// onCommit, a camelCase .onKeyUp, "lyric-commit") may deliver a keyboard event, so it leaves the function to its
+// type. The type name is resolved through its binding: KeyboardEvent or
 // KeyboardEventHandler imported from "react" (under any local name, or through a React namespace) is React's, the
 // global KeyboardEvent is the DOM's, a type from another module accepts either form of the flag, and the type
 // arguments of a type that is not resolved (Readonly<KeyboardEvent>) are read in its place; a keyboard event found in
@@ -49,10 +50,11 @@
 // type is not a value reference.
 //
 // utai/colour-literals (ADR-0023 item 3): colour literals in script strings. Any string holding a colour function
-// (rgb(, oklch(, ...), and any string that is a whole hexadecimal colour except in selector, id and fragment
-// positions (querySelector("#add"), href="#top", a comparison with, a switch case on or an assignment to .hash, an
-// assignment to .href, the URL of history.pushState and replaceState, location.assign and replace); anywhere else
-// "#1234" is reported too. In colour
+// (rgb(, oklch(, ...), and any string that is a whole hexadecimal colour except as the first argument of
+// querySelector, querySelectorAll, closest, matches or getElementById, as an href, id, htmlFor or xlinkHref object key
+// or JSX attribute, and in fragment positions (a comparison with, a switch case on or an assignment to .hash, an
+// assignment to .href, the URL of history.pushState and replaceState, location.assign and replace); anywhere else,
+// setAttribute and .id assignments included, "#1234" is reported too. In colour
 // positions a hexadecimal colour anywhere in the value is reported, a CSS named colour in a colour-bearing property or
 // any custom property (--name), and a CSS system colour in a colour-bearing property or a --c- token. Colour
 // positions are style objects (the style prop or a style property, an object annotated, asserted or satisfying
@@ -86,10 +88,16 @@ const OTHER_EVENTS = new Set([
   "transitionstart", "transitionend", "transitionrun", "transitioncancel",
 ]);
 
-// Whether a handler name names one of OTHER_EVENTS: "onKeyUp", "onKeyUpCapture" and "onkeyup" do.
+// Whether a handler name names one of OTHER_EVENTS: "onKeyUp", "onKeyUpCapture", "onkeyup" and
+// "onGotPointerCapture" (whose event name itself ends in "capture") do.
 function namesOtherEvent(name) {
   const match = /^on([A-Za-z]+)$/.exec(name ?? "");
-  return match != null && OTHER_EVENTS.has(match[1].replace(/(?<=.)Capture$/, "").toLowerCase());
+  if (match == null) {
+    return false;
+  }
+  return (
+    OTHER_EVENTS.has(match[1].toLowerCase()) || OTHER_EVENTS.has(match[1].replace(/(?<=.)Capture$/, "").toLowerCase())
+  );
 }
 const ENTER_KEYS = new Set(["Enter", "NumpadEnter"]);
 const KEY_PROPS = new Set(["key", "code"]);
@@ -419,14 +427,14 @@ function typeKind(node, sourceCode, depth = 0) {
 }
 
 // The kind of the first type argument that has one, for a type reference that is not resolved itself:
-// Readonly<KeyboardEvent> is a keyboard event.
-// The type arguments of a generic that is not resolved are read in its place. A keyboard event in the arguments of
-// one of React's own generics (SyntheticEvent<Element, KeyboardEvent>) arrives as nativeEvent of React's event.
+// Readonly<KeyboardEvent> is a keyboard event. A keyboard event in the arguments of one of React's own generics
+// (SyntheticEvent<Element, KeyboardEvent>) arrives as nativeEvent of React's event; a handler type in them
+// (MutableRefObject<(e: KeyboardEvent) => void>) keeps its own mode.
 function argumentKind(node, sourceCode, depth, react = false) {
   for (const argument of (node.typeArguments ?? node.typeParameters)?.params ?? []) {
     const kind = typeKind(argument, sourceCode, depth + 1);
     if (kind != null) {
-      return react ? { ...kind, mode: "react" } : kind;
+      return react && kind.what === "event" ? { ...kind, mode: "react" } : kind;
     }
   }
   return null;
@@ -704,7 +712,8 @@ const imeSafeEnter = {
         const name = memberPropName(unwrap(node.left));
         if (NATIVE_HANDLERS.has(name)) {
           attach(node.right, name, "native");
-        } else if (namesOtherEvent(name)) {
+        } else if (/^on[a-z]+$/.test(name ?? "") && namesOtherEvent(name)) {
+          // Only the lower-case DOM handler properties; a camelCase member is a custom property of unknown event.
           attachElsewhere(node.right);
         }
       },
@@ -726,8 +735,9 @@ const imeSafeEnter = {
 };
 
 // Whether a callee names the given API: a member of that name, the global itself (or an ambient declaration of it),
-// an import of that name under any local name, a property of that name destructured from anything, or a const
-// initialised with one of these (one level). A class, function or other variable of the file is not the API.
+// an import of that name under any local name, a property of that name destructured from anything, or a const, let
+// or var initialised with one of these (one level). A class, function or other variable of the file with that name
+// is not the API.
 function namesApi(node, api, sourceCode, depth = 0) {
   const value = unwrap(node);
   if (value?.type === "MemberExpression") {

@@ -8,7 +8,7 @@ import { Key } from "./keys";
 
 declare function submit(): void;
 declare const box: HTMLElement;
-declare const widget: { onKeyDown: unknown; onkeyup: unknown };
+declare const widget: { onKeyDown: unknown; onKeyUp: unknown; onkeyup: unknown };
 declare const eventName: string;
 type LyricKey = KeyboardEvent<HTMLDivElement>;
 
@@ -246,6 +246,11 @@ function widgetKey(e: globalThis.KeyboardEvent) {
   if (e.key === "Enter") submit(); // @expect rule17
 }
 widget.onKeyDown = widgetKey;
+// Positive: a camelCase member is a custom property, not the DOM's onkeyup.
+function widgetKeyUp(e: globalThis.KeyboardEvent) {
+  if (e.key === "Enter") submit(); // @expect rule17
+}
+widget.onKeyUp = widgetKeyUp;
 // Positive: an event type that is not a literal could be keydown.
 function anyEvent(e: globalThis.KeyboardEvent) {
   if (e.key === "Enter") submit(); // @expect rule17
@@ -291,6 +296,13 @@ function keyUpCapture(e: KeyboardEvent) {
 }
 export function UpCapture() {
   return <div onKeyUpCapture={keyUpCapture} />;
+}
+// Negative: an event whose own name ends in "capture".
+function gotCapture(e: KeyboardEvent) {
+  if (e.key === "Enter") submit();
+}
+export function PointerCapture() {
+  return <div onGotPointerCapture={gotCapture} />;
 }
 // Negative: 229 through a const of the file.
 const IME = 229;
