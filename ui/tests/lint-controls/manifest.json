@@ -1,0 +1,26 @@
+{
+  "comment": "Each case lints one control file under a virtual path of the UI package. Lines marked @expect name the rule tags that must be reported on that line; any other message fails the case. A case with \"none\": true reuses a positive file at a path where the rules must not apply, and expects no message at all.",
+  "cases": [
+    { "file": "rule01-globals.ts", "as": "src/controls/rule01.ts" },
+    { "file": "rule01-worker.ts", "as": "src/workers/decode.worker.ts" },
+    { "file": "rule02-members.ts", "as": "src/controls/rule02.ts" },
+    { "file": "rule03-clock.ts", "as": "src/transport/clock.ts" },
+    { "file": "rule03-clock.ts", "as": "src/meter/level.ts" },
+    { "file": "rule03-clock.ts", "as": "src/editor/clock.ts", "none": true },
+    { "file": "rule04-jsx.tsx", "as": "src/controls/rule04.tsx" },
+    { "file": "rule05-strings.ts", "as": "src/controls/rule05.ts" },
+    { "file": "rule06-imports.ts", "as": "src/controls/rule06.ts" },
+    { "file": "rule07-updater.ts", "as": "src/controls/rule07.ts" },
+    { "file": "rule08-shell.ts", "as": "shell/src/main.ts" },
+    { "file": "rule08-ui.ts", "as": "src/controls/rule08.ts" },
+    { "file": "rule09-page.html", "as": "src/controls/page.html" },
+    { "file": "rule15-popout.ts", "as": "src/controls/rule15.ts" },
+    { "file": "rule16-storage.ts", "as": "src/controls/rule16.ts" },
+    { "file": "rule17-ime.tsx", "as": "src/controls/rule17.tsx" },
+    { "file": "form-controls.tsx", "as": "src/controls/form.tsx" },
+    { "file": "form-controls.tsx", "as": "src/kit/form.tsx", "none": true },
+    { "file": "colour-literals.ts", "as": "src/controls/colour.ts" },
+    { "file": "colour-literals.ts", "as": "src/generated/palette.ts", "none": true },
+    { "file": "styles.css", "as": "src/controls/styles.css" }
+  ]
+}

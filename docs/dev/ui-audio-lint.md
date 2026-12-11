@@ -33,6 +33,7 @@ The document also lists related checks that use the same tooling: the audio cloc
   - `CallExpression[callee.property.name='createElementNS'][arguments.1.value=/^(audio|video|source|track|object|embed|bgsound)$/i]`, because `createElementNS` takes the tag as its second argument
   - `MemberExpression[property.name=/^(decodeAudioData|createMediaElementSource|createMediaStreamSource|createMediaStreamDestination|createOscillator|createBufferSource|createBuffer|createGain|createAnalyser|audioWorklet|setSinkId|sinkId|captureStream|getUserMedia|getDisplayMedia|enumerateDevices|selectAudioOutput|baseLatency|outputLatency|getOutputTimestamp)$/]`
   - `MemberExpression[object.name='navigator'][property.name=/^(mediaDevices|mediaSession|audioSession)$/]`
+  - the same member names in computed form, such as `ctx['decodeAudioData']`
 - Scope: all UI code, including workers and the shell's preload and main TS. Our own APIs must not reuse these member names.
 - Why: these selectors catch creation and use that bypass the constructor ban: `document.createElement('audio')`, `decodeAudioData` on any object, and output-device switching. v2 decoded whole audio files in the page and read the audio context's time for the playhead.
 
@@ -56,20 +57,20 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 6. Audio libraries and direct file access
 
-- Pattern: ESLint `no-restricted-imports` (paths and patterns): `wavesurfer.js`, `howler`, `tone`, `standardized-audio-context`, `pizzicato`, `soundtouchjs`, `peaks.js`, `waveform-data`, `audiobuffer-to-wav`, `web-audio-*`, `node-web-audio-api`, `speaker`, `naudiodon`, `play-sound`, `sound-play`, `audic`, `react-player`, `video.js`, `hls.js`, `dashjs`, `@ffmpeg/*`, `ffmpeg.wasm`. Also `@tauri-apps/plugin-fs`, `node:fs` and `fs` everywhere in UI code except one allow-listed settings import and export module. The same list runs as a CI denylist over the UI and shell `package.json` and `package-lock.json`, so transitive installs also fail.
+- Pattern: ESLint `no-restricted-imports` (paths and patterns): `wavesurfer.js`, `howler`, `tone`, `standardized-audio-context`, `pizzicato`, `soundtouchjs`, `peaks.js`, `waveform-data`, `audiobuffer-to-wav`, `web-audio-*`, `node-web-audio-api`, `speaker`, `naudiodon`, `play-sound`, `sound-play`, `audic`, `react-player`, `video.js`, `hls.js`, `dashjs`, `@ffmpeg/*`, `ffmpeg.wasm`. Also `@tauri-apps/plugin-fs`, `node:fs` and `fs` everywhere in UI code except one allow-listed settings import and export module. Dynamic `import()` and `require()` of the same modules are banned by `no-restricted-syntax`, because `no-restricted-imports` sees only static imports and re-exports. The same list runs as a CI denylist over the UI and shell `package.json` and `package-lock.json`, so transitive installs also fail.
 - Scope: UI code, the shell TS, and the UI and shell `package.json` and `package-lock.json` files.
 - Why: v1 used the Web Audio backend of a waveform library. v2 read whole audio files into the page through the Tauri file-system plugin. The UI never holds audio bytes (ADR-0003).
 
 ### 7. Self-update ban
 
-- Pattern: cargo-deny `[bans] deny = [{crate='tauri-plugin-updater'}]`. The npm denylist adds `electron-updater`, `update-electron-app` and `@tauri-apps/plugin-updater`. `no-restricted-syntax` bans `MemberExpression[object.name='autoUpdater']` and `ImportSpecifier[imported.name='autoUpdater']`.
+- Pattern: cargo-deny `[bans] deny = [{crate='tauri-plugin-updater'}]`. The npm denylist adds `electron-updater`, `update-electron-app` and `@tauri-apps/plugin-updater`. `no-restricted-syntax` bans `MemberExpression[object.name='autoUpdater']`, `ImportSpecifier[imported.name='autoUpdater']` and `ObjectPattern > Property[key.name='autoUpdater']` (taking it by destructuring).
 - Scope: the Rust workspace, the UI and shell packages, and the Electron main TS.
 - Why: nothing updates itself (ADR-0019); updates go through the guardian (ADR-0018). v2 shipped the Tauri updater plugin.
 
 ### 8. A silent shell
 
-- Pattern: for Electron main and preload TS, `no-restricted-syntax` bans `MemberExpression[object.name='shell'][property.name='beep']` and `CallExpression[callee.property.name='setAudioMuted'][arguments.0.value=false]`. A custom rule requires `silent: true` in every `new Notification({...})`. `no-restricted-imports` bans `child_process` and `node:child_process` in all shell TS, with no exception. For Tauri, a custom rule rejects a `sound` property in notification options.
-- Scope: Electron main and preload TS; Tauri frontend calls to the notification plugin.
+- Pattern: for Electron main and preload TS, `no-restricted-syntax` bans `MemberExpression[property.name='beep']` and `setAudioMuted` calls whose first argument is anything other than the literal `true` (`CallExpression[callee.property.name='setAudioMuted']:not([arguments.0.value=true])`), because the webview is never unmuted and a variable argument cannot be checked. `no-restricted-imports` bans `child_process` and `node:child_process` in all shell TS, with no exception, and `no-restricted-syntax` bans their dynamic `import()` and `require()`. A custom rule requires `silent: true` in an object literal passed to every `new Notification(...)`, which covers Electron's notification and the web Notification API. For Tauri, a custom rule rejects a `sound` property in notification options, and an options argument that it cannot read (a variable, or an object with a spread).
+- Scope: Electron main and preload TS; the two notification rules also apply to all UI code, where the web Notification API and the Tauri notification plugin are called.
 - Why: keeps the shell itself silent: no OS beep, no notification sound, no spawned player, and the webview is never unmuted (ADR-0015 item 12). Apart from the web runtime's own processes (the ui row of ADR-0002 item 2), no ADR gives the shell a process to start; the guardian starts the UI (ADR-0002 item 3, ADR-0015 item 8).
 
 ### 9. HTML and Content Security Policy
@@ -93,7 +94,7 @@ The document also lists related checks that use the same tooling: the audio cloc
 ### 12. Runtime guard in the shell
 
 - Pattern: WebView2: `put_IsMuted(TRUE)` on every CoreWebView2, plus an `add_IsDocumentPlayingAudioChanged` handler that logs `UI_AUDIO_EMITTED` (ICoreWebView2_8, SDK 1.0.1072.54 or later). Electron: `webContents.setAudioMuted(true)` plus an `audio-state-changed` handler (behaviour under mute unverified). Permission handlers deny microphone, camera and speaker-selection requests.
-- Scope: the shell main process, for every window, including pop-outs and component-contributed web UI, if it is ever allowed (open in ADR-0004; see ADR-0015 item 13).
+- Scope: the shell main process, for every window, including pop-outs and component-contributed web UI, if it is ever allowed (open in ADR-0004; see ADR-0015 item 13). The UI package has no part of this rule; it lands with the shell.
 - Why: defence in depth for code that lint cannot see. IsDocumentPlayingAudio reports audio even while the webview is muted, so a leak becomes a logged, visible error instead of going unnoticed (https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_8). Whether Electron's `audio-state-changed` event and `isCurrentlyAudible` report audio while the webContents is muted is unverified (https://www.electronjs.org/docs/latest/api/web-contents); gate 11 of ADR-0015 checks it with a tone in a muted test window. The decision is ADR-0015 item 12.
 
 ### 13. Device crates stay in the audio engine, decode crates in the engine and the `utau` worker
@@ -122,9 +123,13 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 17. IME-safe Enter
 
-- Pattern: a custom ESLint rule flags any `keydown` or `keypress` handler that compares the key with Enter (`key` or `code` `'Enter'`, or `keyCode` 13) unless the same handler first checks `isComposing` and `keyCode === 229`; the guard skips the key when either holds (`e.isComposing || e.keyCode === 229`). In a handler passed through a JSX prop (`onKeyDown`, `onKeyPress` and their Capture forms) the check must read `e.nativeEvent.isComposing` (`e.nativeEvent.isComposing || e.keyCode === 229`), because React's synthetic keyboard event has no `isComposing` (ADR-0023); `e.isComposing` on a synthetic event does not count.
+- Pattern: a custom ESLint rule flags any `keydown` or `keypress` handler that compares the key with Enter (`key` or `code` `'Enter'`, or `keyCode` 13) unless the same handler first checks `isComposing` and `keyCode === 229`; the guard skips the key when either holds (`e.isComposing || e.keyCode === 229`). In a handler passed through a JSX prop (`onKeyDown`, `onKeyPress` and their Capture forms) the check must read `e.nativeEvent.isComposing` (`e.nativeEvent.isComposing || e.keyCode === 229`), because React's synthetic keyboard event has no `isComposing` (ADR-0023); `e.isComposing` on a synthetic event does not count. Both checks must come before the Enter comparison in the handler's source. The rule finds handlers passed through JSX props, object properties, `addEventListener('keydown' | 'keypress', ...)` and `onkeydown`/`onkeypress` assignments, following a handler name to its definition in the same file (also through a wrapper such as `useCallback`); it also checks every function whose first parameter is typed as a keyboard event, so a handler defined in one file and attached in another is still checked where it is defined.
 - Scope: all UI TS and TSX, especially lyric and text entry in the piano roll.
 - Why: v2's lyric box committed the lyric on Enter without a composition check. WebKit enabled a fix for the order of the confirming Enter in 2026-04 (bug 311717), and a change filed in 2026-06 (bug 317127) turned it off again after regression reports. Current Safari therefore most likely still delivers the events out of order (see https://bugs.webkit.org/show_bug.cgi?id=165004, a duplicate of bug 311717). Bake-off gate 1 of ADR-0015 checks the behaviour.
+
+## Implementation
+
+The rule data and local rules are in `ui/lint/`, the runtime tripwire in `ui/src/tripwire/`, and the positive controls in `ui/tests/lint-controls/`. [ci.md](ci.md) (section "UI checks") describes how they run, the Python checks of rules 6, 9 and 11, and the controls that show each rule firing.
 
 ## Related decisions
 

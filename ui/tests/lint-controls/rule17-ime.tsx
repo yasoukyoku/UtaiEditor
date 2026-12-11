@@ -1,0 +1,80 @@
+// Rule 17: IME-safe Enter. Lines without an expectation marker must not be reported.
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import React, { useCallback } from "react";
+
+declare function submit(): void;
+declare const box: HTMLElement;
+
+// Positive: React handlers.
+export function BadReact() {
+  const late = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) submit(); // @expect rule17
+  }, []);
+  return (
+    <div>
+      <div onKeyDown={(e) => { if (e.key === "Enter") submit(); }} /> {/* @expect rule17 */}
+      <div
+        onKeyDownCapture={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") submit(); // @expect rule17
+        }}
+      />
+      <div
+        onKeyPress={(e) => {
+          // isComposing of the synthetic event does not exist; it does not count.
+          if ((e as unknown as KeyboardEvent).isComposing || e.keyCode === 229) return;
+          if (e.code === "NumpadEnter") submit(); // @expect rule17
+        }}
+      />
+      <div onKeyDown={late} />
+    </div>
+  );
+}
+
+// Positive: native handlers.
+box.addEventListener("keydown", (e) => {
+  if (e.keyCode === 13) submit(); // @expect rule17
+});
+box.onkeypress = (e) => {
+  if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") submit(); // @expect rule17
+};
+export function typedNative(e: KeyboardEvent) {
+  switch (e.key) {
+    case "Enter": // @expect rule17
+      submit();
+  }
+}
+export const typedReact = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") submit(); // @expect rule17
+};
+
+// Negative: guarded handlers.
+export function GoodReact() {
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") submit();
+  };
+  return (
+    <div>
+      <div onKeyDown={onKeyDown} />
+      <div
+        onKeyPressCapture={({ nativeEvent, keyCode, key }) => {
+          if (nativeEvent.isComposing || keyCode === 229) return;
+          if (key === "Enter") submit();
+        }}
+      />
+      <div onKeyDown={(e) => { if (e.key === "Escape") submit(); }} />
+    </div>
+  );
+}
+box.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") submit();
+});
+box.addEventListener("keypress", ({ isComposing, which, key }) => {
+  if (isComposing || which === 229) return;
+  if (key === "Enter") submit();
+});
+box.addEventListener("click", () => submit());

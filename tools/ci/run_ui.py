@@ -1,0 +1,175 @@
+"""Run the UI checks that need Node, in a work folder outside the working tree (ADR-0023; docs/dev/ui-audio-lint.md).
+
+The script copies the tracked files of ui/, and the files of the rest of the repository that the UI checks read,
+into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
+(the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
+the whole output for media, rule 10), the CSP check of the built pages, the lint controls and the tripwire tests.
+Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it.
+
+WORK must lie outside the repository. The script writes a marker file into it and refuses a folder that is not
+empty and has no marker, so it only ever clears folders that it created. The installed packages are kept between
+runs while the lock file and the Node version stay the same.
+"""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import CouldNotRun, Report, files, parser, read, run
+
+MARKER = '.utai-ui-work'
+STAMP = 'node_modules.stamp'
+# Files outside ui/ that the UI checks read: the design kit is linted with the UI style sheets, and the lint
+# controls compare the rule lists of the documentation with the implementation.
+EXTRA = ('docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version')
+
+
+def inside(path, parent):
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def prepare(root, work):
+    if inside(work, root) or inside(root, work):
+        raise CouldNotRun('the work folder must lie outside the repository, and the repository outside it')
+    if work.exists():
+        if not work.is_dir():
+            raise CouldNotRun('the work path exists and is not a folder')
+        if any(work.iterdir()) and not (work / MARKER).is_file():
+            raise CouldNotRun(f'the work folder is not empty and has no {MARKER} marker; refusing to clear it')
+    work.mkdir(parents=True, exist_ok=True)
+    (work / MARKER).write_text('Work folder of tools/ci/run_ui.py; its contents are regenerated on every run.\n',
+                               encoding='utf-8')
+
+
+def clear(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def copy_tree(root, tree):
+    """Copy the tracked inputs into tree, keeping tree/ui/node_modules. Returns the number of files copied."""
+    modules = tree / 'ui' / 'node_modules'
+    kept = tree.parent / 'node_modules.kept'
+    clear(kept)
+    if modules.is_dir() and not modules.is_symlink():
+        modules.rename(kept)
+    clear(tree)
+    copied = 0
+    for path in files(root):
+        posix = path.as_posix()
+        if not (posix.startswith('ui/') or posix in EXTRA):
+            continue
+        target = tree / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / path, target)
+        copied += 1
+    if not (tree / 'ui' / 'package-lock.json').is_file():
+        raise CouldNotRun('ui/package-lock.json is not tracked')
+    if kept.is_dir():
+        kept.rename(modules)
+    return copied
+
+
+def tool(name):
+    found = shutil.which(name)
+    if found is None:
+        raise CouldNotRun(f'{name} is not on PATH')
+    return found
+
+
+def step(label, args, cwd, env):
+    print(f'== {label}: {" ".join(Path(args[0]).name if i == 0 else a for i, a in enumerate(args))}', flush=True)
+    try:
+        result = subprocess.run(args, cwd=cwd, env=env, text=True, encoding='utf-8', errors='replace',
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        raise CouldNotRun(f'cannot start {args[0]}: {exc.strerror}') from exc
+    print(result.stdout, end='' if result.stdout.endswith('\n') or not result.stdout else '\n', flush=True)
+    return result.returncode, result.stdout
+
+
+def main():
+    ap = parser(__doc__)
+    ap.add_argument('--work', type=Path, required=True, help='work folder outside the repository')
+    ap.add_argument('--offline', action='store_true', help='install from the npm cache only')
+    args = ap.parse_args()
+    # The tools print symbols that a legacy console code page cannot encode; escape them instead of failing.
+    sys.stdout.reconfigure(errors='backslashreplace')
+    root = args.root.resolve()
+    work = args.work.resolve()
+    report = Report('ui')
+    prepare(root, work)
+
+    node, npm = tool('node'), tool('npm')
+    env = os.environ.copy()
+    env.update({'NO_COLOR': '1', 'FORCE_COLOR': '0', 'NO_UPDATE_NOTIFIER': '1', 'npm_config_update_notifier': 'false',
+                'npm_config_fund': 'false', 'npm_config_audit': 'false'})
+    version = subprocess.run([node, '--version'], capture_output=True, text=True).stdout.strip().lstrip('v')
+    wanted = read(root / '.node-version').strip()
+    if version != wanted:
+        report.add('.node-version', 1, 'UI_NODE_VERSION', f'Node {version} is running; the UI is built with {wanted}')
+        return report.finish()
+
+    tree = work / 'tree'
+    copied = copy_tree(root, tree)
+    ui = tree / 'ui'
+    print(f'ui: copied {copied} tracked files into the work folder', flush=True)
+    lock = (ui / 'package-lock.json').read_bytes()
+    stamp = hashlib.sha256(lock + version.encode()).hexdigest()
+    stamp_file = work / STAMP
+    if (ui / 'node_modules').is_dir() and stamp_file.is_file() and stamp_file.read_text(encoding='utf-8').strip() == stamp:
+        print('== install: the installed packages match the lock; kept', flush=True)
+    else:
+        clear(stamp_file)
+        clear(ui / 'node_modules')
+        install = [npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'] + (['--offline'] if args.offline else [])
+        if step('install', install, ui, env)[0]:
+            report.add('ui/package-lock.json', 1, 'UI_INSTALL', 'npm ci failed; see the output above')
+            return report.finish()
+        stamp_file.write_text(stamp + '\n', encoding='utf-8')
+
+    dist = work / 'dist'
+    controls = work / 'controls'
+    clear(dist)
+    clear(controls)
+    # Each step passes only on exit status 0 and when its output shows that it checked something: a test runner
+    # that finds no test files, or a controls run that loads no case, also exits 0.
+    steps = [
+        ('UI_ESLINT', 'ESLint', [npm, 'run', 'lint'], ()),
+        ('UI_STYLELINT', 'Stylelint', [npm, 'run', 'lint:css'], ()),
+        ('UI_TYPECHECK', 'type check', [npm, 'run', 'typecheck'], ()),
+        ('UI_BUILD', 'build', [npm, 'run', 'build', '--', '--outDir', str(dist), '--emptyOutDir'], (r'built in ',)),
+        ('UI_DIST_CSP', 'CSP of the built pages',
+         [sys.executable, '-I', '-B', str(Path(__file__).resolve().parent / 'check_ui_csp.py'), '--root', str(root),
+          '--tree', str(dist)], (r'^ui-csp: checked [1-9]\d* pages in the build output$',)),
+        ('UI_LINT_CONTROLS', 'lint controls', [npm, 'run', 'lint:controls', '--', '--scratch', str(controls)],
+         (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
+        ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'],
+         # The summary lines of node --test start with a symbol ("tests 11", "fail 0").
+         (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')),
+    ]
+    for code, label, command, expected in steps:
+        if code == 'UI_DIST_CSP' and not dist.is_dir():
+            report.add('ui', 1, code, 'not run: the build produced no output folder')
+            continue
+        status, output = step(label, command, ui, env)
+        if status:
+            report.add('ui', 1, code, f'{label} failed; see the output above')
+        else:
+            for pattern in expected:
+                if not re.search(pattern, output, re.MULTILINE):
+                    report.add('ui', 1, code, f'{label} exited 0, but its output lacks /{pattern}/; it may have checked nothing')
+    return report.finish()
+
+
+if __name__ == '__main__':
+    raise SystemExit(run(main))

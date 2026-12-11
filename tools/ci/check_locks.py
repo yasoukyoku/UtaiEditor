@@ -1,18 +1,30 @@
-"""Exact dependency versions, synchronized locks and updater bans (ADR-0019)."""
+"""Exact dependency versions, synchronized locks, updater bans and audio package bans (ADR-0019; UI lint rules 6, 7)."""
+import fnmatch
 import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import Report, command, entries, exempt_test, files, json_file, parser, run, toml
+from _common import CouldNotRun, ROOT, Report, command, entries, exempt_test, files, json_file, parser, run, toml
 
 MAPS = ('dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies')
 EXACT = re.compile(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?')
 PRERELEASE = re.compile(r'(?:(?<![A-Za-z])(?:alpha|beta|rc|experimental|preview|next|pre|canary|nightly)(?:[.\d-]|$)|\.dev\d+)', re.IGNORECASE)
 NPM_BANS = {'electron-updater', 'update-electron-app', '@tauri-apps/plugin-updater'}
+# UI lint rule 6: the audio library list that the UI's ESLint configuration also uses. It belongs to this
+# repository's policy, so it is read from the repository of this script, also when --root names another tree.
+AUDIO_PACKAGES = ROOT / 'ui/lint/audio-packages.json'
+
+
+def audio_bans():
+    data = json_file(AUDIO_PACKAGES) if AUDIO_PACKAGES.is_file() else None
+    if not isinstance(data, dict) or not data.get('names') or not isinstance(data.get('patterns'), list):
+        raise CouldNotRun('ui/lint/audio-packages.json is missing or has no names and patterns')
+    return set(data['names']), list(data['patterns'])
 
 
 def check(root):
     report = Report('locks')
+    audio_names, audio_patterns = audio_bans()
     allowed = set()
     for number, fields in entries(root / 'tools/ci/allow/prerelease.txt', optional=True):
         if len(fields) != 4 or not fields[-1].strip() or fields[0] not in ('cargo', 'npm', 'uv'):
@@ -24,9 +36,18 @@ def check(root):
         if PRERELEASE.search(version) and (kind, name, version) not in allowed:
             report.add(path, 1, 'LOCK_PRERELEASE', f'unapproved development version for {name}: {version}')
 
+    reported = set()
+
     def banned(path, name):
+        # A lock names a package both as an entry and as a dependency of another entry; report it once per file.
+        if (path, name) in reported:
+            return
         if name in NPM_BANS:
+            reported.add((path, name))
             report.add(path, 1, 'NPM_UPDATER', f'forbidden self-updater dependency: {name}')
+        if name in audio_names or any(fnmatch.fnmatchcase(name, pattern) for pattern in audio_patterns):
+            reported.add((path, name))
+            report.add(path, 1, 'NPM_AUDIO', f'forbidden audio or media package in a UI or shell package: {name}')
 
     listed = [p for p in files(root) if not exempt_test(p)]
     for path in listed:
