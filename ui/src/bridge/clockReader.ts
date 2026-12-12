@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The window's reader of the engine clock (ADR-0003 item 7b). A shell adapter feeds it in one of two ways: attach()
+// gives it the read-only shared buffer that the audio process keeps writing, and accept() hands it one binary message
+// with one record. It never writes to the shared buffer: a write there crashes the renderer.
+import { RECORD_BYTES } from "../generated/protocol/clock.ts";
+import { CLOCK_READ_ATTEMPTS } from "../generated/protocol/constants.ts";
+import type { ClockReader } from "../generated/protocol/bridge.ts";
+import type { ClockReaderStats } from "../generated/protocol/types.ts";
+import { checkRecord, copyRecord, decodeRecord } from "./clockRecord.ts";
+import type { ClockRecord, RecordCheck, WordSource } from "./clockRecord.ts";
+
+export class ClockRecordReader implements ClockReader {
+  readonly #now: () => number;
+  readonly #copy = new DataView(new ArrayBuffer(RECORD_BYTES));
+  /** The last good record as bytes; a read that finds the same bytes keeps the same record object. */
+  #goodBytes = new Uint8Array(0);
+  #good: ClockRecord | null = null;
+  #goodAt: number;
+  #announced: ClockRecord | null = null;
+  #source: WordSource | null = null;
+  readonly #listeners = new Set<(record: ClockRecord) => void>();
+  #reads = 0;
+  #retries = 0;
+  #badChecksum = 0;
+
+  constructor(now: () => number = () => performance.now()) {
+    this.#now = now;
+    this.#goodAt = now();
+  }
+
+  /** Reads from shared memory from now on. The last good record stays until a new one has been read. */
+  attach(buffer: ArrayBuffer, byteOffset = 0): void {
+    this.#source = new DataView(buffer, byteOffset, RECORD_BYTES);
+  }
+
+  /** Reads through a word source instead of a buffer; the tests use it to interleave a writer with the loads. */
+  attachSource(source: WordSource): void {
+    this.#source = source;
+  }
+
+  /** Stops reading shared memory, for example before the shell closes the buffer. */
+  detach(): void {
+    this.#source = null;
+  }
+
+  /** Takes one record that arrived as a message and announces it. Returns what the check found. */
+  accept(message: ArrayBuffer): RecordCheck {
+    this.#reads++;
+    if (message.byteLength !== RECORD_BYTES) return "size";
+    const result = this.#take(new DataView(message));
+    this.#announce();
+    return result;
+  }
+
+  /** Reads shared memory once and announces a new record. The shell adapter calls it once per animation frame. */
+  poll(): void {
+    this.#read();
+    this.#announce();
+  }
+
+  /** The newest good record, or null before the first one. Reads shared memory when there is any. */
+  latest(): ClockRecord | null {
+    this.#read();
+    return this.#good;
+  }
+
+  /** Calls back after poll() or accept() found a record that differs from the last announced one. */
+  onChange(cb: (record: ClockRecord) => void): () => void {
+    const listener = (record: ClockRecord) => cb(record);
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** lastGoodAgeMs is the time since a read last ended in a good record; before the first, since the reader exists. */
+  stats(): ClockReaderStats {
+    return {
+      reads: this.#reads,
+      retries: this.#retries,
+      badChecksum: this.#badChecksum,
+      lastGoodAgeMs: Math.max(0, this.#now() - this.#goodAt),
+    };
+  }
+
+  #read(): void {
+    if (this.#source === null) return;
+    this.#reads++;
+    for (let attempt = 1; ; attempt++) {
+      if (this.#take(this.#source) === "ok" || attempt === CLOCK_READ_ATTEMPTS) return;
+      this.#retries++;
+    }
+  }
+
+  #take(source: WordSource): RecordCheck {
+    copyRecord(source, this.#copy);
+    const result = checkRecord(this.#copy);
+    if (result === "checksum") this.#badChecksum++;
+    if (result !== "ok") return result;
+    this.#goodAt = this.#now();
+    const bytes = new Uint8Array(this.#copy.buffer);
+    if (this.#good === null || bytes.some((byte, index) => byte !== this.#goodBytes[index])) {
+      this.#goodBytes = bytes.slice();
+      this.#good = decodeRecord(this.#copy);
+    }
+    return result;
+  }
+
+  #announce(): void {
+    const record = this.#good;
+    if (record === null || record === this.#announced) return;
+    this.#announced = record;
+    for (const listener of [...this.#listeners]) listener(record);
+  }
+}

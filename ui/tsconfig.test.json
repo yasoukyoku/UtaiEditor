@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["tests/tripwire"]
+  "include": ["tests/bridge", "tests/tripwire"]
 }

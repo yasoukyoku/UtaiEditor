@@ -101,7 +101,7 @@ Node.js 26.14.0 (the version in `.node-version`) and the packages of
 python -I -B tools/ci/run_ui.py --work <folder outside the repository>
 ```
 
-It copies the tracked files of `ui/`, `docs/design/mockups/kit.css`,
+It copies the tracked files of `ui/`, the clock vectors of `protocol/vectors/`, `docs/design/mockups/kit.css`,
 `docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
 with `npm ci --ignore-scripts` (add `--offline` to use only the npm cache), and
 then runs, continuing after a failure so that one run lists every problem:
@@ -143,7 +143,9 @@ then runs, continuing after a failure so that one run lists every problem:
 5. `check_ui_csp.py --tree` on the built pages;
 6. the lint controls (`ui/scripts/check-lint-controls.js`);
 7. the tripwire tests (`node --test`);
-8. the lint controls once more with a scratch folder inside the package, which
+8. the bridge tests (`node --test`), which read the clock vectors of
+   `protocol/vectors/`;
+9. the lint controls once more with a scratch folder inside the package, which
    they must refuse before writing anything.
 
 A step passes only when it exits with status 0, and the steps whose tools can
