@@ -21,6 +21,23 @@ mod tests {
         );
     }
     #[test]
+    fn unpaired_surrogate_escapes_are_rejected() {
+        // The TypeScript and Python validators refuse to send such text, because this decoder refuses it.
+        for wire in [
+            r#"{"key":"a\ud83c"}"#,
+            r#"{"key":"\udfb5\ud83c"}"#,
+            r#"{"key":"x","\ud83c":1}"#,
+        ] {
+            assert!(
+                runtime::decode::<SettingsGet>("SettingsGet", wire.as_bytes()).is_err(),
+                "{wire}"
+            );
+        }
+        let (pair, _) =
+            runtime::decode::<SettingsGet>("SettingsGet", br#"{"key":"\ud83c\udfb5"}"#).unwrap();
+        assert_eq!(pair.key.as_deref(), Some("\u{1f3b5}"));
+    }
+    #[test]
     fn safe_integer_optional_null_and_unknown_fields() {
         let value =
             json!({"done": 9007199254740991_u64, "total": null, "unit": "frames", "future": true});

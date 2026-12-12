@@ -291,6 +291,7 @@ if {check.replace('*v','v')} {{return Err(serde::de::Error::custom("IPC_FRAME_MA
     r+='pub fn lookup(name:&str)->Option<(&\'static str,Option<&\'static str>)>{ METHOD_TABLE.iter().find(|x|x.0==name).map(|x|(x.1,x.2)) }\n'
     ts+='}\nexport type MethodTable = {[M in keyof Definitions]: Definitions[M]};\nexport type RequestMethod = {[M in keyof MethodTable]: MethodTable[M]["notification"] extends false ? M : never}[keyof MethodTable];\nexport type NotificationMethod = Exclude<keyof MethodTable,RequestMethod>;\nexport type ParamsOf<M extends keyof MethodTable> = MethodTable[M]["params"];\nexport type ResultOf<M extends keyof MethodTable> = MethodTable[M]["result"];\n'
     for m in s['methods']: ts+=f'export const {const(m["name"])} = "{m["name"]}" as const;\n'
+    ts+='/** The type names of each params and result, for project() in runtime.ts; a notification has no result. */\nexport const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params: string, result: string | null]} = {\n'+''.join(f'"{m["name"]}": ["{m["params"]}", '+(f'"{m["result"]}"' if m['result'] else 'null')+'],\n' for m in s['methods'])+'};\n'
     py+='METHODS = {\n'+''.join(f'{const(m["name"])}: (T.{m["params"]}, '+('T.'+m['result'] if m['result'] else 'None')+'),\n' for m in s['methods'])+'}\n'
     out['crates/utai-protocol/src/generated/methods.rs']=r
     out['ui/src/generated/protocol/methods.ts']=ts

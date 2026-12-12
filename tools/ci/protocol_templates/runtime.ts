@@ -4,19 +4,22 @@ const definitions: Record<string,Def> = JSON.parse(SCHEMA_LITERAL) as Record<str
 export class WireError extends Error {readonly code = "IPC_FRAME_MALFORMED";}
 function fail(message:string): never {throw new WireError("IPC_FRAME_MALFORMED: "+message);}
 function object(v:unknown):Record<string,unknown> {if(v===null||typeof v!=="object"||Array.isArray(v))fail("expected object");return v as Record<string,unknown>;}
+/** JSON.stringify would escape an unpaired surrogate, and the Rust decoder rejects that escape. */
+function text(v:string):string {if(/\p{Surrogate}/u.test(v))fail("unpaired surrogate in a string");return v;}
 function jsonValue(v:unknown):unknown {
-  if(v===null||typeof v==="boolean"||typeof v==="string")return v;
+  if(v===null||typeof v==="boolean")return v;
+  if(typeof v==="string")return text(v);
   if(typeof v==="number"){if(!Number.isFinite(v)||(Number.isInteger(v)&&!Number.isSafeInteger(v)))fail("unsafe JSON number");return v;}
   if(Array.isArray(v))return v.map(jsonValue);
-  return Object.fromEntries(Object.entries(object(v)).map(([k,x])=>[k,jsonValue(x)]));
+  return Object.fromEntries(Object.entries(object(v)).map(([k,x])=>[text(k),jsonValue(x)]));
 }
 export function project(t:string,v:unknown):unknown {
   if(t.endsWith("[]")){if(!Array.isArray(v))fail("expected array");return v.map(x=>project(t.slice(0,-2),x));}
-  if(t.startsWith("map:"))return Object.fromEntries(Object.entries(object(v)).map(([k,x])=>[k,project(t.slice(4),x)]));
+  if(t.startsWith("map:"))return Object.fromEntries(Object.entries(object(v)).map(([k,x])=>[text(k),project(t.slice(4),x)]));
   if(["string","decimal","runId"].includes(t)){
     if(typeof v!=="string")fail("expected string");
     if(t==="decimal"&&!/^[0-9]+$/.test(v))fail("expected decimal string");
-    if(t==="runId"&&!/^[0-9a-f]{32}$/.test(v))fail("expected random run identifier");return v;
+    if(t==="runId"&&!/^[0-9a-f]{32}$/.test(v))fail("expected random run identifier");return text(v);
   }
   if(t==="bool"){if(typeof v!=="boolean")fail("expected boolean");return v;}
   if(["u8","u16","u32","i32","i64","u64"].includes(t)){
@@ -27,7 +30,7 @@ export function project(t:string,v:unknown):unknown {
   if(t==="JsonValue")return jsonValue(v);
   if(t==="jsonMap"){object(v);return jsonValue(v);}
   const d=definitions[t];if(!d)fail("unknown type");
-  if(d.kind==="enum"){if(typeof v!=="string"||(!d.extensible&&!d.values?.includes(v)))fail("closed enum");return v;}
+  if(d.kind==="enum"){if(typeof v!=="string"||(!d.extensible&&!d.values?.includes(v)))fail("closed enum");return text(v);}
   const input=object(v);
   if(d.kind==="union"){
     const matches=(d.variants??[]).filter(n=>Object.keys(definitions[n]?.fields??{}).some(k=>Object.hasOwn(input,k)));
