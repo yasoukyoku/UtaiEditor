@@ -937,3 +937,42 @@ fn a_reply_that_is_given_up_releases_its_request() {
     }
     server.close(Duration::ZERO);
 }
+
+#[test]
+fn a_standalone_reply_too_large_is_replaced_or_released() {
+    let first_reply = |events: Vec<Event>| {
+        events
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Reply(reply) => Some(reply),
+                _ => None,
+            })
+            .expect("an automatic reply")
+    };
+    let too_large = utai_protocol::constants::IPC_MESSAGE_TOO_LARGE;
+    // Replaced: the answer to an unknown method repeats its long name; the replacement does not.
+    let mut endpoint = Endpoint::new(10000, 0, "shell", Some("ui"));
+    let name = "x".repeat(2000);
+    let body = format!(r#"{{"jsonrpc":"2.0","id":4,"method":"{name}","params":{{}}}}"#);
+    let reply = first_reply(endpoint.feed(&frame(body.as_bytes())));
+    endpoint.set_send_limit(1000);
+    let (framed, error) = endpoint.send_reply_or_replace(&reply);
+    assert_eq!(error.unwrap().code, too_large);
+    let framed = framed.expect("a replacement");
+    let start = framed.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let sent: Value = serde_json::from_slice(&framed[start..]).unwrap();
+    assert_eq!(sent["id"], 4);
+    assert_eq!(sent["error"]["code"], -32603);
+    assert_eq!(sent["error"]["data"]["code"], too_large);
+    assert_eq!(endpoint.incoming_method(&Id::Number(4)), None);
+    // Released: with a long id the replacement does not fit either.
+    let mut endpoint = Endpoint::new(10000, 0, "shell", Some("ui"));
+    let id = Id::String("y".repeat(200));
+    let request = envelope::request::<SessionStatsMethod>(id.clone(), &Empty {}, "ui").unwrap();
+    let reply = first_reply(endpoint.feed(&frame(&envelope::encode(&request, "ui").unwrap())));
+    endpoint.set_send_limit(200);
+    let (framed, error) = endpoint.send_reply_or_replace(&reply);
+    assert!(framed.is_none());
+    assert_eq!(error.unwrap().code, too_large);
+    assert_eq!(endpoint.incoming_method(&id), None);
+}

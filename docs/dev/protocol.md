@@ -169,9 +169,11 @@ session.hello request on a side that has not sent its own hello, or the result o
 its own hello. It adopts the stated open role, including an unrecognized role or
 a major version later refused, and subsequent frames use it even in the same
 chunk, so the same bytes give the same errors however they are split. Any other
-session.hello request is answered with -32600 and IPC_FRAME_MALFORMED naming the
-peer's role, reported to the host as a diagnostic and never delivered as a
-message, so a peer cannot claim a role that the host did not check. Role acceptance remains a host decision. Envelope codec
+valid session.hello request whose id is not open already is answered with -32600
+and IPC_FRAME_MALFORMED naming the peer's role, reported to the host as a
+diagnostic and never delivered as a message (a hello with invalid params gets the
+-32602 of any invalid request, one with an open id only the duplicate-id
+diagnostic), so a peer cannot claim a role that the host did not check. Role acceptance remains a host decision. Envelope codec
 functions and Decoder also take an explicit origin role for their diagnostics.
 Endpoint.send_error requires every declared parameter for a known protocol code;
 a rejected error leaves the incoming request answerable. Extra parameters and
@@ -201,7 +203,11 @@ numbers, a UUID has 36 characters) refuses the request with -32600, a null id an
 IPC_FRAME_MALFORMED, and an outbound request with such an id fails locally.
 Connection releases the id of a request whose automatic reply it gives up.
 With a standalone Endpoint, Event::Reply is an automatic
-response encoded through send_reply. Connection queues these replies itself.
+response encoded through send_reply, or through send_reply_or_replace, which
+applies the rule of Connection: an answer too large for the peer is replaced by a
+-32603 error response carrying the size error, and a request whose answer cannot
+be sent is released. The shell's page hop uses it. Connection queues these replies
+itself.
 An oversized body also queues the generated protocol-error notification. ProtocolError is a coded diagnostic for the host.
 Connection owns the handshake, reader thread, writer thread and connection end.
 The host remains responsible for logging, displaying errors and service work.
@@ -245,7 +251,8 @@ naming the local role. A client
 may require an expected RunId. Refused hellos carry their coded reason to both
 sides, including invalid-params responses and protocol-error notifications.
 The hello result is never replaced by an error response: when it exceeds the
-server's own maximum, the server refuses the hello with that IPC_MESSAGE_TOO_LARGE
+smaller of the server's own maximum and the maximum its client announced, the
+server refuses the hello with that IPC_MESSAGE_TOO_LARGE
 in a -32603 error response, and both sides end with it.
 Readiness is available through wait_ready and as the first event, with complete
 peer hello, negotiated values, missing capabilities and optional transport pid.
@@ -383,9 +390,14 @@ READ_CONTROL) and accepts the pipe only when the owner is its own user SID. Any
 other owner, or none, is refused with IPC_CONNECTION_FAILED, Win32 number 5 and the
 detail "pipe owner is not the current user"; the detail, which may reach logs,
 carries no SID, and the handle is closed. This refuses a pipe that another user
-account created. It does not refuse one that a process of the same user created
-with a restricted token or at a lower integrity level: such pipes are owned by the
-same user SID (measured for a restricted token).
+account created. A process of the same user creates pipes owned by the same SID,
+so the client also reads the pipe's mandatory label and refuses a pipe labelled
+below its own integrity level, or below medium for a client above medium, since
+objects of creators at medium or higher carry no label; the detail is then "pipe
+integrity is below this process". A sandbox at low integrity, an AppContainer
+included, cannot stand in for a server of a client outside it. A process of the
+same user at the same level, also one with a restricted token, passes both checks
+(measured for a restricted token).
 
 Each I/O operation owns an OVERLAPPED and a manual-reset event. Waits put its
 completion event before the close event, cancel on deadline or local close, then
