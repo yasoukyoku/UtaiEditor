@@ -52,6 +52,22 @@ export const errorCodes = {
     ],
     "fluentId": "error-ui-audio-api-access"
   },
+  "SHELL_PIN_CHECK_FAILED": {
+    "params": [
+      "check"
+    ],
+    "fluentId": "error-shell-pin-check-failed"
+  },
+  "SHELL_RUNTIME_MISSING": {
+    "params": [
+      "path"
+    ],
+    "fluentId": "error-shell-runtime-missing"
+  },
+  "SHELL_WINDOW_FAILED": {
+    "params": [],
+    "fluentId": "error-shell-window-failed"
+  },
   "STORAGE_CANNOT_READ": {
     "params": [
       "path",

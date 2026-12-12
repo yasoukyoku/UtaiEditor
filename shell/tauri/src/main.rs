@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The shell's main process with Tauri and the bundled WebView2 runtime (ADR-0015). The guardian starts it, with the
+//! environment described in docs/dev/shell.md. It owns the windows and passes messages on; it keeps no document state.
+#![windows_subsystem = "windows"]
+#![deny(clippy::undocumented_unsafe_blocks)]
+mod engine;
+mod hop;
+mod log;
+mod pages;
+mod pins;
+mod policies;
+mod views;
+
+use pins::Refusal;
+use serde_json::json;
+use std::path::PathBuf;
+use tauri::http::{Method, StatusCode};
+use utai_protocol::methods::SHELL_REFUSED;
+use views::Folders;
+
+impl Refusal {
+    fn exit(&self) -> ! {
+        // Exit code 1 is a failure of a shell that was allowed to start.
+        let name = if self.exit_code == 1 {
+            "shell.failed"
+        } else {
+            SHELL_REFUSED
+        };
+        log::event(
+            name,
+            json!({"error": self.error, "exitCode": format!("{:#010X}", self.exit_code)}),
+        );
+        std::process::exit(self.exit_code)
+    }
+}
+
+fn main() {
+    if let Err(refusal) = run() {
+        refusal.exit();
+    }
+}
+
+fn run() -> Result<(), Refusal> {
+    let program = std::env::current_exe()
+        .map_err(|e| Refusal::pin("environment", format!("the program folder is unknown: {e}")))?;
+    let folder = program.parent().map(PathBuf::from).unwrap_or_default();
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    let runtime = folder.join("webview2");
+    let ui = folder.join("ui");
+
+    pins::check_runtime(&runtime)?;
+    pins::check_environment(std::env::vars_os(), &runtime)?;
+    let app_root = std::env::var_os("UTAI_APP_ROOT")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| Refusal::pin("environment", "UTAI_APP_ROOT is not set"))?;
+    if !ui.join("index.html").is_file() {
+        return Err(Refusal::window("the pages of the UI are missing"));
+    }
+    let policies = policies::read(&name).map_err(|e| Refusal::pin("policy", e))?;
+    pins::check_policies(&policies)?;
+    let folders = Folders {
+        user_data: pins::user_data_folder(&app_root),
+        runtime: runtime.clone(),
+    };
+
+    let mut context = tauri::generate_context!();
+    // Not in tauri.conf.json, because the build would then copy the whole runtime into the source tree's build output.
+    context.config_mut().bundle.windows.webview_install_mode =
+        tauri::utils::config::WebviewInstallMode::FixedRuntime {
+            path: "webview2".into(),
+        };
+    let app = tauri::Builder::<tauri::Wry>::new()
+        .register_uri_scheme_protocol(pages::SCHEME, move |context, request| {
+            let path = request.uri().path();
+            if path != hop::PATH {
+                return match *request.method() {
+                    Method::GET => pages::serve(&ui, path),
+                    _ => pages::empty(StatusCode::METHOD_NOT_ALLOWED),
+                };
+            }
+            let header = |name| request.headers().get(name).and_then(|v| v.to_str().ok());
+            let status = match (
+                request.method(),
+                header(hop::PAGE_HEADER),
+                header(hop::BATCH_HEADER),
+            ) {
+                (&Method::POST, Some(page), Some(batch)) => {
+                    views::receive(context.webview_label(), page, batch, request.body())
+                }
+                _ => StatusCode::BAD_REQUEST,
+            };
+            pages::empty(status)
+        })
+        .setup(move |app| {
+            if let Err(refusal) = views::start(app.handle(), folders, policies) {
+                refusal.exit();
+            }
+            Ok(())
+        })
+        .build(context)
+        .map_err(|e| Refusal::window(format!("Tauri: {e}")))?;
+    app.run(|_, _| {});
+    Ok(())
+}
