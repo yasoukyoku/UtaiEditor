@@ -503,6 +503,8 @@ fn outlast_the_deadline(
 }
 #[test]
 fn deadline_passing_during_the_check_is_a_timeout() {
+    // A time limit is asserted, so the test runs alone among the timing tests of this binary.
+    let _serial = serial();
     let _guard = support::Watchdog::new("deadline during the check", Duration::from_secs(30));
     // Both transports at once, as each takes more than five seconds.
     let runs: Vec<_> = pairs()
@@ -544,6 +546,8 @@ fn idle_past_the_handshake_deadline(
 }
 #[test]
 fn ready_connections_outlive_the_handshake_deadline() {
+    // A time limit is asserted, so the test runs alone among the timing tests of this binary.
+    let _serial = serial();
     let _guard = support::Watchdog::new("after the handshake deadline", Duration::from_secs(30));
     // Both transports at once, as each takes more than five seconds.
     let runs: Vec<_> = pairs()

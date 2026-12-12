@@ -108,6 +108,12 @@ impl UserSid {
         // SAFETY: owner points into the live returned descriptor and self holds a valid SID.
         Ok(!owner.is_null() && unsafe { EqualSid(owner, self.sid()) } != 0)
     }
+    /// Whether two SIDs are equal.
+    #[cfg(test)]
+    pub(crate) fn same(&self, other: &UserSid) -> bool {
+        // SAFETY: Both hold valid SIDs in live storage.
+        unsafe { EqualSid(self.sid(), other.sid()) != 0 }
+    }
     /// A well-known SID in place of the user, for tests of a foreign owner.
     #[cfg(test)]
     pub(crate) fn well_known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
@@ -128,6 +134,75 @@ impl UserSid {
         // Moving the vector keeps its heap buffer, so the stored SID pointer stays valid.
         Ok(Self(storage))
     }
+}
+/// SECURITY_MANDATORY_MEDIUM_RID of winnt.h: the integrity level of an object without a mandatory label.
+const MEDIUM_INTEGRITY: u32 = 0x2000;
+/// SYSTEM_MANDATORY_LABEL_ACE_TYPE of winnt.h.
+const MANDATORY_LABEL_ACE: u8 = 0x11;
+/// The integrity level of a mandatory label SID: its last sub-authority.
+///
+/// # Safety
+/// `sid` points to a valid SID.
+unsafe fn integrity_of(sid: PSID) -> u32 {
+    // SAFETY: The caller supplies a valid SID; the index is below its sub-authority count.
+    unsafe {
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return 0;
+        }
+        *GetSidSubAuthority(sid, u32::from(count) - 1)
+    }
+}
+/// Whether the mandatory label of a kernel object is below the integrity level of this process, a process above
+/// medium counting as medium: objects that processes at medium or higher create carry no label, which Windows reads as
+/// medium. A process of the same user that runs sandboxed at low integrity creates objects labelled low. The handle
+/// must grant READ_CONTROL.
+pub(crate) fn below_our_integrity(object: &OwnedHandle) -> io::Result<bool> {
+    let token = token_information(&process_token(), TokenIntegrityLevel)?;
+    // SAFETY: TokenIntegrityLevel returns a TOKEN_MANDATORY_LABEL at the aligned start of the storage.
+    let ours = unsafe { integrity_of((*token.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid) };
+    let mut sacl = ptr::null_mut();
+    let mut raw = ptr::null_mut();
+    // SAFETY: The live handle and the writable outputs are valid; only the label is requested.
+    let result = unsafe {
+        GetSecurityInfo(
+            object.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sacl,
+            &mut raw,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    let _storage = LocalMemory(raw);
+    let mut theirs = MEDIUM_INTEGRITY;
+    if !sacl.is_null() {
+        // SAFETY: sacl points into the live returned descriptor.
+        let count = unsafe { (*sacl).AceCount };
+        for index in 0..u32::from(count) {
+            let mut ace = ptr::null_mut();
+            // SAFETY: The index is below the ACE count of this live ACL; ace is writable.
+            if unsafe { GetAce(sacl, index, &mut ace) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: Every ACE starts with an ACE_HEADER.
+            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+            if header.AceType == MANDATORY_LABEL_ACE {
+                // SAFETY: A mandatory label ACE holds its SID from SidStart on, within the ACE.
+                theirs = unsafe {
+                    let start = &raw const (*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>()).SidStart;
+                    integrity_of(start.cast_mut().cast())
+                };
+                break;
+            }
+        }
+    }
+    Ok(theirs < ours.min(MEDIUM_INTEGRITY))
 }
 fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = ptr::null_mut();

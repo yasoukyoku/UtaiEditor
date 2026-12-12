@@ -600,6 +600,86 @@ fn only_the_first_hello_gives_the_peer_its_role() {
 }
 
 #[test]
+fn only_the_first_frame_can_give_the_peer_its_role() {
+    let heartbeat = Heartbeat {
+        seq: 1,
+        sent_qpc: 2,
+        busy: None,
+    };
+    let notification =
+        envelope::notification::<SessionHeartbeatMethod>(&heartbeat, "test").unwrap();
+    let request =
+        envelope::request::<SessionStatsMethod>(Id::Number(5), &Empty {}, "test").unwrap();
+    let firsts = [
+        (
+            "notification",
+            frame(&envelope::encode(&notification, "test").unwrap()),
+        ),
+        (
+            "request",
+            frame(&envelope::encode(&request, "test").unwrap()),
+        ),
+        (
+            "invalid hello",
+            frame(br#"{"jsonrpc":"2.0","id":6,"method":"session.hello","params":{}}"#),
+        ),
+    ];
+    // A server: a valid hello behind any other first frame gives no role, however the bytes are split.
+    for (name, first) in &firsts {
+        let mut bytes = first.clone();
+        bytes.extend_from_slice(&hello_frame(1, "core", 0));
+        for split in 0..=bytes.len() {
+            let mut endpoint = Endpoint::new(10000, 0, "guardian", Some("test"));
+            let mut events = endpoint.feed(&bytes[..split]);
+            events.extend(endpoint.feed(&bytes[split..]));
+            assert_eq!(endpoint.peer_role(), "test", "{name} {split}");
+            let (_, role) = refused_hello(&events, 1);
+            assert_eq!(role, "test", "{name} {split}");
+            assert!(
+                !events.iter().any(|event| matches!(
+                    event,
+                    Event::Message(Envelope::Request { method, .. }) if method == SESSION_HELLO
+                )),
+                "{name} {split}: {events:?}"
+            );
+            assert!(
+                errors(&events)
+                    .iter()
+                    .all(|e| e.params["component"] == "test"),
+                "{name} {split}: {events:?}"
+            );
+        }
+    }
+    // A client: the result of its own hello as the first frame gives the stated role.
+    let mut result = serde_json::to_value(hello("audio")).unwrap();
+    result["runId"] = "0123456789abcdef0123456789abcdef".into();
+    let result: HelloResult = serde_json::from_value(result).unwrap();
+    let answer = envelope::response::<SessionHelloMethod>(Id::Number(0), &result, "audio").unwrap();
+    let answer = frame(&envelope::encode(&answer, "audio").unwrap());
+    let client = || {
+        let mut endpoint = Endpoint::new(10000, 0, "test", Some("guardian"));
+        endpoint
+            .send_request::<SessionHelloMethod>(Id::Number(0), &hello("test"))
+            .unwrap();
+        endpoint
+    };
+    let mut endpoint = client();
+    endpoint.feed(&answer);
+    assert_eq!(endpoint.peer_role(), "audio");
+    // A hello request sent to a client gives no role and is refused, and the result behind it is no first frame.
+    let mut bytes = hello_frame(7, "core", 0);
+    bytes.extend_from_slice(&answer);
+    for split in 0..=bytes.len() {
+        let mut endpoint = client();
+        let mut events = endpoint.feed(&bytes[..split]);
+        events.extend(endpoint.feed(&bytes[split..]));
+        assert_eq!(endpoint.peer_role(), "guardian", "{split}");
+        let (_, role) = refused_hello(&events, 7);
+        assert_eq!(role, "guardian", "{split}");
+    }
+}
+
+#[test]
 fn a_hello_refused_for_its_major_version_still_fixes_the_role() {
     let mut endpoint = Endpoint::new(10000, 0, "guardian", None);
     let mut bytes = hello_frame(0, "futureRole", 1);
@@ -800,7 +880,8 @@ fn a_reply_that_is_given_up_releases_its_request() {
     assert!(endpoint.forget_request(&Id::Number(3)));
     assert!(!endpoint.forget_request(&Id::Number(3)));
     assert_eq!(endpoint.incoming_method(&Id::Number(3)), None);
-    // A client that announces a small maximum: the server can send neither the stats result nor its replacement.
+    // A client whose maximum holds the hello result, and a request id so long that the server can send neither the
+    // stats result nor its replacement, which both repeat the id.
     let (a, b) = MemoryTransport::pair();
     let (mut peer, server) = (a.into_parts(), b.into_parts());
     #[cfg(windows)]
@@ -821,7 +902,8 @@ fn a_reply_that_is_given_up_releases_its_request() {
     .unwrap();
     let mut raw = Endpoint::new(10000, 0, "test", Some("guardian"));
     let mut client_hello = hello("test");
-    client_hello.max_message_bytes = 150;
+    client_hello.max_message_bytes = 300;
+    let id = Id::String("x".repeat(200));
     let deadline = || Some(Instant::now() + Duration::from_secs(10));
     let mut write = |bytes: &[u8]| peer.writer.write_all(bytes, deadline()).unwrap();
     write(
@@ -830,7 +912,7 @@ fn a_reply_that_is_given_up_releases_its_request() {
     );
     server.wait_ready(deadline()).unwrap();
     write(
-        &raw.send_request::<SessionStatsMethod>(Id::Number(1), &Empty {})
+        &raw.send_request::<SessionStatsMethod>(id.clone(), &Empty {})
             .unwrap(),
     );
     loop {
@@ -845,7 +927,7 @@ fn a_reply_that_is_given_up_releases_its_request() {
     }
     // The host cannot answer a request that the connection gave up.
     let answer = server.sender().send_error(
-        Id::Number(1),
+        id,
         RpcError::application(peer_gone("test", "x")),
         SendWait::NoWait,
     );

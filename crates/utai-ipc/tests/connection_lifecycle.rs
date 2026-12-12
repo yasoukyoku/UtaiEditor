@@ -547,3 +547,54 @@ fn oversized_hello_result_refuses_both_sides() {
         server.close(Duration::ZERO);
     }
 }
+
+#[test]
+fn hello_result_over_the_client_maximum_refuses_both_sides() {
+    let _serial = serial();
+    let _guard = support::Watchdog::new(
+        "hello result over the client maximum",
+        Duration::from_secs(30),
+    );
+    for (kind, pair) in pairs() {
+        let (a, b) = pair();
+        let run = suite::run_id();
+        // The result fits this server's own maximum but not the 400 bytes its client announced.
+        let mut local = suite::hello("guardian", 10000);
+        local.capabilities = vec!["x".repeat(600)];
+        let server = Connection::server(
+            b,
+            local,
+            [],
+            Some("test"),
+            run.clone(),
+            |_, _| Ok(()),
+            Default::default(),
+        )
+        .unwrap();
+        let client = Connection::client(
+            a,
+            suite::hello("test", 400),
+            [],
+            Some("guardian"),
+            Some(run),
+            Default::default(),
+        )
+        .unwrap();
+        let (events, reason) = events_until_end(&server, Duration::from_secs(3));
+        assert!(events.is_empty(), "{kind}: server events {events:?}");
+        let Some(EndReason::Refused(error)) = reason else {
+            panic!("{kind}: server ended with {reason:?}")
+        };
+        assert_eq!(error.code, "IPC_MESSAGE_TOO_LARGE");
+        assert_eq!(error.params["limit_bytes"], 400);
+        assert!(error.params["size_bytes"].as_u64().unwrap() > 400);
+        let (client_events, client_reason) = events_until_end(&client, Duration::from_secs(3));
+        assert!(client_events.is_empty(), "{kind}: {client_events:?}");
+        assert!(
+            matches!(&client_reason, Some(EndReason::Refused(refusal)) if *refusal == error),
+            "{kind}: client ended with {client_reason:?}"
+        );
+        client.close(Duration::ZERO);
+        server.close(Duration::ZERO);
+    }
+}

@@ -426,6 +426,99 @@ fn real_constructors_apply_descriptor_protection_and_no_inheritance() {
         u8::from(!container)
     );
 }
+fn low_integrity_token() -> OwnedHandle {
+    let mut token = ptr::null_mut();
+    // SAFETY: A live process handle and writable token output are supplied.
+    let result = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY,
+            &mut token,
+        )
+    };
+    assert_ne!(result, 0, "OpenProcessToken: {:?}", io::Error::last_os_error());
+    let token = owned(token).unwrap();
+    let mut duplicate = ptr::null_mut();
+    // SAFETY: The live token is duplicated into a new impersonation token; omitted attributes are null.
+    let result = unsafe {
+        DuplicateTokenEx(
+            token.as_raw_handle(),
+            TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT | TOKEN_DUPLICATE,
+            ptr::null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &mut duplicate,
+        )
+    };
+    assert_ne!(result, 0, "DuplicateTokenEx: {:?}", io::Error::last_os_error());
+    let duplicate = owned(duplicate).unwrap();
+    let mut sid = [0u64; 16];
+    let mut size = mem::size_of_val(&sid) as u32;
+    // SAFETY: The aligned SID buffer is large enough for the well-known label SID.
+    let result = unsafe {
+        CreateWellKnownSid(
+            WinLowLabelSid,
+            ptr::null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    assert_ne!(result, 0);
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: sid.as_mut_ptr().cast(),
+            // SE_GROUP_INTEGRITY of winnt.h.
+            Attributes: 0x20,
+        },
+    };
+    // SAFETY: The label and its SID stay live during the call; the length covers both.
+    let result = unsafe {
+        let length = mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid.as_mut_ptr().cast());
+        SetTokenInformation(
+            duplicate.as_raw_handle(),
+            TokenIntegrityLevel,
+            (&raw const label).cast(),
+            length,
+        )
+    };
+    assert_ne!(result, 0, "SetTokenInformation: {:?}", io::Error::last_os_error());
+    duplicate
+}
+/// A product listener that a thread at low integrity creates stands in for a squatter that
+/// runs sandboxed as the same user: its pipe is owned by the user like any other, but it
+/// carries a low mandatory label, which a client at medium integrity refuses.
+#[test]
+fn client_refuses_a_pipe_below_its_integrity() {
+    let _watchdog = support::Watchdog::new("pipe label check", std::time::Duration::from_secs(20));
+    if app_container() {
+        println!(
+            "not checked: AppContainer: pipe::tests::client_refuses_a_pipe_below_its_integrity: the process runs at low integrity itself"
+        );
+        return;
+    }
+    let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Core);
+    let low = low_integrity_token();
+    let listener = {
+        // SAFETY: This thread owns the token until after the guarded reversion.
+        let result = unsafe { ImpersonateLoggedOnUser(low.as_raw_handle()) };
+        assert_ne!(result, 0, "ImpersonateLoggedOnUser: {:?}", io::Error::last_os_error());
+        let _revert = Revert;
+        PipeListener::new(name.clone(), "core", None).unwrap()
+    };
+    let refused = connect(&name, "shell", Some("core"), deadline())
+        .err()
+        .expect("a pipe below this process's integrity was accepted");
+    assert_eq!(refused.code, "IPC_CONNECTION_FAILED");
+    assert_eq!(refused.params["component"], "core");
+    assert_eq!(refused.params["os_error"], ERROR_ACCESS_DENIED);
+    assert_eq!(
+        refused.english_detail,
+        "pipe integrity is below this process: Win32 5"
+    );
+    drop(listener);
+    println!("pipe label check: low-integrity pipe refused=1");
+}
 /// The listener of this test stands in for a squatter: the client is told to expect
 /// LocalSystem as owner, so the pipe, owned by the current user, belongs to another
 /// identity from its point of view. A real foreign identity cannot be made without
@@ -437,8 +530,13 @@ fn client_refuses_and_closes_a_pipe_of_another_owner() {
     let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
     let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Core);
     let mut listener = PipeListener::new(name.clone(), "core", None).unwrap();
-    let system = UserSid::well_known(WinLocalSystemSid).unwrap();
-    let refused = open_owned_by(&name, "core", &system, deadline())
+    // Any well-known SID unlike the current user's will do; a run as LocalSystem takes LocalService.
+    let mut foreign = UserSid::well_known(WinLocalSystemSid).unwrap();
+    if foreign.same(&UserSid::current().unwrap()) {
+        foreign = UserSid::well_known(WinLocalServiceSid).unwrap();
+    }
+    assert!(!foreign.same(&UserSid::current().unwrap()));
+    let refused = open_owned_by(&name, "core", &foreign, deadline())
         .err()
         .expect("a pipe of another owner was accepted");
     assert_eq!(refused.code, "IPC_CONNECTION_FAILED");

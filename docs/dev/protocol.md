@@ -124,9 +124,11 @@ close as ConnectionAborted instead of Interrupted, because std helpers such as
 read_exact and write_all retry Interrupted; a peer's end stays BrokenPipe or end of
 stream. MemoryTransport also supports a write half-close for
 transport tests; the runner never uses that operation. Decoder consumes arbitrary
-chunks, bounds headers to 8192 bytes, detects
-malformed and duplicate length headers and detects incomplete headers or bodies
-at EOF. A malformed or oversized header, a header without a usable length, or a
+chunks, bounds a header to 8192 bytes with its final CRLFCRLF, detects
+malformed headers and duplicate length or content-type lines, and detects
+incomplete headers or bodies at EOF. A length of 0 is a complete empty frame; the
+endpoint answers its empty body at once with -32700, like any body that is not
+JSON. A malformed or oversized header, a header without a usable length, or a
 length above 2^32-1 reports a fatal IPC_FRAME_MALFORMED. FramingError exposes its
 fatal flag and ErrorObject. After a fatal error the decoder yields nothing more
 and EOF succeeds. A valid oversized length up to 2^32-1 reports
@@ -160,14 +162,16 @@ protocol code. Locally created errors have exactly those parameters. Component
 names identify the peer for received malformed data, negotiation, timeouts,
 connection failures and peer loss; local API mistakes and unknown-method replies
 identify the local process. Size, timeout and Win32 error parameters are numbers.
-Endpoint takes the local role and an optional expected peer role. Before a valid
-hello it uses that expectation, or unknown; while decoding the first valid hello
-request or result it adopts the stated open role, including an unrecognized role
-or a major version later refused. Subsequent frames use it even in the same chunk.
-It adopts a role only once: a later session.hello request is answered with -32600
-and IPC_FRAME_MALFORMED naming the adopted role, reported to the host as a
-diagnostic and never delivered as a message, so a peer cannot claim a role that
-the host did not check. Role acceptance remains a host decision. Envelope codec
+Endpoint takes the local role and an optional expected peer role, and uses that
+expectation, or unknown, until it adopts a role. Only the first frame it decodes
+can give the peer its role, as only that frame can complete a handshake: a valid
+session.hello request on a side that has not sent its own hello, or the result of
+its own hello. It adopts the stated open role, including an unrecognized role or
+a major version later refused, and subsequent frames use it even in the same
+chunk, so the same bytes give the same errors however they are split. Any other
+session.hello request is answered with -32600 and IPC_FRAME_MALFORMED naming the
+peer's role, reported to the host as a diagnostic and never delivered as a
+message, so a peer cannot claim a role that the host did not check. Role acceptance remains a host decision. Envelope codec
 functions and Decoder also take an explicit origin role for their diagnostics.
 Endpoint.send_error requires every declared parameter for a known protocol code;
 a rejected error leaves the incoming request answerable. Extra parameters and
@@ -190,7 +194,8 @@ are ignored with a first-occurrence flag. It is set once for each method name
 that the endpoint keeps, at most MAX_UNKNOWN_METHODS (32) names of at most
 MAX_METHOD_NAME_BYTES (128) bytes each, and once more for the first name it does
 not keep, so a host that logs flagged notifications logs a bounded number of
-lines. A request id is kept until the request is answered. A string id longer
+lines. A request id is kept until the request is answered; after that the peer
+may use it again. A string id longer
 than MAX_REQUEST_ID_BYTES (256 bytes; the runner and the window's client use
 numbers, a UUID has 36 characters) refuses the request with -32600, a null id and
 IPC_FRAME_MALFORMED, and an outbound request with such an id fails locally.

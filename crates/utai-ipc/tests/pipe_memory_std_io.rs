@@ -74,3 +74,29 @@ fn std_read_and_write_return_connection_aborted_after_local_close() {
     );
     assert_eq!(local.read(&mut [0]).unwrap(), 0);
 }
+
+#[test]
+fn std_write_reports_what_it_took_and_a_failed_write_takes_nothing() {
+    let _watchdog = support::Watchdog::new("std write counts", Duration::from_secs(30));
+    let (mut peer, mut local) = MemoryTransport::pair_with_capacity(4);
+    assert_eq!(
+        local.write(b"0123456789").unwrap(),
+        4,
+        "a write takes what fits"
+    );
+    // The next write waits for room; a local close ends it, and it has taken nothing.
+    let closer = local.closer();
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = done.send(local.write(b"abc").map_err(|error| error.kind()));
+    });
+    thread::sleep(Duration::from_millis(50));
+    closer.close();
+    let written = result
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a blocked write did not return after the local close");
+    assert_eq!(written, Err(io::ErrorKind::ConnectionAborted));
+    let mut received = Vec::new();
+    peer.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"0123");
+}
