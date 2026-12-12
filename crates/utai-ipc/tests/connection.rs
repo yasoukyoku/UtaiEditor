@@ -42,6 +42,13 @@ fn immediate_sends_stats_and_matching() {
     }
 }
 #[test]
+fn inbound_bytes_are_bounded() {
+    let _guard = support::Watchdog::new("runner inbound bytes", Duration::from_secs(30));
+    for pair in all_pairs() {
+        suite::inbound_bytes_are_bounded(pair());
+    }
+}
+#[test]
 fn simultaneous_mixed_size_duplex_traffic() {
     let _guard = support::Watchdog::new("runner 64 MiB duplex", Duration::from_secs(180));
     for pair in all_pairs() {
