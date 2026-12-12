@@ -3,7 +3,7 @@
 //! SendWait::NoWait when sending: waiting on that thread can deadlock two busy peers.
 use crate::{
     envelope::{self, Envelope, Id, RpcError},
-    malformed,
+    malformed, message_too_large,
     names::RunId,
     peer_gone,
     session::{Clock, Endpoint, Event, Handshake, Negotiated},
@@ -56,10 +56,17 @@ pub enum SendError {
     Error(ErrorObject),
     Closed,
 }
+/// How long a send may wait. Senders take turns in the order in which they started to wait, and
+/// a send waits also for the handshake to complete and for room in the outbound queue.
 #[derive(Debug, Clone, Copy)]
 pub enum SendWait {
+    /// Never wait: `NoRoom` when the connection is not ready yet, another sender waits, or the
+    /// queue has no room. The only mode for a thread that takes events.
     NoWait,
+    /// Wait until this instant at most, then return `NoRoom`, also before the connection is ready.
+    /// A send that gives up leaves no turn and no counter behind.
     Until(Instant),
+    /// Wait until the frame is queued or the connection ends.
     UntilEnd,
 }
 #[derive(Debug, Clone)]
@@ -71,6 +78,9 @@ pub enum PeerHello {
 pub struct Ready {
     pub peer: PeerHello,
     pub negotiated: Negotiated,
+    /// The process id that the transport reported for the peer: on a pipe, the client's on the
+    /// server side and the server's on the client side. None for a transport without one, such as
+    /// MemoryTransport.
     pub peer_process_id: Option<u32>,
 }
 /// What the host takes from [`Connection::next_event`]: first `Ready`, then the peer's messages
@@ -118,9 +128,13 @@ pub struct ConnectionCounters {
     pub panicked_threads: u64,
     pub queued_frames: u64,
     pub completed_frames: u64,
+    /// Frames that did not completely reach the transport: those dropped when a write failed or
+    /// the connection ended, the one being written then, and those still queued when close
+    /// returned. close returns this number.
     pub unsent_frames: u64,
     pub queued_bytes: usize,
     pub peak_queued_bytes: usize,
+    /// Senders that wait for their turn or for room when the counters are taken.
     pub waiting_senders: usize,
 }
 struct Queued {
@@ -484,8 +498,10 @@ fn qpc() -> i64 {
     #[cfg(not(windows))]
     0
 }
+/// Milliseconds for an error parameter, at most the largest integer that JSON carries exactly:
+/// a duration that long means no deadline, and the reason must still encode.
 fn millis(duration: Duration) -> u64 {
-    duration.as_millis().min(u64::MAX as u128) as u64
+    duration.as_millis().min(9_007_199_254_740_991) as u64
 }
 
 struct Threads {
@@ -1173,8 +1189,19 @@ fn handshake_event(
                 match result {
                     Ok((reply, negotiated)) => {
                         // The hello result is never replaced by an error response. When it does
-                        // not fit our own maximum, both sides end with that error.
-                        let preview = shared.lock().endpoint.preview_reply(&reply);
+                        // not fit our own maximum or the one the client announced, both sides end
+                        // with that error; the small error response still reaches the client.
+                        let client_max = peer.max_message_bytes as usize;
+                        let preview = shared.lock().endpoint.preview_reply(&reply).and_then(
+                            |size| match size > client_max {
+                                true => Err(message_too_large(
+                                    size,
+                                    client_max,
+                                    "hello result exceeds the peer's maximum",
+                                )),
+                                false => Ok(size),
+                            },
+                        );
                         if let Err(error) = preview {
                             let refusal = Envelope::Error {
                                 id: Some(id),
@@ -1363,6 +1390,15 @@ mod tests {
                 "{size} of {body}: {message:?}"
             );
         }
+    }
+
+    #[test]
+    fn reported_limits_stay_within_safe_json_integers() {
+        let limit = millis(Duration::MAX);
+        assert_eq!(limit, 9_007_199_254_740_991);
+        let reason = timeout("test", limit, "no deadline");
+        let notice = protocol_notice(reason, "guardian");
+        assert!(envelope::encode(&notice, "guardian").is_ok());
     }
 
     #[test]

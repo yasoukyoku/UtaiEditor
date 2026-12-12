@@ -295,17 +295,18 @@ pub enum Event {
 }
 /// One side of a session's messages, without transport or threads.
 ///
-/// The peer's role is the expected one, or `unknown`, until the endpoint decodes the first valid session.hello request
-/// or hello result. It takes the stated role over from that one, also when its major version is then refused, so that
-/// the errors of later frames name it however the bytes are split. It takes a role over only once: a later
-/// session.hello request is answered with -32600 and an IPC_FRAME_MALFORMED that names the peer, which also comes as
-/// a ProtocolError, and is not delivered as a message.
+/// The peer's role is the expected one, or `unknown`, until the endpoint takes the stated role over. Only the first
+/// frame it decodes can give the peer its role, as only that frame can complete a handshake: a valid session.hello
+/// request on a side that has not sent its own hello, or the result of its own hello. The role is taken over also when
+/// the major version is then refused, so that the errors of later frames name it however the bytes are split. Any other
+/// session.hello request is answered with -32600 and an IPC_FRAME_MALFORMED that names the peer, which also comes as a
+/// ProtocolError, and is not delivered as a message.
 pub struct Endpoint {
     decoder: Decoder,
     max: usize,
     local_role: String,
     peer_role: String,
-    hello_seen: bool,
+    first_frame_done: bool,
     pending: BTreeMap<Id, String>,
     incoming: BTreeMap<Id, String>,
     unknown: BTreeSet<String>,
@@ -319,7 +320,7 @@ impl Endpoint {
             decoder: Decoder::new(max, expected_peer.unwrap_or("unknown")),
             local_role: local_role.into(),
             peer_role: expected_peer.unwrap_or("unknown").into(),
-            hello_seen: false,
+            first_frame_done: false,
             max,
             pending: BTreeMap::new(),
             incoming: BTreeMap::new(),
@@ -446,6 +447,7 @@ impl Endpoint {
                 Ok(Frame::Clock(b)) => out.push(Event::Clock(b)),
                 Ok(Frame::Json(body)) => self.receive(body, &mut out),
             }
+            self.first_frame_done = true;
         }
         out
     }
@@ -535,14 +537,21 @@ impl Endpoint {
             }
             _ => None,
         };
-        // A later hello could claim a role that the host never checked.
-        let later_hello = hello && self.hello_seen;
-        if let Some(role) = hello_role
-            && !self.hello_seen
-        {
+        // Only the first frame can complete a handshake, so only it can give the peer its role. Any other
+        // hello request could claim a role that the host never checked.
+        let own_hello_pending = self
+            .pending
+            .values()
+            .any(|method| method == methods::SESSION_HELLO);
+        let adopts = !self.first_frame_done
+            && match &e {
+                Envelope::Request { .. } => hello && !own_hello_pending,
+                _ => hello_role.is_some(),
+            };
+        let refused_hello = hello && !adopts;
+        if adopts && let Some(role) = hello_role {
             self.peer_role = role.into();
             self.decoder.set_peer_role(role);
-            self.hello_seen = true;
         }
         match &e {
             Envelope::Request { id, method, .. } => {
@@ -555,9 +564,11 @@ impl Endpoint {
                     return;
                 }
                 self.incoming.insert(id.clone(), method.clone());
-                if later_hello {
-                    let error =
-                        malformed(&self.peer_role, "session.hello after the session's hello");
+                if refused_hello {
+                    let error = malformed(
+                        &self.peer_role,
+                        "session.hello that cannot start the session",
+                    );
                     out.push(Event::Reply(Envelope::Error {
                         id: Some(id.clone()),
                         error: crate::RpcError::protocol(constants::INVALID_REQUEST, error.clone()),

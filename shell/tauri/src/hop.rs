@@ -4,8 +4,8 @@
 use crate::{PAGE, SHELL};
 use std::collections::VecDeque;
 use tauri::http::StatusCode;
-use utai_ipc::{Endpoint, Envelope, Event, Frame};
-use utai_protocol::constants::MAX_MESSAGE_BYTES;
+use utai_ipc::{Endpoint, Envelope, Event, Frame, RpcError};
+use utai_protocol::constants::{self, MAX_MESSAGE_BYTES};
 use utai_protocol::methods::*;
 use utai_protocol::types::{ErrorObject, SessionStatsResult};
 
@@ -79,6 +79,35 @@ impl Page {
         let start = framed.windows(4).position(|w| w == b"\r\n\r\n");
         let body = framed[start.map_or(0, |at| at + 4)..].to_vec();
         String::from_utf8(body).map_err(|e| utai_ipc::malformed(SHELL, e.to_string()))
+    }
+    /// The text of a message to this page, with the rule a Connection applies to its automatic replies: an answer
+    /// that is too large is replaced by a -32603 error response carrying the size error, and a request whose answer
+    /// cannot be sent at all is released, so that a page cannot make the endpoint keep it. Returns the text to post,
+    /// if any, and the error the message met.
+    pub fn encode_reply(&mut self, message: &Envelope) -> (Option<String>, Option<ErrorObject>) {
+        let error = match self.encode(message) {
+            Ok(text) => return (Some(text), None),
+            Err(error) => error,
+        };
+        let id = match message {
+            Envelope::Response { id, .. } => Some(id.clone()),
+            Envelope::Error { id, .. } => id.clone(),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return (None, Some(error));
+        };
+        if error.code == constants::IPC_MESSAGE_TOO_LARGE {
+            let replacement = Envelope::Error {
+                id: Some(id.clone()),
+                error: RpcError::protocol(constants::INTERNAL_ERROR, error.clone()),
+            };
+            if let Ok(text) = self.encode(&replacement) {
+                return (Some(text), Some(error));
+            }
+        }
+        self.endpoint.forget_request(&id);
+        (None, Some(error))
     }
     pub fn stats(&self) -> SessionStatsResult {
         self.endpoint.stats.result()
@@ -407,6 +436,39 @@ mod tests {
             "IPC_MESSAGE_TOO_LARGE"
         );
         assert!(matches!(received.events.last(), Some(Event::Message(_))));
+    }
+
+    #[test]
+    fn an_answer_too_large_for_the_page_is_replaced_and_its_request_released() {
+        let mut pages = Pages::default();
+        // The automatic answer to an unknown method repeats its name, so it does not fit where the request did.
+        let name = "x".repeat(MAX_MESSAGE_BYTES as usize - 100);
+        let text = request(5, &name, json!({}));
+        let received = pages
+            .receive("p", "1", text.as_bytes(), 0)
+            .unwrap()
+            .unwrap();
+        let reply = received
+            .events
+            .iter()
+            .find_map(|event| match event {
+                Event::Reply(reply) => Some(reply.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let page = pages.current.as_mut().unwrap();
+        let (sent, error) = page.encode_reply(&reply);
+        assert_eq!(error.unwrap().code, "IPC_MESSAGE_TOO_LARGE");
+        let sent: Value = serde_json::from_str(&sent.unwrap()).unwrap();
+        assert_eq!(sent["id"], 5);
+        assert_eq!(sent["error"]["code"], -32603);
+        assert_eq!(sent["error"]["data"]["code"], "IPC_MESSAGE_TOO_LARGE");
+        let id = utai_ipc::Id::Number(5);
+        assert_eq!(
+            page.endpoint.incoming_method(&id),
+            None,
+            "the request is no longer kept"
+        );
     }
 
     #[test]

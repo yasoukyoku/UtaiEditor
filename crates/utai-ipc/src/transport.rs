@@ -250,19 +250,33 @@ impl Read for MemoryTransport {
             })
     }
 }
-/// Blocking writes without a deadline; each call takes all bytes. After the peer
-/// has gone or the write direction was half-closed, writes fail with `BrokenPipe`.
-/// After the local closer has run they fail with `ConnectionAborted`, for the
-/// reason given at the `Read` implementation; `write_all` therefore returns.
+/// Blocking writes without a deadline. A call takes as many bytes as there is room for, at least
+/// one, and waits only while there is none; std's `write_all` takes the rest. A call that fails
+/// has taken nothing, as std requires. After the peer has gone or the write direction was
+/// half-closed, writes fail with `BrokenPipe`; after the local closer has run they fail with
+/// `ConnectionAborted`, for the reason given at the `Read` implementation, so `write_all` returns.
 impl Write for MemoryTransport {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        MemoryWriter(self.state.clone())
-            .write_all(bytes, None)
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::Interrupted => io::ErrorKind::ConnectionAborted.into(),
-                _ => error,
-            })?;
-        Ok(bytes.len())
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let aborted = |_| io::Error::from(io::ErrorKind::ConnectionAborted);
+        self.state.signal.check().map_err(aborted)?;
+        let direction = &self.state.outgoing;
+        let mut buffer = direction.buffer.lock().unwrap();
+        loop {
+            if !buffer.reader_open || !buffer.writer_open {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.state.signal.check().map_err(aborted)?;
+            let count = bytes.len().min(direction.capacity - buffer.bytes.len());
+            if count > 0 {
+                buffer.bytes.extend(&bytes[..count]);
+                direction.changed.notify_all();
+                return Ok(count);
+            }
+            buffer = direction.changed.wait(buffer).unwrap();
+        }
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())

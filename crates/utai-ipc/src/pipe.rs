@@ -3,7 +3,7 @@
 use crate::{
     connection_failed, malformed, timeout,
     transport::{Close, DeadlineRead, DeadlineWrite, Transport, TransportParts},
-    windows_security::{SecurityDescriptor, UserSid, wide},
+    windows_security::{SecurityDescriptor, UserSid, below_our_integrity, wide},
 };
 use std::{
     io, mem,
@@ -494,9 +494,13 @@ fn failed(peer: &str, call: &str, error: io::Error) -> ErrorObject {
 /// is the user SID of this process's token, which is the owner every [`PipeListener`]
 /// sets. Any other owner, or none, is refused with `IPC_CONNECTION_FAILED` and Win32
 /// number 5 (access denied); the handle is closed and the name is not retried. The
-/// detail says that the owner differs and carries no SID. A process of the same user,
-/// including one with a restricted token or a lower integrity level, creates pipes
-/// owned by that same SID and is not refused by this check.
+/// detail says that the owner differs and carries no SID. A process of the same user
+/// creates pipes owned by that same SID, so the client also reads the pipe's mandatory
+/// label and refuses, in the same way, a pipe labelled below its own integrity level
+/// (below medium for a client above medium, as objects of creators at medium or higher
+/// carry no label): a sandbox at low integrity, also an AppContainer, cannot stand in
+/// for a server of a client outside it. A process of the same user at the same level,
+/// also one with a restricted token, passes both checks.
 pub fn connect(
     name: &PipeName,
     local_role: &str,
@@ -542,6 +546,13 @@ fn open_owned_by(
                     peer,
                     ERROR_ACCESS_DENIED,
                     "pipe owner is not the current user: Win32 5",
+                ));
+            }
+            if below_our_integrity(&handle).map_err(|e| failed(peer, "pipe label check", e))? {
+                return Err(connection_failed(
+                    peer,
+                    ERROR_ACCESS_DENIED,
+                    "pipe integrity is below this process: Win32 5",
                 ));
             }
             return PipeStream::from_handle(handle, false)

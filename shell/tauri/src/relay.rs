@@ -122,18 +122,20 @@ fn serve(label: &str, page: &str, id: Id, message: &Envelope) {
 fn answer(label: &str, page: &str, message: &Envelope) {
     let encoded = with_view(label, |view| {
         let current = view.pages.current.as_mut().filter(|p| p.id == page)?;
-        Some((view.webview.clone(), current.encode(message)))
+        Some((view.webview.clone(), current.encode_reply(message)))
     });
-    match encoded.flatten() {
+    let Some((webview, (text, error))) = encoded.flatten() else {
+        return;
+    };
+    if let Some(error) = error {
+        dropped(label, &error);
+    }
+    if let Some(text) = text {
         // SAFETY: a live webview of this thread and a null-terminated string; the call only queues the message.
-        Some((webview, Ok(text))) => unsafe {
-            if let Err(error) = webview.PostWebMessageAsString(&HSTRING::from(text)) {
-                let error = error.to_string();
-                log::event("page.notReached", json!({"view": label, "error": error}));
-            }
-        },
-        Some((_, Err(error))) => dropped(label, &error),
-        None => {}
+        if let Err(error) = unsafe { webview.PostWebMessageAsString(&HSTRING::from(text)) } {
+            let error = error.to_string();
+            log::event("page.notReached", json!({"view": label, "error": error}));
+        }
     }
 }
 
