@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Judges whether this process runs on the bundled web engine (ADR-0015 item 8). Everything here works on facts that
 //! engine.rs and policies.rs have gathered, so the tests need no web engine.
+use crate::coded;
 use serde_json::json;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use utai_ipc::coded;
 use utai_protocol::constants::{SHELL_PIN_REFUSED_EXIT, SHELL_RUNTIME_MISSING_EXIT};
 use utai_protocol::types::{ErrorObject, PinCheck, Policy, PolicyEffect, ShellEngine};
 

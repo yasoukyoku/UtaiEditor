@@ -6,6 +6,28 @@ pub const IPC_MESSAGE_TOO_LARGE: &str = "IPC_MESSAGE_TOO_LARGE";
 pub const IPC_PEER_GONE: &str = "IPC_PEER_GONE";
 pub const IPC_TIMEOUT: &str = "IPC_TIMEOUT";
 pub const IPC_FRAME_MALFORMED: &str = "IPC_FRAME_MALFORMED";
+pub const IPC_METHOD_NOT_FOUND: &str = "IPC_METHOD_NOT_FOUND";
+pub const IPC_CONNECTION_FAILED: &str = "IPC_CONNECTION_FAILED";
+/// Declared message parameters from the protocol error catalogue.
+pub const ERROR_PARAMETERS: &[(&str, &[&str])] = &[
+    (
+        PROTOCOL_VERSION_MISMATCH,
+        &["component", "expected_version", "actual_version"],
+    ),
+    (PROTOCOL_CAPABILITY_MISSING, &["component", "capability"]),
+    (IPC_MESSAGE_TOO_LARGE, &["size_bytes", "limit_bytes"]),
+    (IPC_PEER_GONE, &["component"]),
+    (IPC_TIMEOUT, &["component", "timeout_ms"]),
+    (IPC_FRAME_MALFORMED, &["component"]),
+    (IPC_METHOD_NOT_FOUND, &["component", "method"]),
+    (IPC_CONNECTION_FAILED, &["component", "os_error"]),
+];
+pub fn error_parameters(code: &str) -> Option<&'static [&'static str]> {
+    ERROR_PARAMETERS
+        .iter()
+        .find(|entry| entry.0 == code)
+        .map(|entry| entry.1)
+}
 pub const APPLICATION_ERROR: i32 = 1;
 pub const PARSE_ERROR: i32 = -32700;
 pub const INVALID_REQUEST: i32 = -32600;
@@ -63,3 +85,17 @@ pub const TEST_SAMPLE_RATE_HZ: u64 = 48000;
 /// Candidate: The draft does not specify a media type; settled by binary-clock interoperability measurements.
 pub const CLOCK_CONTENT_TYPE: &str = "application/x-utai-clock";
 pub const JSON_CONTENT_TYPE: &str = "application/vscode-jsonrpc; charset=utf-8";
+/// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+pub const PIPE_PREFIX: &str = "\\\\.\\pipe\\utai-";
+/// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+pub const PIPE_GUARDIAN_SUFFIX: &str = "guardian";
+/// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+pub const PIPE_CORE_SUFFIX: &str = "core";
+/// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+pub const PIPE_AUDIO_SUFFIX: &str = "audio";
+/// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+pub const PIPE_AUDIO_CLOCK_SUFFIX: &str = "audio-clock";
+/// Candidate: Settled by slow-reader, queue fairness and connection shutdown measurements.
+pub const WRITE_TIMEOUT_MS: u64 = 10000;
+/// Candidate: Settled by clock mapping isolation, security and publisher restart measurements.
+pub const CLOCK_SECTION_PREFIX: &str = "Local\\utai-";

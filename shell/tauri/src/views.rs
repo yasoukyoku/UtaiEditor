@@ -3,7 +3,7 @@
 //! handler must not open a window or wait (the engine cannot call back into a handler), so such work is done `later`.
 use crate::hop::Pages;
 use crate::pins::{self, Refusal};
-use crate::{engine, log, pages, wire};
+use crate::{PAGE, engine, log, pages, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -179,11 +179,11 @@ pub fn open_new(
 ) -> Result<WindowOpened, ErrorObject> {
     let named = |c: char| c.is_ascii_alphanumeric() || c == '-';
     if kind.is_empty() || kind.len() > 64 || !kind.chars().all(named) {
-        return Err(malformed("invalid window kind"));
+        return Err(malformed(PAGE, "invalid window kind"));
     }
     let params = json!(params).to_string();
     if params.len() > MAX_PARAMS_BYTES {
-        return Err(malformed("window parameters are too large"));
+        return Err(malformed(PAGE, "window parameters are too large"));
     }
     let token = windows::core::GUID::new().map_err(|e| failed("token", e).error)?;
     let number = with_shell(|shell| {

@@ -18,7 +18,21 @@ use serde_json::json;
 use std::path::PathBuf;
 use tauri::http::{Method, StatusCode};
 use utai_protocol::methods::SHELL_REFUSED;
+use utai_protocol::types::ErrorObject;
 use views::Folders;
+
+/// What this process and a page are called in protocol errors.
+const SHELL: &str = "shell";
+const PAGE: &str = "ui";
+
+/// An error from the shell's part of the error table.
+fn coded(code: &str, detail: impl Into<String>) -> ErrorObject {
+    ErrorObject {
+        code: code.into(),
+        params: Default::default(),
+        english_detail: detail.into(),
+    }
+}
 
 impl Refusal {
     fn exit(&self) -> ! {

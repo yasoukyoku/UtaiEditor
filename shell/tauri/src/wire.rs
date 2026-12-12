@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The engine's settings and events for one window.
 use crate::views::{self, with_view, within_budget};
-use crate::{log, pages, pins::Refusal};
+use crate::{coded, log, pages, pins::Refusal};
 use serde_json::json;
 use std::time::Instant;
 use tauri::Url;
-use utai_ipc::coded;
 use utai_protocol::methods::{SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED};
 use utai_protocol::types::{RendererAction, RendererGone, UiAudioEmitted};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;

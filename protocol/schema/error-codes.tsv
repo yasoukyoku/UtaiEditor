@@ -14,3 +14,5 @@ IPC_MESSAGE_TOO_LARGE	candidate	size_bytes,limit_bytes	A message exceeded the ma
 IPC_PEER_GONE	candidate	component	The connection to the peer closed or broke.
 IPC_TIMEOUT	candidate	component,timeout_ms	The peer did not answer within the deadline.
 IPC_FRAME_MALFORMED	candidate	component	A frame with a malformed header or body arrived and was discarded.
+IPC_METHOD_NOT_FOUND	candidate	component,method	The peer does not implement the requested method.
+IPC_CONNECTION_FAILED	candidate	component,os_error	The endpoint for a connection to the peer could not be created or opened; carries the OS error code.

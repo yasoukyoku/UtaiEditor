@@ -6,6 +6,8 @@ IPC_MESSAGE_TOO_LARGE = "IPC_MESSAGE_TOO_LARGE"
 IPC_PEER_GONE = "IPC_PEER_GONE"
 IPC_TIMEOUT = "IPC_TIMEOUT"
 IPC_FRAME_MALFORMED = "IPC_FRAME_MALFORMED"
+IPC_METHOD_NOT_FOUND = "IPC_METHOD_NOT_FOUND"
+IPC_CONNECTION_FAILED = "IPC_CONNECTION_FAILED"
 APPLICATION_ERROR = 1
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -63,3 +65,17 @@ TEST_SAMPLE_RATE_HZ = 48000
 # Candidate: The draft does not specify a media type; settled by binary-clock interoperability measurements.
 CLOCK_CONTENT_TYPE = 'application/x-utai-clock'
 JSON_CONTENT_TYPE = 'application/vscode-jsonrpc; charset=utf-8'
+# Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+PIPE_PREFIX = '\\\\.\\pipe\\utai-'
+# Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+PIPE_GUARDIAN_SUFFIX = 'guardian'
+# Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+PIPE_CORE_SUFFIX = 'core'
+# Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+PIPE_AUDIO_SUFFIX = 'audio'
+# Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+PIPE_AUDIO_CLOCK_SUFFIX = 'audio-clock'
+# Candidate: Settled by slow-reader, queue fairness and connection shutdown measurements.
+WRITE_TIMEOUT_MS = 10000
+# Candidate: Settled by clock mapping isolation, security and publisher restart measurements.
+CLOCK_SECTION_PREFIX = 'Local\\utai-'

@@ -3,10 +3,10 @@
 use crate::hop::{Target, target};
 use crate::log;
 use crate::views::{self, with_view};
+use crate::{PAGE, SHELL};
 use serde_json::json;
 use tauri::http::StatusCode;
-use utai_ipc::{Envelope, Event, Id, RpcError, coded, envelope, malformed};
-use utai_protocol::constants::IPC_PEER_GONE;
+use utai_ipc::{Envelope, Event, Id, RpcError, envelope, malformed, peer_gone};
 use utai_protocol::methods::{ShellOpenWindowMethod, ShellQpcSyncMethod};
 use utai_protocol::types::{ErrorObject, QpcSync};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -49,10 +49,13 @@ pub fn receive(label: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode 
             Event::ProtocolError(error) => dropped(label, &error),
             Event::UnknownNotification { method, first } => {
                 if first {
-                    dropped(label, &malformed(format!("unknown notification {method}")));
+                    dropped(
+                        label,
+                        &malformed(PAGE, format!("unknown notification {method}")),
+                    );
                 }
             }
-            Event::Clock(_) => dropped(label, &malformed("a clock record from a page")),
+            Event::Clock(_) => dropped(label, &malformed(PAGE, "a clock record from a page")),
         }
     }
     StatusCode::NO_CONTENT
@@ -75,8 +78,13 @@ fn handle(label: &str, page: &str, message: Envelope) {
         (Target::Shell, Some(id)) => return serve(label, page, id, &message),
         (Target::Core, id) => to_core(id),
         (Target::Shell | Target::Refused, id) => id
-            .map(envelope::unknown_request)
-            .ok_or_else(|| malformed(format!("{method} is not a notification for the shell"))),
+            .map(|id| envelope::unknown_request(id, &method, SHELL))
+            .ok_or_else(|| {
+                malformed(
+                    PAGE,
+                    format!("{method} is not a notification for the shell"),
+                )
+            }),
     };
     match refused {
         Ok(reply) => answer(label, page, &reply),
@@ -86,8 +94,7 @@ fn handle(label: &str, page: &str, message: Envelope) {
 
 /// Until the pipe to core exists, every message to it fails the way it does when core is gone.
 fn to_core(id: Option<Id>) -> Result<Envelope, ErrorObject> {
-    let mut error = coded(IPC_PEER_GONE, "there is no connection to core");
-    error.params.insert("component".into(), json!("core"));
+    let error = peer_gone("core", "there is no connection to core");
     id.map(|id| failure(id, error.clone())).ok_or(error)
 }
 fn failure(id: Id, error: ErrorObject) -> Envelope {
@@ -98,16 +105,16 @@ fn failure(id: Id, error: ErrorObject) -> Envelope {
 }
 
 fn serve(label: &str, page: &str, id: Id, message: &Envelope) {
-    if let Ok(params) = envelope::typed_params::<ShellOpenWindowMethod>(message) {
+    if let Ok(params) = envelope::typed_params::<ShellOpenWindowMethod>(message, PAGE) {
         let (label, page) = (label.to_string(), page.to_string());
         views::later(move || {
             let result = views::open_new(params.kind, &params.params)
-                .and_then(|o| envelope::response::<ShellOpenWindowMethod>(id.clone(), &o));
+                .and_then(|o| envelope::response::<ShellOpenWindowMethod>(id.clone(), &o, SHELL));
             answer(&label, &page, &result.unwrap_or_else(|e| failure(id, e)));
         });
         return;
     }
-    let result = envelope::response::<ShellQpcSyncMethod>(id.clone(), &qpc());
+    let result = envelope::response::<ShellQpcSyncMethod>(id.clone(), &qpc(), SHELL);
     answer(label, page, &result.unwrap_or_else(|e| failure(id, e)));
 }
 

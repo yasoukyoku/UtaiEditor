@@ -6,6 +6,8 @@ export const IPC_MESSAGE_TOO_LARGE = "IPC_MESSAGE_TOO_LARGE";
 export const IPC_PEER_GONE = "IPC_PEER_GONE";
 export const IPC_TIMEOUT = "IPC_TIMEOUT";
 export const IPC_FRAME_MALFORMED = "IPC_FRAME_MALFORMED";
+export const IPC_METHOD_NOT_FOUND = "IPC_METHOD_NOT_FOUND";
+export const IPC_CONNECTION_FAILED = "IPC_CONNECTION_FAILED";
 export const APPLICATION_ERROR = 1;
 export const PARSE_ERROR = -32700;
 export const INVALID_REQUEST = -32600;
@@ -63,3 +65,17 @@ export const TEST_SAMPLE_RATE_HZ = 48000;
 // Candidate: The draft does not specify a media type; settled by binary-clock interoperability measurements.
 export const CLOCK_CONTENT_TYPE = "application/x-utai-clock";
 export const JSON_CONTENT_TYPE = "application/vscode-jsonrpc; charset=utf-8";
+// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+export const PIPE_PREFIX = "\\\\.\\pipe\\utai-";
+// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+export const PIPE_GUARDIAN_SUFFIX = "guardian";
+// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+export const PIPE_CORE_SUFFIX = "core";
+// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+export const PIPE_AUDIO_SUFFIX = "audio";
+// Candidate: Settled by named-pipe interoperability and per-run isolation measurements.
+export const PIPE_AUDIO_CLOCK_SUFFIX = "audio-clock";
+// Candidate: Settled by slow-reader, queue fairness and connection shutdown measurements.
+export const WRITE_TIMEOUT_MS = 10000;
+// Candidate: Settled by clock mapping isolation, security and publisher restart measurements.
+export const CLOCK_SECTION_PREFIX = "Local\\utai-";

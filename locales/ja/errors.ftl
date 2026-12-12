@@ -20,6 +20,12 @@ error-ipc-timeout = UtaiEditor の構成要素「{ $component }」から { $time
 error-ipc-frame-malformed = UtaiEditor の構成要素「{ $component }」から届いた不正な形式のメッセージを破棄しました。
     .action = 繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。
 
+error-ipc-method-not-found = UtaiEditor の構成要素「{ $component }」は、要求「{ $method }」に対応していません。
+    .action = すべての構成要素が同じリリースのものになるよう、UtaiEditor を再インストールしてください。
+
+error-ipc-connection-failed = UtaiEditor の構成要素「{ $component }」に接続できませんでした（システムエラー { $os_error }）。
+    .action = 作業を保存して UtaiEditor を再起動してください。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。
+
 error-ui-audio-emitted = UtaiEditor のウィンドウが音を出そうとしました。ウィンドウは常にミュートされているため、何も聞こえていません。
     .action = ログファイルを添えて問題を報告してください。オーディオエンジンによる再生には影響ありません。
 
