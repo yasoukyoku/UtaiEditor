@@ -77,12 +77,20 @@ fn blocked_read_does_not_block_write_and_closer_does_not_own_handle() {
     assert_eq!(server.peer_process_id(), std::process::id());
     let (mut cr, mut cw, closer) = client.split();
     let (mut sr, mut sw, _) = server.split();
+    let (reading, started) = std::sync::mpsc::channel();
     let reader = thread::spawn(move || {
         let mut byte = [0];
+        reading.send(()).unwrap();
         assert_eq!(cr.read(&mut byte, None).unwrap(), 1);
         assert_eq!(byte, [9]);
         cr
     });
+    // The client's read must already be pending when the client writes: on a handle
+    // opened without FILE_FLAG_OVERLAPPED that read would hold the handle, the write
+    // would never start, and the watchdog would end the test. The pause covers the
+    // few microseconds between the signal and ReadFile.
+    started.recv().unwrap();
+    thread::sleep(Duration::from_millis(100));
     cw.write_all(&[7], Some(Instant::now() + Duration::from_secs(1)))
         .unwrap();
     let mut byte = [0];

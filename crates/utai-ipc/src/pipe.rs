@@ -3,7 +3,7 @@
 use crate::{
     connection_failed, malformed, timeout,
     transport::{Close, DeadlineRead, DeadlineWrite, Transport, TransportParts},
-    windows_security::{SecurityDescriptor, wide},
+    windows_security::{SecurityDescriptor, UserSid, wide},
 };
 use std::{
     io, mem,
@@ -382,6 +382,11 @@ pub struct PipeListener {
     peer_role: String,
 }
 impl PipeListener {
+    /// Create the first instance of `name`; a name that already exists is refused with
+    /// Win32 number 5. Every instance gets the same protected descriptor: the owner is
+    /// the user SID of the process token, NETWORK is denied, that user is allowed, and
+    /// in an AppContainer the process's own container SID is allowed too. Instance
+    /// handles are not inheritable.
     pub fn new(
         name: PipeName,
         local_role: &str,
@@ -482,6 +487,16 @@ fn failed(peer: &str, call: &str, error: io::Error) -> ErrorObject {
     connection_failed(peer, number, format!("{call}: Win32 {number}"))
 }
 /// Open a pipe until the absolute deadline; missing, denied and timed-out names remain distinct.
+///
+/// The run id in a pipe name is not a secret: identities that may not open a pipe can
+/// still list its name and create a missing name of the same run first. After the open,
+/// the client therefore reads the pipe's owner and accepts the pipe only when the owner
+/// is the user SID of this process's token, which is the owner every [`PipeListener`]
+/// sets. Any other owner, or none, is refused with `IPC_CONNECTION_FAILED` and Win32
+/// number 5 (access denied); the handle is closed and the name is not retried. The
+/// detail says that the owner differs and carries no SID. A process of the same user,
+/// including one with a restricted token or a lower integrity level, creates pipes
+/// owned by that same SID and is not refused by this check.
 pub fn connect(
     name: &PipeName,
     local_role: &str,
@@ -492,6 +507,16 @@ pub fn connect(
     if local_role.is_empty() {
         return Err(malformed(local_role, "local role must not be empty"));
     }
+    let user = UserSid::current().map_err(|e| failed(peer, "pipe owner check", e))?;
+    open_owned_by(name, peer, &user, deadline)
+}
+/// Open the name and keep the handle only when `owner` owns the pipe.
+fn open_owned_by(
+    name: &PipeName,
+    peer: &str,
+    owner: &UserSid,
+    deadline: Option<Instant>,
+) -> Result<PipeStream, ErrorObject> {
     let started = Instant::now();
     loop {
         // SAFETY: The name is checked at construction. Identification prevents server impersonation at higher privilege.
@@ -508,6 +533,17 @@ pub fn connect(
         };
         if raw != INVALID_HANDLE_VALUE {
             let handle = owned(raw).map_err(|e| failed(peer, "CreateFileW", e))?;
+            // GENERIC_READ includes READ_CONTROL. Returning early drops and closes the handle.
+            if !owner
+                .owns(&handle)
+                .map_err(|e| failed(peer, "pipe owner check", e))?
+            {
+                return Err(connection_failed(
+                    peer,
+                    ERROR_ACCESS_DENIED,
+                    "pipe owner is not the current user: Win32 5",
+                ));
+            }
             return PipeStream::from_handle(handle, false)
                 .map_err(|e| failed(peer, "client pipe setup", e));
         }

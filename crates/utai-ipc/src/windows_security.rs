@@ -3,13 +3,12 @@
 use std::{
     ffi::c_void,
     io, mem,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle, RawHandle},
     ptr,
 };
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{Authorization::*, *},
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -32,7 +31,7 @@ unsafe impl Send for SecurityDescriptor {}
 unsafe impl Sync for SecurityDescriptor {}
 
 pub(crate) fn token_information(
-    token: &OwnedHandle,
+    token: &impl AsRawHandle,
     class: TOKEN_INFORMATION_CLASS,
 ) -> io::Result<Vec<usize>> {
     let mut needed = 0;
@@ -65,6 +64,71 @@ pub(crate) fn token_information(
     }
     Ok(storage)
 }
+/// The token of this process through the constant pseudo-handle that
+/// GetCurrentProcessToken returns (Windows 8 and later). It needs no open and no
+/// access check, so a thread that impersonates another identity still reads the
+/// process's own token, and it grants the TOKEN_QUERY that every query here needs.
+fn process_token() -> BorrowedHandle<'static> {
+    // SAFETY: -4 is the current process token's pseudo-handle; it stays valid for the
+    // life of the process and is never closed.
+    unsafe { BorrowedHandle::borrow_raw(-4isize as RawHandle) }
+}
+/// The user SID of the process token, which the descriptor builder makes the owner.
+pub(crate) struct UserSid(Vec<usize>);
+impl UserSid {
+    pub(crate) fn current() -> io::Result<Self> {
+        token_information(&process_token(), TokenUser).map(Self)
+    }
+    fn sid(&self) -> PSID {
+        // SAFETY: The storage holds the TOKEN_USER that GetTokenInformation wrote at its aligned start.
+        unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+    /// Whether this SID owns the kernel object. The handle must grant READ_CONTROL.
+    /// An object without an owner is not owned by this SID.
+    pub(crate) fn owns(&self, object: &OwnedHandle) -> io::Result<bool> {
+        let mut owner = ptr::null_mut();
+        let mut raw = ptr::null_mut();
+        // SAFETY: The live handle and the writable outputs are valid; only the owner is requested.
+        let result = unsafe {
+            GetSecurityInfo(
+                object.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut raw,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result as i32));
+        }
+        let _storage = LocalMemory(raw);
+        // SAFETY: owner points into the live returned descriptor and self holds a valid SID.
+        Ok(!owner.is_null() && unsafe { EqualSid(owner, self.sid()) } != 0)
+    }
+    /// A well-known SID in place of the user, for tests of a foreign owner.
+    #[cfg(test)]
+    pub(crate) fn well_known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
+        let header = mem::size_of::<TOKEN_USER>().div_ceil(mem::size_of::<usize>());
+        let mut storage = vec![0usize; header + 16];
+        let mut size = (16 * mem::size_of::<usize>()) as u32;
+        let base = storage.as_mut_ptr();
+        // SAFETY: The SID area starts header words into the storage, within its length.
+        let sid = unsafe { base.add(header) }.cast();
+        // SAFETY: The SID area is aligned and large enough for any well-known SID.
+        if unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid, &mut size) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: The header area is aligned for TOKEN_USER and lies within the storage.
+        unsafe {
+            (*base.cast::<TOKEN_USER>()).User.Sid = sid;
+        }
+        // Moving the vector keeps its heap buffer, so the stored SID pointer stays valid.
+        Ok(Self(storage))
+    }
+}
 fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = ptr::null_mut();
     // SAFETY: sid belongs to a live token-information buffer during this call.
@@ -88,14 +152,10 @@ impl SecurityDescriptor {
     pub(crate) fn current_user() -> io::Result<Self> {
         Self::build("")
     }
+    /// The owner is set explicitly to the process token's user SID; connecting
+    /// clients refuse a pipe whose owner is any other SID.
     fn build(extra: &str) -> io::Result<Self> {
-        let mut raw = ptr::null_mut();
-        // SAFETY: GetCurrentProcess returns a valid pseudo-handle and raw is writable.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: OpenProcessToken returned a new uniquely owned handle.
-        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let token = process_token();
         let user = token_information(&token, TokenUser)?;
         // SAFETY: TokenUser returns a TOKEN_USER at an aligned address in user.
         let user = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() };

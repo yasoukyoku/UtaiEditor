@@ -113,7 +113,16 @@ releases cannot report a reason of its own first. A closer cancels operations in
 the pipe handle; its clones never keep that handle open. MemoryTransport has the
 same split, deadline, cancellation and final-byte behavior,
 with bounded byte buffers (64 KiB per direction by default, configurable for tests).
-Writes advance in parts as the peer reads. It also supports a write half-close for
+Writes advance in parts as the peer reads. After a write cut off by its deadline or
+by a close, the two transports differ in how much of it the peer still receives. In
+memory the peer also reads what the buffer had already taken, up to its capacity,
+and so sees a truncated frame at the end. On a pipe Windows drops the unread rest of
+the cancelled write: the peer keeps only what it had read before, and a peer that
+had not begun that frame sees a clean end between frames. The std Read and Write
+implementations of MemoryTransport, which the runner does not use, report a local
+close as ConnectionAborted instead of Interrupted, because std helpers such as
+read_exact and write_all retry Interrupted; a peer's end stays BrokenPipe or end of
+stream. MemoryTransport also supports a write half-close for
 transport tests; the runner never uses that operation. Decoder consumes arbitrary
 chunks, bounds headers to 8192 bytes, detects
 malformed and duplicate length headers and detects incomplete headers or bodies
@@ -356,6 +365,22 @@ When the process token is an AppContainer it also allows that process's own
 container SID: Windows requires both identities to open the process's pipe or
 section. Ordinary application processes have exactly the first two entries.
 The descriptor never grants all application packages or Everyone.
+The current user is always the user SID of the process token, read through its
+pseudo-handle, also on a thread that impersonates another identity; in an
+AppContainer that is still the user, so the owner stays the user there too. Pipe
+instance and section handles are not inheritable.
+
+The runId is not a secret. Identities that may not open a pipe can still list the
+pipe names, read the runId from them and create a missing name of the run first;
+the real listener then fails with Win32 number 5. A client therefore checks the
+pipe it opened: it reads the owner from its handle (GENERIC_READ includes
+READ_CONTROL) and accepts the pipe only when the owner is its own user SID. Any
+other owner, or none, is refused with IPC_CONNECTION_FAILED, Win32 number 5 and the
+detail "pipe owner is not the current user"; the detail, which may reach logs,
+carries no SID, and the handle is closed. This refuses a pipe that another user
+account created. It does not refuse one that a process of the same user created
+with a restricted token or at a lower integrity level: such pipes are owned by the
+same user SID (measured for a restricted token).
 
 Each I/O operation owns an OVERLAPPED and a manual-reset event. Waits put its
 completion event before the close event, cancel on deadline or local close, then
@@ -493,8 +518,13 @@ is valid. The single-attempt API reports the failed check; the bounded read API
 retries clockReadAttempts times, keeps the last good record and counts failures
 and retained reads. A fresh zero record reports NoRecord. The step APIs and
 shared order constants drive both production code and the interleaving tests.
-A total-order interleaving test cannot prove fence placement; cross-process
-stress also checks sequence, checksum and every derived payload field.
+Cross-process stress checks sequence, checksum and every derived payload field.
+On x86-64 neither test can detect a missing fence: the interleaving test assumes
+one total order, and x86-64 keeps stores in order and loads in order, so the stress
+test also passes with every fence removed and a Relaxed seqEnd store (measured).
+The fences rest on the argument written at ClockWrite in shared_clock.rs. Only a
+run of the stress test on ARM64 hardware, or a check of the steps with a tool that
+models weak memory, could show a missing fence.
 The generated snapshot codec remains the binary layout and checksum authority.
 The TypeScript reader is `ui/src/bridge/clockReader.ts`.
 
@@ -503,8 +533,11 @@ where publisherId is 64 random bits encoded as 16 lowercase hexadecimal digits.
 It uses the exact same descriptor builder as the pipes, including the conditional
 AppContainer entry. A duplicate existing name fails with IPC_CONNECTION_FAILED
 and Win32 183. A publisher retains its named section handle. Readers obtain the
-name from clock.describe, validate its form, open and map it read-only, then close
-the section handle. The view retains the old record even after its publisher
+name from clock.describe, validate its form, open and map it read-only (the view's
+pages are PAGE_READONLY), then close the section handle. The tests read the
+descriptor, the inheritance flag and the page protection back from the objects
+that PipeListener and ClockSection create themselves. The view retains the old
+record even after its publisher
 exits; a new audio process publishes a new random section name for the same run.
 A view alone does not keep a name registered once all section handles close.
 Creation and open failures identify the publisher role and preserve the Win32

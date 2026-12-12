@@ -132,6 +132,12 @@ fn stress(mode: &str, minimum: u64) -> Counts {
     assert!(counts.accepted * 100 >= counts.reads);
     counts
 }
+/// Checks the order of the publisher's and the reader's steps across two processes.
+/// On x86-64 it cannot detect a missing fence: the hardware keeps stores in order and
+/// loads in order, so this test, like the interleaving test with its single total
+/// order, also passes with every fence removed and a Relaxed seqEnd store. The
+/// fences rest on the argument written at ClockWrite in src/shared_clock.rs; only a
+/// run on ARM64 hardware, or a tool that models weak memory, could show one missing.
 #[test]
 fn clock_section_stress_across_processes() {
     let _serial = SERIAL.lock().unwrap();
