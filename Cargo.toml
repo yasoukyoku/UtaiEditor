@@ -19,6 +19,7 @@ members = [
     "crates/utai-storage",
     "crates/utai-supervise",
     "crates/utai-wer-module",
+    "shell/tauri",
     "workers/fake-backend",
     "workers/probe",
     "workers/test-child",

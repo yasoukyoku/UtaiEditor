@@ -10,6 +10,9 @@ __pycache__/
 .venv/
 *.egg-info/
 
+# Written by tauri-build on every build; nothing here reads them
+/shell/tauri/gen/
+
 # Local tool and editor state
 .vscode/
 .idea/

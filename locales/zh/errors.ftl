@@ -26,6 +26,15 @@ error-ui-audio-emitted = UtaiEditor 的一个窗口试图发出声音。窗口�
 error-ui-audio-api-access = UtaiEditor 的一个窗口试图使用已被禁止的浏览器功能 { $api }。
     .action = 请附上日志文件报告问题。通过音频引擎的播放不受影响。
 
+error-shell-pin-check-failed = 网页引擎的设置与 UtaiEditor 自带的不一致（{ $check }），因此没有启动窗口。
+    .action = 请移除其他软件或管理员设置的 WebView2 策略与环境变量，然后重新启动 UtaiEditor。详细信息在日志文件中。
+
+error-shell-runtime-missing = UtaiEditor 自带的网页引擎缺失或不完整，因此没有启动窗口：{ $path }
+    .action = 请重新安装或重新解压 UtaiEditor。您的工程和设置不受影响。
+
+error-shell-window-failed = 无法打开窗口。
+    .action = 请再试一次。如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
+
 error-storage-cannot-read = 无法读取 { $path }（系统错误 { $os_error }）。该文件可能正被其他程序使用、被安全软件拦截，或者您没有访问权限。
     .action = 请关闭可能正在使用该文件的程序，检查访问权限，然后再试一次。
 

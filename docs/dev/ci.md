@@ -66,9 +66,12 @@ cargo deny --locked --offline check bans licenses sources
 ```
 
 It targets cargo-deny 0.20.2. The licence allow-list is MIT, Apache-2.0,
-BSD-2-Clause, BSD-3-Clause, MPL-2.0 and Unicode-3.0. Unicode-3.0 was added for
+BSD-2-Clause, BSD-3-Clause, MPL-2.0, Unicode-3.0 and Zlib. Unicode-3.0 was added for
 unicode-ident, which serde's derive macros reach through proc-macro2; it is a
-permissive licence and that crate runs only at compile time. `[licenses.private] ignore = true` skips
+permissive licence and that crate runs only at compile time. Zlib was added for
+foldhash and zlib-rs, which Tauri reaches; it is permissive and compatible with
+GPL-3.0. target-lexicon alone may use Apache-2.0 WITH LLVM-exception: GTK's build
+scripts reach it on Linux, so the lock file lists it, and no Windows build compiles it. `[licenses.private] ignore = true` skips
 workspace packages with `publish = false`; it does not approve GPL for arbitrary
 third-party packages. Adding any licence is a reviewed change. Unknown Git
 sources and registries are denied. The crates.io registry remains the recognized
@@ -84,7 +87,8 @@ reachability. All tree and metadata commands are locked and offline, with the
 repository as their working directory, and normal binary trees use all targets.
 Licence traversal includes normal and build edges, excluding dev-only edges.
 
-`about.toml` accepts the same licences and ignores private first-party crates.
+`about.toml` accepts the same licences, ignores private first-party crates and
+covers the dependencies of the Windows build only, which is what ships.
 `about.hbs` renders dependency notices with their licence texts. The generator
 uses cargo-about 0.9.2 with `--locked --offline --workspace --fail`. Failure to
 obtain a licence offline is NOT RUN. No network fallback is attempted. Fonts and

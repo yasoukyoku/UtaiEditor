@@ -26,6 +26,15 @@ error-ui-audio-emitted = UtaiEditor のウィンドウが音を出そうとし�
 error-ui-audio-api-access = UtaiEditor のウィンドウが、ブロックされているブラウザー機能 { $api } を使おうとしました。
     .action = ログファイルを添えて問題を報告してください。オーディオエンジンによる再生には影響ありません。
 
+error-shell-pin-check-failed = Web エンジンの設定が UtaiEditor に付属する状態と異なるため、ウィンドウを起動しませんでした（{ $check }）。
+    .action = 他のソフトウェアや管理者が設定した WebView2 のポリシーと環境変数を取り除いてから、UtaiEditor をもう一度起動してください。詳しい情報はログファイルにあります。
+
+error-shell-runtime-missing = UtaiEditor に付属する Web エンジンが見つからないか、不完全なため、ウィンドウを起動しませんでした：{ $path }
+    .action = UtaiEditor をインストールし直すか、展開し直してください。プロジェクトと設定には影響ありません。
+
+error-shell-window-failed = ウィンドウを開けませんでした。
+    .action = もう一度試してください。繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。
+
 error-storage-cannot-read = { $path } を読み込めません（システムエラー { $os_error }）。他のプログラムがファイルを使用しているか、セキュリティソフトがブロックしているか、アクセス権がない可能性があります。
     .action = ファイルを使用している可能性のあるプログラムを閉じ、アクセス権を確認してから、もう一度試してください。
 

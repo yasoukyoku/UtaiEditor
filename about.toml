@@ -1,5 +1,7 @@
 # Third-party dependencies; first-party workspace crates are not third-party notices.
-accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0", "Unicode-3.0"]
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0", "Unicode-3.0", "Zlib"]
+# The notices cover the program that is shipped, not the parts of its dependencies for other systems.
+targets = ["x86_64-pc-windows-msvc"]
 ignore-build-dependencies = false
 ignore-dev-dependencies = true
 
