@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reads the WebView2 policies of the registry that the loader honours. The names are those that the linked loader
 //! (WebView2LoaderStatic.lib of webview2-com-sys 0.39.1) holds; each is a key whose values are named after a program,
-//! or "*" for every program.
+//! or "*" for every program. The loader also accepts the application id (AppUserModelID) of the process; the shell sets
+//! none, and would have to look for it here if it ever did.
 use serde_json::{Value, json};
 use utai_protocol::types::{Hive, Policy, PolicyEffect};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::*;
 use windows::core::{HSTRING, PWSTR};
 
+const HIVES: [(Hive, HKEY); 2] = [
+    (Hive::HKLM, HKEY_LOCAL_MACHINE),
+    (Hive::HKCU, HKEY_CURRENT_USER),
+];
 const ROOT: &str = r"Software\Policies\Microsoft\Edge\WebView2";
 const NAMES: [(&str, PolicyEffect); 6] = [
     ("BrowserExecutableFolder", PolicyEffect::RuntimeFolder),
@@ -26,10 +31,7 @@ pub fn read(program: &str) -> Result<Vec<Policy>, String> {
 
 fn read_from(root: &str, program: &str) -> Result<Vec<Policy>, String> {
     let mut found = Vec::new();
-    for (hive, key) in [
-        (Hive::HKLM, HKEY_LOCAL_MACHINE),
-        (Hive::HKCU, HKEY_CURRENT_USER),
-    ] {
+    for (hive, key) in HIVES {
         for (name, effect) in &NAMES {
             let path = format!(r"{root}\{name}");
             for (target, value) in values(key, &path)? {
@@ -216,6 +218,38 @@ mod tests {
                 row("ReleaseChannels:*", json!(1), PolicyEffect::None),
             ]
         );
+    }
+
+    #[test]
+    fn the_policies_of_the_machine_and_of_the_user_are_read() {
+        // Written out, because the loader's own names are what counts: a slip here would hide every policy.
+        assert_eq!(ROOT, r"Software\Policies\Microsoft\Edge\WebView2");
+        assert_eq!(
+            NAMES.map(|(name, _)| name),
+            [
+                "BrowserExecutableFolder",
+                "UserDataFolder",
+                "AdditionalBrowserArguments",
+                "ReleaseChannels",
+                "ChannelSearchKind",
+                "ReleaseChannelPreference",
+            ]
+        );
+        assert_eq!(
+            HIVES.map(|(hive, key)| (hive, key.0)),
+            [
+                (Hive::HKLM, HKEY_LOCAL_MACHINE.0),
+                (Hive::HKCU, HKEY_CURRENT_USER.0)
+            ]
+        );
+        // Every Windows has this key and this value, so it shows that the machine's hive can be read.
+        let version = values(
+            HKEY_LOCAL_MACHINE,
+            r"Software\Microsoft\Windows NT\CurrentVersion",
+        );
+        let major = |(name, _): &(String, Value)| name == "CurrentMajorVersionNumber";
+        let found = version.unwrap().into_iter().find(major);
+        assert_eq!(found.map(|(_, value)| value), Some(json!(10)));
     }
 
     #[test]

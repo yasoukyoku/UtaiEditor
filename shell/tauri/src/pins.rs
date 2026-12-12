@@ -161,16 +161,15 @@ fn check_engine(engine: &Engine, runtime: &Path, user_data: &Path) -> Result<(),
     Ok(())
 }
 
-/// The report for the guardian, and the refusal when the engine is not the bundled one.
+/// The report for the guardian, and the refusal when the engine is not the bundled one. The policies are only reported:
+/// check_policies has judged them before the engine was made.
 pub fn judge(
     engine: &Engine,
     runtime: &Path,
     user_data: &Path,
     policies: Vec<Policy>,
 ) -> (PinCheck, Option<Refusal>) {
-    let refusal = check_policies(&policies)
-        .and_then(|()| check_engine(engine, runtime, user_data))
-        .err();
+    let refusal = check_engine(engine, runtime, user_data).err();
     let report = PinCheck {
         engine: ShellEngine::Webview2,
         loaded_version: engine.version.clone(),
@@ -266,6 +265,7 @@ mod tests {
         );
         assert!(modules[1].ends_with("msedgewebview2.exe"), "{modules:?}");
         assert!(report.user_data_folder.ends_with("158"));
+        assert!(report.crash_dump_folder.ends_with("reports"));
         assert_eq!(report.user_data_folder, report.expected_user_data_folder);
         assert_eq!(report.policies.len(), 1);
     }
@@ -310,13 +310,19 @@ mod tests {
                 "{engine:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_policy_that_changes_the_engine_is_refused() {
+        assert_eq!(check_policies(&[]), Ok(()));
+        assert_eq!(check_policies(&[policy(PolicyEffect::None)]), Ok(()));
         for effect in [
             PolicyEffect::RuntimeFolder,
             PolicyEffect::UserDataFolder,
             PolicyEffect::BrowserArgs,
         ] {
-            let (_, refusal) = folders.judge(&folders.engine(), vec![policy(effect)]);
-            assert_eq!(refusal.as_deref(), Some("policy"));
+            let policies = [policy(PolicyEffect::None), policy(effect)];
+            assert_eq!(check(&check_policies(&policies).unwrap_err()), "policy");
         }
     }
 
@@ -356,6 +362,10 @@ mod tests {
             (
                 vec![("WEBVIEW2_RELEASE_CHANNELS", Path::new("1")), own],
                 "CHANNELS is set",
+            ),
+            (
+                vec![own, ("COREWEBVIEW2_MAX_INSTANCES", Path::new("1"))],
+                "COREWEBVIEW2_MAX_INSTANCES is set",
             ),
         ] {
             let (check, text) = run(&variables).unwrap_err();
