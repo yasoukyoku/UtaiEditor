@@ -30,3 +30,10 @@ class TestRunnerTests(CheckTest):
         text = ('Running unittests src/main.rs (target/debug/deps/launcher-aabbcc.exe)\n'
                 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0s\n')
         self.assertEqual(parse_results(text, {'package'}, {'launcher': 'package'}), {'package': 1})
+
+    def test_integration_test_paths(self):
+        for path in ('tests/conformance.rs', 'tests\\conformance.rs'):
+            with self.subTest(path=path):
+                text = (f'Running {path} (target/debug/deps/conformance-aabbcc.exe)\n'
+                        'test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0s\n')
+                self.assertEqual(parse_results(text, {'package'}, {'conformance': 'package'}), {'package': 7})
