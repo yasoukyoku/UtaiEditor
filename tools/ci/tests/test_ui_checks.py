@@ -1,6 +1,10 @@
+import contextlib
+import io
 import json
 import re
 import shutil
+import sys
+import time
 
 from support import CheckTest, FIXTURES, ROOT
 
@@ -217,6 +221,25 @@ class UiWorkFolderTests(CheckTest):
         except CouldNotRun as exc:
             return str(exc)
         return None
+
+    def test_a_step_that_hangs_is_ended_with_its_processes(self):
+        import run_ui
+        # The child holds the output pipe open, as a hanging test file does, so ending only the parent would wait on.
+        child = 'import time; time.sleep(60)'
+        parent = f'import subprocess, sys; print("started", flush=True); subprocess.run([sys.executable, "-c", {child!r}])'
+        start = time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            status, output = run_ui.step('hanging step', [sys.executable, '-c', parent], ROOT, None, limit=3)
+        self.assertLess(time.monotonic() - start, 30)
+        self.assertEqual(status, 1)
+        self.assertIn('started', output)
+        self.assertIn('hanging step did not end within 3 s', shown.getvalue())
+
+    def test_a_step_reports_its_status_and_its_output(self):
+        import run_ui
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = run_ui.step('step', [sys.executable, '-c', 'import sys; print("out"); sys.exit(3)'], ROOT, None)
+        self.assertEqual(result, (3, 'out\n'))
 
     def test_cmd_special_characters_are_refused_on_windows(self):
         # cmd.exe would cut "R&D" at the & and hand npm another folder.
