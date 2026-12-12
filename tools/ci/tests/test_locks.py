@@ -5,6 +5,12 @@ class LockTests(CheckTest):
     def test_prerelease(self):
         self.assert_cli_finding(self.cli('check_locks.py', root=FIXTURES / 'npm-prerelease'), 'LOCK_PRERELEASE')
 
+    def test_build_metadata(self):
+        # wasi 0.11.1+wasi-snapshot-preview1 is a release; a pre-release stays one whatever follows its plus sign.
+        self.assertNotIn('LOCK_PRERELEASE', self.cli('check_locks.py', root=FIXTURES / 'npm-build-metadata').stdout)
+        result = self.cli('check_locks.py', root=FIXTURES / 'npm-prerelease-metadata')
+        self.assert_cli_finding(result, 'LOCK_PRERELEASE')
+
     def test_range(self):
         self.assert_cli_finding(self.cli('check_locks.py', root=FIXTURES / 'npm-range'), 'NPM_EXACT')
 
