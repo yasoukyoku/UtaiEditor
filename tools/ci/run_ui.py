@@ -3,7 +3,8 @@
 The script copies the tracked files of ui/, and the files of the rest of the repository that the UI checks read,
 into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
-the whole output for media, rule 10), the CSP check of the built pages, the lint controls and the tripwire tests.
+the whole output for media, rule 10), the CSP check of the built pages, the lint controls, the tripwire tests and
+the bridge tests.
 Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it.
 
 WORK must lie outside the repository. The script writes a marker file into it and refuses a folder that is not
@@ -31,6 +32,8 @@ STAMP = 'node_modules.stamp'
 # Files outside ui/ that the UI checks read: the design kit is linted with the UI style sheets, and the lint
 # controls compare the rule lists of the documentation with the implementation.
 EXTRA = ('docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version')
+# The bridge tests read the clock vectors that the Rust writer produced.
+EXTRA_PREFIXES = ('ui/', 'protocol/vectors/clock-')
 
 
 def inside(path, parent):
@@ -74,7 +77,7 @@ def copy_tree(root, tree):
     copied = 0
     for path in files(root):
         posix = path.as_posix()
-        if not (posix.startswith('ui/') or posix in EXTRA):
+        if not (posix.startswith(EXTRA_PREFIXES) or posix in EXTRA):
             continue
         target = tree / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +159,7 @@ def main():
     # directly, not through npm.cmd and cmd.exe; they run the same commands as the package's build and lint:controls
     # scripts.
     vite = str(ui / 'node_modules' / 'vite' / 'bin' / 'vite.js')
+    node_tests = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
     steps = [
         ('UI_ESLINT', 'ESLint', [npm, 'run', 'lint'], ()),
         ('UI_STYLELINT', 'Stylelint', [npm, 'run', 'lint:css'], ()),
@@ -166,9 +170,9 @@ def main():
           '--tree', str(dist)], (r'^ui-csp: checked [1-9]\d* pages in the build output$',)),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
-        ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'],
-         # The summary lines of node --test start with a symbol ("tests 11", "fail 0").
-         (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')),
+        # The summary lines of node --test start with a symbol ("tests 11", "fail 0").
+        ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], node_tests),
+        ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], node_tests),
     ]
     for code, label, command, expected in steps:
         if code == 'UI_DIST_CSP' and not dist.is_dir():
