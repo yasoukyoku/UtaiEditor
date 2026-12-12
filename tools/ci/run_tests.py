@@ -12,7 +12,7 @@ def parse_results(text, names, target_packages=None):
     aliases = target_packages or {name.replace('-', '_'): name for name in names}
     current = None
     for line in text.splitlines():
-        if re.search(r'\bRunning (?:unittests|tests/)', line):
+        if re.search(r'\bRunning (?:unittests|tests[\\/])', line):
             match = re.search(r'[/\\]([^/\\()\s]+)-[0-9a-f]+(?:\.exe)?\)', line)
             current = None
             if match:
