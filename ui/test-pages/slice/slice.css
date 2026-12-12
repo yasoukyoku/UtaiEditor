@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+body {
+  margin: 0;
+  background: var(--c-pane-rest);
+  color: var(--c-text-primary);
+  font-family: var(--f-family-ui);
+}
+
+.slice {
+  display: grid;
+  gap: 12px;
+  padding: 24px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.slice button,
+.slice input {
+  padding: 6px 12px;
+  border: 1px solid var(--c-border-default);
+  background: var(--c-surface-control);
+  color: inherit;
+  font: inherit;
+}
+
+.slice input {
+  flex: 1;
+}
+
+.slice button:hover {
+  background: var(--c-surface-hover);
+}
+
+.slice :focus-visible {
+  outline: 2px solid var(--c-border-focus);
+}
+
+.reading {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+}
+
+.reading span {
+  color: var(--c-text-muted);
+}

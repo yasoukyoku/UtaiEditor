@@ -269,3 +269,13 @@ test("an unpaired surrogate is refused wherever text goes, a pair is not", async
   deliver('{"jsonrpc":"2.0","method":"preview.stop","params":{"ownerToken":"\\ud83c"}}');
   assert.deepEqual(reports.map(({ englishDetail }) => englishDetail), ["preview.stop: unpaired surrogate in a string"]);
 });
+
+test("an error that the shell reports about our messages is passed on", () => {
+  const { deliver, reports, client } = setup();
+  const error = { code: "IPC_MESSAGE_TOO_LARGE", params: {}, englishDetail: "too large" };
+  const seen: unknown[] = [];
+  client.onNotification("session.protocolError", (params) => seen.push(params));
+  deliver({ jsonrpc: "2.0", method: "session.protocolError", params: { error } });
+  assert.deepEqual(reports, [error]);
+  assert.deepEqual(seen, [{ error }]);
+});

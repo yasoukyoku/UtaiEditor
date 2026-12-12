@@ -149,8 +149,10 @@ def main():
         stamp_file.write_text(stamp + '\n', encoding='utf-8')
 
     dist = work / 'dist'
+    slice_page = work / 'slice-page'
     controls = work / 'controls'
     clear(dist)
+    clear(slice_page)
     clear(controls)
     # Each step passes only on exit status 0, and the steps whose tools can exit 0 without checking anything (a test
     # runner that finds no test file, a controls run that loads no case) must also print what they checked. ESLint,
@@ -160,14 +162,24 @@ def main():
     # scripts.
     vite = str(ui / 'node_modules' / 'vite' / 'bin' / 'vite.js')
     node_tests = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
+    csp_check = str(Path(__file__).resolve().parent / 'check_ui_csp.py')
+
+    def csp(tree):
+        return [sys.executable, '-I', '-B', csp_check, '--root', str(root), '--tree', str(tree)]
+
+    csp_seen = (r'^ui-csp: checked [1-9]\d* pages in the build output$',)
+    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page}
     steps = [
         ('UI_ESLINT', 'ESLint', [npm, 'run', 'lint'], ()),
         ('UI_STYLELINT', 'Stylelint', [npm, 'run', 'lint:css'], ()),
         ('UI_TYPECHECK', 'type check', [npm, 'run', 'typecheck'], ()),
         ('UI_BUILD', 'build', [node, vite, 'build', '--outDir', str(dist), '--emptyOutDir'], (r'built in ',)),
-        ('UI_DIST_CSP', 'CSP of the built pages',
-         [sys.executable, '-I', '-B', str(Path(__file__).resolve().parent / 'check_ui_csp.py'), '--root', str(root),
-          '--tree', str(dist)], (r'^ui-csp: checked [1-9]\d* pages in the build output$',)),
+        ('UI_DIST_CSP', 'CSP of the built pages', csp(dist), csp_seen),
+        # The slice test page takes the place of the UI's pages in a test, so it is built like them, as its own root.
+        ('UI_SLICE_BUILD', 'build of the slice test page',
+         [node, vite, 'build', 'test-pages/slice', '--config', 'vite.config.ts', '--outDir', str(slice_page),
+          '--emptyOutDir'], (r'built in ',)),
+        ('UI_SLICE_CSP', 'CSP of the slice test page', csp(slice_page), csp_seen),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         # The summary lines of node --test start with a symbol ("tests 11", "fail 0").
@@ -175,7 +187,7 @@ def main():
         ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], node_tests),
     ]
     for code, label, command, expected in steps:
-        if code == 'UI_DIST_CSP' and not dist.is_dir():
+        if code in outputs and not outputs[code].is_dir():
             report.add('ui', 1, code, 'not run: the build produced no output folder')
             continue
         status, output = step(label, command, ui, env)
