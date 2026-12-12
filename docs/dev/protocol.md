@@ -123,7 +123,8 @@ the additional unsigned bound where appropriate. Rust serde field adapters,
 generated wire validators, Python and TypeScript encoders and decoders reject
 values outside that range with IPC_FRAME_MALFORMED. Floating values must be
 finite; integral floating values also obey the safe range. Strings and object keys
-carry no unpaired surrogate. FILETIME fields are
+carry no unpaired surrogate. A free JSON value (JsonValue) has at most 100 nested containers, because the Rust
+decoder stops at 128 for the whole message and then cannot name the request it belongs to. FILETIME fields are
 explicit decimal strings. Native binary clock i64 fields keep their full width.
 Optional fields decode null as absent and encode omission; required fields
 reject null. Known fields are projected recursively and ignored fields counted.
@@ -174,8 +175,11 @@ Shell relays must count both their renderer hop and pipe hop. On the renderer
 hop, messages are whole strings without framing. The window's client
 (`ui/src/bridge/rpcClient.ts`) checks the UTF-8 size and the types of what it
 sends and of what it receives, and ends every request: with a result, with a
-coded error or with IPC_TIMEOUT, by default after heartbeatTimeoutMs. The shell
-checks what it receives from a window as well.
+coded error or with IPC_TIMEOUT, by default after heartbeatTimeoutMs. A request
+that reaches its time limit before it has left the window is withdrawn. One that
+has left may still be carried out, so after IPC_TIMEOUT the caller does not know
+whether the command took effect and has to ask for the state before it repeats a
+command. The shell checks what it receives from a window as well.
 
 ## Contract behavior by subsystem
 

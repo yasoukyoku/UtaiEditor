@@ -108,6 +108,15 @@ export class ClockRecordReader implements ClockReader {
     const record = this.#good;
     if (record === null || record === this.#announced) return;
     this.#announced = record;
-    for (const listener of [...this.#listeners]) listener(record);
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(record);
+      } catch (error) {
+        // One broken listener must not keep the others from the record; the error still surfaces as uncaught.
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
   }
 }

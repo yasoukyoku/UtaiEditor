@@ -93,7 +93,32 @@ test("a batch that fails every time is given up, and the next one still goes", a
   await assert.rejects(lost, /Failed to fetch/);
   await kept;
   assert.deepEqual(state.handled, ['{"n":1}']);
-  assert.deepEqual(state.waits, [...RETRY_DELAYS_MS]);
+  assert.deepEqual(state.waits, [0, 20, 100, 500]);
+  assert.equal(state.requests, 6);
+});
+
+test("a message that was withdrawn before it left is not sent, and no batch is empty", async () => {
+  const { state, port } = shell(() => "ok");
+  const sender = port();
+  const [first, second, third] = [new AbortController(), new AbortController(), new AbortController()];
+  const sends = [
+    sender.send('{"n":0}', first.signal),
+    sender.send('{"n":1}', second.signal),
+    sender.send('{"n":2}', third.signal),
+  ];
+  // The first one is on its way already, so it cannot be taken back.
+  first.abort();
+  second.abort(new Error("time limit"));
+  await assert.rejects(sends[1]!, /time limit/);
+  await Promise.all([sends[0], sends[2]]);
+  assert.deepEqual(state.handled, ['{"n":0}', '{"n":2}']);
+  assert.equal(state.requests, 2);
+
+  const [alone, withdrawn] = [sender.send('{"n":3}'), sender.send('{"n":4}', AbortSignal.abort(new Error("gone")))];
+  await assert.rejects(withdrawn, /gone/);
+  await alone;
+  await sender.send('{"n":5}');
+  assert.deepEqual(state.batches.slice(2), ['{"n":3}', '{"n":5}']);
 });
 
 test("a refused batch is not repeated", async () => {

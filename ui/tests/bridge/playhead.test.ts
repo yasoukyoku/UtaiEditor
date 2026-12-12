@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decodeRecord } from "../../src/bridge/clockRecord.ts";
-import { playheadFrame } from "../../src/bridge/playhead.ts";
+import { playheadFrame } from "../../src/playhead/playhead.ts";
 import { DISTINCT, write } from "./records.ts";
 import type { Values } from "./records.ts";
 

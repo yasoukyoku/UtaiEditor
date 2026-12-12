@@ -62,7 +62,8 @@ export const CHILD_PROCESS_PACKAGES = ["child_process", "node:child_process"];
 // Rule 6: the one settings import and export module that may read and write files (none exists yet).
 export const FILE_ACCESS_ALLOWED = [];
 // Rule 3: the ClockReader module is exempt from the whole rule; the ClockSlave of the exempted video module only
-// from the currentTime and playbackRate ban (neither exists yet).
+// from the currentTime and playbackRate ban. The list for the ClockReader is empty because the module lies in src/bridge,
+// outside the folders that the rule covers, and the ClockSlave does not exist yet.
 export const CLOCK_READER = [];
 export const CLOCK_SLAVE = [];
 // Rule 15: the shell's window-manager bridge (does not exist yet).

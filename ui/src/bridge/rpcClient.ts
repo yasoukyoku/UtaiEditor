@@ -18,8 +18,11 @@ import type { ErrorObject } from "../generated/protocol/types.ts";
 
 /** What a shell adapter provides. */
 export interface ShellPort {
-  /** Hands one message to the shell's main process. Messages arrive in call order, once. Rejects if undelivered. */
-  send(message: string): Promise<void>;
+  /**
+   * Hands one message to the shell's main process. Messages arrive in call order, once. Rejects if undelivered. A
+   * message that has not left the window when the signal aborts is not sent any more.
+   */
+  send(message: string, signal?: AbortSignal): Promise<void>;
   /** Sets the receiver of the messages from the shell; called once, before the first send. */
   receive(deliver: (message: string) => void): void;
 }
@@ -111,7 +114,10 @@ export class RpcClient {
       const id = this.#nextId;
       const message = this.#encode({ id, method, params: checked(METHOD_TYPES[method][0], params, method) });
       this.#nextId++;
+      const withdrawal = new AbortController();
       const timer = setTimeout(() => {
+        // The caller is told that the request failed, so it should not be carried out later if that can be helped.
+        withdrawal.abort();
         this.#settle(id)?.reject(
           new ShellError({
             code: IPC_TIMEOUT,
@@ -121,7 +127,9 @@ export class RpcClient {
         );
       }, timeoutMs);
       this.#pending.set(id, { method, resolve, reject, timer });
-      this.#port.send(message).catch((error: unknown) => this.#settle(id)?.reject(undelivered(method, error)));
+      this.#port
+        .send(message, withdrawal.signal)
+        .catch((error: unknown) => this.#settle(id)?.reject(undelivered(method, error)));
     });
   }
 
@@ -203,7 +211,11 @@ export class RpcClient {
   }
 
   #answered(body: Record<string, unknown>): void {
-    const { id } = body;
+    const { id, error: failure } = body;
+    if (id === null && isRecord(failure)) {
+      // The shell could not read one of our messages far enough to find its id.
+      throw new ShellError(checked("ErrorObject", failure.data, "an error without an id") as ErrorObject);
+    }
     if (typeof id !== "number" || !Number.isInteger(id) || id < this.#firstId || id >= this.#nextId) {
       throw new ShellError(malformed("an answer to no request of this window"));
     }
@@ -214,8 +226,8 @@ export class RpcClient {
       if (Object.hasOwn(body, "result") === Object.hasOwn(body, "error")) {
         throw new ShellError(malformed(`${pending.method}: an answer needs either a result or an error`));
       }
-      if (isRecord(body.error)) {
-        pending.reject(new ShellError(checked("ErrorObject", body.error.data, pending.method) as ErrorObject));
+      if (isRecord(failure)) {
+        pending.reject(new ShellError(checked("ErrorObject", failure.data, pending.method) as ErrorObject));
       } else {
         pending.resolve(checked(METHOD_TYPES[pending.method][1] ?? "", body.result, pending.method) as never);
       }

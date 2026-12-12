@@ -5,9 +5,11 @@
 // numbers, and concurrent requests have no order.
 //
 // The order is kept by having one request under way at a time; messages that arrive meanwhile travel together in the
-// next one, a line each. A request can fail without a fault of the shell (WebView2 fails one that is sent right after
-// window.open), and the page cannot tell whether the shell has seen it. So each batch has a number and is sent again
-// under the same number, and the shell acknowledges a number it has already handled without handling it again.
+// next one, a line each. A request can fail without a fault of the shell: WebView2 158 does not hand the request that
+// follows a blocked window.open to the shell but sends it to the network, where it fails, because the shell keeps the
+// engine off the network. In general the page cannot tell whether the shell has seen a failed request. So each batch has
+// a number and is sent again under the same number, and the shell acknowledges a number it has already handled without
+// handling it again.
 import { MAX_MESSAGE_BYTES } from "../generated/protocol/constants.ts";
 import type { ShellPort } from "./rpcClient.ts";
 
@@ -26,6 +28,7 @@ export interface WebView2PortOptions {
 
 interface Queued {
   readonly message: string;
+  readonly signal: AbortSignal | undefined;
   readonly done: () => void;
   readonly failed: (error: unknown) => void;
 }
@@ -58,17 +61,16 @@ export class WebView2Port implements ShellPort {
     });
   }
 
-  send(message: string): Promise<void> {
+  send(message: string, signal?: AbortSignal): Promise<void> {
     return new Promise((done, failed) => {
-      this.#queue.push({ message, done, failed });
+      this.#queue.push({ message, signal, done, failed });
       if (!this.#sending) void this.#drain();
     });
   }
 
   async #drain(): Promise<void> {
     this.#sending = true;
-    while (this.#queue.length > 0) {
-      const batch = this.#take();
+    for (let batch = this.#take(); batch.length > 0; batch = this.#take()) {
       try {
         await this.#post(batch.map(({ message }) => message).join("\n"));
         for (const { done } of batch) done();
@@ -79,8 +81,15 @@ export class WebView2Port implements ShellPort {
     this.#sending = false;
   }
 
-  /** The longest run of queued messages within the size limit, and at least one. JSON text has no raw newline. */
+  /**
+   * The longest run of queued messages within the size limit, and at least one if there is any. Withdrawn messages are
+   * dropped. JSON text has no raw newline.
+   */
   #take(): Queued[] {
+    this.#queue = this.#queue.filter(({ signal, failed }) => {
+      if (signal?.aborted === true) failed(signal.reason);
+      return signal?.aborted !== true;
+    });
     let count = 0;
     let length = 0;
     // UTF-16 length is a lower bound of the size in bytes; this only keeps batches from growing without bound.

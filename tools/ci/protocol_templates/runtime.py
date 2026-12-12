@@ -5,6 +5,8 @@ import re
 
 DEFINITIONS = json.loads(SCHEMA_LITERAL)
 SAFE_INTEGER = 2**53-1
+# The Rust decoder stops at 128 nested containers, counted from the message itself. This leaves room for the outer ones.
+MAX_JSON_DEPTH = 100
 
 class WireError(ValueError):
     code = 'IPC_FRAME_MALFORMED'
@@ -17,7 +19,7 @@ def text(v):
     if any('\ud800'<=c<='\udfff' for c in v): error('unpaired surrogate in a string')
     return v
 
-def json_value(v):
+def json_value(v, depth=1):
     if v is None or type(v) is bool: return v
     if type(v) is str: return text(v)
     if type(v) is int:
@@ -26,8 +28,9 @@ def json_value(v):
     if type(v) is float:
         if not math.isfinite(v) or (v.is_integer() and abs(v)>SAFE_INTEGER): error('nonfinite or unsafe number')
         return v
-    if isinstance(v,list): return [json_value(x) for x in v]
-    if isinstance(v,dict) and all(isinstance(k,str) for k in v): return {text(k):json_value(x) for k,x in v.items()}
+    if depth > MAX_JSON_DEPTH: error(f'a JSON value with more than {MAX_JSON_DEPTH} nested containers')
+    if isinstance(v,list): return [json_value(x,depth+1) for x in v]
+    if isinstance(v,dict) and all(isinstance(k,str) for k in v): return {text(k):json_value(x,depth+1) for k,x in v.items()}
     error('invalid JSON value')
 
 def project(t, v):
