@@ -11,8 +11,8 @@
     "lint": "eslint --max-warnings 0 .",
     "lint:css": "stylelint --config stylelint.config.js --max-warnings 0 \"**/*.css\" \"../docs/design/mockups/kit.css\"",
     "lint:controls": "node scripts/check-lint-controls.js",
-    "test:tripwire": "node --test \"tests/tripwire/*.test.ts\"",
-    "test:bridge": "node --test \"tests/bridge/*.test.ts\"",
+    "test:tripwire": "node --test --test-force-exit --test-timeout=60000 \"tests/tripwire/*.test.ts\"",
+    "test:bridge": "node --test --test-force-exit --test-timeout=60000 \"tests/bridge/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",
     "build": "vite build",
     "dev": "vite"

@@ -2,12 +2,12 @@ The web frontend that the UI shell loads (ADR-0015): pages, the shell bridge and
 
 - `index.html`: the window page, with its Content Security Policy (UI audio lint rule 9).
 - `src/main.tsx`: the window entry. Its first statement imports the runtime tripwire, `src/tripwire/` (rule 11).
-- `src/bridge/`: the parts of the shell bridge that both shells share: the reader of the engine's clock record (ADR-0003 item 7b), the mapping from `performance.now()` to the system counter, and the playhead position that follows from the two (ADR-0008 item 19). Modules that Node tests load import each other with the `.ts` extension, because Node does not resolve any other.
+- `src/bridge/`: the parts of the shell bridge that both shells share: the reader of the engine's clock record (ADR-0003 item 7b), the mapping from `performance.now()` to the system counter, the playhead position that follows from the two (ADR-0008 item 19), and the JSON-RPC client of the window (ADR-0015 item 7), which `shellBridge.ts` puts together. `webView2Port.ts` is the message port of the Tauri shell. Modules that Node tests load import each other with the `.ts` extension, because Node does not resolve any other.
 - `src/generated/`: generated files; do not edit them. `tokens.css` comes from `tools/ci/gen_ui_tokens.py`, the protocol and error code files from their generators in `tools/ci/`.
 - `src/kit/`: the control kit, the only place for native form controls (ADR-0016 item 5); not started.
 - `lint/`: the rule lists and local rules of the UI lint (docs/dev/ui-audio-lint.md, ADR-0023 item 3).
 - `tests/lint-controls/`: positive controls of the lint, run by `scripts/check-lint-controls.js`.
-- `tests/bridge/`: tests of the bridge, against the shared clock vectors in `protocol/vectors/`.
+- `tests/bridge/`: tests of the bridge; those of the clock record use the shared vectors in `protocol/vectors/`.
 - `tests/tripwire/`: tests of the tripwire.
 
 Build outputs and `node_modules` stay outside the working tree. Run the UI checks that need Node.js with `python -I -B tools/ci/run_ui.py --work <folder outside the repository>` from the repository root; the Python checks of the UI (tokens, Content Security Policy, tripwire imports) run in `tools/ci/run_all.py`. See docs/dev/building.md and docs/dev/ci.md.
