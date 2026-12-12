@@ -76,6 +76,20 @@ impl<'a> ClockPublisher<'a> {
         self.sequence
     }
 }
+// Why the fences make a passed sequence check imply a whole record, under the Rust
+// memory model. No test shows this on x86-64: the hardware keeps stores in order
+// and loads in order, so the tests also pass without any fence.
+// - The reader loads seqEnd = k and then runs fence(Acquire). The value k comes from
+//   the Release store of seqEnd that ends record k, so that store synchronizes with
+//   the fence: every store of record k, and of every earlier record, happens before
+//   the payload loads, which therefore see record k's words or later ones.
+// - Suppose a payload load sees a word of a later record j. The writer stored that
+//   word after seqBegin = j and fence(Release); the reader runs fence(Acquire) after
+//   the payload loads and before it loads seqBegin. The two fences synchronize, so
+//   the load of seqBegin sees j or a later number, never k, and the check fails.
+// - Otherwise every payload word is record k's, and seqBegin = k accepts a whole
+//   record. The 32-bit sequence would need 2^32 publications during one read to
+//   come back to k.
 /// Publication steps are also used by deterministic ordering tests. Complete
 /// all steps in PUBLISH_STEPS before starting another record on this view.
 pub struct ClockWrite<'a> {

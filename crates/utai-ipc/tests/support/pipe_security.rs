@@ -327,6 +327,146 @@ fn restricted_identity_pipe_and_section_access_controls() {
         "restricted access controls: denied section=1, section control=1, missing section=1, denied pipe=1, pipe control=1, missing pipe=1"
     );
 }
+fn assert_not_inheritable(handle: &OwnedHandle, what: &str) {
+    let mut flags = 0;
+    // SAFETY: The handle is live and flags is writable.
+    let result = unsafe { GetHandleInformation(handle.as_raw_handle(), &mut flags) };
+    assert_ne!(
+        result,
+        0,
+        "GetHandleInformation {what}: Win32 {:?}",
+        io::Error::last_os_error().raw_os_error()
+    );
+    assert_eq!(flags & HANDLE_FLAG_INHERIT, 0, "{what} handle is inheritable");
+}
+fn page_protection(address: *const std::ffi::c_void) -> u32 {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    // SAFETY: Zero is a valid initial state for this plain output structure.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { mem::zeroed() };
+    // SAFETY: The address belongs to a live view and info is writable with the given size.
+    let written =
+        unsafe { VirtualQuery(address, &mut info, mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+    assert_eq!(written, mem::size_of::<MEMORY_BASIC_INFORMATION>());
+    info.Protect
+}
+/// The product constructors, not hand-made objects: PipeListener::new, its later
+/// instances, ClockSection::create and ClockSection::open.
+#[test]
+fn real_constructors_apply_descriptor_protection_and_no_inheritance() {
+    use crate::clock_section::ClockSection;
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE};
+    let _watchdog = support::Watchdog::new(
+        "real constructor access controls",
+        std::time::Duration::from_secs(20),
+    );
+    let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let expected = SecurityDescriptor::current_user().unwrap();
+    let run = RunId::generate().unwrap();
+    let name = PipeName::new(&run, PipeSuffix::Guardian);
+    let mut listener = PipeListener::new(name.clone(), "guardian", None).unwrap();
+    let first = listener.instance.as_ref().unwrap();
+    assert_descriptor(first, &expected, FILE_ALL_ACCESS);
+    assert_not_inheritable(first, "first listener instance");
+    let client = connect(&name, "test", Some("guardian"), deadline()).unwrap();
+    // A client handle reads the same descriptor, and connect opens it non-inheritable.
+    assert_descriptor(&client.handle.pipe, &expected, FILE_ALL_ACCESS);
+    assert_not_inheritable(&client.handle.pipe, "client stream");
+    let server = listener.accept(deadline()).unwrap().unwrap();
+    assert_not_inheritable(&server.handle.pipe, "accepted stream");
+    let later = listener.instance.as_ref().unwrap();
+    assert_descriptor(later, &expected, FILE_ALL_ACCESS);
+    assert_not_inheritable(later, "later listener instance");
+    // Windows applies only the first instance's descriptor to a name, so the
+    // descriptor this listener keeps for its later instances is checked on a fresh name.
+    let fresh = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Guardian);
+    let probe = create_instance(&fresh, &listener.descriptor, true).unwrap();
+    assert_descriptor(&probe, &expected, FILE_ALL_ACCESS);
+    drop((probe, client, server));
+
+    let section = ClockSection::create(&run, "audio").unwrap();
+    let handle = section.section_handle().expect("publisher section handle");
+    assert_descriptor(handle, &expected, SECTION_ALL_ACCESS);
+    assert_not_inheritable(handle, "section");
+    assert_eq!(page_protection(section.view_address()), PAGE_READWRITE);
+    let reader = ClockSection::open(section.name().as_str(), "audio", "test").unwrap();
+    assert!(reader.section_handle().is_none());
+    assert_eq!(page_protection(reader.view_address()), PAGE_READONLY);
+
+    // Another identity is refused by the same real objects.
+    let section_name = wide(section.name().as_str());
+    let container = app_container();
+    std::thread::spawn(move || {
+        restricted(|| {
+            use windows_sys::Win32::System::Memory::{FILE_MAP_READ, OpenFileMappingW};
+            // SAFETY: The name is terminated and a read-only open creates no view.
+            let raw = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, section_name.as_ptr()) };
+            assert!(raw.is_null(), "restricted identity opened the real section");
+            assert_eq!(
+                io::Error::last_os_error().raw_os_error(),
+                Some(ERROR_ACCESS_DENIED as i32)
+            );
+            if !container {
+                let denied = connect(&name, "test", Some("guardian"), None)
+                    .err()
+                    .expect("restricted identity opened the real listener");
+                assert_eq!(denied.params["os_error"], ERROR_ACCESS_DENIED);
+            }
+        })
+    })
+    .join()
+    .unwrap();
+    if container {
+        println!(
+            "not checked: AppContainer: pipe::tests::real_constructors_apply_descriptor_protection_and_no_inheritance restricted pipe open; restricted threads cannot find pipe names"
+        );
+    }
+    drop((listener, reader, section));
+    println!(
+        "real constructors: listener first, client view, later and kept descriptors=4, section descriptor=1, non-inheritable handles=5, reader view read-only=1, restricted identity refused section=1 pipe={}",
+        u8::from(!container)
+    );
+}
+/// The listener of this test stands in for a squatter: the client is told to expect
+/// LocalSystem as owner, so the pipe, owned by the current user, belongs to another
+/// identity from its point of view. A real foreign identity cannot be made without
+/// privileges: a restricted token of the same user still creates pipes owned by the
+/// user's SID.
+#[test]
+fn client_refuses_and_closes_a_pipe_of_another_owner() {
+    let _watchdog = support::Watchdog::new("pipe owner check", std::time::Duration::from_secs(20));
+    let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Core);
+    let mut listener = PipeListener::new(name.clone(), "core", None).unwrap();
+    let system = UserSid::well_known(WinLocalSystemSid).unwrap();
+    let refused = open_owned_by(&name, "core", &system, deadline())
+        .err()
+        .expect("a pipe of another owner was accepted");
+    assert_eq!(refused.code, "IPC_CONNECTION_FAILED");
+    assert_eq!(refused.params["component"], "core");
+    assert_eq!(refused.params["os_error"], ERROR_ACCESS_DENIED);
+    assert_eq!(
+        refused.english_detail,
+        "pipe owner is not the current user: Win32 5"
+    );
+    // The refused handle was closed: the server sees a client that has already left.
+    let stream = listener.accept(deadline()).unwrap().unwrap();
+    let (mut reader, _, _) = stream.split();
+    assert_eq!(
+        reader
+            .read(&mut [0], deadline())
+            .expect("the refused client handle is still open"),
+        0
+    );
+    // The normal path: the listener's owner is the current user.
+    let client = connect(&name, "shell", Some("core"), deadline()).unwrap();
+    assert_eq!(client.peer_process_id(), std::process::id());
+    let server = listener.accept(deadline()).unwrap().unwrap();
+    let (_, mut writer, _) = client.split();
+    writer.write_all(b"x", deadline()).unwrap();
+    let (mut reader, _, _) = server.split();
+    assert_eq!(reader.read(&mut [0], deadline()).unwrap(), 1);
+    println!("pipe owner check: foreign owner refused and closed=1, own pipe connected=1");
+}
 #[test]
 fn client_identification_level() {
     let _watchdog = support::Watchdog::new(

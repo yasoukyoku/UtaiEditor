@@ -51,6 +51,10 @@ unsafe impl Send for ClockSection {}
 // SAFETY: Shared references expose readers only; creating a publisher requires an exclusive borrow.
 unsafe impl Sync for ClockSection {}
 impl ClockSection {
+    /// Create a section under a new random publisher id and map it writable. It gets
+    /// the pipes' protected descriptor (owner and allowed user: the process token's
+    /// user; NETWORK denied; in an AppContainer also the process's container), and its
+    /// handle is not inheritable.
     pub fn create(run: &RunId, publisher_role: &str) -> Result<Self, ErrorObject> {
         let publisher =
             random_hex::<8>().map_err(|e| failed(publisher_role, "BCryptGenRandom", e))?;
@@ -113,6 +117,8 @@ impl ClockSection {
             _publisher_handle: Some(handle),
         })
     }
+    /// Open a described section and map a read-only view (page protection
+    /// PAGE_READONLY), then close the section handle. Such a section has no publisher.
     pub fn open(name: &str, publisher_role: &str, local_role: &str) -> Result<Self, ErrorObject> {
         let name =
             ClockSectionName::parse(name).map_err(|detail| crate::malformed(local_role, detail))?;
@@ -151,6 +157,16 @@ impl ClockSection {
     }
     pub fn publisher(&mut self) -> Option<ClockPublisher<'_>> {
         self.writable.then(|| ClockPublisher::new(self.words()))
+    }
+    /// The mapped view, for tests that query its page protection.
+    #[cfg(test)]
+    pub(crate) fn view_address(&self) -> *const std::ffi::c_void {
+        self.view.Value
+    }
+    /// The publisher's named section handle; readers keep none.
+    #[cfg(test)]
+    pub(crate) fn section_handle(&self) -> Option<&OwnedHandle> {
+        self._publisher_handle.as_ref()
     }
 }
 impl Drop for ClockSection {

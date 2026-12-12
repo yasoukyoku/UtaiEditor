@@ -20,6 +20,9 @@ fn pair() -> (PipeStream, PipeStream) {
     let server = listener.accept(None).unwrap().unwrap();
     (client, server)
 }
+/// The coarse case: data before, near and after a 20 ms deadline. It rarely lands in
+/// the microseconds between an expired wait and the cancellation; the narrow window
+/// is covered by pipe_read_race.rs.
 #[test]
 fn cancelled_read_racing_with_data_never_loses_bytes() {
     let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());

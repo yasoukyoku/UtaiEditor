@@ -234,14 +234,34 @@ impl DeadlineWrite for MemoryWriter {
         Ok(())
     }
 }
+/// Blocking reads without a deadline. A peer's end of stream reads as `Ok(0)`.
+/// After the local closer has run, every read fails with `ConnectionAborted`
+/// instead of the `Interrupted` of [`DeadlineRead`]: std treats `Interrupted` as
+/// "try again", so `read_exact` and `read_to_end` would retry a closed transport
+/// for ever. `ConnectionAborted` names a connection ended on this side and stays
+/// distinct from the `BrokenPipe` of a peer that went away.
 impl Read for MemoryTransport {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        MemoryReader(self.state.clone()).read(out, None)
+        MemoryReader(self.state.clone())
+            .read(out, None)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::Interrupted => io::ErrorKind::ConnectionAborted.into(),
+                _ => error,
+            })
     }
 }
+/// Blocking writes without a deadline; each call takes all bytes. After the peer
+/// has gone or the write direction was half-closed, writes fail with `BrokenPipe`.
+/// After the local closer has run they fail with `ConnectionAborted`, for the
+/// reason given at the `Read` implementation; `write_all` therefore returns.
 impl Write for MemoryTransport {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        MemoryWriter(self.state.clone()).write_all(bytes, None)?;
+        MemoryWriter(self.state.clone())
+            .write_all(bytes, None)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::Interrupted => io::ErrorKind::ConnectionAborted.into(),
+                _ => error,
+            })?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
