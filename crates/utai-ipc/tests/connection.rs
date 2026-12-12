@@ -360,54 +360,94 @@ fn separate_run_ids_keep_parallel_connections_isolated() {
 }
 
 #[test]
-fn refused_handshake_preserves_later_decoded_events() {
+fn refused_handshake_delivers_only_diagnostics_and_the_final_event() {
     use utai_ipc::*;
-    use utai_protocol::{methods::*, types::Empty};
+    use utai_protocol::{
+        methods::*,
+        types::{Empty, TaskCancel},
+    };
     let _guard = support::Watchdog::new(
-        "refused hello retains decoded tail",
+        "refused hello drops the peer's messages",
         Duration::from_secs(20),
     );
     for pair in all_pairs() {
-        let (mut raw, server_io) = pair();
-        let mut local = suite::hello("guardian", 10000);
-        local.protocol.major = 1;
-        let server = Connection::server(
-            server_io,
-            local,
-            [],
-            Some("test"),
-            suite::run_id(),
-            |_, _| Ok(()),
-            Default::default(),
-        )
-        .unwrap();
-        let mut endpoint = Endpoint::new(10000, 0, "test", Some("guardian"));
-        let mut bytes = endpoint
-            .send_request::<SessionHelloMethod>(Id::Number(0), &suite::hello("test", 10000))
-            .unwrap();
-        bytes.extend(
-            endpoint
-                .send_notification::<SessionDoneMethod>(&Empty {})
-                .unwrap(),
-        );
-        raw.writer.write_all(&bytes, None).unwrap();
-        let mut done = false;
-        loop {
-            match server.next_event(None).unwrap() {
-                ConnectionEvent::Event(Event::Message(Envelope::Notification {
-                    method, ..
-                })) if method == SESSION_DONE => done = true,
-                ConnectionEvent::Ended(reason) => {
-                    assert_eq!(reason.error().unwrap().code, "PROTOCOL_VERSION_MISMATCH");
-                    break;
-                }
-                other => panic!("unexpected event {other:?}"),
+        for (refusal, expected) in [
+            ("major version", "PROTOCOL_VERSION_MISMATCH"),
+            ("check function", "IPC_PEER_GONE"),
+        ] {
+            let (mut raw, server_io) = pair();
+            let mut local = suite::hello("guardian", 10000);
+            if refusal == "major version" {
+                local.protocol.major = 1;
             }
+            let server = Connection::server(
+                server_io,
+                local,
+                [],
+                Some("test"),
+                suite::run_id(),
+                move |_, _| {
+                    if refusal == "check function" {
+                        Err(peer_gone("test", "not our process"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                Default::default(),
+            )
+            .unwrap();
+            let mut endpoint = Endpoint::new(10000, 0, "test", Some("guardian"));
+            let mut bytes = endpoint
+                .send_request::<SessionHelloMethod>(Id::Number(0), &suite::hello("test", 10000))
+                .unwrap();
+            // In the same write behind the hello: a request, an invalid notification, which
+            // gives a diagnostic, an unknown notification and session.done.
+            bytes.extend(
+                endpoint
+                    .send_request::<TaskCancelMethod>(
+                        Id::Number(1),
+                        &TaskCancel {
+                            task_id: "one".into(),
+                        },
+                    )
+                    .unwrap(),
+            );
+            bytes.extend(
+                Frame::Json(
+                    br#"{"jsonrpc":"2.0","method":"session.heartbeat","params":{"seq":"one"}}"#
+                        .to_vec(),
+                )
+                .encode(),
+            );
+            bytes.extend(
+                Frame::Json(br#"{"jsonrpc":"2.0","method":"future.notice","params":{}}"#.to_vec())
+                    .encode(),
+            );
+            bytes.extend(
+                endpoint
+                    .send_notification::<SessionDoneMethod>(&Empty {})
+                    .unwrap(),
+            );
+            raw.writer.write_all(&bytes, None).unwrap();
+            let mut diagnostics = 0;
+            loop {
+                match server.next_event(None).unwrap() {
+                    ConnectionEvent::Event(Event::ProtocolError(error)) => {
+                        assert_eq!(error.code, "IPC_FRAME_MALFORMED");
+                        diagnostics += 1;
+                    }
+                    ConnectionEvent::Ended(EndReason::Refused(error)) => {
+                        assert_eq!(error.code, expected);
+                        break;
+                    }
+                    other => panic!("{refusal}: the host got {other:?} from a refused peer"),
+                }
+            }
+            assert_eq!(diagnostics, 1, "{refusal}");
+            assert!(server.next_event(Some(std::time::Instant::now())).is_none());
+            // The request, the unknown notification and session.done were dropped.
+            assert_eq!(server.counters().discarded_events, 3, "{refusal}");
+            server.close(Duration::ZERO);
         }
-        assert!(
-            done,
-            "the message decoded behind the refused hello was dropped"
-        );
-        server.close(Duration::ZERO);
     }
 }
