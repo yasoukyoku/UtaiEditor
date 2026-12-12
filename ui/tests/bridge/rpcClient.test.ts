@@ -5,7 +5,7 @@ import { mock, test } from "node:test";
 import { RpcClient, ShellError } from "../../src/bridge/rpcClient.ts";
 import type { ShellPort } from "../../src/bridge/rpcClient.ts";
 import type { ParamsOf } from "../../src/generated/protocol/methods.ts";
-import type { ErrorObject } from "../../src/generated/protocol/types.ts";
+import type { ErrorObject, JsonValue } from "../../src/generated/protocol/types.ts";
 
 const LIMIT = 1_048_576;
 
@@ -161,6 +161,37 @@ test("a message that the port could not deliver ends its request at once", async
   assert.deepEqual(reports.map(({ code }) => code), ["IPC_PEER_GONE"]);
 });
 
+test("a request that reached its time limit is withdrawn from the port, an answered one is not", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const signals: AbortSignal[] = [];
+    const { client, deliver } = setup({ send: async (_message, signal) => void signals.push(signal!) });
+    const late = client.request("shell.qpcSync", {}, { timeoutMs: 50 });
+    const answered = client.request("shell.qpcSync", {}, { timeoutMs: 50 });
+    deliver({ jsonrpc: "2.0", id: 8, result: { qpc: 1, qpcFrequency: 10 } });
+    await answered;
+    mock.timers.tick(49);
+    assert.deepEqual(signals.map(({ aborted }) => aborted), [false, false]);
+    mock.timers.tick(1);
+    assert.equal((await failure(late)).code, "IPC_TIMEOUT");
+    assert.deepEqual(signals.map(({ aborted }) => aborted), [true, false]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a value that is nested too deeply for the shell's decoder is not sent", async () => {
+  const nested = (containers: number): JsonValue => (containers === 0 ? 1 : containers % 2 === 0 ? [nested(containers - 1)] : { k: nested(containers - 1) });
+  const { client, sent } = setup();
+  client.request("settings.set", { key: "k", value: nested(100) }).catch(() => {});
+  client.request("settings.set", { key: "k", value: Array.from({ length: 200 }, () => 1) }).catch(() => {});
+  assert.equal(sent.length, 2);
+  const error = await failure(client.request("settings.set", { key: "k", value: nested(101) }));
+  assert.equal(error.code, "IPC_FRAME_MALFORMED");
+  assert.match(error.englishDetail, /^settings\.set: .*more than 100 nested containers/);
+  assert.equal(sent.length, 2);
+});
+
 test("notifications reach every listener of their name with validated params", async () => {
   const { client, deliver, reports } = setup();
   const seen: unknown[] = [];
@@ -278,4 +309,10 @@ test("an error that the shell reports about our messages is passed on", () => {
   deliver({ jsonrpc: "2.0", method: "session.protocolError", params: { error } });
   assert.deepEqual(reports, [error]);
   assert.deepEqual(seen, [{ error }]);
+  // The answer to a message that the shell could not read far enough to find its id.
+  const unread = { code: "IPC_FRAME_MALFORMED", params: {}, englishDetail: "invalid JSON" };
+  deliver({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "invalid JSON", data: unread } });
+  assert.deepEqual(reports.slice(1), [unread]);
+  deliver({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "invalid JSON" } });
+  assert.match(reports[2]!.englishDetail, /an error without an id/);
 });

@@ -24,13 +24,20 @@ export function readIdentity(query: string): { windowId: string; kind: string; p
   return { windowId, kind: values.get("kind") ?? "", params: project("jsonMap", params) as Record<string, JsonValue> };
 }
 
-/** Null in a plain browser, such as the development server's page. */
+let connected: ShellWindow | null = null;
+
+/**
+ * The connection of this window; null in a plain browser, such as the development server's page. Every call returns the
+ * same one, with the report of the first call: the shell takes a second connection for a reloaded page and drops the first.
+ */
 export function connectShell(
   report: (error: ErrorObject) => void = (error) => console.error(`${error.code}: ${error.englishDetail}`),
 ): ShellWindow | null {
+  if (connected !== null) return connected;
   const { chrome } = globalThis as { chrome?: { webview?: WebMessages } };
   if (chrome?.webview === undefined) return null;
   const { windowId, kind, params } = readIdentity(location.search);
   const port = new WebView2Port({ messages: chrome.webview });
-  return { bridge: createShellBridge({ windowId, port, clock: new ClockRecordReader(), report }), kind, params };
+  connected = { bridge: createShellBridge({ windowId, port, clock: new ClockRecordReader(), report }), kind, params };
+  return connected;
 }

@@ -6,12 +6,16 @@ function fail(message:string): never {throw new WireError("IPC_FRAME_MALFORMED: 
 function object(v:unknown):Record<string,unknown> {if(v===null||typeof v!=="object"||Array.isArray(v))fail("expected object");return v as Record<string,unknown>;}
 /** JSON.stringify would escape an unpaired surrogate, and the Rust decoder rejects that escape. */
 function text(v:string):string {if(/\p{Surrogate}/u.test(v))fail("unpaired surrogate in a string");return v;}
-function jsonValue(v:unknown):unknown {
+/** The Rust decoder stops at 128 nested containers, counted from the message itself, and then cannot tell which request it
+ *  was. This lower limit leaves room for the containers around the value. */
+const MAX_JSON_DEPTH=100;
+function jsonValue(v:unknown,depth=1):unknown {
   if(v===null||typeof v==="boolean")return v;
   if(typeof v==="string")return text(v);
   if(typeof v==="number"){if(!Number.isFinite(v)||(Number.isInteger(v)&&!Number.isSafeInteger(v)))fail("unsafe JSON number");return v;}
-  if(Array.isArray(v))return v.map(jsonValue);
-  return Object.fromEntries(Object.entries(object(v)).map(([k,x])=>[text(k),jsonValue(x)]));
+  if(depth>MAX_JSON_DEPTH)fail("a JSON value with more than "+MAX_JSON_DEPTH+" nested containers");
+  if(Array.isArray(v))return v.map(x=>jsonValue(x,depth+1));
+  return Object.fromEntries(Object.entries(object(v)).map(([k,x])=>[text(k),jsonValue(x,depth+1)]));
 }
 export function project(t:string,v:unknown):unknown {
   if(t.endsWith("[]")){if(!Array.isArray(v))fail("expected array");return v.map(x=>project(t.slice(0,-2),x));}

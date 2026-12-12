@@ -105,6 +105,25 @@ test("a new record is announced once, also when latest() saw it first", () => {
   assert.deepEqual(seen, [1, 2]);
 });
 
+test("a listener that throws keeps no other listener from the record, and its error surfaces", async () => {
+  const { reader } = fixture();
+  const shared = memory(1);
+  const seen: number[] = [];
+  reader.onChange(() => {
+    throw new Error("broken listener");
+  });
+  reader.onChange((record) => seen.push(record.publisherTick));
+  reader.attach(shared.bytes.buffer);
+  const surfaced = new Promise((resolve) => process.setUncaughtExceptionCaptureCallback(resolve));
+  try {
+    reader.poll();
+    assert.deepEqual(seen, [1]);
+    assert.match(String(await surfaced), /broken listener/);
+  } finally {
+    process.setUncaughtExceptionCaptureCallback(null);
+  }
+});
+
 test("detaching keeps the last good record and reads nothing more", () => {
   const { reader } = fixture();
   const shared = memory(1);

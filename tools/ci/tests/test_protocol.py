@@ -60,6 +60,16 @@ class ProtocolTests(unittest.TestCase):
                 with self.assertRaisesRegex(runtime.WireError,'unpaired surrogate'):runtime.project(name,value)
         with self.assertRaisesRegex(runtime.WireError,'unpaired surrogate'):runtime.decode('SettingsGet',b'{"key":"\\ud83c"}')
         self.assertEqual(runtime.decode('SettingsGet',b'{"key":"\\ud83c\\udfb5"}'),{'key':'\U0001f3b5'})
+    def test_nested_values(self):
+        def nested(containers):
+            value=1
+            for n in range(containers):value=[value] if n%2 else {'k':value}
+            return value
+        # The limit of the Rust decoder is 128 containers for the whole message.
+        self.assertEqual(runtime.project('JsonValue',nested(100))[0],nested(100))
+        self.assertEqual(runtime.project('JsonValue',[nested(99)]*3)[0],[nested(99)]*3)
+        for name,value in [('JsonValue',nested(101)),('SettingsSet',{'key':'k','value':[0,nested(100)]})]:
+            with self.subTest(name=name),self.assertRaisesRegex(runtime.WireError,'more than 100 nested containers'):runtime.project(name,value)
     def test_clock_vectors(self):
         seen=0
         for p in sorted((ROOT/'protocol/vectors').glob('clock-*.json')):

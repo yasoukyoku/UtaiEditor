@@ -12,7 +12,8 @@ const container = document.getElementById("root");
 if (container == null) {
   throw new Error("UI root element #root is missing from index.html");
 }
-// The clock mapping belongs to this page load; the playhead needs it before it is first drawn.
+// The clock mapping belongs to this page load; the playhead needs it before it is first drawn. A component that calls
+// connectShell gets this same connection.
 connectShell()
   ?.bridge.qpc.resync()
   .catch((error: unknown) => console.error(`clock mapping failed: ${String(error)}`));
