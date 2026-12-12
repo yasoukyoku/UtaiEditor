@@ -65,7 +65,8 @@ Names have two dot-separated camelCase segments. Params name an object; result
 names a type for a request and is null for a notification. A request's result
 travels in a response with the same JSON-RPC id. There is no separate result
 method name. Generated Rust marker types pair Params and Result; TypeScript's
-mapped MethodTable gives request and notification names and associated types;
+mapped MethodTable gives request and notification names and associated types,
+and its METHOD_TYPES gives the type names to the validators at run time;
 Python's METHODS maps names to generated standard-library types.
 
 `errors` has application `value`, the five standard JSON-RPC codes, `mapping`
@@ -76,8 +77,10 @@ error number catalogue is introduced. `constants` maps camelCase names to a
 named behavioral candidates. `apis` describes the six supported shell interface
 kinds and references their generated methods; arbitrary interface syntax is
 unsupported. It emits declarations for ShellBridge, ClockReader, QpcMapper,
-WindowBridge, AuditionBridge and DiagBridge, with no TypeScript clock reader
-implementation. Both shell owners implement those interfaces.
+WindowBridge, AuditionBridge and DiagBridge, without implementations. The parts
+that both shells share are in `ui/src/bridge`: the clock record reader, the QPC
+mapping and the JSON-RPC client. A shell adapter adds the message port and the
+source of the clock records.
 
 `layouts` contains the little-endian, 128-byte ClockRecord. Each field has name,
 type, offset and bytes, with an optional scalar const. Supported storage types
@@ -119,7 +122,8 @@ All declared 64-bit JSON integers are numbers within -(2^53-1)..(2^53-1), with
 the additional unsigned bound where appropriate. Rust serde field adapters,
 generated wire validators, Python and TypeScript encoders and decoders reject
 values outside that range with IPC_FRAME_MALFORMED. Floating values must be
-finite; integral floating values also obey the safe range. FILETIME fields are
+finite; integral floating values also obey the safe range. Strings and object keys
+carry no unpaired surrogate. FILETIME fields are
 explicit decimal strings. Native binary clock i64 fields keep their full width.
 Optional fields decode null as absent and encode omission; required fields
 reject null. Known fields are projected recursively and ignored fields counted.
@@ -166,8 +170,12 @@ direction, with sinceQpc set by the host. The generated stats method returns a
 snapshot including its incoming request; its response is counted when sent.
 Unknown method traffic is counted under its actual name. Binary clock traffic
 is separate: whether it belongs in the control-flow budget remains a candidate.
-Shell relays must count both their renderer hop and pipe hop. The generated
-checkedUtf8 helper enforces UTF-8 size before delivery; recipients check again.
+Shell relays must count both their renderer hop and pipe hop. On the renderer
+hop, messages are whole strings without framing. The window's client
+(`ui/src/bridge/rpcClient.ts`) checks the UTF-8 size and the types of what it
+sends and of what it receives, and ends every request: with a result, with a
+coded error or with IPC_TIMEOUT, by default after heartbeatTimeoutMs. The shell
+checks what it receives from a window as well.
 
 ## Contract behavior by subsystem
 
@@ -292,7 +300,7 @@ A mapped-memory reader must read seqEnd separately first, capture the payload,
 then read seqBegin separately last; validate magic, version, size, equal sequence
 and CRC. Retry at most three times and retain the last good snapshot. The
 generated snapshot codec does not implement shared-memory publication or claim
-memory-ordering guarantees. The shell owner writes the TypeScript reader.
+memory-ordering guarantees; the TypeScript reader is `ui/src/bridge/clockReader.ts`.
 Playback extrapolates anchorTimelineFrame + (nowQpc-anchorQpc)/qpcFrequency*rate.
 Meter ranges identify the heard block. Shared-buffer writable mapping versus
 copying, raw binary Channel support, native mapping versus dedicated pipe,

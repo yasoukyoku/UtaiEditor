@@ -14,8 +14,14 @@ class WireError(ValueError):
 def error(detail):
     raise WireError(WireError.code + ': ' + detail)
 
+def text(v):
+    # json.loads accepts an escaped unpaired surrogate, which the Rust decoder rejects.
+    if any('\ud800'<=c<='\udfff' for c in v): error('unpaired surrogate in a string')
+    return v
+
 def json_value(v):
-    if v is None or type(v) in (bool,str): return v
+    if v is None or type(v) is bool: return v
+    if type(v) is str: return text(v)
     if type(v) is int:
         if not -SAFE_INTEGER <= v <= SAFE_INTEGER: error('integer outside safe JSON range')
         return v
@@ -23,7 +29,7 @@ def json_value(v):
         if not math.isfinite(v) or (v.is_integer() and abs(v)>SAFE_INTEGER): error('nonfinite or unsafe number')
         return v
     if isinstance(v,list): return [json_value(x) for x in v]
-    if isinstance(v,dict) and all(isinstance(k,str) for k in v): return {k:json_value(x) for k,x in v.items()}
+    if isinstance(v,dict) and all(isinstance(k,str) for k in v): return {text(k):json_value(x) for k,x in v.items()}
     error('invalid JSON value')
 
 def project(t, v):
@@ -34,13 +40,13 @@ def project(t, v):
         return [x for x,_ in pairs],sum(n for _,n in pairs)
     if t.startswith('map:'):
         if not isinstance(v,dict) or not all(isinstance(k,str) for k in v): error('expected map')
-        pairs={k:project(t[4:],x) for k,x in v.items()}
+        pairs={text(k):project(t[4:],x) for k,x in v.items()}
         return {k:x for k,(x,_) in pairs.items()},sum(n for _,n in pairs.values())
     if t in ('string','decimal','runId'):
         if not isinstance(v,str): error('expected string')
         if t=='decimal' and not re.fullmatch('[0-9]+',v): error('expected unsigned decimal string')
         if t=='runId' and not re.fullmatch('[0-9a-f]{32}',v): error('expected random run identifier')
-        return v,0
+        return text(v),0
     if t=='bool':
         if type(v) is not bool: error('expected boolean')
         return v,0
@@ -58,7 +64,7 @@ def project(t, v):
     d=DEFINITIONS[t]
     if d['kind']=='enum':
         if not isinstance(v,str) or not d.get('extensible') and v not in d['values']: error('unknown closed enum value')
-        return v,0
+        return text(v),0
     if not isinstance(v,dict): error('required object is null or missing')
     if d['kind']=='union':
         matches=[x for x in d['variants'] if next(iter(DEFINITIONS[x]['fields'])) in v]

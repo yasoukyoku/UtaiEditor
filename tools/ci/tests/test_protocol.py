@@ -52,6 +52,14 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(runtime.WireError):runtime.project('TaskState','futureState')
         with self.assertRaises(runtime.WireError):runtime.project('ProbedString',{'value':'x','unknown':{'code':'x'}})
         self.assertEqual(runtime.project('ProbedString',{'unknown':{'code':'x'}})[0],{'unknown':{'code':'x'}})
+    def test_unpaired_surrogates(self):
+        half='a\ud83c'
+        command=lambda **fields:{'clientSeq':1,'command':{'op':'x','fields':fields}}
+        for name,value in [('SettingsGet',{'key':half}),('DocApply',{'clientSeq':1,'command':{'op':half,'fields':{}}}),('DocApply',command(**{half:1})),('DocApply',command(deep=[{'x':'\udfb5\ud83c'}])),('DocApply',command(deep=[{half:None}]))]:
+            with self.subTest(name=name,value=ascii(value)):
+                with self.assertRaisesRegex(runtime.WireError,'unpaired surrogate'):runtime.project(name,value)
+        with self.assertRaisesRegex(runtime.WireError,'unpaired surrogate'):runtime.decode('SettingsGet',b'{"key":"\\ud83c"}')
+        self.assertEqual(runtime.decode('SettingsGet',b'{"key":"\\ud83c\\udfb5"}'),{'key':'\U0001f3b5'})
     def test_clock_vectors(self):
         seen=0
         for p in sorted((ROOT/'protocol/vectors').glob('clock-*.json')):
