@@ -152,11 +152,14 @@ names identify the peer for received malformed data, negotiation, timeouts,
 connection failures and peer loss; local API mistakes and unknown-method replies
 identify the local process. Size, timeout and Win32 error parameters are numbers.
 Endpoint takes the local role and an optional expected peer role. Before a valid
-hello it uses that expectation, or unknown; while decoding a valid hello request
-or result it adopts the stated open role, including an unrecognized role or a
-major version later refused. Subsequent frames use it even in the same chunk.
-Role acceptance remains a host decision. Envelope codec functions and Decoder
-also take an explicit origin role for their diagnostics.
+hello it uses that expectation, or unknown; while decoding the first valid hello
+request or result it adopts the stated open role, including an unrecognized role
+or a major version later refused. Subsequent frames use it even in the same chunk.
+It adopts a role only once: a later session.hello request is answered with -32600
+and IPC_FRAME_MALFORMED naming the adopted role, reported to the host as a
+diagnostic and never delivered as a message, so a peer cannot claim a role that
+the host did not check. Role acceptance remains a host decision. Envelope codec
+functions and Decoder also take an explicit origin role for their diagnostics.
 Endpoint.send_error requires every declared parameter for a known protocol code;
 a rejected error leaves the incoming request answerable. Extra parameters and
 unknown codes are preserved. Received error objects and embedded payload errors
@@ -174,12 +177,33 @@ preventing error-response loops. Batch arrays are outside this contract revision
 Endpoint uses generated method constants for dispatch, validates params and
 correlated results, rejects duplicate outstanding ids and unsolicited replies,
 and counts ignored envelope and nested payload fields. Unknown notifications
-are ignored with a first-occurrence flag per method per connection, allowing
-the host to log each once. With a standalone Endpoint, Event::Reply is an automatic
+are ignored with a first-occurrence flag. It is set once for each method name
+that the endpoint keeps, at most MAX_UNKNOWN_METHODS (32) names of at most
+MAX_METHOD_NAME_BYTES (128) bytes each, and once more for the first name it does
+not keep, so a host that logs flagged notifications logs a bounded number of
+lines. A request id is kept until the request is answered. A string id longer
+than MAX_REQUEST_ID_BYTES (256 bytes; the runner and the window's client use
+numbers, a UUID has 36 characters) refuses the request with -32600, a null id and
+IPC_FRAME_MALFORMED, and an outbound request with such an id fails locally.
+Connection releases the id of a request whose automatic reply it gives up.
+With a standalone Endpoint, Event::Reply is an automatic
 response encoded through send_reply. Connection queues these replies itself.
 An oversized body also queues the generated protocol-error notification. ProtocolError is a coded diagnostic for the host.
 Connection owns the handshake, reader thread, writer thread and connection end.
 The host remains responsible for logging, displaying errors and service work.
+
+Endpoint parses each received body once and decodes the parsed value without
+copying it. The encoder checks an envelope in place by the decoder's rules
+(number range, at most 127 nested containers including the envelope, method and
+direction, params, id length, error mapping), projects request and notification
+params and serializes the body once. The floats of params are sent as serde_json
+reads back the text it writes for them, which without its float_roundtrip
+feature can be one unit in the last place away from the value given; results and
+errors are sent exactly. Both run under the connection's lock, so the size and
+shape of a message decide how long the other senders and the event taker of that
+connection wait. A doc.getRange answer of about 1 MB with 14000 items took about
+35 ms to send and 30 ms to feed in a release build; most of it is the projection
+of typed params and results, which copies every field it keeps.
 
 Handshake exchanges generated hello request/result structures. Client sends
 first; server adds runId. An injectable monotonic millisecond clock enforces
@@ -291,7 +315,11 @@ Each row records msgsIn, bytesIn, msgsOut, bytesOut and largest body in either
 direction. A Connection sets sinceQpc when it starts; a host that drives Endpoint
 itself passes it in. The generated stats method returns a
 snapshot including its incoming request; its response is counted when queued.
-Unknown method traffic is counted under its actual name. Binary clock traffic
+Unknown method traffic is counted under its actual name for the names the
+endpoint keeps (see unknown notifications above). Longer names, names that begin
+with `<` and every new name after those share the row `<unknown>`; messages
+without a usable method name share `<protocol>`. The table, and with it every
+session.stats answer, therefore stays bounded whatever the peer sends. Binary clock traffic
 is separate: whether it belongs in the control-flow budget remains a candidate.
 Shell relays must count both their renderer hop and pipe hop. On the renderer
 hop, messages are whole strings without framing. The window's client
