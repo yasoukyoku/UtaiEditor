@@ -390,22 +390,23 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
     let _serial = SERIAL.lock().unwrap();
     let _guard =
         support::Watchdog::new("FIFO senders beside a slow reader", Duration::from_secs(30));
+    let write_timeout = Duration::from_millis(100);
     for pair in pairs() {
         let (connection, mut raw) = suite::raw_server(
             pair(),
             4096,
             ConnectionOptions {
                 outbound_bytes: Some(8192),
-                write_timeout: Duration::from_millis(100),
+                write_timeout,
                 ..Default::default()
             },
         );
+        // About 250 KB in all, enough to keep a line beyond what a pipe buffers.
         let mut senders = Vec::new();
         for group in 0..4 {
             let sender = connection.sender();
             senders.push(thread::spawn(move || {
-                let count = if group == 0 { 24 } else { 64 };
-                for seq in 0..count {
+                for seq in 0..64 {
                     sender
                         .send_notification::<SessionHeartbeatMethod>(
                             &suite::heartbeat(
@@ -424,8 +425,28 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
         );
         let started = Instant::now();
         let mut counts = [0; 4];
-        while counts.iter().sum::<u64>() < 216 {
-            let Event::Message(message) = raw.next() else {
+        // The peer is slow but never stops reading for long: small pieces with a short
+        // pause each, so that every frame write ends far within the write timeout.
+        let mut piece = [0; 512];
+        let mut events = std::collections::VecDeque::new();
+        let mut waiting_after_timeout = 0;
+        while counts.iter().sum::<u64>() < 256 {
+            let Some(event) = events.pop_front() else {
+                thread::sleep(Duration::from_millis(1));
+                let n = raw
+                    .parts
+                    .reader
+                    .read(&mut piece, Some(Instant::now() + Duration::from_secs(10)))
+                    .unwrap();
+                assert_ne!(n, 0, "raw peer ended before expected message");
+                events.extend(raw.endpoint.feed(&piece[..n]));
+                if started.elapsed() > write_timeout {
+                    waiting_after_timeout =
+                        waiting_after_timeout.max(connection.counters().waiting_senders);
+                }
+                continue;
+            };
+            let Event::Message(message) = event else {
                 panic!("heartbeat message")
             };
             let value = envelope::typed_params::<SessionHeartbeatMethod>(&message, "test").unwrap();
@@ -436,17 +457,21 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
                 if group == 0 { 3500 } else { 0 }
             );
             counts[group] += 1;
-            thread::sleep(Duration::from_millis(2));
         }
         for sender in senders {
             sender.join().unwrap();
         }
-        assert_eq!(counts, [24, 64, 64, 64]);
-        assert!(started.elapsed() > Duration::from_millis(100));
+        assert_eq!(counts, [64, 64, 64, 64]);
+        // The connection outlived its write timeout with senders still in line.
+        assert!(started.elapsed() > write_timeout);
+        assert!(
+            waiting_after_timeout >= 2,
+            "waiting senders after the write timeout: {waiting_after_timeout}"
+        );
         assert!(connection.counters().peak_queued_bytes > 4096);
         assert!(connection.wait_ready(Some(Instant::now())).is_ok());
         println!(
-            "FIFO fairness: large=24, small=192, peak queued bytes={}, elapsed_ms={}",
+            "FIFO fairness: large=64, small=192, peak queued bytes={}, elapsed_ms={}",
             connection.counters().peak_queued_bytes,
             started.elapsed().as_millis()
         );
