@@ -229,7 +229,14 @@ fn runner_thread_panics_end_the_connection() {
             let counters = client.counters();
             assert_eq!(counters.queued_frames, 1, "the hello");
             assert_eq!(counters.completed_frames + unsent, counters.queued_frames);
-            assert_eq!(unsent, u64::from(thread_name == "writer"));
+            if thread_name == "writer" {
+                // The hello was in the write that panicked.
+                assert_eq!(unsent, 1, "{kind} {thread_name}");
+            } else {
+                // A reader that panics closes the transport at once, before or after the writer
+                // has written the hello; either way it is counted once.
+                assert!(unsent <= 1, "{kind} {thread_name}: unsent {unsent}");
+            }
             assert_eq!(counters.panicked_threads, 1);
             // The peer sees the end of the stream once both halves are gone.
             let peer_end = within(Duration::from_secs(3), move || {
