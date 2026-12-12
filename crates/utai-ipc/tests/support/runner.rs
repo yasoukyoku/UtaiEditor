@@ -164,8 +164,56 @@ pub fn raw_server(
     ready(&server);
     (server, raw)
 }
+#[cfg(windows)]
+fn qpc() -> i64 {
+    let mut counter = 0;
+    // SAFETY: The counter is written into a live, aligned i64.
+    let result =
+        unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut counter) };
+    assert_ne!(result, 0);
+    counter
+}
+pub fn inbound_bytes_are_bounded(parts: (TransportParts, TransportParts)) {
+    let options = ConnectionOptions {
+        inbound_bytes: Some(4000),
+        ..Default::default()
+    };
+    let (server, mut raw) = raw_server(parts, 10000, options);
+    // Three messages fit, a fourth waits for room although the count bound is far away.
+    for seq in 0..3 {
+        raw.notify(seq, 1000);
+    }
+    raw.stats(1);
+    assert!(matches!(
+        raw.next(),
+        Event::Message(Envelope::Response { .. })
+    ));
+    assert_eq!(server.counters().inbound_waits, 0);
+    raw.notify(3, 1000);
+    let limit = Instant::now() + Duration::from_secs(10);
+    while server.counters().inbound_waits == 0 {
+        assert!(Instant::now() < limit, "a fourth message found room");
+        thread::sleep(Duration::from_millis(1));
+    }
+    for seq in 0..4 {
+        let Some(ConnectionEvent::Event(Event::Message(message))) = server.next_event(None) else {
+            panic!("ordered heartbeat")
+        };
+        assert_eq!(
+            envelope::typed_params::<SessionHeartbeatMethod>(&message, "test").unwrap(),
+            heartbeat(seq, 1000)
+        );
+    }
+    server.close(Duration::ZERO);
+}
 pub fn immediate_sends_stats_and_matching(parts: (TransportParts, TransportParts)) {
+    #[cfg(windows)]
+    let before = qpc();
     let (client, server) = connections(parts, 10000, ConnectionOptions::default());
+    #[cfg(windows)]
+    for connection in [&client, &server] {
+        assert!((before..=qpc()).contains(&connection.stats().since_qpc));
+    }
     let cs = client.sender();
     let ss = server.sender();
     let a = thread::spawn(move || {

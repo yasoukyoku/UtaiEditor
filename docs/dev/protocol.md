@@ -253,7 +253,8 @@ confirm any message that must arrive before closing.
 Stats count received and successfully queued serialized JSON body bytes, excluding
 framing headers. Requests and their correlated responses share the method row.
 Each row records msgsIn, bytesIn, msgsOut, bytesOut and largest body in either
-direction, with sinceQpc set by the host. The generated stats method returns a
+direction. A Connection sets sinceQpc when it starts; a host that drives Endpoint
+itself passes it in. The generated stats method returns a
 snapshot including its incoming request; its response is counted when queued.
 Unknown method traffic is counted under its actual name. Binary clock traffic
 is separate: whether it belongs in the control-flow budget remains a candidate.

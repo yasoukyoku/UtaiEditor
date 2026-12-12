@@ -292,19 +292,37 @@ fn decide(state: &mut State, reason: EndReason, drain: bool) {
         }
     }
 }
+/// Counts what serde_json writes. The peer chose this data, so its size must cost little and cannot fail.
+struct Count(usize);
+impl io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn json_size(value: &impl serde::Serialize) -> usize {
+    let mut count = Count(0);
+    let _ = serde_json::to_writer(&mut count, value);
+    count.0
+}
+/// What an event holds in the inbound queue, in JSON bytes; the few bytes of an envelope's frame are left out.
 fn event_size(event: &ConnectionEvent) -> usize {
     match event {
         ConnectionEvent::Ready(ready) => match &ready.peer {
-            PeerHello::Client(hello) => serde_json::to_vec(hello).unwrap().len(),
-            PeerHello::Server(hello) => serde_json::to_vec(hello).unwrap().len(),
+            PeerHello::Client(hello) => json_size(hello),
+            PeerHello::Server(hello) => json_size(hello),
         },
-        ConnectionEvent::Event(Event::Message(message) | Event::Reply(message)) => {
-            envelope::encode(message, "unknown").unwrap().len()
-        }
+        ConnectionEvent::Event(Event::Message(message) | Event::Reply(message)) => match message {
+            Envelope::Request { method, params, .. }
+            | Envelope::Notification { method, params } => method.len() + json_size(params),
+            Envelope::Response { result, .. } => json_size(result),
+            Envelope::Error { error, .. } => json_size(error),
+        },
         ConnectionEvent::Event(Event::Clock(_)) => 128,
-        ConnectionEvent::Event(Event::ProtocolError(error)) => {
-            serde_json::to_vec(error).unwrap().len()
-        }
+        ConnectionEvent::Event(Event::ProtocolError(error)) => json_size(error),
         ConnectionEvent::Event(Event::UnknownNotification { method, .. }) => method.len(),
         ConnectionEvent::Ended(_) => 0,
     }
@@ -401,6 +419,20 @@ fn io_detail(error: &io::Error) -> String {
         None => format!("I/O kind {:?}", error.kind()),
     }
 }
+/// Dates the statistics. Systems without this counter report 0 until a transport exists there.
+fn qpc() -> i64 {
+    #[cfg(windows)]
+    {
+        let mut counter = 0;
+        // SAFETY: The counter is written into a live, aligned i64; the call cannot fail on supported systems.
+        unsafe {
+            windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut counter);
+        }
+        counter
+    }
+    #[cfg(not(windows))]
+    0
+}
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().min(u64::MAX as u128) as u64
 }
@@ -480,7 +512,7 @@ impl Connection {
         }
         let max = local.max_message_bytes as usize;
         let state = State {
-            endpoint: Endpoint::new(max, 0, &local.role.0, expected_peer),
+            endpoint: Endpoint::new(max, qpc(), &local.role.0, expected_peer),
             outbound: VecDeque::new(),
             outbound_bytes: 0,
             outbound_bound: options.outbound_bytes.unwrap_or(max.saturating_mul(4)),
@@ -1087,5 +1119,43 @@ fn handshake_event(
                 Err(())
             }
         },
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn events_count_the_bytes_of_their_message() {
+        let text = "x".repeat(5000);
+        let error = malformed("test", text.clone());
+        let messages = [
+            Envelope::Notification {
+                method: methods::SESSION_HEARTBEAT.into(),
+                params: json!({"seq": 1, "sentQpc": 2, "busy": {"reason": text, "untilQpc": 3}}),
+            },
+            Envelope::Request {
+                id: Id::Number(1),
+                method: methods::SETTINGS_SET.into(),
+                params: json!({"key": "k", "value": [text, "\u{3042}\n"]}),
+            },
+            Envelope::Response {
+                id: Id::Number(1),
+                result: json!({"value": text}),
+            },
+            Envelope::Error {
+                id: None,
+                error: RpcError::protocol(constants::INVALID_REQUEST, error),
+            },
+        ];
+        for message in messages {
+            let body = envelope::encode(&message, "test").unwrap().len();
+            let size = event_size(&ConnectionEvent::Event(Event::Message(message.clone())));
+            assert!(
+                size <= body && size + 100 > body,
+                "{size} of {body}: {message:?}"
+            );
+        }
     }
 }
