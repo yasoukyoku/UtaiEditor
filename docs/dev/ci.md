@@ -69,7 +69,7 @@ It targets cargo-deny 0.20.2. The licence allow-list is MIT, Apache-2.0,
 BSD-2-Clause, BSD-3-Clause, MPL-2.0, Unicode-3.0 and Zlib. Unicode-3.0 was added for
 unicode-ident, which serde's derive macros reach through proc-macro2; it is a
 permissive licence and that crate runs only at compile time. Zlib was added for
-foldhash and zlib-rs, which Tauri reaches; it is permissive and compatible with
+foldhash, which Tauri reaches; it is permissive and compatible with
 GPL-3.0. target-lexicon alone may use Apache-2.0 WITH LLVM-exception: GTK's build
 scripts reach it on Linux, so the lock file lists it, and no Windows build compiles it. `[licenses.private] ignore = true` skips
 workspace packages with `publish = false`; it does not approve GPL for arbitrary
@@ -145,12 +145,16 @@ then runs, continuing after a failure so that one run lists every problem:
 4. the production build into `<folder>/dist`, whose last step scans the whole
    output folder for media files and audio or video `data:` URLs (rule 10);
 5. `check_ui_csp.py --tree` on the built pages;
-6. the lint controls (`ui/scripts/check-lint-controls.js`);
-7. the tripwire tests (`node --test`);
-8. the bridge tests (`node --test`), which read the clock vectors of
+6. the build of the slice test page (`ui/test-pages/slice`) into `<folder>/slice-page`, and
+   `check_ui_csp.py --tree` on it;
+7. the lint controls (`ui/scripts/check-lint-controls.js`);
+8. the tripwire tests (`node --test`);
+9. the bridge tests (`node --test`), which read the clock vectors of
    `protocol/vectors/`;
-9. the lint controls once more with a scratch folder inside the package, which
-   they must refuse before writing anything.
+10. the lint controls once more with a scratch folder inside the package, which
+    they must refuse before writing anything.
+
+A step that does not end within 15 minutes is ended with everything it started and counts as failed.
 
 A step passes only when it exits with status 0, and the steps whose tools can
 exit 0 without checking anything must also show what they checked: a build

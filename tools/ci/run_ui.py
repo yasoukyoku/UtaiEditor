@@ -3,9 +3,10 @@
 The script copies the tracked files of ui/, and the files of the rest of the repository that the UI checks read,
 into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
-the whole output for media, rule 10), the CSP check of the built pages, the lint controls, the tripwire tests and
-the bridge tests.
-Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it.
+the whole output for media, rule 10), the CSP check of the built pages, the build of the slice test page into
+WORK/slice-page and its CSP check, the lint controls, the tripwire tests and the bridge tests.
+Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it. A step
+that does not end within its time limit is ended with all its processes and counts as failed.
 
 WORK must lie outside the repository. The script writes a marker file into it and refuses a folder that is not
 empty and has no marker, so it only ever clears folders that it created. The installed packages are kept between
@@ -19,6 +20,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +31,8 @@ MARKER = '.utai-ui-work'
 # Characters that cmd.exe interprets in an unquoted argument.
 CMD_SPECIAL = set('&|<>^%!()"')
 STAMP = 'node_modules.stamp'
+# Seconds for one step. The slowest takes about a minute; an install over a slow line may take longer.
+STEP_LIMIT = 900
 # Files outside ui/ that the UI checks read: the design kit is linted with the UI style sheets, and the lint
 # controls compare the rule lists of the documentation with the implementation.
 EXTRA = ('docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version')
@@ -97,15 +101,32 @@ def tool(name):
     return found
 
 
-def step(label, args, cwd, env):
+def end_tree(process):
+    """End a process and everything it started. Node's test runner runs every test file in a process of its own."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    else:
+        os.killpg(process.pid, signal.SIGKILL)
+    process.kill()
+
+
+def step(label, args, cwd, env, limit=STEP_LIMIT):
     print(f'== {label}: {" ".join(Path(args[0]).name if i == 0 else a for i, a in enumerate(args))}', flush=True)
     try:
-        result = subprocess.run(args, cwd=cwd, env=env, text=True, encoding='utf-8', errors='replace',
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(args, cwd=cwd, env=env, text=True, encoding='utf-8', errors='replace',
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as exc:
         raise CouldNotRun(f'cannot start {args[0]}: {exc.strerror}') from exc
-    print(result.stdout, end='' if result.stdout.endswith('\n') or not result.stdout else '\n', flush=True)
-    return result.returncode, result.stdout
+    with process:
+        try:
+            output, status = process.communicate(timeout=limit)[0], process.returncode
+        except subprocess.TimeoutExpired:
+            end_tree(process)
+            output = process.communicate()[0] + f'\n{label} did not end within {limit} s and was ended\n'
+            status = 1
+    print(output, end='' if output.endswith('\n') or not output else '\n', flush=True)
+    return status, output
 
 
 def main():
