@@ -201,25 +201,63 @@ impl<C: Clock> Handshake<C> {
         Ok((response, negotiated))
     }
 }
+/// The most unknown method names that an endpoint keeps by name: as rows of its statistics, and to set the `first` flag
+/// of Event::UnknownNotification once per name. A peer of a newer minor version uses a handful of methods that this
+/// side does not know; a peer that sends more names than this cannot make the endpoint keep them.
+pub const MAX_UNKNOWN_METHODS: usize = 32;
+/// The longest unknown method name, in UTF-8 bytes, that an endpoint keeps by name; generated names are far shorter.
+pub const MAX_METHOD_NAME_BYTES: usize = 128;
+/// The statistics row of messages without a usable method name. Its brackets keep it apart from every method name.
+pub const PROTOCOL_ROW: &str = "<protocol>";
+/// The statistics row of the unknown methods whose names are not kept: names longer than MAX_METHOD_NAME_BYTES, names
+/// that begin with '<', and every new name once MAX_UNKNOWN_METHODS unknown names have rows.
+pub const UNKNOWN_ROW: &str = "<unknown>";
+/// Message counters per method, as session.stats reports them.
+///
+/// Generated methods and the unknown names that are kept (see MAX_UNKNOWN_METHODS) have rows of their own; the rest
+/// is counted in the collective rows PROTOCOL_ROW and UNKNOWN_ROW, so a peer cannot make the table grow without bound.
 pub struct Stats {
     since_qpc: i64,
     by_method: BTreeMap<String, MethodStats>,
+    unknown_rows: usize,
 }
 impl Stats {
     pub fn new(since_qpc: i64) -> Self {
         Self {
             since_qpc,
             by_method: BTreeMap::new(),
+            unknown_rows: 0,
         }
     }
+    /// Counts one message of `bytes` body bytes in the row of `method` (see Stats for the rows).
     pub fn record(&mut self, method: &str, incoming: bool, bytes: usize) {
-        let s = self.by_method.entry(method.into()).or_insert(MethodStats {
-            msgs_in: 0,
-            bytes_in: 0,
-            msgs_out: 0,
-            bytes_out: 0,
-            max_bytes: 0,
-        });
+        let row = if self.by_method.contains_key(method)
+            || method == PROTOCOL_ROW
+            || methods::lookup(method).is_some()
+        {
+            method
+        } else if method.len() <= MAX_METHOD_NAME_BYTES
+            && !method.starts_with('<')
+            && self.unknown_rows < MAX_UNKNOWN_METHODS
+        {
+            self.unknown_rows += 1;
+            method
+        } else {
+            UNKNOWN_ROW
+        };
+        if !self.by_method.contains_key(row) {
+            self.by_method.insert(
+                row.into(),
+                MethodStats {
+                    msgs_in: 0,
+                    bytes_in: 0,
+                    msgs_out: 0,
+                    bytes_out: 0,
+                    max_bytes: 0,
+                },
+            );
+        }
+        let s = self.by_method.get_mut(row).expect("row inserted above");
         let bytes = bytes as u64;
         if incoming {
             s.msgs_in += 1;
@@ -237,22 +275,41 @@ impl Stats {
         }
     }
 }
+/// What a received frame produced.
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// A valid message for the host: a request, a notification, or the answer to one of its own requests.
     Message(Envelope),
+    /// A binary clock record.
     Clock([u8; 128]),
+    /// An automatic answer to send back with Endpoint::send_reply: a session.stats result, the error response to an
+    /// unknown method or a refused request, or a protocol-error notice.
     Reply(Envelope),
+    /// A diagnostic for the host. A message that caused one is not delivered.
     ProtocolError(ErrorObject),
+    /// A notification of a method that is not generated. `first` is true for the first notification of each name that
+    /// the endpoint keeps (see MAX_UNKNOWN_METHODS), and once more for the first notification whose name it does not
+    /// keep; it is false for all others. A host that logs those with `first` set logs a bounded number of lines and
+    /// still learns that a peer sends more unknown names than are kept.
     UnknownNotification { method: String, first: bool },
 }
+/// One side of a session's messages, without transport or threads.
+///
+/// The peer's role is the expected one, or `unknown`, until the endpoint decodes the first valid session.hello request
+/// or hello result. It takes the stated role over from that one, also when its major version is then refused, so that
+/// the errors of later frames name it however the bytes are split. It takes a role over only once: a later
+/// session.hello request is answered with -32600 and an IPC_FRAME_MALFORMED that names the peer, which also comes as
+/// a ProtocolError, and is not delivered as a message.
 pub struct Endpoint {
     decoder: Decoder,
     max: usize,
     local_role: String,
     peer_role: String,
+    hello_seen: bool,
     pending: BTreeMap<Id, String>,
     incoming: BTreeMap<Id, String>,
     unknown: BTreeSet<String>,
+    unknown_overflow: bool,
     pub unknown_fields: u64,
     pub stats: Stats,
 }
@@ -262,14 +319,18 @@ impl Endpoint {
             decoder: Decoder::new(max, expected_peer.unwrap_or("unknown")),
             local_role: local_role.into(),
             peer_role: expected_peer.unwrap_or("unknown").into(),
+            hello_seen: false,
             max,
             pending: BTreeMap::new(),
             incoming: BTreeMap::new(),
             unknown: BTreeSet::new(),
+            unknown_overflow: false,
             unknown_fields: 0,
             stats: Stats::new(since_qpc),
         }
     }
+    /// Fails with IPC_FRAME_MALFORMED naming the local role for an id that is outstanding already or a string id of
+    /// more than MAX_REQUEST_ID_BYTES bytes, which the peer would refuse.
     pub fn send_request<M: Method>(
         &mut self,
         id: Id,
@@ -355,6 +416,11 @@ impl Endpoint {
     pub fn set_send_limit(&mut self, max: usize) {
         self.max = max;
     }
+    /// Decodes a chunk of the stream, split anywhere. Each JSON body is parsed once.
+    ///
+    /// A request is registered until it is answered. A request whose id is a string of more than MAX_REQUEST_ID_BYTES
+    /// bytes is refused with -32600, a null id and IPC_FRAME_MALFORMED naming the peer, and nothing of it is kept.
+    /// Unknown request methods are answered with -32601, session.stats with its result; both as Event::Reply.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
         let mut out = Vec::new();
         for frame in self.decoder.feed(bytes) {
@@ -378,160 +444,195 @@ impl Endpoint {
                     out.push(Event::ProtocolError(e));
                 }
                 Ok(Frame::Clock(b)) => out.push(Event::Clock(b)),
-                Ok(Frame::Json(body)) => {
-                    let raw: Option<serde_json::Value> = serde_json::from_slice(&body).ok();
-                    let response_id = raw
+                Ok(Frame::Json(body)) => self.receive(body, &mut out),
+            }
+        }
+        out
+    }
+    /// Handles one JSON body: parses it once and hands the value to the envelope decoder.
+    fn receive(&mut self, body: Vec<u8>, out: &mut Vec<Event>) {
+        let size = body.len();
+        let parsed = serde_json::from_slice::<serde_json::Value>(&body);
+        drop(body);
+        let mut response_method = None;
+        let (raw, decoded) = match parsed {
+            Ok(mut value) => {
+                let response_id = Some(&value)
+                    .filter(|v| v.get("method").is_none())
+                    .and_then(|v| v.get("id"))
+                    .and_then(|v| serde_json::from_value::<Id>(v.clone()).ok());
+                response_method = response_id
+                    .as_ref()
+                    .and_then(|id| self.pending.get(id))
+                    .cloned();
+                let decoded =
+                    envelope::decode_value(&mut value, response_method.as_deref(), &self.peer_role);
+                (Some(value), decoded)
+            }
+            Err(e) => (
+                None,
+                Err(malformed(&self.peer_role, format!("JSON parse error: {e}"))),
+            ),
+        };
+        let decoded = match decoded {
+            Ok(decoded) => decoded,
+            Err(e) => {
+                // Notifications and replies never trigger error-response loops.
+                let response = raw
+                    .as_ref()
+                    .is_some_and(|v| v.get("result").is_some() || v.get("error").is_some());
+                let notification = raw
+                    .as_ref()
+                    .is_some_and(|v| v.get("method").is_some() && v.get("id").is_none());
+                if !response && !notification {
+                    let name = raw
                         .as_ref()
-                        .filter(|v| v.get("method").is_none())
+                        .and_then(|v| v.get("method"))
+                        .and_then(|v| v.as_str());
+                    let request_id = raw
+                        .as_ref()
                         .and_then(|v| v.get("id"))
-                        .and_then(|v| serde_json::from_value::<Id>(v.clone()).ok());
-                    let response_method = response_id
-                        .as_ref()
-                        .and_then(|id| self.pending.get(id))
-                        .cloned();
-                    match envelope::decode(&body, response_method.as_deref(), &self.peer_role) {
-                        Err(e) => {
-                            // Notifications and replies never trigger error-response loops.
-                            let response = raw.as_ref().is_some_and(|v| {
-                                v.get("result").is_some() || v.get("error").is_some()
-                            });
-                            let notification = raw.as_ref().is_some_and(|v| {
-                                v.get("method").is_some() && v.get("id").is_none()
-                            });
-                            if !response && !notification {
-                                let name = raw
-                                    .as_ref()
-                                    .and_then(|v| v.get("method"))
-                                    .and_then(|v| v.as_str());
-                                let request_id = raw
-                                    .as_ref()
-                                    .and_then(|v| v.get("id"))
-                                    .and_then(|v| serde_json::from_value::<Id>(v.clone()).ok())
-                                    .filter(|id| match id {
-                                        Id::Number(n) => {
-                                            (-9007199254740991..=9007199254740991).contains(n)
-                                        }
-                                        Id::String(_) => true,
-                                    });
-                                let rpc_code = if raw.is_none() {
-                                    constants::PARSE_ERROR
-                                } else if name.and_then(methods::lookup).is_some()
-                                    && raw.as_ref().is_some_and(|v| v["jsonrpc"] == "2.0")
-                                    && request_id.is_some()
-                                {
-                                    constants::INVALID_PARAMS
-                                } else {
-                                    constants::INVALID_REQUEST
-                                };
-                                let method = name.unwrap_or("<protocol>");
-                                self.stats.record(method, true, body.len());
-                                if let Some(id) = &request_id {
-                                    self.incoming
-                                        .entry(id.clone())
-                                        .or_insert_with(|| method.into());
-                                }
-                                out.push(Event::Reply(Envelope::Error {
-                                    id: request_id,
-                                    error: crate::RpcError::protocol(rpc_code, e.clone()),
-                                }));
-                            }
-                            out.push(Event::ProtocolError(e));
-                        }
-                        Ok(decoded) => {
-                            self.unknown_fields += decoded.unknown_fields;
-                            let e = decoded.envelope;
-                            let hello_role = match &e {
-                                Envelope::Request { method, params, .. }
-                                    if method == methods::SESSION_HELLO =>
-                                {
-                                    params.get("role").and_then(|v| v.as_str())
-                                }
-                                Envelope::Response { result, .. }
-                                    if response_method.as_deref()
-                                        == Some(methods::SESSION_HELLO) =>
-                                {
-                                    result.get("role").and_then(|v| v.as_str())
-                                }
-                                _ => None,
-                            };
-                            if let Some(role) = hello_role {
-                                self.peer_role = role.into();
-                                self.decoder.set_peer_role(role);
-                            }
-                            match &e {
-                                Envelope::Request { id, method, .. } => {
-                                    self.stats.record(method, true, body.len());
-                                    if self.incoming.contains_key(id) {
-                                        out.push(Event::ProtocolError(malformed(
-                                            &self.peer_role,
-                                            "duplicate incoming request id",
-                                        )));
-                                        continue;
-                                    }
-                                    self.incoming.insert(id.clone(), method.clone());
-                                    if methods::lookup(method).is_none() {
-                                        out.push(Event::Reply(envelope::unknown_request(
-                                            id.clone(),
-                                            method,
-                                            &self.local_role,
-                                        )));
-                                        continue;
-                                    }
-                                    if method == methods::SESSION_STATS {
-                                        match envelope::response::<methods::SessionStatsMethod>(
-                                            id.clone(),
-                                            &self.stats.result(),
-                                            &self.local_role,
-                                        ) {
-                                            Ok(reply) => out.push(Event::Reply(reply)),
-                                            Err(e) => out.push(Event::ProtocolError(e)),
-                                        }
-                                        continue;
-                                    }
-                                }
-                                Envelope::Notification { method, .. } => {
-                                    self.stats.record(method, true, body.len());
-                                    if methods::lookup(method).is_none() {
-                                        let first = self.unknown.insert(method.clone());
-                                        out.push(Event::UnknownNotification {
-                                            method: method.clone(),
-                                            first,
-                                        });
-                                        continue;
-                                    }
-                                }
-                                Envelope::Response { id, .. } => {
-                                    if let Some(method) = self.pending.remove(id) {
-                                        self.stats.record(&method, true, body.len());
-                                    } else {
-                                        out.push(Event::ProtocolError(malformed(
-                                            &self.peer_role,
-                                            "unsolicited response",
-                                        )));
-                                        continue;
-                                    }
-                                }
-                                Envelope::Error { id, .. } => {
-                                    if let Some(id) = id {
-                                        if let Some(method) = self.pending.remove(id) {
-                                            self.stats.record(&method, true, body.len());
-                                        } else {
-                                            out.push(Event::ProtocolError(malformed(
-                                                &self.peer_role,
-                                                "unsolicited error response",
-                                            )));
-                                            continue;
-                                        }
-                                    }
-                                }
-                            }
-                            out.push(Event::Message(e));
-                        }
+                        .and_then(envelope::usable_request_id);
+                    let rpc_code = if raw.is_none() {
+                        constants::PARSE_ERROR
+                    } else if name.and_then(methods::lookup).is_some()
+                        && raw.as_ref().is_some_and(|v| v["jsonrpc"] == "2.0")
+                        && request_id.is_some()
+                    {
+                        constants::INVALID_PARAMS
+                    } else {
+                        constants::INVALID_REQUEST
+                    };
+                    let method = name.unwrap_or(PROTOCOL_ROW);
+                    self.stats.record(method, true, size);
+                    if let Some(id) = &request_id {
+                        self.incoming
+                            .entry(id.clone())
+                            .or_insert_with(|| method.into());
+                    }
+                    out.push(Event::Reply(Envelope::Error {
+                        id: request_id,
+                        error: crate::RpcError::protocol(rpc_code, e.clone()),
+                    }));
+                }
+                out.push(Event::ProtocolError(e));
+                return;
+            }
+        };
+        drop(raw);
+        self.unknown_fields += decoded.unknown_fields;
+        let e = decoded.envelope;
+        let hello =
+            matches!(&e, Envelope::Request { method, .. } if method == methods::SESSION_HELLO);
+        let hello_role = match &e {
+            Envelope::Request { params, .. } if hello => {
+                params.get("role").and_then(|v| v.as_str())
+            }
+            Envelope::Response { result, .. }
+                if response_method.as_deref() == Some(methods::SESSION_HELLO) =>
+            {
+                result.get("role").and_then(|v| v.as_str())
+            }
+            _ => None,
+        };
+        // A later hello could claim a role that the host never checked.
+        let later_hello = hello && self.hello_seen;
+        if let Some(role) = hello_role
+            && !self.hello_seen
+        {
+            self.peer_role = role.into();
+            self.decoder.set_peer_role(role);
+            self.hello_seen = true;
+        }
+        match &e {
+            Envelope::Request { id, method, .. } => {
+                self.stats.record(method, true, size);
+                if self.incoming.contains_key(id) {
+                    out.push(Event::ProtocolError(malformed(
+                        &self.peer_role,
+                        "duplicate incoming request id",
+                    )));
+                    return;
+                }
+                self.incoming.insert(id.clone(), method.clone());
+                if later_hello {
+                    let error =
+                        malformed(&self.peer_role, "session.hello after the session's hello");
+                    out.push(Event::Reply(Envelope::Error {
+                        id: Some(id.clone()),
+                        error: crate::RpcError::protocol(constants::INVALID_REQUEST, error.clone()),
+                    }));
+                    out.push(Event::ProtocolError(error));
+                    return;
+                }
+                if methods::lookup(method).is_none() {
+                    out.push(Event::Reply(envelope::unknown_request(
+                        id.clone(),
+                        method,
+                        &self.local_role,
+                    )));
+                    return;
+                }
+                if method == methods::SESSION_STATS {
+                    match envelope::response::<methods::SessionStatsMethod>(
+                        id.clone(),
+                        &self.stats.result(),
+                        &self.local_role,
+                    ) {
+                        Ok(reply) => out.push(Event::Reply(reply)),
+                        Err(e) => out.push(Event::ProtocolError(e)),
+                    }
+                    return;
+                }
+            }
+            Envelope::Notification { method, .. } => {
+                self.stats.record(method, true, size);
+                if methods::lookup(method).is_none() {
+                    let first = self.first_unknown(method);
+                    out.push(Event::UnknownNotification {
+                        method: method.clone(),
+                        first,
+                    });
+                    return;
+                }
+            }
+            Envelope::Response { id, .. } => {
+                if let Some(method) = self.pending.remove(id) {
+                    self.stats.record(&method, true, size);
+                } else {
+                    out.push(Event::ProtocolError(malformed(
+                        &self.peer_role,
+                        "unsolicited response",
+                    )));
+                    return;
+                }
+            }
+            Envelope::Error { id, .. } => {
+                if let Some(id) = id {
+                    if let Some(method) = self.pending.remove(id) {
+                        self.stats.record(&method, true, size);
+                    } else {
+                        out.push(Event::ProtocolError(malformed(
+                            &self.peer_role,
+                            "unsolicited error response",
+                        )));
+                        return;
                     }
                 }
             }
         }
-        out
+        out.push(Event::Message(e));
+    }
+    /// Whether an unknown notification of this name sets `first` (see Event::UnknownNotification).
+    fn first_unknown(&mut self, method: &str) -> bool {
+        if self.unknown.contains(method) {
+            return false;
+        }
+        if method.len() <= MAX_METHOD_NAME_BYTES && self.unknown.len() < MAX_UNKNOWN_METHODS {
+            self.unknown.insert(method.into());
+            return true;
+        }
+        !std::mem::replace(&mut self.unknown_overflow, true)
     }
     /// Encode an automatic stats or unknown-request reply, preserving accounting.
     pub fn send_reply(&mut self, reply: &Envelope) -> Result<Vec<u8>, ErrorObject> {
@@ -546,7 +647,7 @@ impl Endpoint {
         let method = id
             .and_then(|id| self.incoming.get(id))
             .cloned()
-            .or_else(|| matches!(reply, Envelope::Error { .. }).then(|| "<protocol>".into()))
+            .or_else(|| matches!(reply, Envelope::Error { .. }).then(|| PROTOCOL_ROW.into()))
             .ok_or_else(|| malformed(&self.local_role, "unknown reply id"))?;
         let bytes = self.send(reply, &method)?;
         if let Some(id) = id {
@@ -567,6 +668,11 @@ impl Endpoint {
     }
     pub fn incoming_method(&self, id: &Id) -> Option<&str> {
         self.incoming.get(id).map(String::as_str)
+    }
+    /// Forgets an incoming request without answering it, as a runner does when it gives an automatic reply up, so that
+    /// its id is not kept for the rest of the connection. Returns whether the request was registered.
+    pub fn forget_request(&mut self, id: &Id) -> bool {
+        self.incoming.remove(id).is_some()
     }
     pub fn eof(&mut self) -> Result<(), ErrorObject> {
         self.decoder.eof().map_err(|mut error| {

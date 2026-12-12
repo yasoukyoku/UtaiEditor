@@ -388,17 +388,35 @@ fn automatic(shared: &Shared, reply: Envelope, final_reply: bool) -> Option<Erro
     let mut state = shared.lock();
     automatic_locked(shared, &mut state, reply, final_reply)
 }
+/// Queues an automatic reply, or gives it up. A reply that is given up releases the request it answers, so that the
+/// endpoint does not keep that request id for the rest of the connection.
 fn automatic_locked(
     shared: &Shared,
     state: &mut State,
     reply: Envelope,
     final_reply: bool,
 ) -> Option<ErrorObject> {
+    fn give_up(
+        state: &mut State,
+        request: Option<&Id>,
+        error: Option<ErrorObject>,
+    ) -> Option<ErrorObject> {
+        if let Some(id) = request {
+            state.endpoint.forget_request(id);
+        }
+        error
+    }
+    let request = match &reply {
+        Envelope::Response { id, .. } => Some(id.clone()),
+        Envelope::Error { id, .. } => id.clone(),
+        _ => None,
+    };
+    let request = request.as_ref();
     if state.closing || state.send_failure.is_some() {
-        return None;
+        return give_up(state, request, None);
     }
     if !final_reply && state.end.is_some() {
-        return None;
+        return give_up(state, request, None);
     }
     let (reply, size) = match state.endpoint.preview_reply(&reply) {
         Ok(size) => (reply, size),
@@ -406,7 +424,7 @@ fn automatic_locked(
             let id = match reply {
                 Envelope::Response { id, .. } => Some(id),
                 Envelope::Error { id, .. } => id,
-                _ => return Some(error),
+                _ => return give_up(state, request, Some(error)),
             };
             let replacement = Envelope::Error {
                 id,
@@ -414,10 +432,10 @@ fn automatic_locked(
             };
             match state.endpoint.preview_reply(&replacement) {
                 Ok(size) => (replacement, size),
-                Err(error) => return Some(error),
+                Err(error) => return give_up(state, request, Some(error)),
             }
         }
-        Err(error) => return Some(error),
+        Err(error) => return give_up(state, request, Some(error)),
     };
     if state.outbound_bytes.saturating_add(size)
         > state.outbound_bound.saturating_add(state.send_limit)
@@ -431,11 +449,11 @@ fn automatic_locked(
             decide(state, EndReason::Timeout(error.clone()), false);
         }
         shared.changed.notify_all();
-        return Some(error);
+        return give_up(state, request, Some(error));
     }
     match state.endpoint.send_reply(&reply) {
         Ok(wire) => enqueue(state, wire),
-        Err(error) => return Some(error),
+        Err(error) => return give_up(state, request, Some(error)),
     }
     shared.changed.notify_all();
     None
