@@ -1,65 +1,261 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use std::collections::VecDeque;
-use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, Receiver, Sender};
-/// Blocking byte stream. A named-pipe adapter implements Read, Write and Send.
-pub trait Transport: Read + Write + Send {}
-impl<T: Read + Write + Send> Transport for T {}
+use std::{
+    collections::VecDeque,
+    io::{self, Read, Write},
+    sync::{
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+/// Read operations keep completed bytes even when cancellation races with completion.
+pub trait DeadlineRead: Send {
+    fn read(&mut self, out: &mut [u8], deadline: Option<Instant>) -> io::Result<usize>;
+}
+/// Each call writes an entire frame; an interrupted write ends the stream.
+pub trait DeadlineWrite: Send {
+    fn write_all(&mut self, bytes: &[u8], deadline: Option<Instant>) -> io::Result<()>;
+}
+pub trait Close: Send + Sync {
+    fn close(&self);
+}
+pub struct TransportParts {
+    pub reader: Box<dyn DeadlineRead>,
+    pub writer: Box<dyn DeadlineWrite>,
+    pub closer: Arc<dyn Close>,
+    pub peer_process_id: Option<u32>,
+    pub created_at: Instant,
+}
+/// A duplex connection with independently cancellable reads and writes.
+pub trait Transport: Send + 'static {
+    fn into_parts(self) -> TransportParts;
+}
+struct Buffer {
+    bytes: VecDeque<u8>,
+    writer_open: bool,
+    reader_open: bool,
+}
+struct Direction {
+    buffer: Mutex<Buffer>,
+    changed: Condvar,
+    capacity: usize,
+}
+impl Direction {
+    fn new(capacity: usize) -> Arc<Self> {
+        Arc::new(Self {
+            buffer: Mutex::new(Buffer {
+                bytes: VecDeque::new(),
+                writer_open: true,
+                reader_open: true,
+            }),
+            changed: Condvar::new(),
+            capacity,
+        })
+    }
+}
+struct Signal {
+    closed: AtomicBool,
+    incoming: Weak<Direction>,
+    outgoing: Weak<Direction>,
+}
+impl Close for Signal {
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        for direction in [&self.incoming, &self.outgoing]
+            .into_iter()
+            .filter_map(Weak::upgrade)
+        {
+            let _buffer = direction.buffer.lock().unwrap();
+            direction.changed.notify_all();
+        }
+    }
+}
+impl Signal {
+    fn check(&self) -> io::Result<()> {
+        if self.closed.load(Ordering::Acquire) {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+struct MemoryState {
+    incoming: Arc<Direction>,
+    outgoing: Arc<Direction>,
+    signal: Arc<Signal>,
+}
+impl Drop for MemoryState {
+    fn drop(&mut self) {
+        self.incoming.buffer.lock().unwrap().reader_open = false;
+        self.outgoing.buffer.lock().unwrap().writer_open = false;
+        self.incoming.changed.notify_all();
+        self.outgoing.changed.notify_all();
+    }
+}
+#[derive(Clone)]
+pub struct MemoryCloser(Arc<Signal>);
+impl MemoryCloser {
+    pub fn close(&self) {
+        self.0.close();
+    }
+}
+impl Close for MemoryCloser {
+    fn close(&self) {
+        self.close();
+    }
+}
+pub struct MemoryReader(Arc<MemoryState>);
+pub struct MemoryWriter(Arc<MemoryState>);
 pub struct MemoryTransport {
-    tx: Option<Sender<Vec<u8>>>,
-    rx: Receiver<Vec<u8>>,
-    buffered: VecDeque<u8>,
+    state: Arc<MemoryState>,
+    created_at: Instant,
 }
 impl MemoryTransport {
     pub fn pair() -> (Self, Self) {
-        let (atx, arx) = mpsc::channel();
-        let (btx, brx) = mpsc::channel();
+        Self::pair_with_capacity(65536)
+    }
+    pub fn pair_with_capacity(capacity: usize) -> (Self, Self) {
+        assert!(capacity > 0, "memory transport capacity must be positive");
+        let a = Direction::new(capacity);
+        let b = Direction::new(capacity);
+        let created_at = Instant::now();
+        let make = |incoming: Arc<Direction>, outgoing: Arc<Direction>| Self {
+            state: Arc::new(MemoryState {
+                signal: Arc::new(Signal {
+                    closed: AtomicBool::new(false),
+                    incoming: Arc::downgrade(&incoming),
+                    outgoing: Arc::downgrade(&outgoing),
+                }),
+                incoming,
+                outgoing,
+            }),
+            created_at,
+        };
+        (make(a.clone(), b.clone()), make(b, a))
+    }
+    pub fn closer(&self) -> MemoryCloser {
+        MemoryCloser(self.state.signal.clone())
+    }
+    pub fn split(self) -> (MemoryReader, MemoryWriter, MemoryCloser) {
+        let closer = self.closer();
         (
-            Self {
-                tx: Some(atx),
-                rx: brx,
-                buffered: VecDeque::new(),
-            },
-            Self {
-                tx: Some(btx),
-                rx: arx,
-                buffered: VecDeque::new(),
-            },
+            MemoryReader(self.state.clone()),
+            MemoryWriter(self.state),
+            closer,
         )
     }
-    /// Half-close: the peer reads EOF after its buffered bytes.
+    /// Half-close only the write direction, preserving buffered bytes for the peer.
     pub fn close_write(&mut self) {
-        self.tx = None;
+        self.state.outgoing.buffer.lock().unwrap().writer_open = false;
+        self.state.outgoing.changed.notify_all();
+    }
+}
+impl DeadlineRead for MemoryReader {
+    fn read(&mut self, out: &mut [u8], deadline: Option<Instant>) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        self.0.signal.check()?;
+        let direction = &self.0.incoming;
+        let mut buffer = direction.buffer.lock().unwrap();
+        loop {
+            if !buffer.bytes.is_empty() {
+                let count = out.len().min(buffer.bytes.len());
+                for byte in &mut out[..count] {
+                    *byte = buffer.bytes.pop_front().unwrap();
+                }
+                direction.changed.notify_all();
+                return Ok(count);
+            }
+            if !buffer.writer_open {
+                return Ok(0);
+            }
+            self.0.signal.check()?;
+            buffer = match deadline {
+                Some(limit) => {
+                    if Instant::now() >= limit {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    direction
+                        .changed
+                        .wait_timeout(buffer, limit.saturating_duration_since(Instant::now()))
+                        .unwrap()
+                        .0
+                }
+                None => direction.changed.wait(buffer).unwrap(),
+            };
+        }
+    }
+}
+impl DeadlineWrite for MemoryWriter {
+    fn write_all(&mut self, mut bytes: &[u8], deadline: Option<Instant>) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.0.signal.check()?;
+        let direction = &self.0.outgoing;
+        let mut buffer = direction.buffer.lock().unwrap();
+        while !bytes.is_empty() {
+            if !buffer.reader_open || !buffer.writer_open {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.0.signal.check()?;
+            let count = bytes.len().min(direction.capacity - buffer.bytes.len());
+            if count > 0 {
+                buffer.bytes.extend(&bytes[..count]);
+                bytes = &bytes[count..];
+                direction.changed.notify_all();
+                continue;
+            }
+            buffer = match deadline {
+                Some(limit) => {
+                    if Instant::now() >= limit {
+                        drop(buffer);
+                        self.0.signal.close();
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    direction
+                        .changed
+                        .wait_timeout(buffer, limit.saturating_duration_since(Instant::now()))
+                        .unwrap()
+                        .0
+                }
+                None => direction.changed.wait(buffer).unwrap(),
+            };
+        }
+        Ok(())
     }
 }
 impl Read for MemoryTransport {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        while self.buffered.is_empty() {
-            match self.rx.recv() {
-                Ok(v) => self.buffered.extend(v),
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = out.len().min(self.buffered.len());
-        for byte in &mut out[..n] {
-            *byte = self.buffered.pop_front().expect("buffered byte");
-        }
-        Ok(n)
+        MemoryReader(self.state.clone()).read(out, None)
     }
 }
 impl Write for MemoryTransport {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.tx
-            .as_ref()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?
-            .send(bytes.to_vec())
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        MemoryWriter(self.state.clone()).write_all(bytes, None)?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+impl Transport for MemoryTransport {
+    fn into_parts(self) -> TransportParts {
+        let created_at = self.created_at;
+        let (reader, writer, closer) = self.split();
+        TransportParts {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            closer: Arc::new(closer),
+            peer_process_id: None,
+            created_at,
+        }
+    }
+}
+// SPDX-License-Identifier: MIT OR Apache-2.0
+impl Transport for TransportParts {
+    fn into_parts(self) -> Self {
+        self
     }
 }

@@ -134,6 +134,7 @@ test("params outside the contract and messages above the limit are not sent", as
   const { client, sent } = setup();
   const bad = await failure(client.request("doc.getRange", { trackId: "t", kind: "notes", tickStart: 0, tickEnd: 2 ** 53 }));
   assert.equal(bad.code, "IPC_FRAME_MALFORMED");
+  assert.deepEqual(bad.params, { component: "ui" });
   assert.match(bad.englishDetail, /^doc\.getRange: integer outside/);
 
   // Three bytes per character: the limit counts UTF-8 bytes, not characters.
@@ -245,7 +246,8 @@ test("an unknown notification is reported once per name, an unknown request is a
   const answer = JSON.parse(sent[0]!) as { id: string; error: { code: number; message: string; data: ErrorObject } };
   assert.equal(answer.id, "s1");
   assert.equal(answer.error.code, -32601);
-  assert.equal(answer.error.data.code, "IPC_FRAME_MALFORMED");
+  assert.equal(answer.error.data.code, "IPC_METHOD_NOT_FOUND");
+  assert.deepEqual(answer.error.data.params, { component: "ui", method: "doc.getSnapshot" });
   assert.equal(answer.error.message, answer.error.data.englishDetail);
 });
 

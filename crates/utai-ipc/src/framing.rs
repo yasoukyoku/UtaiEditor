@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::{coded, malformed};
+use crate::{malformed, message_too_large};
 use utai_protocol::{
     clock::{ClockRecord, RECORD_BYTES},
     constants,
@@ -34,6 +34,7 @@ impl Frame {
     }
 }
 enum State {
+    Stopped,
     Header(Vec<u8>),
     Body {
         remaining: usize,
@@ -42,47 +43,70 @@ enum State {
         discard: bool,
     },
 }
+/// A framing diagnostic and whether the stream position can still be trusted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FramingError {
+    pub error: ErrorObject,
+    pub fatal: bool,
+}
+impl std::ops::Deref for FramingError {
+    type Target = ErrorObject;
+    fn deref(&self) -> &Self::Target {
+        &self.error
+    }
+}
+fn diagnostic(error: ErrorObject, fatal: bool) -> FramingError {
+    FramingError { error, fatal }
+}
 pub struct Decoder {
     max: usize,
+    peer_role: String,
     state: State,
 }
 impl Decoder {
-    pub fn new(max: usize) -> Self {
+    pub fn new(max: usize, peer_role: &str) -> Self {
         Self {
             max,
+            peer_role: peer_role.into(),
             state: State::Header(Vec::new()),
         }
     }
     /// Consume arbitrary stream chunks. Oversized bodies are discarded without buffering.
-    pub fn feed(&mut self, mut bytes: &[u8]) -> Vec<Result<Frame, ErrorObject>> {
+    pub fn feed(&mut self, mut bytes: &[u8]) -> Vec<Result<Frame, FramingError>> {
         let mut output = Vec::new();
         while !bytes.is_empty() {
             match &mut self.state {
+                State::Stopped => break,
                 State::Header(header) => {
                     header.push(bytes[0]);
                     bytes = &bytes[1..];
                     if header.len() > MAX_HEADER_BYTES {
-                        output.push(Err(malformed("header exceeds limit")));
-                        self.state = State::Header(Vec::new());
+                        output.push(Err(diagnostic(
+                            malformed(&self.peer_role, "header exceeds limit"),
+                            true,
+                        )));
+                        self.state = State::Stopped;
                         continue;
                     }
                     if !header.ends_with(b"\r\n\r\n") {
                         continue;
                     }
-                    match parse_header(header) {
+                    match parse_header(header, &self.peer_role) {
                         Ok((size, content_type)) => {
                             let discard = size > self.max;
                             if discard {
-                                let mut e = coded(
-                                    constants::IPC_MESSAGE_TOO_LARGE,
+                                let e = message_too_large(
+                                    size,
+                                    self.max,
                                     "message exceeds configured maximum",
                                 );
-                                e.params.insert("size_bytes".into(), size.into());
-                                e.params.insert("limit_bytes".into(), self.max.into());
-                                output.push(Err(e));
+                                output.push(Err(diagnostic(e, false)));
                             }
                             if size == 0 {
-                                output.push(finish(Vec::new(), content_type));
+                                output.push(
+                                    finish(Vec::new(), content_type, &self.peer_role)
+                                        .map_err(|e| diagnostic(e, false)),
+                                );
                                 self.state = State::Header(Vec::new());
                             } else {
                                 self.state = State::Body {
@@ -94,8 +118,8 @@ impl Decoder {
                             }
                         }
                         Err(e) => {
-                            output.push(Err(e));
-                            self.state = State::Header(Vec::new());
+                            output.push(Err(diagnostic(e, true)));
+                            self.state = State::Stopped;
                         }
                     }
                 }
@@ -113,7 +137,10 @@ impl Decoder {
                     *remaining -= n;
                     if *remaining == 0 {
                         if !*discard {
-                            output.push(finish(std::mem::take(body), content_type.take()));
+                            output.push(
+                                finish(std::mem::take(body), content_type.take(), &self.peer_role)
+                                    .map_err(|e| diagnostic(e, false)),
+                            );
                         }
                         self.state = State::Header(Vec::new());
                     }
@@ -123,75 +150,92 @@ impl Decoder {
         output
     }
     pub fn eof(&mut self) -> Result<(), ErrorObject> {
+        if self.is_fatal() {
+            return Ok(());
+        }
         let clean = matches!(&self.state,State::Header(h)if h.is_empty());
         self.state = State::Header(Vec::new());
         if clean {
             Ok(())
         } else {
-            Err(malformed("truncated frame at end of stream"))
+            Err(malformed(
+                &self.peer_role,
+                "truncated frame at end of stream",
+            ))
         }
     }
+    pub fn set_peer_role(&mut self, role: &str) {
+        self.peer_role = role.into();
+    }
+    /// A fatal header error permanently stops this decoder, including at EOF.
+    pub fn is_fatal(&self) -> bool {
+        matches!(self.state, State::Stopped)
+    }
 }
-fn parse_header(header: &[u8]) -> Result<(usize, Option<String>), ErrorObject> {
-    let s = std::str::from_utf8(header).map_err(|_| malformed("header is not ASCII"))?;
+fn parse_header(header: &[u8], component: &str) -> Result<(usize, Option<String>), ErrorObject> {
+    let s = std::str::from_utf8(header).map_err(|_| malformed(component, "header is not ASCII"))?;
     if !s.is_ascii() {
-        return Err(malformed("header is not ASCII"));
+        return Err(malformed(component, "header is not ASCII"));
     }
     let mut size = None;
     let mut content_type = None;
     for line in s
         .strip_suffix("\r\n\r\n")
-        .ok_or_else(|| malformed("missing delimiter"))?
+        .ok_or_else(|| malformed(component, "missing delimiter"))?
         .split("\r\n")
     {
         let (k, v) = line
             .split_once(':')
-            .ok_or_else(|| malformed("header requires colon"))?;
+            .ok_or_else(|| malformed(component, "header requires colon"))?;
         let v = v.trim();
         if k.eq_ignore_ascii_case("Content-Length") {
             if size.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(malformed("invalid or duplicate content length"));
+                return Err(malformed(component, "invalid or duplicate content length"));
             }
             size = Some(
-                v.parse()
-                    .map_err(|_| malformed("content length overflow"))?,
+                v.parse::<u32>()
+                    .map_err(|_| malformed(component, "content length overflow"))?,
             );
         } else if k.eq_ignore_ascii_case("Content-Type") {
             if content_type.is_some() {
-                return Err(malformed("duplicate content type"));
+                return Err(malformed(component, "duplicate content type"));
             }
             content_type = Some(v.to_owned());
         } else if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(malformed("invalid header name"));
+            return Err(malformed(component, "invalid header name"));
         }
     }
     Ok((
-        size.ok_or_else(|| malformed("missing content length"))?,
+        size.ok_or_else(|| malformed(component, "missing content length"))? as usize,
         content_type,
     ))
 }
-fn finish(body: Vec<u8>, content_type: Option<String>) -> Result<Frame, ErrorObject> {
+fn finish(
+    body: Vec<u8>,
+    content_type: Option<String>,
+    component: &str,
+) -> Result<Frame, ErrorObject> {
     match content_type.as_deref() {
         Some(t) if t == constants::CLOCK_CONTENT_TYPE => {
             let record: [u8; RECORD_BYTES] = body
                 .try_into()
-                .map_err(|_| malformed("clock frame must contain 128 bytes"))?;
+                .map_err(|_| malformed(component, "clock frame must contain 128 bytes"))?;
             ClockRecord::decode(&record)
-                .map_err(|e| malformed(format!("invalid clock snapshot: {e:?}")))?;
+                .map_err(|e| malformed(component, format!("invalid clock snapshot: {e:?}")))?;
             Ok(Frame::Clock(record))
         }
         None | Some("application/json") => {
             if body.starts_with(b"UTCK") {
-                return Err(malformed("binary clock has wrong content type"));
+                return Err(malformed(component, "binary clock has wrong content type"));
             }
             Ok(Frame::Json(body))
         }
         Some(t) if t == constants::JSON_CONTENT_TYPE => {
             if body.starts_with(b"UTCK") {
-                return Err(malformed("binary clock has wrong content type"));
+                return Err(malformed(component, "binary clock has wrong content type"));
             }
             Ok(Frame::Json(body))
         }
-        _ => Err(malformed("unsupported content type")),
+        _ => Err(malformed(component, "unsupported content type")),
     }
 }

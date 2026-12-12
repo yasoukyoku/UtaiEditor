@@ -20,6 +20,12 @@ error-ipc-timeout = The { $component } part of UtaiEditor did not answer within 
 error-ipc-frame-malformed = A malformed message from the { $component } part of UtaiEditor was discarded.
     .action = If this keeps happening, save your work, restart UtaiEditor and report the problem with the log files.
 
+error-ipc-method-not-found = The { $component } part of UtaiEditor does not support the request "{ $method }".
+    .action = Reinstall UtaiEditor so that all of its parts come from the same release.
+
+error-ipc-connection-failed = UtaiEditor could not connect to its { $component } part (system error { $os_error }).
+    .action = Save your work and restart UtaiEditor. If it keeps happening, report the problem with the log files.
+
 error-ui-audio-emitted = A UtaiEditor window tried to play sound. Windows are always muted, so nothing was heard.
     .action = Report the problem with the log files. Playback through the audio engine is not affected.
 

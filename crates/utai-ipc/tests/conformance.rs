@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+mod support;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -29,7 +30,7 @@ fn hello(major: u16, minor: u16) -> Hello {
 
 #[test]
 fn json_rpc_protocol_failures_use_standard_codes() {
-    let mut endpoint = Endpoint::new(10000, 0);
+    let mut endpoint = Endpoint::new(10000, 0, "test", Some("test"));
     for (body, code) in [
         (b"{".to_vec(), constants::PARSE_ERROR),
         (b"42".to_vec(), constants::INVALID_REQUEST),
@@ -77,10 +78,20 @@ fn fake() -> FakeClock {
 #[test]
 fn handshake_exchange_compatibility_and_timeout() {
     for (client_minor, server_minor) in [(0, 1), (1, 0)] {
-        let mut client = Handshake::new(fake(), hello(0, client_minor), ["requiredFeature".into()]);
-        let mut server = Handshake::new(fake(), hello(0, server_minor), ["requiredFeature".into()]);
+        let mut client = Handshake::new(
+            fake(),
+            hello(0, client_minor),
+            ["requiredFeature".into()],
+            Some("test"),
+        );
+        let mut server = Handshake::new(
+            fake(),
+            hello(0, server_minor),
+            ["requiredFeature".into()],
+            Some("test"),
+        );
         let request = client.request(Id::Number(1)).unwrap();
-        let request = envelope::decode(&envelope::encode(&request).unwrap(), None)
+        let request = envelope::decode(&envelope::encode(&request, "test").unwrap(), None, "test")
             .unwrap()
             .envelope;
         let (answer, negotiated) = server
@@ -90,9 +101,13 @@ fn handshake_exchange_compatibility_and_timeout() {
             negotiated.missing[0].code,
             constants::PROTOCOL_CAPABILITY_MISSING
         );
-        let decoded =
-            envelope::decode(&envelope::encode(&answer).unwrap(), Some(SESSION_HELLO)).unwrap();
-        let peer = envelope::typed_result::<SessionHelloMethod>(&decoded.envelope).unwrap();
+        let decoded = envelope::decode(
+            &envelope::encode(&answer, "test").unwrap(),
+            Some(SESSION_HELLO),
+            "test",
+        )
+        .unwrap();
+        let peer = envelope::typed_result::<SessionHelloMethod>(&decoded.envelope, "test").unwrap();
         let negotiated = client.receive_result(&peer).unwrap();
         assert_eq!(negotiated.minor, 0);
         assert!(negotiated.capabilities.contains("common"));
@@ -103,14 +118,14 @@ fn handshake_exchange_compatibility_and_timeout() {
         assert_eq!(client.state, HandshakeState::Ready);
         assert_eq!(server.state, HandshakeState::Ready);
     }
-    let mut h = Handshake::new(fake(), hello(0, 1), []);
+    let mut h = Handshake::new(fake(), hello(0, 1), [], Some("test"));
     assert_eq!(
         h.receive(&hello(1, 1)).unwrap_err().code,
         constants::PROTOCOL_VERSION_MISMATCH
     );
     assert_eq!(h.state, HandshakeState::Refused);
     let clock = fake();
-    let mut h = Handshake::new(clock.clone(), hello(0, 1), []);
+    let mut h = Handshake::new(clock.clone(), hello(0, 1), [], Some("test"));
     clock.0.set(4999);
     h.poll().unwrap();
     clock.0.set(5000);
@@ -123,14 +138,14 @@ fn handshake_exchange_compatibility_and_timeout() {
 fn framing_positive_controls_and_all_chunk_boundaries() {
     let bytes = Frame::Json(b"{}".to_vec()).encode();
     for split in 0..=bytes.len() {
-        let mut d = Decoder::new(20);
+        let mut d = Decoder::new(20, "test");
         let mut frames = d.feed(&bytes[..split]);
         frames.extend(d.feed(&bytes[split..]));
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0], Ok(Frame::Json(b"{}".to_vec())));
         d.eof().unwrap();
     }
-    let mut d = Decoder::new(4);
+    let mut d = Decoder::new(4, "test");
     let mut oversized = Frame::Json(vec![b'x'; 20]).encode();
     oversized.extend_from_slice(&bytes);
     let mut results = Vec::new();
@@ -144,13 +159,13 @@ fn framing_positive_controls_and_all_chunk_boundaries() {
     assert_eq!(results[1], Ok(Frame::Json(b"{}".to_vec())));
     d.eof().unwrap();
     assert_eq!(
-        Decoder::new(100).feed(b"Content-Length: nope\r\n\r\n")[0]
+        Decoder::new(100, "test").feed(b"Content-Length: nope\r\n\r\n")[0]
             .as_ref()
             .unwrap_err()
             .code,
         constants::IPC_FRAME_MALFORMED
     );
-    let mut d = Decoder::new(100);
+    let mut d = Decoder::new(100, "test");
     d.feed(b"Content-Length: 8\r\n\r\n{}");
     assert_eq!(d.eof().unwrap_err().code, constants::IPC_FRAME_MALFORMED);
     for header in [
@@ -158,18 +173,19 @@ fn framing_positive_controls_and_all_chunk_boundaries() {
         b"Content-Length: 1\r\nContent-Length: 1\r\n\r\n",
         b"X: y\r\n\r\n",
     ] {
-        assert!(Decoder::new(100).feed(header)[0].is_err());
+        assert!(Decoder::new(100, "test").feed(header)[0].is_err());
     }
 }
 
 #[test]
 fn endpoint_announces_oversize_and_keeps_connection_usable() {
-    let mut endpoint = Endpoint::new(512, 0);
+    let mut endpoint = Endpoint::new(512, 0, "test", Some("test"));
     let mut wire = Frame::Json(vec![b'x'; 600]).encode();
     wire.extend_from_slice(
         &Frame::Json(
             envelope::encode(
-                &envelope::request::<SessionStatsMethod>(Id::Number(7), &Empty {}).unwrap(),
+                &envelope::request::<SessionStatsMethod>(Id::Number(7), &Empty {}, "test").unwrap(),
+                "test",
             )
             .unwrap(),
         )
@@ -186,7 +202,7 @@ fn endpoint_announces_oversize_and_keeps_connection_usable() {
             _ => None,
         })
         .unwrap();
-    let params = envelope::typed_params::<SessionProtocolErrorMethod>(notice).unwrap();
+    let params = envelope::typed_params::<SessionProtocolErrorMethod>(notice, "test").unwrap();
     assert_eq!(params.error.code, constants::IPC_MESSAGE_TOO_LARGE);
     endpoint.send_reply(notice).unwrap();
     assert!(
@@ -202,12 +218,12 @@ fn endpoint_announces_oversize_and_keeps_connection_usable() {
     )
     .into_bytes();
     wire.extend_from_slice(&clock);
-    assert!(Decoder::new(512).feed(&wire)[0].is_err());
+    assert!(Decoder::new(512, "test").feed(&wire)[0].is_err());
 }
 
 #[test]
 fn envelopes_unknown_messages_fields_errors_and_stats() {
-    let mut endpoint = Endpoint::new(10000, 7);
+    let mut endpoint = Endpoint::new(10000, 7, "test", Some("test"));
     let unknown = json!({"jsonrpc":"2.0","id":1,"method":"future.request","params":{}});
     let frame = Frame::Json(serde_json::to_vec(&unknown).unwrap()).encode();
     let events = endpoint.feed(&frame);
@@ -237,7 +253,8 @@ fn envelopes_unknown_messages_fields_errors_and_stats() {
     assert_eq!(endpoint.unknown_fields, 2);
     let body = Frame::Json(
         envelope::encode(
-            &envelope::request::<SessionStatsMethod>(Id::Number(3), &Empty {}).unwrap(),
+            &envelope::request::<SessionStatsMethod>(Id::Number(3), &Empty {}, "test").unwrap(),
+            "test",
         )
         .unwrap(),
     )
@@ -246,14 +263,14 @@ fn envelopes_unknown_messages_fields_errors_and_stats() {
     let Event::Reply(reply) = &events[0] else {
         panic!("stats reply")
     };
-    let stats = envelope::typed_result::<SessionStatsMethod>(reply).unwrap();
+    let stats = envelope::typed_result::<SessionStatsMethod>(reply, "test").unwrap();
     assert_eq!(stats.since_qpc, 7);
     assert_eq!(stats.by_method[SESSION_HEARTBEAT].msgs_in, 1);
     assert!(stats.by_method[SESSION_HEARTBEAT].bytes_in > 0);
     assert_eq!(stats.by_method["future.request"].msgs_out, 1);
     endpoint.send_reply(reply).unwrap();
     assert_eq!(endpoint.stats.result().by_method[SESSION_STATS].msgs_out, 1);
-    let data = coded(constants::IPC_TIMEOUT, "operation timed out");
+    let data = timeout("test", 10, "operation timed out");
     for error in [
         RpcError::application(data.clone()),
         RpcError::protocol(constants::INTERNAL_ERROR, data),
@@ -263,7 +280,7 @@ fn envelopes_unknown_messages_fields_errors_and_stats() {
             error,
         };
         assert_eq!(
-            envelope::decode(&envelope::encode(&env).unwrap(), None)
+            envelope::decode(&envelope::encode(&env, "test").unwrap(), None, "test")
                 .unwrap()
                 .envelope,
             env
@@ -273,12 +290,16 @@ fn envelopes_unknown_messages_fields_errors_and_stats() {
 
 #[test]
 fn independent_duplex_connections_parallel() {
+    let _watchdog = support::Watchdog::new(
+        "independent duplex connections",
+        std::time::Duration::from_secs(30),
+    );
     let handles: Vec<_> = (1..=2)
         .map(|number| {
             std::thread::spawn(move || {
                 let (mut client_io, mut server_io) = MemoryTransport::pair();
                 let server = std::thread::spawn(move || {
-                    let mut endpoint = Endpoint::new(10000, 0);
+                    let mut endpoint = Endpoint::new(10000, 0, "test", Some("test"));
                     let mut buf = [0; 9];
                     loop {
                         let n = server_io.read(&mut buf).unwrap();
@@ -301,7 +322,7 @@ fn independent_duplex_connections_parallel() {
                         }
                     }
                 });
-                let mut client = Endpoint::new(10000, 0);
+                let mut client = Endpoint::new(10000, 0, "test", Some("test"));
                 let bytes = client
                     .send_request::<TaskCancelMethod>(
                         Id::Number(number),
@@ -464,14 +485,14 @@ fn checked_in_vectors_match_writer_and_all_decoders() {
             assert_eq!(result, expected["result"], "{name}");
         } else {
             for width in [1, 7, 1024] {
-                let mut d = Decoder::new(expected["maxBytes"].as_u64().unwrap() as usize);
+                let mut d = Decoder::new(expected["maxBytes"].as_u64().unwrap() as usize, "test");
                 let mut results = Vec::new();
                 for chunk in bytes.chunks(width) {
                     for result in d.feed(chunk) {
                         results.push(match result {
                             Ok(Frame::Json(_)) => "json".to_string(),
                             Ok(Frame::Clock(_)) => "clock".to_string(),
-                            Err(e) => e.code,
+                            Err(e) => e.error.code,
                         });
                     }
                 }

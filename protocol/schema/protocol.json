@@ -3530,7 +3530,9 @@
       "IPC_MESSAGE_TOO_LARGE",
       "IPC_PEER_GONE",
       "IPC_TIMEOUT",
-      "IPC_FRAME_MALFORMED"
+      "IPC_FRAME_MALFORMED",
+      "IPC_METHOD_NOT_FOUND",
+      "IPC_CONNECTION_FAILED"
     ]
   },
   "layouts": [
@@ -3933,6 +3935,41 @@
     },
     "jsonContentType": {
       "value": "application/vscode-jsonrpc; charset=utf-8"
+    },
+    "pipePrefix": {
+      "value": "\\\\.\\pipe\\utai-",
+      "candidate": true,
+      "note": "Settled by named-pipe interoperability and per-run isolation measurements."
+    },
+    "pipeGuardianSuffix": {
+      "value": "guardian",
+      "candidate": true,
+      "note": "Settled by named-pipe interoperability and per-run isolation measurements."
+    },
+    "pipeCoreSuffix": {
+      "value": "core",
+      "candidate": true,
+      "note": "Settled by named-pipe interoperability and per-run isolation measurements."
+    },
+    "pipeAudioSuffix": {
+      "value": "audio",
+      "candidate": true,
+      "note": "Settled by named-pipe interoperability and per-run isolation measurements."
+    },
+    "pipeAudioClockSuffix": {
+      "value": "audio-clock",
+      "candidate": true,
+      "note": "Settled by named-pipe interoperability and per-run isolation measurements."
+    },
+    "writeTimeoutMs": {
+      "value": 10000,
+      "candidate": true,
+      "note": "Settled by slow-reader, queue fairness and connection shutdown measurements."
+    },
+    "clockSectionPrefix": {
+      "value": "Local\\utai-",
+      "candidate": true,
+      "note": "Settled by clock mapping isolation, security and publisher restart measurements."
     }
   },
   "notes": [

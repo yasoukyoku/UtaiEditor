@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The messages of one window's page (docs/dev/protocol.md). The page posts numbered batches of JSON-RPC messages, one
 //! per line, and repeats a batch under the same number when it did not see the answer (ui/src/bridge/webView2Port.ts).
+use crate::{PAGE, SHELL};
 use std::collections::VecDeque;
 use tauri::http::StatusCode;
 use utai_ipc::{Endpoint, Envelope, Event, Frame};
@@ -69,7 +70,7 @@ impl Page {
         Self {
             id: id.into(),
             last_batch: 0,
-            endpoint: Endpoint::new(MAX_MESSAGE_BYTES as usize, now_qpc),
+            endpoint: Endpoint::new(MAX_MESSAGE_BYTES as usize, now_qpc, SHELL, Some(PAGE)),
         }
     }
     /// The text of a message to this page.
@@ -77,7 +78,7 @@ impl Page {
         let framed = self.endpoint.send_reply(message)?;
         let start = framed.windows(4).position(|w| w == b"\r\n\r\n");
         let body = framed[start.map_or(0, |at| at + 4)..].to_vec();
-        String::from_utf8(body).map_err(|e| utai_ipc::malformed(e.to_string()))
+        String::from_utf8(body).map_err(|e| utai_ipc::malformed(SHELL, e.to_string()))
     }
     pub fn stats(&self) -> SessionStatsResult {
         self.endpoint.stats.result()

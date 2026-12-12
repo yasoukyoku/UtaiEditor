@@ -6,6 +6,7 @@ import {
   HEARTBEAT_TIMEOUT_MS,
   IPC_FRAME_MALFORMED,
   IPC_MESSAGE_TOO_LARGE,
+  IPC_METHOD_NOT_FOUND,
   IPC_PEER_GONE,
   IPC_TIMEOUT,
   MAX_MESSAGE_BYTES,
@@ -56,10 +57,13 @@ interface Pending {
 /** setTimeout fires at once for a longer delay. */
 const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 
+/** What the two ends of the hop are called in errors. */
 const PEER = "shell";
-const malformed = (detail: string): ErrorObject => ({
+const LOCAL = "ui";
+/** The component is the end that the bad data came from. */
+const malformed = (detail: string, component = PEER): ErrorObject => ({
   code: IPC_FRAME_MALFORMED,
-  params: { component: PEER },
+  params: { component },
   englishDetail: detail,
 });
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -69,12 +73,13 @@ const isMethod = (name: unknown): name is keyof typeof METHOD_TYPES =>
 const utf8 = new TextEncoder();
 
 /** Validates a value against a protocol type; a violation becomes a coded error that names where it happened. */
-function checked(type: string, value: unknown, where: string): unknown {
+function checked(type: string, value: unknown, where: string, component = PEER): unknown {
   try {
     return project(type, value);
   } catch (error) {
     if (!(error instanceof WireError)) throw error;
-    throw new ShellError(malformed(`${where}: ${error.message.slice(IPC_FRAME_MALFORMED.length + 2)}`), { cause: error });
+    const detail = `${where}: ${error.message.slice(IPC_FRAME_MALFORMED.length + 2)}`;
+    throw new ShellError(malformed(detail, component), { cause: error });
   }
 }
 
@@ -112,7 +117,7 @@ export class RpcClient {
       const timeoutMs = options.timeoutMs ?? this.#timeoutMs;
       if (!(timeoutMs > 0 && timeoutMs <= LONGEST_TIMEOUT_MS)) throw new RangeError(`invalid time limit ${timeoutMs}`);
       const id = this.#nextId;
-      const message = this.#encode({ id, method, params: checked(METHOD_TYPES[method][0], params, method) });
+      const message = this.#encode({ id, method, params: checked(METHOD_TYPES[method][0], params, method, LOCAL) });
       this.#nextId++;
       const withdrawal = new AbortController();
       const timer = setTimeout(() => {
@@ -135,7 +140,7 @@ export class RpcClient {
 
   /** Sends a notification. Nothing answers it, so a failure goes to the report. */
   notify<M extends NotificationMethod>(method: M, params: ParamsOf<M>): void {
-    const message = this.#encode({ method, params: checked(METHOD_TYPES[method][0], params, method) });
+    const message = this.#encode({ method, params: checked(METHOD_TYPES[method][0], params, method, LOCAL) });
     this.#port.send(message).catch((error: unknown) => this.#report(undelivered(method, error).error));
   }
 
@@ -184,7 +189,11 @@ export class RpcClient {
     const { id, method } = body;
     if (id !== undefined) {
       // A window serves no requests. The answer spares the shell the wait for its time limit.
-      const data = malformed(`unknown request method ${String(method)}`);
+      const data = {
+        code: IPC_METHOD_NOT_FOUND,
+        params: { component: LOCAL, method: String(method) },
+        englishDetail: `unknown request method ${String(method)}`,
+      };
       const answer = { id, error: { code: METHOD_NOT_FOUND, message: data.englishDetail, data } };
       this.#port.send(this.#encode(answer)).catch(() => {});
       throw new ShellError(data);

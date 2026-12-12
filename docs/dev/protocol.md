@@ -102,15 +102,25 @@ an application cannot misuse an opaque diagnostic field.
 ## Wire and transport behavior
 
 JSON-RPC 2.0 UTF-8 bodies use `Content-Length: N\r\n\r\n` framing. Protocol and
-heartbeats never travel on stdout or stderr. `Transport` is a blocking Read +
-Write + Send byte stream; MemoryTransport supplies independent duplex pairs,
-partial reads and half-close behavior. A later Windows adapter supplies named
-pipes. Decoder consumes arbitrary chunks, bounds headers to 8192 bytes, detects
+heartbeats never travel on stdout or stderr. Transport splits a duplex stream
+into DeadlineRead, DeadlineWrite and a thread-safe Close signal, with an optional
+peer process id and the monotonic time at which the stream was created. The
+traits carry no Windows types. Reads and complete-frame writes accept absolute
+monotonic deadlines. A closer cancels operations independently of the lifetime of
+the pipe handle; its clones never keep that handle open. MemoryTransport has the
+same split, deadline, cancellation and final-byte behavior,
+with bounded byte buffers (64 KiB per direction by default, configurable for tests).
+Writes advance in parts as the peer reads. It also supports a write half-close for
+transport tests; the runner never uses that operation. Decoder consumes arbitrary
+chunks, bounds headers to 8192 bytes, detects
 malformed and duplicate length headers and detects incomplete headers or bodies
-at EOF. A malformed header reports IPC_FRAME_MALFORMED; resynchronization after
-an untrustworthy length is the transport owner's policy. A valid oversized
-length reports IPC_MESSAGE_TOO_LARGE immediately, streams past the entire body
-without buffering it, and accepts the next frame on the same connection.
+at EOF. A malformed or oversized header, a header without a usable length, or a
+length above 2^32-1 reports a fatal IPC_FRAME_MALFORMED. FramingError exposes its
+fatal flag and ErrorObject. After a fatal error the decoder yields nothing more
+and EOF succeeds. A valid oversized length up to 2^32-1 reports
+IPC_MESSAGE_TOO_LARGE immediately, streams past the entire body without buffering
+it, and accepts the next frame. Unsupported content types and malformed bodies
+are also recoverable. EOF inside an unfinished frame remains IPC_FRAME_MALFORMED.
 
 The candidate binary clock media type is `application/x-utai-clock`; it requires
 exactly 128 bytes and a valid clock snapshot. Missing type means JSON; explicit
@@ -132,12 +142,26 @@ Use generated runtime encode/decode or the typed IPC APIs as wire boundaries;
 raw language types alone do not enforce all field constraints.
 
 ErrorObject carries a string code, parameter object and English diagnostic
-detail. User-visible text comes from the existing message catalogues. The
-candidate application JSON-RPC error code is 1; protocol errors use -32700,
+detail. User-visible text comes from the existing message catalogues.
+The generated Rust ERROR_PARAMETERS table lists the declared parameters of every
+protocol code. Locally created errors have exactly those parameters. Component
+names identify the peer for received malformed data, negotiation, timeouts,
+connection failures and peer loss; local API mistakes and unknown-method replies
+identify the local process. Size, timeout and Win32 error parameters are numbers.
+Endpoint takes the local role and an optional expected peer role. Before a valid
+hello it uses that expectation, or unknown; while decoding a valid hello request
+or result it adopts the stated open role, including an unrecognized role or a
+major version later refused. Subsequent frames use it even in the same chunk.
+Role acceptance remains a host decision. Envelope codec functions and Decoder
+also take an explicit origin role for their diagnostics.
+Endpoint.send_error requires every declared parameter for a known protocol code;
+a rejected error leaves the incoming request answerable. Extra parameters and
+unknown codes are preserved. Received error objects and embedded payload errors
+retain the sender's parameters without reinterpretation. The candidate application JSON-RPC error code is 1; protocol errors use -32700,
 -32600, -32601, -32602 or -32603. In both cases message equals englishDetail and
-data is the complete ErrorObject. Unknown requests receive -32601 with a
-protocol-owned IPC_FRAME_MALFORMED object because the table has no separate
-unknown-method string code. Error responses without a correlatable request id
+data is the complete ErrorObject. Unknown requests receive -32601 with
+IPC_METHOD_NOT_FOUND naming the responding local role and the method. Error
+responses without a correlatable request id
 have the required JSON-RPC null id. This is an envelope requirement, separate
 from optional data-field omission.
 Endpoint queues standard parse, invalid-request and invalid-params responses for
@@ -148,11 +172,11 @@ Endpoint uses generated method constants for dispatch, validates params and
 correlated results, rejects duplicate outstanding ids and unsolicited replies,
 and counts ignored envelope and nested payload fields. Unknown notifications
 are ignored with a first-occurrence flag per method per connection, allowing
-the host to log each once. `Event::Reply` is an automatic response that the
-host writes with send_reply; an oversized body also queues the generated protocol
-error notification. ProtocolError is a coded diagnostic for the host.
-The host remains responsible for logging, displaying errors, scheduling polling
-and closing refused or timed-out connections.
+the host to log each once. With a standalone Endpoint, Event::Reply is an automatic
+response encoded through send_reply. Connection queues these replies itself.
+An oversized body also queues the generated protocol-error notification. ProtocolError is a coded diagnostic for the host.
+Connection owns the handshake, reader thread, writer thread and connection end.
+The host remains responsible for logging, displaying errors and service work.
 
 Handshake exchanges generated hello request/result structures. Client sends
 first; server adds runId. An injectable monotonic millisecond clock enforces
@@ -161,14 +185,76 @@ handshake with PROTOCOL_VERSION_MISMATCH. Minor differences negotiate the lower
 minor and intersect capabilities. Required missing capabilities are returned
 as PROTOCOL_CAPABILITY_MISSING diagnostics while the compatible session reaches
 Ready; operations requiring those capabilities must stay disabled. Both peers
-advertise their receive limit and negotiation selects the smaller limit. Apply
-that limit when constructing the connection's Endpoint.
+advertise their receive limit and negotiation selects the smaller send limit.
+One Endpoint lives from the first byte to the last. Only its send limit drops;
+its decoder retains the locally announced receive limit. A complete frame directly
+after the hello result is therefore retained, including in the same read.
 
-Stats count received and successfully sent serialized JSON body bytes, excluding
+Connection starts the handshake on its reader thread, outside the listener's accept
+loop. Its single 5-second monotonic deadline starts when the stream exists; a
+trickling peer cannot extend it. The server validates params, checks the major
+version, runs the host's check function with the complete hello and transport pid,
+checks the deadline again and answers. The check cannot be interrupted and must
+return promptly; close waits for it even beyond the usual close limit. A client
+may require an expected RunId. Refused hellos carry their coded reason to both
+sides, including invalid-params responses and protocol-error notifications.
+Readiness is available through wait_ready and as the first event, with complete
+peer hello, negotiated values, missing capabilities and optional transport pid.
+
+The writer consumes a FIFO queue. Its byte accounting uses serialized JSON body
+bytes, as maxMessageBytes and method counters do; framing headers have a bounded
+additional size. The default bound is four times the local maximum. Encoding,
+accounting and queue insertion share one lock. Host senders take FIFO turns and
+wait without holding the lock. A turn requires room for one current maximum-size
+message or an empty queue. NoWait, an absolute deadline and UntilEnd select the
+queue wait policy; NoRoom changes neither request registration nor counters.
+Host sends wait for readiness under the same policy. Request ids are allocated
+separately, without waiting for queue room, so a host can register its waiting
+caller before sending.
+
+Only an actual frame write has a timeout (10 seconds by default). Time spent in a
+sender line is not a write timeout. Automatic stats, unknown-method and protocol
+replies enter the same queue without waiting, using a reserve of one negotiated
+maximum body. Exhausting that reserve ends the connection with IPC_TIMEOUT and
+the write-timeout parameter: the peer asks faster than it reads. An oversized
+automatic response is replaced by -32603 with IPC_MESSAGE_TOO_LARGE; if even the
+replacement exceeds the send limit the host receives that diagnostic.
+
+The reader delivers through a queue bounded by count and serialized bytes (1024
+events and four local maximum bodies by default). An empty queue accepts any one
+event. It waits when full and counts those waits. It cannot discover a peer close
+until the host makes room. The reader never writes or waits for outbound room.
+A host thread taking events must likewise send with NoWait; waiting there can
+stall both peers until a write timeout. Move sends that may wait to another thread.
+
+There is exactly one final event, after all queued events, in a separate slot
+outside the inbound bounds. EndReason distinguishes local close, peer close
+between frames, truncation, I/O failure, fatal framing, timeout and refusal. Each
+nonlocal reason carries an ErrorObject. Already-decoded events survive a nonlocal
+end beyond the queue bounds. Fatal framing is acted on immediately, so a full
+inbound queue and idle host cannot delay the last protocol-error notification.
+A BrokenPipe write ends only sending: queued frames are dropped and senders get
+IPC_PEER_GONE, while the reader continues to deliver the peer's final messages.
+
+A fatal framing error or refused hello stops reads and new sends, and gives the
+writer at most one second for its last reply before closing. The original reason
+survives failure to deliver that reply. close(drain) stops new sends immediately,
+retains a local-close reason unless an end was already decided, and drains for at
+most the supplied duration before closing and joining both threads. During that
+time the reader keeps draining; it discards and counts events that find no room,
+and produces no automatic replies. Close returns the number of queued, active or
+previously dropped frames that did not completely reach the transport. Repeated
+calls wait for the first and return the same count. Dropping closes without a
+drain. Supported transports release blocked operations promptly, so close takes
+at most the drain plus one second, except for an uninterruptible host check.
+Simultaneous closes may leave unsent frames on the side that finishes later;
+confirm any message that must arrive before closing.
+
+Stats count received and successfully queued serialized JSON body bytes, excluding
 framing headers. Requests and their correlated responses share the method row.
 Each row records msgsIn, bytesIn, msgsOut, bytesOut and largest body in either
 direction, with sinceQpc set by the host. The generated stats method returns a
-snapshot including its incoming request; its response is counted when sent.
+snapshot including its incoming request; its response is counted when queued.
 Unknown method traffic is counted under its actual name. Binary clock traffic
 is separate: whether it belongs in the control-flow budget remains a candidate.
 Shell relays must count both their renderer hop and pipe hop. On the renderer
@@ -188,9 +274,34 @@ them in the top-level Job before resume, and drains their stdio on dedicated
 threads. Candidate pipe names use a random 128-bit runId and guardian, core,
 audio and audio-clock suffixes. Guardian accepts core, audio, shell, probe and
 test clients; core accepts shell and probe; audio accepts core and optionally
-shell, with a dedicated shell-only clock path. Current-user ACLs, local-only
-clients, first-instance exclusivity and second-instance policy need transport
-measurements. Child configuration comes from UTAI_RUN_ID, UTAI_ROLE,
+shell, with a dedicated shell-only clock path. Windows pipes use overlapped duplex
+handles, byte mode, 64 KiB buffers,
+unlimited instances and PIPE_REJECT_REMOTE_CLIENTS. The first listener instance
+uses FILE_FLAG_FIRST_PIPE_INSTANCE. The listener creates the replacement before
+returning an accepted stream; a failed replacement retains the connected client
+for the next accept. Accept has a deadline and a cloneable closer; each call
+reaps its own connect operation before returning, so it can move between threads.
+An already-disconnected client is accepted and its remaining bytes are readable.
+Client opens use SECURITY_IDENTIFICATION and bounded WaitNamedPipe retries.
+RunId is 128 random bits encoded as exactly 32 lowercase hexadecimal digits;
+PipeName combines it with schema-owned prefix and suffix constants.
+
+Each instance receives the same explicit protected descriptor. The owner is the
+current user. The DACL first denies NETWORK, then allows the current user's SID.
+When the process token is an AppContainer it also allows that process's own
+container SID: Windows requires both identities to open the process's pipe or
+section. Ordinary application processes have exactly the first two entries.
+The descriptor never grants all application packages or Everyone.
+
+Each I/O operation owns an OVERLAPPED and a manual-reset event. Waits put its
+completion event before the close event, cancel on deadline or local close, then
+reap completion before releasing storage. A read that completed during cancellation
+returns its data; a successful zero-byte read is retried. A partial timed-out
+write closes the stream. Broken-pipe writes leave reading available for final
+peer messages. The os_error helper preserves Win32 numbers when errors are
+normalized to BrokenPipe. No path flushes or disconnects the pipe; dropping both
+halves closes the handle and preserves completed writes for the peer. Child
+configuration comes from UTAI_RUN_ID, UTAI_ROLE,
 UTAI_INSTANCE, UTAI_PIPE_GUARDIAN, UTAI_PIPE_CORE, UTAI_PIPE_AUDIO, UTAI_APP_ROOT,
 UTAI_DATA_ROOT, UTAI_LOG_DIR, UTAI_PARENT_PID, UTAI_DIAG and UTAI_CRASH_SOCKET.
 TEMP and TMP point to data/temp. The crash socket uses a short ASCII path in
@@ -302,9 +413,37 @@ Clock snapshots use the source's exact layout and CRC. Writer stores seqBegin,
 then a release fence, payload and checksum, then seqEnd with release ordering.
 A mapped-memory reader must read seqEnd separately first, capture the payload,
 then read seqBegin separately last; validate magic, version, size, equal sequence
-and CRC. Retry at most three times and retain the last good snapshot. The
-generated snapshot codec does not implement shared-memory publication or claim
-memory-ordering guarantees; the TypeScript reader is `ui/src/bridge/clockReader.ts`.
+and CRC. Retry at most three times and retain the last good snapshot.
+ClockPublisher and ClockReader implement native shared-memory publication over
+32 AtomicU32 words. No 64-bit atomic store can combine a sequence number with
+payload or checksum bytes. Publication prepares the full record and checksum
+locally before storing seqBegin; between that store and seqEnd there are only
+payload/checksum stores. It allocates nothing, takes no lock and calls no system
+API. It belongs on the audio publisher thread, not the device callback
+(ADR-0008 item 18). The publisher owns the wrapping sequence number and ignores
+the caller's seq_begin. A new publisher resumes the view's last seqEnd.
+
+Readers use Relaxed 32-bit loads and Acquire fences so that a read-only mapping
+is valid. The single-attempt API reports the failed check; the bounded read API
+retries clockReadAttempts times, keeps the last good record and counts failures
+and retained reads. A fresh zero record reports NoRecord. The step APIs and
+shared order constants drive both production code and the interleaving tests.
+A total-order interleaving test cannot prove fence placement; cross-process
+stress also checks sequence, checksum and every derived payload field.
+The generated snapshot codec remains the binary layout and checksum authority.
+The TypeScript reader is `ui/src/bridge/clockReader.ts`.
+
+ClockSection creates a protected Local\utai-<runId>-clock-<publisherId> mapping,
+where publisherId is 64 random bits encoded as 16 lowercase hexadecimal digits.
+It uses the exact same descriptor builder as the pipes, including the conditional
+AppContainer entry. A duplicate existing name fails with IPC_CONNECTION_FAILED
+and Win32 183. A publisher retains its named section handle. Readers obtain the
+name from clock.describe, validate its form, open and map it read-only, then close
+the section handle. The view retains the old record even after its publisher
+exits; a new audio process publishes a new random section name for the same run.
+A view alone does not keep a name registered once all section handles close.
+Creation and open failures identify the publisher role and preserve the Win32
+number; open also takes the local reader role for invalid-name diagnostics.
 Playback extrapolates anchorTimelineFrame + (nowQpc-anchorQpc)/qpcFrequency*rate.
 Meter ranges identify the heard block. Shared-buffer writable mapping versus
 copying, raw binary Channel support, native mapping versus dedicated pipe,

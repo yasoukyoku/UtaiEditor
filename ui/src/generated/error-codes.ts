@@ -42,6 +42,20 @@ export const errorCodes = {
     ],
     "fluentId": "error-ipc-frame-malformed"
   },
+  "IPC_METHOD_NOT_FOUND": {
+    "params": [
+      "component",
+      "method"
+    ],
+    "fluentId": "error-ipc-method-not-found"
+  },
+  "IPC_CONNECTION_FAILED": {
+    "params": [
+      "component",
+      "os_error"
+    ],
+    "fluentId": "error-ipc-connection-failed"
+  },
   "UI_AUDIO_EMITTED": {
     "params": [],
     "fluentId": "error-ui-audio-emitted"

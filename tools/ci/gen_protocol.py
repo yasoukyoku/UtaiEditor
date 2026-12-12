@@ -301,11 +301,21 @@ if {check.replace('*v','v')} {{return Err(serde::de::Error::custom("IPC_FRAME_MA
     out['ui/src/generated/protocol/bridge.ts']=ts
     r=header('rs');ts=header('ts');py=header('py')
     codes=[]
+    parameters=[]
     for line in (root/'protocol/schema/error-codes.tsv').read_text().splitlines():
-        if line and not line.startswith('#') and not line.startswith('code\t'): codes.append(line.split('\t')[0])
+        if line and not line.startswith('#') and not line.startswith('code\t'):
+            columns=line.split('\t')
+            codes.append(columns[0])
+            parameters.append([] if columns[2]=='-' else columns[2].split(','))
     if codes!=s['errors']['protocol']: fail('protocol error references must match the owned TSV table')
     for code in codes:
         r+=f'pub const {code}: &str = "{code}";\n';ts+=f'export const {code} = "{code}";\n';py+=f'{code} = "{code}"\n'
+    r+='/// Declared message parameters from the protocol error catalogue.\n'
+    r+='pub const ERROR_PARAMETERS: &[(&str, &[&str])] = &[\n'
+    for code,params in zip(codes,parameters):
+        r+=f'({code}, &['+','.join(json.dumps(p) for p in params)+']),\n'
+    r+='];\n'
+    r+='pub fn error_parameters(code: &str) -> Option<&\'static [&\'static str]> { ERROR_PARAMETERS.iter().find(|entry| entry.0 == code).map(|entry| entry.1) }\n'
     vals={'applicationError':s['errors']['application']['value'],**s['errors']['standard']}
     for n,v in vals.items():
         r+=f'pub const {const(n)}: i32 = {v};\n';ts+=f'export const {const(n)} = {v};\n';py+=f'{const(n)} = {v}\n'

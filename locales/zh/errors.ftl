@@ -20,6 +20,12 @@ error-ipc-timeout = UtaiEditor 的组成部分“{ $component }”在 { $timeout
 error-ipc-frame-malformed = 从 UtaiEditor 的组成部分“{ $component }”收到一条格式错误的消息，已丢弃。
     .action = 如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
 
+error-ipc-method-not-found = UtaiEditor 的组成部分“{ $component }”不支持请求“{ $method }”。
+    .action = 请重新安装 UtaiEditor，使所有组成部分都来自同一个版本。
+
+error-ipc-connection-failed = 无法连接到 UtaiEditor 的组成部分“{ $component }”（系统错误 { $os_error }）。
+    .action = 请保存工作并重新启动 UtaiEditor。如果反复出现，请附上日志文件报告问题。
+
 error-ui-audio-emitted = UtaiEditor 的一个窗口试图发出声音。窗口始终处于静音状态，所以没有声音播出。
     .action = 请附上日志文件报告问题。通过音频引擎的播放不受影响。
 
