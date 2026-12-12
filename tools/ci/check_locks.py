@@ -33,7 +33,8 @@ def check(root):
             allowed.add(tuple(fields[:3]))
 
     def prerelease(path, kind, name, version):
-        if PRERELEASE.search(version) and (kind, name, version) not in allowed:
+        # What follows a plus sign describes the build and does not make a version a pre-release (semver.org, item 10).
+        if PRERELEASE.search(version.partition('+')[0]) and (kind, name, version) not in allowed:
             report.add(path, 1, 'LOCK_PRERELEASE', f'unapproved development version for {name}: {version}')
 
     reported = set()

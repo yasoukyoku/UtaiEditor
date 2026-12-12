@@ -62,6 +62,8 @@ def main():
     npm('npm-range', {'example': '^1.0.0'}, {'example': '^1.0.0'})
     npm('npm-sync', {'example': '1.0.0'})
     npm('npm-prerelease', lock_version='1.0.0-rc.1')
+    npm('npm-build-metadata', lock_version='1.0.0+preview1')
+    npm('npm-prerelease-metadata', lock_version='1.0.0-preview.1+build.5')
     npm('npm-updater', {'electron-updater': '1.0.0'}, {'electron-updater': '1.0.0'})
     npm('npm-clean', {'example': '1.0.0'}, {'example': '1.0.0'})
     put(FIXTURES / 'kana/source.ts', '// ' + '\u30ab' + '\n')
