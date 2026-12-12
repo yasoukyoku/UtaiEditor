@@ -13,8 +13,9 @@ use crate::{
 use std::{
     collections::VecDeque,
     io,
+    panic::{self, AssertUnwindSafe},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -72,6 +73,14 @@ pub struct Ready {
     pub negotiated: Negotiated,
     pub peer_process_id: Option<u32>,
 }
+/// What the host takes from [`Connection::next_event`]: first `Ready`, then the peer's messages
+/// and diagnostics, and exactly one `Ended` at the end.
+///
+/// No message of a peer whose handshake did not complete is delivered. When the hello is refused,
+/// times out or meets a fatal framing error before `Ready`, the host gets only
+/// `Event::ProtocolError` diagnostics and the final `Ended`; the peer's other messages, also those
+/// that arrived in the same read behind its hello, are discarded and counted in
+/// [`ConnectionCounters::discarded_events`].
 #[derive(Debug, Clone)]
 pub enum ConnectionEvent {
     Ready(Ready),
@@ -83,6 +92,8 @@ pub struct ConnectionOptions {
     pub outbound_bytes: Option<usize>,
     pub inbound_events: usize,
     pub inbound_bytes: Option<usize>,
+    /// Bounds the write of one frame; must be positive. A duration too long to add to the
+    /// current time, such as `Duration::MAX`, means that writes have no deadline.
     pub write_timeout: Duration,
 }
 impl Default for ConnectionOptions {
@@ -98,7 +109,13 @@ impl Default for ConnectionOptions {
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionCounters {
     pub inbound_waits: u64,
+    /// Events that were not delivered: those that found no room while closing, and the messages
+    /// of a peer whose handshake did not complete.
     pub discarded_events: u64,
+    /// Runner threads that ended by a panic. The panicking thread ends the connection, with
+    /// `EndReason::Io` and `IPC_PEER_GONE` unless an end was already decided, and closes the
+    /// transport; `close` joins it without panicking.
+    pub panicked_threads: u64,
     pub queued_frames: u64,
     pub completed_frames: u64,
     pub unsent_frames: u64,
@@ -141,8 +158,14 @@ struct Shared {
     local_role: String,
 }
 impl Shared {
+    /// A poisoned lock is taken over. The state is still consistent then: the code that holds
+    /// this lock changes queues, tickets and counters only in steps that cannot panic, and the
+    /// part that can panic, encoding and decoding in `Endpoint`, at most leaves a statistics row
+    /// or a request id behind, never a frame half queued. A runner thread that panics decides an
+    /// end in its guard, so the endpoint is not fed again and senders fail; a host thread that
+    /// panics while its send encodes has already given up its turn, and wakes the next sender.
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap()
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
     fn wait<'a>(
         &self,
@@ -153,11 +176,21 @@ impl Shared {
             Some(limit) => {
                 self.changed
                     .wait_timeout(guard, limit.saturating_duration_since(Instant::now()))
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .0
             }
-            None => self.changed.wait(guard).unwrap(),
+            None => self
+                .changed
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner),
         }
+    }
+}
+/// Wakes every waiter when dropped, also when a panic unwinds through its owner.
+struct WakeOnDrop<'a>(&'a Condvar);
+impl Drop for WakeOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.notify_all();
     }
 }
 #[derive(Clone)]
@@ -218,11 +251,11 @@ impl Sender {
             );
         }
         state.tickets.pop_front();
-        let result = encode(&mut state.endpoint)
+        // The next sender in line is woken also when the encoder panics.
+        let _wake = WakeOnDrop(&self.shared.changed);
+        encode(&mut state.endpoint)
             .map(|wire| enqueue(&mut state, wire))
-            .map_err(SendError::Error);
-        self.shared.changed.notify_all();
-        result
+            .map_err(SendError::Error)
     }
     pub fn send_request<M: Method>(
         &self,
@@ -476,6 +509,11 @@ impl Connection {
     }
     /// The check runs on the reader thread before the hello is answered. It must
     /// return promptly: it cannot be interrupted, and close waits for it beyond its limit.
+    /// An error it returns refuses the hello and is sent to the peer; an error object that
+    /// lacks a declared parameter is replaced by the `IPC_FRAME_MALFORMED` object of that check.
+    /// A check that panics refuses the hello as well, with `IPC_FRAME_MALFORMED` naming the
+    /// local role. The 5-second handshake limit counts from the creation of the stream, so a
+    /// connection constructed late has less of it left.
     pub fn server<T: Transport>(
         transport: T,
         local: Hello,
@@ -542,8 +580,9 @@ impl Connection {
             local_role: local.role.0.clone(),
         });
         let writer_shared = shared.clone();
-        let handshake_deadline =
-            parts.created_at + Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS);
+        let handshake_deadline = parts
+            .created_at
+            .checked_add(Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS));
         let writer = thread::Builder::new()
             .name("ipc writer".into())
             .spawn(move || writer_loop(writer_shared, parts.writer, handshake_deadline))
@@ -578,7 +617,8 @@ impl Connection {
                 drop(state);
                 shared.closer.close();
                 shared.changed.notify_all();
-                writer.join().unwrap();
+                // A writer that panicked has already ended the connection; joining only reaps it.
+                let _ = writer.join();
                 return Err(crate::connection_failed(
                     &peer_role,
                     error.raw_os_error().unwrap_or(0) as u32,
@@ -648,47 +688,139 @@ impl Connection {
     /// Stop new sends, drain at most this long, close and join both threads.
     /// Returns frames that did not completely reach the transport; repeated calls agree.
     /// Simultaneous closes may leave unsent frames: confirm required messages beforehand.
+    /// A drain too long to add to the current time, such as `Duration::MAX`, waits until the
+    /// writer has emptied the queue or its write has failed. Close does not panic: a runner
+    /// thread that panicked is joined and counted in [`ConnectionCounters::panicked_threads`].
     pub fn close(&self, drain: Duration) -> u64 {
-        let mut closing = self.close_state.lock().unwrap();
+        // Computed before the close counts as started, so that nothing between the two can fail.
+        let deadline = Instant::now().checked_add(drain);
+        let mut closing = self
+            .close_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if closing.started {
-            while closing.result.is_none() {
-                closing = self.close_done.wait(closing).unwrap();
+            loop {
+                if let Some(result) = closing.result {
+                    return result;
+                }
+                closing = self
+                    .close_done
+                    .wait(closing)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
-            return closing.result.unwrap();
         }
         closing.started = true;
-        let threads = closing.threads.take().unwrap();
+        let threads = closing.threads.take();
         drop(closing);
-        let deadline = Instant::now() + drain;
+        let mut record = CloseRecord {
+            connection: self,
+            result: None,
+        };
         let mut state = self.shared.lock();
         state.closing = true;
         decide(&mut state, EndReason::LocalClose, false);
         self.shared.changed.notify_all();
-        while !state.writer_done && Instant::now() < deadline {
-            state = self.shared.wait(state, Some(deadline));
+        while !state.writer_done && deadline.is_none_or(|limit| Instant::now() < limit) {
+            state = self.shared.wait(state, deadline);
         }
         drop(state);
         self.shared.closer.close();
         self.shared.changed.notify_all();
-        threads.writer.join().expect("IPC writer panicked");
-        threads.reader.join().expect("IPC reader panicked");
-        let result = self.shared.lock().counters.unsent_frames;
-        let mut closing = self.close_state.lock().unwrap();
+        if let Some(threads) = threads {
+            // A thread that panicked has ended the connection in its guard and counted itself.
+            let _ = threads.writer.join();
+            let _ = threads.reader.join();
+        }
+        // Nothing writes any more. A frame still queued, such as a last notice queued after the
+        // writer had finished, did not leave.
+        drop_outbound(&mut self.shared.lock());
+        record.record()
+    }
+}
+/// Records the result of the first close on every path, so that later calls and Drop never wait for ever.
+struct CloseRecord<'a> {
+    connection: &'a Connection,
+    result: Option<u64>,
+}
+impl CloseRecord<'_> {
+    fn record(&mut self) -> u64 {
+        let result = self.connection.shared.lock().counters.unsent_frames;
+        let mut closing = self
+            .connection
+            .close_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         closing.result = Some(result);
-        self.close_done.notify_all();
+        self.connection.close_done.notify_all();
+        self.result = Some(result);
         result
     }
 }
+impl Drop for CloseRecord<'_> {
+    fn drop(&mut self) {
+        if self.result.is_none() {
+            self.record();
+        }
+    }
+}
 impl Drop for Connection {
+    /// A close without draining. It never panics and waits only for the runner's threads,
+    /// which the closed transport releases, and for a check function that is still running.
     fn drop(&mut self) {
         self.close(Duration::ZERO);
+    }
+}
+/// Ends the connection when a runner thread unwinds, so that no waiter is left without an end.
+struct RunnerGuard<'a> {
+    shared: &'a Shared,
+    reader: bool,
+    /// The writer has taken a frame from the queue and not yet learned how its write ended.
+    in_flight: bool,
+}
+impl RunnerGuard<'_> {
+    fn new(shared: &Shared, reader: bool) -> RunnerGuard<'_> {
+        RunnerGuard {
+            shared,
+            reader,
+            in_flight: false,
+        }
+    }
+}
+impl Drop for RunnerGuard<'_> {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        // Lock guards of the panicking code are already gone: they were dropped further in.
+        let mut state = self.shared.lock();
+        state.counters.panicked_threads += 1;
+        let thread = if self.reader { "reader" } else { "writer" };
+        let error = peer_gone(
+            state.endpoint.peer_role(),
+            format!("connection {thread} thread panicked"),
+        );
+        decide(&mut state, EndReason::Io(error), false);
+        if self.reader {
+            state.final_ready = true;
+        } else {
+            if self.in_flight {
+                state.counters.unsent_frames += 1;
+            }
+            drop_outbound(&mut state);
+            state.writer_done = true;
+        }
+        self.shared.changed.notify_all();
+        drop(state);
+        self.shared.closer.close();
+        self.shared.changed.notify_all();
     }
 }
 fn writer_loop(
     shared: Arc<Shared>,
     mut writer: Box<dyn crate::transport::DeadlineWrite>,
-    handshake_deadline: Instant,
+    handshake_deadline: Option<Instant>,
 ) {
+    let mut guard = RunnerGuard::new(&shared, false);
     loop {
         let mut state = shared.lock();
         while state.outbound.is_empty() && state.end.is_none() && state.send_failure.is_none() {
@@ -707,16 +839,26 @@ fn writer_loop(
         let frame = state.outbound.pop_front().unwrap();
         state.outbound_bytes -= frame.body_bytes;
         shared.changed.notify_all();
-        let mut deadline = Instant::now() + shared.write_timeout;
+        // A deadline too far away to represent is no deadline. Before Ready the handshake limit
+        // may come first; a timeout names the limit that expired.
+        let mut deadline = Instant::now().checked_add(shared.write_timeout);
+        let mut limit_ms = millis(shared.write_timeout);
         let handshake_write = state.ready.is_none() && state.end.is_none();
-        if handshake_write {
-            deadline = deadline.min(handshake_deadline);
+        if handshake_write
+            && let Some(handshake) = handshake_deadline
+            && deadline.is_none_or(|limit| handshake < limit)
+        {
+            deadline = Some(handshake);
+            limit_ms = constants::HANDSHAKE_TIMEOUT_MS;
         }
-        if let Some(limit) = state.graceful_deadline {
-            deadline = deadline.min(limit);
+        if let Some(graceful) = state.graceful_deadline {
+            // An end is already decided, so this limit cannot change the reason.
+            deadline = Some(deadline.map_or(graceful, |limit| limit.min(graceful)));
         }
+        guard.in_flight = true;
         drop(state);
-        let result = writer.write_all(&frame.wire, Some(deadline));
+        let result = writer.write_all(&frame.wire, deadline);
+        guard.in_flight = false;
         let mut state = shared.lock();
         match result {
             Ok(()) => state.counters.completed_frames += 1,
@@ -735,11 +877,7 @@ fn writer_loop(
                 let reason = if error.kind() == io::ErrorKind::TimedOut {
                     EndReason::Timeout(timeout(
                         state.endpoint.peer_role(),
-                        if handshake_write {
-                            constants::HANDSHAKE_TIMEOUT_MS
-                        } else {
-                            millis(shared.write_timeout)
-                        },
+                        limit_ms,
                         "frame write deadline exceeded",
                     ))
                 } else {
@@ -748,6 +886,9 @@ fn writer_loop(
                         format!("stream write failed: {}", io_detail(&error)),
                     ))
                 };
+                // The transport does not close itself on a failed write. The reason is decided
+                // first and the transport closed afterwards, so the read that this close releases
+                // finds the end decided and cannot report its own error instead.
                 decide(&mut state, reason, false);
                 state.writer_done = true;
                 shared.changed.notify_all();
@@ -810,10 +951,15 @@ fn reader_loop(
     required: Vec<String>,
     mut side: Side,
 ) {
+    let _guard = RunnerGuard::new(&shared, true);
     let expected_peer = shared.lock().endpoint.peer_role().to_owned();
-    let deadline = created + Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS);
-    let mut handshake = Handshake::new(
+    // A deadline too far away to represent is no deadline.
+    let deadline = created.checked_add(Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS));
+    // This clock reads 0 when the stream was created: the limit counts from there, not from
+    // the start of this thread.
+    let mut handshake = Handshake::started_at(
         Monotonic(created),
+        0,
         local.clone(),
         required,
         Some(&expected_peer),
@@ -830,6 +976,11 @@ fn reader_loop(
         shared.changed.notify_all();
     }
     let mut ready = false;
+    // The handshake failed: no later message of this peer reaches the host.
+    let mut refused = false;
+    // The decoder stopped at a fatal framing error. Only a local close keeps this thread
+    // reading then, so that the peer can drain; what it reads is discarded without decoding.
+    let mut stopped = false;
     let mut buffer = vec![0; 65536];
     loop {
         {
@@ -842,7 +993,7 @@ fn reader_loop(
                 break;
             }
         }
-        let read = reader.read(&mut buffer, (!ready).then_some(deadline));
+        let read = reader.read(&mut buffer, if ready { None } else { deadline });
         let count = match read {
             Ok(0) => {
                 let mut state = shared.lock();
@@ -880,11 +1031,17 @@ fn reader_loop(
                 break;
             }
         };
+        if stopped {
+            continue;
+        }
         let (events, fatal, diagnostic) = {
             let mut state = shared.lock();
             let events = state.endpoint.feed(&buffer[..count]);
+            // The decoder was running before this feed, so a fatal error now is one that this
+            // feed produced, and it is handled exactly once.
             let fatal = state.endpoint.is_fatal();
             let diagnostic = if fatal {
+                stopped = true;
                 let error = events
                     .iter()
                     .rev()
@@ -895,7 +1052,9 @@ fn reader_loop(
                             None
                         }
                     })
-                    .expect("fatal decoder diagnostic");
+                    .unwrap_or_else(|| {
+                        malformed(state.endpoint.peer_role(), "fatal framing error")
+                    });
                 decide(&mut state, EndReason::FatalFraming(error.clone()), true);
                 let reply = protocol_notice(error, &local.role.0);
                 let diagnostic = automatic_locked(&shared, &mut state, reply, true);
@@ -913,16 +1072,29 @@ fn reader_loop(
                 true,
             );
         }
-        let mut handshake_failed = false;
         for event in events {
-            if !ready && !fatal && !handshake_failed {
+            if !ready && !fatal && !refused {
                 match handshake_event(&shared, &mut handshake, &mut side, &local, pid, event) {
                     Ok(Some(value)) => {
                         ready = true;
                         deliver(&shared, ConnectionEvent::Ready(value), false);
                     }
                     Ok(None) => {}
-                    Err(()) => handshake_failed = true,
+                    Err(()) => refused = true,
+                }
+            } else if !ready {
+                // The handshake failed or the stream broke before it completed: of this peer the
+                // host gets diagnostics only. Its automatic replies are not sent either.
+                match event {
+                    Event::ProtocolError(error) => deliver(
+                        &shared,
+                        ConnectionEvent::Event(Event::ProtocolError(error)),
+                        true,
+                    ),
+                    Event::Reply(_) => {}
+                    Event::Message(_) | Event::Clock(_) | Event::UnknownNotification { .. } => {
+                        shared.lock().counters.discarded_events += 1;
+                    }
                 }
             } else {
                 match event {
@@ -960,8 +1132,18 @@ fn handshake_event(
                     envelope::typed_params::<methods::SessionHelloMethod>(request, &peer_role)
                         .unwrap();
                 let check = check.take().expect("single hello check");
+                let id = match request {
+                    Envelope::Request { id, .. } => id.clone(),
+                    _ => unreachable!(),
+                };
                 let result = handshake.answer_checked(request, run.to_string(), |hello| {
-                    let error = check(hello, pid);
+                    // A panic is the host's fault, like an invalid error object: the hello is
+                    // refused with an error naming the local role. The check is consumed here,
+                    // so nothing observes its state after the panic.
+                    let error = panic::catch_unwind(AssertUnwindSafe(|| check(hello, pid)))
+                        .unwrap_or_else(|_| {
+                            Err(malformed(&local.role.0, "hello check function panicked"))
+                        });
                     match error {
                         Err(error) => match crate::check_error(&error, &local.role.0) {
                             Ok(()) => Err(error),
@@ -972,6 +1154,17 @@ fn handshake_event(
                 });
                 match result {
                     Ok((reply, negotiated)) => {
+                        // The hello result is never replaced by an error response. When it does
+                        // not fit our own maximum, both sides end with that error.
+                        let preview = shared.lock().endpoint.preview_reply(&reply);
+                        if let Err(error) = preview {
+                            let refusal = Envelope::Error {
+                                id: Some(id),
+                                error: RpcError::protocol(constants::INTERNAL_ERROR, error.clone()),
+                            };
+                            refuse(shared, error, Some(refusal), None);
+                            return Err(());
+                        }
                         if let Some(error) = automatic(shared, reply, true) {
                             refuse(shared, error, None, None);
                             return Err(());
@@ -993,15 +1186,10 @@ fn handshake_event(
                         Ok(Some(ready))
                     }
                     Err(error) => {
-                        let id = if let Envelope::Request { id, .. } = request {
-                            Some(id.clone())
-                        } else {
-                            unreachable!()
-                        };
                         let is_timeout = handshake.state == crate::HandshakeState::TimedOut;
                         let reason = is_timeout.then(|| EndReason::Timeout(error.clone()));
                         let reply = (!is_timeout).then(|| Envelope::Error {
-                            id,
+                            id: Some(id),
                             error: RpcError::protocol(constants::INVALID_REQUEST, error.clone()),
                         });
                         refuse(shared, error, reply, reason);
@@ -1157,5 +1345,60 @@ mod tests {
                 "{size} of {body}: {message:?}"
             );
         }
+    }
+
+    #[test]
+    fn poisoned_state_lock_is_recovered() {
+        use utai_protocol::types::{Heartbeat, ProtocolVersion, Role};
+        let local = Hello {
+            protocol: ProtocolVersion { major: 0, minor: 1 },
+            role: Role("test".into()),
+            instance: "test".into(),
+            pid: std::process::id(),
+            process_start_time: "1".into(),
+            build_id: "test".into(),
+            capabilities: vec![],
+            max_message_bytes: 10000,
+            qpc_frequency: 10000000,
+        };
+        let (ours, peer) = crate::MemoryTransport::pair();
+        let connection = Connection::client(
+            ours,
+            local,
+            [],
+            Some("guardian"),
+            None,
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let shared = connection.shared.clone();
+        let poisoner = thread::spawn(move || {
+            let _state = shared.lock();
+            panic!("poison the state lock");
+        });
+        assert!(poisoner.join().is_err());
+        assert!(connection.shared.state.is_poisoned());
+        // Every entry point still works, and the peer's close ends the connection as usual.
+        let _ = connection.counters();
+        let _ = connection.stats();
+        let heartbeat = Heartbeat {
+            seq: 1,
+            sent_qpc: 0,
+            busy: None,
+        };
+        assert!(matches!(
+            connection
+                .sender()
+                .send_notification::<methods::SessionHeartbeatMethod>(&heartbeat, SendWait::NoWait),
+            Err(SendError::NoRoom)
+        ));
+        drop(peer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(
+            connection.next_event(Some(deadline)),
+            Some(ConnectionEvent::Ended(EndReason::PeerClosed(_)))
+        ));
+        let unsent = connection.close(Duration::ZERO);
+        assert_eq!(connection.close(Duration::ZERO), unsent);
     }
 }

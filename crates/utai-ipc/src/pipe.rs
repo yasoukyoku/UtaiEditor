@@ -345,19 +345,13 @@ impl DeadlineWrite for PipeWriter {
                     Err(error)
                 }
             };
+            // A failed write may leave part of the frame in the pipe. The caller closes the
+            // stream: closing it here would release a blocked read before the caller has
+            // recorded why the stream ends.
             match result {
-                Ok(0) => {
-                    self.0.signal.close();
-                    return Err(io::Error::from(io::ErrorKind::WriteZero));
-                }
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
                 Ok(n) => bytes = &bytes[n as usize..],
-                Err(error) => {
-                    let error = write_error(error);
-                    if error.kind() != io::ErrorKind::BrokenPipe {
-                        self.0.signal.close();
-                    }
-                    return Err(error);
-                }
+                Err(error) => return Err(write_error(error)),
             }
         }
         Ok(())

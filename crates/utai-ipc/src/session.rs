@@ -37,6 +37,7 @@ pub struct Handshake<C: Clock> {
     pub state: HandshakeState,
 }
 impl<C: Clock> Handshake<C> {
+    /// The 5-second limit counts from the clock's current reading.
     pub fn new(
         clock: C,
         local: Hello,
@@ -44,6 +45,19 @@ impl<C: Clock> Handshake<C> {
         expected_peer: Option<&str>,
     ) -> Self {
         let started = clock.now_ms();
+        Self::started_at(clock, started, local, required, expected_peer)
+    }
+    /// The 5-second limit counts from `started`, an earlier reading of `clock`, such as the
+    /// moment the stream was created. A start later than the clock's current reading counts
+    /// as now.
+    pub fn started_at(
+        clock: C,
+        started: u64,
+        local: Hello,
+        required: impl IntoIterator<Item = String>,
+        expected_peer: Option<&str>,
+    ) -> Self {
+        let started = started.min(clock.now_ms());
         Self {
             clock,
             started,

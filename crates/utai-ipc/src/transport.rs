@@ -8,14 +8,23 @@ use std::{
     },
     time::Instant,
 };
-/// Read operations keep completed bytes even when cancellation races with completion.
+/// The read half of a transport. A read returns the bytes that are there, Ok(0) at the end of
+/// the stream, `TimedOut` when its deadline passes first and `Interrupted` once the transport
+/// is closed. Read operations keep completed bytes even when cancellation races with completion.
 pub trait DeadlineRead: Send {
     fn read(&mut self, out: &mut [u8], deadline: Option<Instant>) -> io::Result<usize>;
 }
-/// Each call writes an entire frame; an interrupted write ends the stream.
+/// The write half of a transport. Each call writes an entire frame. A call that fails, whatever
+/// the error, may have left part of the frame in the stream: the caller writes nothing more and
+/// closes the transport through its [`Close`] signal. `BrokenPipe` means that the peer has
+/// closed; its last bytes may still be readable. The write never closes the transport itself,
+/// so that the caller can record why the stream ends before that close releases a blocked read.
 pub trait DeadlineWrite: Send {
     fn write_all(&mut self, bytes: &[u8], deadline: Option<Instant>) -> io::Result<()>;
 }
+/// Ends the transport: blocked and later reads and writes return `Interrupted`. Callable from any
+/// thread and more than once. It neither waits for the peer nor discards bytes whose write has
+/// completed.
 pub trait Close: Send + Sync {
     fn close(&self);
 }
@@ -210,8 +219,7 @@ impl DeadlineWrite for MemoryWriter {
             buffer = match deadline {
                 Some(limit) => {
                     if Instant::now() >= limit {
-                        drop(buffer);
-                        self.0.signal.close();
+                        // The taken part stays readable; the caller closes the transport.
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                     direction

@@ -106,7 +106,10 @@ heartbeats never travel on stdout or stderr. Transport splits a duplex stream
 into DeadlineRead, DeadlineWrite and a thread-safe Close signal, with an optional
 peer process id and the monotonic time at which the stream was created. The
 traits carry no Windows types. Reads and complete-frame writes accept absolute
-monotonic deadlines. A closer cancels operations independently of the lifetime of
+monotonic deadlines. A write that fails may leave part of its frame in the stream,
+but it never closes the transport itself: its caller writes nothing more and
+closes it after recording why the stream ends, so that the read this close
+releases cannot report a reason of its own first. A closer cancels operations independently of the lifetime of
 the pipe handle; its clones never keep that handle open. MemoryTransport has the
 same split, deadline, cancellation and final-byte behavior,
 with bounded byte buffers (64 KiB per direction by default, configurable for tests).
@@ -180,7 +183,9 @@ The host remains responsible for logging, displaying errors and service work.
 
 Handshake exchanges generated hello request/result structures. Client sends
 first; server adds runId. An injectable monotonic millisecond clock enforces
-5000 ms, including equality at the deadline. A major mismatch refuses the
+5000 ms, including equality at the deadline. Handshake::new starts the limit at
+the clock's current reading; Handshake::started_at takes an earlier start, such
+as the creation of the stream. A major mismatch refuses the
 handshake with PROTOCOL_VERSION_MISMATCH. Minor differences negotiate the lower
 minor and intersect capabilities. Required missing capabilities are returned
 as PROTOCOL_CAPABILITY_MISSING diagnostics while the compatible session reaches
@@ -191,15 +196,26 @@ its decoder retains the locally announced receive limit. A complete frame direct
 after the hello result is therefore retained, including in the same read.
 
 Connection starts the handshake on its reader thread, outside the listener's accept
-loop. Its single 5-second monotonic deadline starts when the stream exists; a
-trickling peer cannot extend it. The server validates params, checks the major
+loop. Its single 5-second monotonic deadline starts when the stream exists, for
+the reads, the writes and the final check alike; a trickling peer cannot extend
+it, and a connection constructed late has only the rest of it. The server validates params, checks the major
 version, runs the host's check function with the complete hello and transport pid,
 checks the deadline again and answers. The check cannot be interrupted and must
-return promptly; close waits for it even beyond the usual close limit. A client
+return promptly; close waits for it even beyond the usual close limit. A check
+that panics refuses the hello like a returned error, with IPC_FRAME_MALFORMED
+naming the local role. A client
 may require an expected RunId. Refused hellos carry their coded reason to both
 sides, including invalid-params responses and protocol-error notifications.
+The hello result is never replaced by an error response: when it exceeds the
+server's own maximum, the server refuses the hello with that IPC_MESSAGE_TOO_LARGE
+in a -32603 error response, and both sides end with it.
 Readiness is available through wait_ready and as the first event, with complete
 peer hello, negotiated values, missing capabilities and optional transport pid.
+No message of a peer whose handshake did not complete reaches the host. After a
+refused hello, or a fatal framing error before Ready, the host gets only
+ProtocolError diagnostics and the final event; the peer's other messages, also
+those decoded from the same read behind its hello, are discarded and counted
+with the discarded events, and no automatic reply is sent for them.
 
 The writer consumes a FIFO queue. Its byte accounting uses serialized JSON body
 bytes, as maxMessageBytes and method counters do; framing headers have a bounded
@@ -213,11 +229,14 @@ separately, without waiting for queue room, so a host can register its waiting
 caller before sending.
 
 Only an actual frame write has a timeout (10 seconds by default). Time spent in a
-sender line is not a write timeout. Automatic stats, unknown-method and protocol
+sender line is not a write timeout. Before Ready a write is bounded by the earlier
+of the write timeout and the handshake deadline, and IPC_TIMEOUT names the limit
+that expired. A write timeout too long to add to the current time, such as
+Duration::MAX, means no deadline. Automatic stats, unknown-method and protocol
 replies enter the same queue without waiting, using a reserve of one negotiated
 maximum body. Exhausting that reserve ends the connection with IPC_TIMEOUT and
 the write-timeout parameter: the peer asks faster than it reads. An oversized
-automatic response is replaced by -32603 with IPC_MESSAGE_TOO_LARGE; if even the
+automatic response, other than the hello result, is replaced by -32603 with IPC_MESSAGE_TOO_LARGE; if even the
 replacement exceeds the send limit the host receives that diagnostic.
 
 The reader delivers through a queue bounded by count and serialized bytes (1024
@@ -238,17 +257,33 @@ IPC_PEER_GONE, while the reader continues to deliver the peer's final messages.
 
 A fatal framing error or refused hello stops reads and new sends, and gives the
 writer at most one second for its last reply before closing. The original reason
-survives failure to deliver that reply. close(drain) stops new sends immediately,
+survives failure to deliver that reply. A timed-out or failed write decides its
+reason before the runner closes the transport, so a write timeout ends the
+connection and every waiting sender with IPC_TIMEOUT also while the reader is
+blocked in a read. close(drain) stops new sends immediately,
 retains a local-close reason unless an end was already decided, and drains for at
-most the supplied duration before closing and joining both threads. During that
+most the supplied duration before closing and joining both threads; a drain too
+long to add to the current time, such as Duration::MAX, waits until the writer
+has emptied the queue or a write has failed. During that
 time the reader keeps draining; it discards and counts events that find no room,
-and produces no automatic replies. Close returns the number of queued, active or
+and produces no automatic replies. A fatal framing error that arrives during a
+close is reported once; the reader then reads on and discards the bytes without
+decoding them. Close returns the number of queued, active or
 previously dropped frames that did not completely reach the transport. Repeated
-calls wait for the first and return the same count. Dropping closes without a
+calls wait for the first and return the same count; the first records its count
+on every path. Dropping closes without a
 drain. Supported transports release blocked operations promptly, so close takes
 at most the drain plus one second, except for an uninterruptible host check.
 Simultaneous closes may leave unsent frames on the side that finishes later;
 confirm any message that must arrive before closing.
+
+A runner thread that panics ends the connection in a guard as it unwinds: unless
+an end was already decided, the reason is an I/O failure with IPC_PEER_GONE naming
+the peer and a detail that names the thread. The guard releases the final event
+or the writer's drain, wakes every waiter and closes the transport, and the
+connection's panicked_threads counter records it. Close and Drop join such a
+thread without panicking again. A poisoned state lock is taken over, because no
+update of the queues and counters can be interrupted half-way.
 
 Stats count received and successfully queued serialized JSON body bytes, excluding
 framing headers. Requests and their correlated responses share the method row.
@@ -297,8 +332,9 @@ The descriptor never grants all application packages or Everyone.
 Each I/O operation owns an OVERLAPPED and a manual-reset event. Waits put its
 completion event before the close event, cancel on deadline or local close, then
 reap completion before releasing storage. A read that completed during cancellation
-returns its data; a successful zero-byte read is retried. A partial timed-out
-write closes the stream. Broken-pipe writes leave reading available for final
+returns its data; a successful zero-byte read is retried. A write that times out
+or fails may leave part of its frame in the pipe; the caller writes no more and
+closes the stream. Broken-pipe writes leave reading available for final
 peer messages. The os_error helper preserves Win32 numbers when errors are
 normalized to BrokenPipe. No path flushes or disconnects the pipe; dropping both
 halves closes the handle and preserves completed writes for the peer. Child
