@@ -67,9 +67,9 @@ export const CLOCK_READER = [];
 export const CLOCK_SLAVE = [];
 // Rule 15: the shell's window-manager bridge (does not exist yet).
 export const POPOUT_ALLOWED = [];
-// Form controls: the control kit and the test pages that need a native control (none yet).
+// Form controls: the control kit and the test pages that need a native control.
 export const CONTROL_KIT = ["src/kit/**"];
-export const FORM_CONTROL_ALLOWED = [];
+export const FORM_CONTROL_ALLOWED = ["test-pages/slice/**"];
 
 const alternation = (names) => names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 const MEDIA = alternation(MEDIA_TAGS);

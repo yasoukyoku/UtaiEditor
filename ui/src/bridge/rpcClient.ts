@@ -11,7 +11,7 @@ import {
   MAX_MESSAGE_BYTES,
   METHOD_NOT_FOUND,
 } from "../generated/protocol/constants.ts";
-import { METHOD_TYPES } from "../generated/protocol/methods.ts";
+import { METHOD_TYPES, SESSION_PROTOCOL_ERROR } from "../generated/protocol/methods.ts";
 import type { NotificationMethod, ParamsOf, RequestMethod, ResultOf } from "../generated/protocol/methods.ts";
 import { project, WireError } from "../generated/protocol/runtime.ts";
 import type { ErrorObject } from "../generated/protocol/types.ts";
@@ -188,6 +188,8 @@ export class RpcClient {
       throw new ShellError(malformed(`unknown notification ${String(method)}`));
     }
     const params = checked(METHOD_TYPES[method][0], body.params ?? {}, method) as never;
+    // The shell could not read one of our messages, so no answer will name it.
+    if (method === SESSION_PROTOCOL_ERROR) this.#report((params as ParamsOf<typeof method>).error);
     for (const listener of [...(this.#listeners.get(method) ?? [])]) {
       try {
         listener(params);
