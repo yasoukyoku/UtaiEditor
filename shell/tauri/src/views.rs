@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The windows of the UI. Everything here runs on the main thread, which owns every WebView2 object. A WebView2 event
 //! handler must not open a window or wait (the engine cannot call back into a handler), so such work is done `later`.
-use crate::hop::{Pages, Target, target};
+use crate::hop::Pages;
 use crate::pins::{self, Refusal};
-use crate::{engine, log, pages};
+use crate::{engine, log, pages, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use tauri::http::StatusCode;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse};
-use tauri::{AppHandle, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use utai_ipc::{Envelope, Event, Id, RpcError, coded, envelope, malformed};
-use utai_protocol::constants::{IPC_PEER_GONE, RESTART_MAX, RESTART_WINDOW_SEC};
-use utai_protocol::methods::*;
-use utai_protocol::types::*;
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
+use utai_ipc::malformed;
+use utai_protocol::constants::*;
+use utai_protocol::methods::SHELL_PIN_CHECK;
+use utai_protocol::types::{ErrorObject, Policy, WindowOpened};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{IsDocumentPlayingAudioChangedEventHandler, ProcessFailedEventHandler};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::core::{BOOL, HSTRING, Interface};
+use windows::core::HSTRING;
 
-pub const MAIN: &str = "main";
+const MAIN: &str = "main";
 /// What a new window gets from the one that opened it travels in its address.
 const MAX_PARAMS_BYTES: usize = 16 * 1024;
 
@@ -32,23 +33,52 @@ pub struct Folders {
     pub user_data: PathBuf,
 }
 
+/// What a window shows: enough to make it again when the engine was lost.
+pub struct Spec {
+    number: u32,
+    kind: String,
+    params: String,
+}
+impl Spec {
+    pub fn id(&self) -> String {
+        match self.number {
+            1 => MAIN.into(),
+            n => format!("w{n}"),
+        }
+    }
+    pub fn address(&self) -> Url {
+        pages::address(&[
+            ("window", &self.id()),
+            ("kind", &self.kind),
+            ("params", &self.params),
+        ])
+    }
+}
+
 struct Shell {
     app: AppHandle,
     folders: Folders,
     policies: Vec<Policy>,
     environment: ICoreWebView2Environment,
+    /// The windows by their Tauri label, which names the engine too: `main:1` is the main window on the first engine.
     views: HashMap<String, View>,
     opened: u32,
+    engines: u32,
     checked: bool,
+    opening: bool,
+    recreating: bool,
+    losses: VecDeque<Instant>,
 }
-struct View {
-    webview: ICoreWebView2,
-    pages: Pages,
-    failures: VecDeque<Instant>,
+pub struct View {
+    pub spec: Spec,
+    pub webview: ICoreWebView2,
+    pub pages: Pages,
+    pub failures: VecDeque<Instant>,
 }
 
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+    static WAITING: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
 }
 /// Runs `f` on the shell's state. `f` must not call anything that can run the message loop.
 fn with_shell<T>(f: impl FnOnce(&mut Shell) -> T) -> Option<T> {
@@ -60,33 +90,54 @@ fn with_shell<T>(f: impl FnOnce(&mut Shell) -> T) -> Option<T> {
         }
     })
 }
-fn with_view<T>(window: &str, f: impl FnOnce(&mut View) -> T) -> Option<T> {
-    with_shell(|shell| shell.views.get_mut(window).map(f)).flatten()
+pub fn with_view<T>(label: &str, f: impl FnOnce(&mut View) -> T) -> Option<T> {
+    with_shell(|shell| shell.views.get_mut(label).map(f)).flatten()
 }
 
-/// Runs `f` on the main thread after the current event handler has returned.
-fn later(f: impl FnOnce() + Send + 'static) {
+/// Runs `f` on the main thread after the current event handler has returned, in the order of the calls.
+pub fn later(f: impl FnOnce() + 'static) {
+    fn run_next() {
+        if let Some(next) = WAITING.with_borrow_mut(VecDeque::pop_front) {
+            next();
+        }
+    }
     let Some(app) = with_shell(|shell| shell.app.clone()) else {
         return;
     };
-    // On the main thread itself run_on_main_thread would run `f` at once.
-    let posted = std::thread::Builder::new().spawn(move || app.run_on_main_thread(f));
+    WAITING.with_borrow_mut(|waiting| waiting.push_back(Box::new(f)));
+    // On the main thread itself run_on_main_thread would run its closure at once.
+    let posted = std::thread::Builder::new().spawn(move || app.run_on_main_thread(run_next));
     if let Err(error) = posted {
         log::event("shell.notPosted", json!({"error": error.to_string()}));
     }
 }
 
-fn qpc() -> QpcSync {
-    let (mut counter, mut frequency) = (0, 0);
-    // SAFETY: both pointers are valid; the calls cannot fail on supported systems (Windows XP and later).
-    unsafe {
-        let _ = QueryPerformanceFrequency(&mut frequency);
-        let _ = QueryPerformanceCounter(&mut counter);
+/// Ends the shell when a step that waits for the engine does not finish in time: if a process of the engine ends at the
+/// wrong moment, the engine never reports that the step has failed. The step is over when the result is dropped.
+fn deadline(step: &'static str, limit_ms: u64) -> mpsc::Sender<()> {
+    let (over, watched) = mpsc::channel();
+    std::thread::spawn(move || {
+        let limit = Duration::from_millis(limit_ms);
+        if watched.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+            Refusal::window(format!("{step} did not finish within {limit_ms} ms")).exit();
+        }
+    });
+    over
+}
+
+/// Counts a failure, unless there were already as many as a restart budget allows.
+pub fn within_budget(failures: &mut VecDeque<Instant>, now: Instant) -> bool {
+    let window = Duration::from_secs(RESTART_WINDOW_SEC);
+    failures.retain(|at| now.duration_since(*at) < window);
+    if failures.len() as u64 >= RESTART_MAX {
+        return false;
     }
-    QpcSync {
-        qpc: counter,
-        qpc_frequency: frequency,
-    }
+    failures.push_back(now);
+    true
+}
+
+fn failed(step: &str, error: impl std::fmt::Display) -> Refusal {
+    Refusal::window(format!("{step}: {error}"))
 }
 
 /// Makes the engine, opens the main window and checks that the engine is the bundled one before it loads any page.
@@ -96,82 +147,136 @@ pub fn start(app: &AppHandle, folders: Folders, policies: Vec<Policy>) -> Result
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()
     }
-    .map_err(|e| Refusal::window(format!("COM: {e}")))?;
+    .map_err(|e| failed("COM", e))?;
+    let _deadline = deadline("the start of the web engine", READINESS_TIMEOUT_MS);
     let environment = engine::create(&folders.runtime, &folders.user_data)
-        .map_err(|e| Refusal::window(format!("the web engine did not start: {e}")))?;
-    SHELL.with(|shell| {
-        *shell.borrow_mut() = Some(Shell {
-            app: app.clone(),
-            folders,
-            policies,
-            environment,
-            views: HashMap::new(),
-            opened: 0,
-            checked: false,
-        });
-    });
-    open(MAIN.into(), &BTreeMap::new()).map_err(|e| match e {
-        Failure::Refused(refusal) => refusal,
-        Failure::Window(error) => Refusal::window(error.english_detail),
-    })?;
-    Ok(())
+        .map_err(|e| failed("the web engine", e))?;
+    SHELL.set(Some(Shell {
+        app: app.clone(),
+        folders,
+        policies,
+        environment,
+        views: HashMap::new(),
+        opened: 1,
+        engines: 1,
+        checked: false,
+        opening: false,
+        recreating: false,
+        losses: VecDeque::new(),
+    }));
+    let spec = Spec {
+        number: 1,
+        kind: MAIN.into(),
+        params: "{}".into(),
+    };
+    open(spec, None)
 }
 
-pub enum Failure {
-    Refused(Refusal),
-    Window(ErrorObject),
-}
-fn failed(step: &str, error: impl std::fmt::Display) -> Failure {
-    Failure::Window(coded("SHELL_WINDOW_FAILED", format!("{step}: {error}")))
-}
-
-/// Opens a window. The page learns its window id, its kind and its parameters from its address.
-fn open(kind: String, params: &BTreeMap<String, Value>) -> Result<WindowOpened, Failure> {
+/// Opens a window for a page (shell.openWindow).
+pub fn open_new(
+    kind: String,
+    params: &BTreeMap<String, Value>,
+) -> Result<WindowOpened, ErrorObject> {
     let named = |c: char| c.is_ascii_alphanumeric() || c == '-';
     if kind.is_empty() || kind.len() > 64 || !kind.chars().all(named) {
-        return Err(Failure::Window(malformed("invalid window kind")));
+        return Err(malformed("invalid window kind"));
     }
     let params = json!(params).to_string();
     if params.len() > MAX_PARAMS_BYTES {
-        return Err(Failure::Window(malformed(
-            "window parameters are too large",
-        )));
+        return Err(malformed("window parameters are too large"));
     }
-    let (app, environment, id) = with_shell(|shell| {
+    let token = windows::core::GUID::new().map_err(|e| failed("token", e).error)?;
+    let number = with_shell(|shell| {
         shell.opened += 1;
-        let id = match shell.opened {
-            1 => MAIN.to_string(),
-            n => format!("w{n}"),
-        };
-        (shell.app.clone(), shell.environment.clone(), id)
+        shell.opened
     })
-    .ok_or_else(|| failed("state", "busy"))?;
+    .ok_or_else(|| failed("window", "the shell is busy").error)?;
+    let spec = Spec {
+        number,
+        kind,
+        params,
+    };
+    let window_id = spec.id();
+    // After this time the guardian would take the silent main thread for a hung one.
+    let _deadline = deadline("a new window", HEARTBEAT_TIMEOUT_MS);
+    open(spec, None).map_err(|refusal| refusal.error)?;
+    Ok(WindowOpened {
+        window_id,
+        owner_token: format!("{token:?}"),
+    })
+}
 
-    // The window loads an empty page first: the engine check and the handlers below come before any page of ours.
-    let blank = Url::parse("about:blank").map_err(|e| failed("address", e))?;
-    let window = WebviewWindowBuilder::new(&app, &id, WebviewUrl::External(blank))
+/// Where a window was, when it is made again.
+struct Place {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    maximized: bool,
+}
+impl Place {
+    fn of(window: &WebviewWindow) -> Option<Self> {
+        Some(Self {
+            position: window.outer_position().ok()?,
+            size: window.inner_size().ok()?,
+            maximized: window.is_maximized().ok()?,
+        })
+    }
+    fn apply(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        window.set_position(self.position)?;
+        match self.maximized {
+            true => window.maximize(),
+            false => window.set_size(self.size),
+        }
+    }
+}
+
+fn open(spec: Spec, place: Option<Place>) -> Result<(), Refusal> {
+    let (app, environment, user_data, label) = with_shell(|shell| {
+        shell.opening = true;
+        (
+            shell.app.clone(),
+            shell.environment.clone(),
+            shell.folders.user_data.clone(),
+            format!("{}:{}", spec.id(), shell.engines),
+        )
+    })
+    .ok_or_else(|| failed("window", "the shell is busy"))?;
+    let window = build(&app, environment, user_data, &label).map_err(|e| failed("window", e));
+    let result = window.and_then(|window| {
+        let connected = connect(&window, &label, spec, place);
+        if connected.is_err() {
+            with_shell(|shell| shell.views.remove(&label));
+            let _ = window.destroy();
+        }
+        connected
+    });
+    with_shell(|shell| shell.opening = false);
+    result
+}
+
+/// Makes a hidden window with an empty page: the engine check and the event handlers come before any page of ours.
+fn build(
+    app: &AppHandle,
+    environment: ICoreWebView2Environment,
+    user_data: PathBuf,
+    label: &str,
+) -> tauri::Result<WebviewWindow> {
+    let blank = Url::parse("about:blank").map_err(tauri::Error::InvalidUrl)?;
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
         .title("UtaiEditor")
         .inner_size(1280.0, 800.0)
         .visible(false)
         .with_environment(environment)
+        // The environment decides where the data goes. Without this Tauri makes a folder of its own in the profile.
+        .data_directory(user_data)
         .general_autofill_enabled(false)
         .disable_drag_drop_handler()
-        .on_navigation(|url| {
-            let allowed = pages::may_show(url);
-            if !allowed {
-                log::event("window.navigationBlocked", json!({"url": url.as_str()}));
-            }
-            allowed
-        })
         .on_new_window(|url, _| {
             log::event("window.popupBlocked", json!({"url": url.as_str()}));
             NewWindowResponse::Deny
         })
         .on_permission_request(|_, kind| {
-            log::event(
-                "window.permissionDenied",
-                json!({"kind": format!("{kind:?}")}),
-            );
+            let kind = format!("{kind:?}");
+            log::event("window.permissionDenied", json!({"kind": kind}));
             PermissionResponse::Deny
         })
         .on_download(|_, _| false)
@@ -183,22 +288,29 @@ fn open(kind: String, params: &BTreeMap<String, Value>) -> Result<WindowOpened, 
                 log::event("window.notShown", json!({"error": error.to_string()}));
             }
         })
-        .build()
-        .map_err(|e| failed("window", e))?;
-
-    let label = id.clone();
+        .build()?;
+    let label = label.to_string();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             closed(&label);
         }
     });
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let label = id.clone();
+    Ok(window)
+}
+
+fn connect(
+    window: &WebviewWindow,
+    label: &str,
+    spec: Spec,
+    place: Option<Place>,
+) -> Result<(), Refusal> {
+    let (sender, receiver) = mpsc::channel();
+    let name = label.to_string();
     window
         .with_webview(move |webview| {
             // SAFETY: called on the main thread with the live controller of this window.
             let wired = unsafe { webview.controller().CoreWebView2() }
-                .and_then(|view| wire(&label, &view).map(|()| view));
+                .and_then(|view| wire::connect(&name, &view).map(|()| view));
             let _ = sender.send(wired.map(SendOnMain));
         })
         .map_err(|e| failed("engine", e))?;
@@ -209,27 +321,25 @@ fn open(kind: String, params: &BTreeMap<String, Value>) -> Result<WindowOpened, 
         .map_err(|e| failed("engine", e))?
         .0;
     check_engine(&webview)?;
-    let address = pages::address(&[("window", &id), ("kind", &kind), ("params", &params)]);
-    with_shell(|shell| {
-        shell.views.insert(
-            id.clone(),
-            View {
-                webview: webview.clone(),
-                pages: Pages::default(),
-                failures: VecDeque::new(),
-            },
-        );
+    if let Some(place) = place {
+        place.apply(window).map_err(|e| failed("place", e))?;
+    }
+    let (address, id, kind) = (spec.address(), spec.id(), spec.kind.clone());
+    let engine = with_shell(|shell| {
+        let view = View {
+            spec,
+            webview: webview.clone(),
+            pages: Pages::default(),
+            failures: VecDeque::new(),
+        };
+        shell.views.insert(label.into(), view);
+        shell.engines
     });
     // SAFETY: a live webview of this thread and a null-terminated string.
     unsafe { webview.Navigate(&HSTRING::from(address.as_str())) }.map_err(|e| failed("page", e))?;
-    log::event("window.opened", json!({"window": id, "kind": kind}));
-    Ok(WindowOpened {
-        window_id: id,
-        owner_token: format!(
-            "{:?}",
-            windows::core::GUID::new().map_err(|e| failed("token", e))?
-        ),
-    })
+    let fields = json!({"window": id, "kind": kind, "engine": engine});
+    log::event("window.opened", fields);
+    Ok(())
 }
 
 /// The channel above is used on one thread only; its closure must be Send by its signature.
@@ -237,8 +347,8 @@ struct SendOnMain(ICoreWebView2);
 // SAFETY: the value is created and received on the main thread (with_webview runs in place there).
 unsafe impl Send for SendOnMain {}
 
-/// Judges the engine once, behind the first window.
-fn check_engine(webview: &ICoreWebView2) -> Result<(), Failure> {
+/// Judges every engine once, behind its first window.
+fn check_engine(webview: &ICoreWebView2) -> Result<(), Refusal> {
     let Some((environment, folders, policies)) = with_shell(|shell| {
         (!std::mem::replace(&mut shell.checked, true)).then(|| {
             (
@@ -252,291 +362,92 @@ fn check_engine(webview: &ICoreWebView2) -> Result<(), Failure> {
         return Ok(());
     };
     let facts = engine::describe(&environment, webview)
-        .map_err(|e| Failure::Refused(Refusal::pin("engine", format!("unreadable: {e}"))))?;
+        .map_err(|e| Refusal::pin("engine", format!("unreadable: {e}")))?;
     let (report, refusal) = pins::judge(&facts, &folders.runtime, &folders.user_data, policies);
     log::event(SHELL_PIN_CHECK, json!(report));
-    refusal.map_or(Ok(()), |refusal| Err(Failure::Refused(refusal)))
+    refusal.map_or(Ok(()), Err)
 }
 
-fn wire(window: &str, webview: &ICoreWebView2) -> windows::core::Result<()> {
-    // SAFETY: all calls are on the main thread with a live webview; the handlers own what they use.
-    unsafe {
-        let settings = webview.Settings()?;
-        settings.SetAreDefaultScriptDialogsEnabled(false)?;
-        settings.SetIsBuiltInErrorPageEnabled(false)?;
-        settings.SetAreHostObjectsAllowed(false)?;
-        // The engine's own menu can read the page aloud and print it; the control kit brings its own menus.
-        settings.SetAreDefaultContextMenusEnabled(false)?;
-        settings
-            .cast::<ICoreWebView2Settings3>()?
-            .SetAreBrowserAcceleratorKeysEnabled(cfg!(debug_assertions))?;
-        settings
-            .cast::<ICoreWebView2Settings4>()?
-            .SetIsPasswordAutosaveEnabled(false)?;
-        // Only bundled pages are shown, so there is no address to look up at a reputation service.
-        settings
-            .cast::<ICoreWebView2Settings8>()?
-            .SetIsReputationCheckingRequired(false)?;
+/// Called for every window when the browser process has ended. Returns whether the windows are made again (ADR-0015
+/// item 6); otherwise the shell cannot go on, and the guardian starts it anew.
+pub fn browser_lost() -> bool {
+    let decided = with_shell(|shell| {
+        if shell.recreating {
+            return (true, false);
+        }
+        // The window that is being opened never reports back, and nothing else runs until it does.
+        let again = !shell.opening && within_budget(&mut shell.losses, Instant::now());
+        shell.recreating = again;
+        (again, again)
+    });
+    let (again, first) = decided.unwrap_or_default();
+    if first {
+        later(|| {
+            if let Err(refusal) = recreate() {
+                refusal.exit();
+            }
+        });
+    }
+    again
+}
 
-        // ADR-0015 item 12: every window is muted, and a page that plays sound anyway is an error.
-        let audio: ICoreWebView2_8 = webview.cast()?;
-        audio.SetIsMuted(true)?;
-        let mut token = 0;
-        let label = window.to_string();
-        audio.add_IsDocumentPlayingAudioChanged(
-            &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |view, _| {
-                let mut playing = BOOL(0);
-                if let Some(view) = view {
-                    view.cast::<ICoreWebView2_8>()?
-                        .IsDocumentPlayingAudio(&mut playing)?;
-                }
-                if playing.as_bool() {
-                    let error = coded("UI_AUDIO_EMITTED", "a page of the UI plays audio");
-                    log::event(
-                        SHELL_UI_AUDIO_EMITTED,
-                        json!(UiAudioEmitted {
-                            window_id: label.clone(),
-                            error
-                        }),
-                    );
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let label = window.to_string();
-        webview.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    process_failed(&label, &args)?;
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
+fn recreate() -> Result<(), Refusal> {
+    let _deadline = deadline("the restart of the web engine", READINESS_TIMEOUT_MS);
+    let Some((app, folders, mut old)) = with_shell(|shell| {
+        shell.recreating = false;
+        shell.checked = false;
+        shell.engines += 1;
+        let old: Vec<_> = shell.views.drain().collect();
+        (shell.app.clone(), shell.folders.clone(), old)
+    }) else {
+        return Ok(());
+    };
+    // The main window was closed meanwhile.
+    if old.is_empty() {
+        return Ok(());
+    }
+    old.sort_by_key(|(_, view)| view.spec.number);
+    let environment = engine::create(&folders.runtime, &folders.user_data)
+        .map_err(|e| failed("the web engine", e))?;
+    let _former = with_shell(|shell| std::mem::replace(&mut shell.environment, environment));
+    for (label, view) in old {
+        let window = app.get_webview_window(&label);
+        // The new window comes first: Tauri ends the program with its last window.
+        open(view.spec, window.as_ref().and_then(Place::of))?;
+        if let Some(window) = window {
+            let _ = window.destroy();
+        }
     }
     Ok(())
 }
 
-/// Names of COREWEBVIEW2_PROCESS_FAILED_KIND and _REASON, in the order of their values. The bindings do not name the
-/// last reason yet; the runtime reports it for a process that ended with exit code 0.
-const FAILED_KINDS: [&str; 10] = [
-    "browserProcessExited",
-    "renderProcessExited",
-    "renderProcessUnresponsive",
-    "frameRenderProcessExited",
-    "utilityProcessExited",
-    "sandboxHelperProcessExited",
-    "gpuProcessExited",
-    "ppapiPluginProcessExited",
-    "ppapiBrokerProcessExited",
-    "unknownProcessExited",
-];
-const FAILED_REASONS: [&str; 8] = [
-    "unexpected",
-    "unresponsive",
-    "terminated",
-    "crashed",
-    "launchFailed",
-    "outOfMemory",
-    "profileDeleted",
-    "normalExit",
-];
-
-/// What to do about a failed process. A lost renderer is reloaded, unless it keeps failing; the engine restarts its
-/// helper processes itself. Without its browser process the shell cannot go on: it ends, and the guardian starts it anew.
-fn remedy(
-    kind: COREWEBVIEW2_PROCESS_FAILED_KIND,
-    failures: &mut VecDeque<Instant>,
-    now: Instant,
-) -> RendererAction {
-    if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-        return RendererAction::None;
-    }
-    let window = Duration::from_secs(RESTART_WINDOW_SEC);
-    failures.retain(|at| now.duration_since(*at) < window);
-    if failures.len() as u64 >= RESTART_MAX {
-        return RendererAction::None;
-    }
-    failures.push_back(now);
-    RendererAction::Reload
-}
-
-fn process_failed(
-    window: &str,
-    args: &ICoreWebView2ProcessFailedEventArgs,
-) -> windows::core::Result<()> {
-    let (mut kind, mut reason, mut exit_code) = Default::default();
-    // SAFETY: plain property reads on the live event arguments.
-    unsafe {
-        args.ProcessFailedKind(&mut kind)?;
-        let args: ICoreWebView2ProcessFailedEventArgs2 = args.cast()?;
-        args.Reason(&mut reason)?;
-        args.ExitCode(&mut exit_code)?;
-    }
-    let name = |names: &[&str], value: i32| {
-        let known = usize::try_from(value).ok().and_then(|at| names.get(at));
-        known.map_or_else(|| value.to_string(), |name| name.to_string())
-    };
-    let (webview, action) = with_view(window, |view| {
-        let action = remedy(kind, &mut view.failures, Instant::now());
-        (Some(view.webview.clone()), action)
-    })
-    .unwrap_or((None, RendererAction::None));
-    log::event(
-        SHELL_RENDERER_GONE,
-        json!(RendererGone {
-            window_id: window.into(),
-            kind: name(&FAILED_KINDS, kind.0),
-            reason: Some(name(&FAILED_REASONS, reason.0)),
-            pid: None,
-            exit_code: Some(format!("{exit_code:#010X}")),
-            action: action.clone(),
-        }),
-    );
-    match (action, webview) {
-        // SAFETY: a live webview of this thread; Reload starts a new renderer and returns at once.
-        (RendererAction::Reload, Some(webview)) => unsafe { webview.Reload() },
-        _ if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
-            later(|| Refusal::window("the browser process ended").exit());
-            Ok(())
-        }
-        _ => Ok(()),
+/// Closes a window whose page has called window.close(); the engine itself only takes the page away.
+pub fn close(label: &str) {
+    let window = with_shell(|shell| shell.app.get_webview_window(label)).flatten();
+    if let Some(Err(error)) = window.map(|window| window.close()) {
+        log::event("window.notClosed", json!({"error": error.to_string()}));
     }
 }
 
-fn closed(window: &str) {
-    // The other windows end with the main one, without an event of their own.
-    let gone: Vec<(String, View)> = with_shell(|shell| {
-        let ends = |id: &String| window == MAIN || id == window;
-        shell.views.extract_if(|id, _| ends(id)).collect()
-    })
-    .unwrap_or_default();
-    for (id, view) in gone {
-        let stats = view.pages.current.map(|page| page.stats());
-        log::event("window.closed", json!({"window": id, "stats": stats}));
-    }
-    if window == MAIN {
-        with_shell(|shell| shell.app.clone()).inspect(|app| app.exit(0));
-    }
-}
-
-/// Takes a batch of messages from a page; called in the engine's request handler.
-pub fn receive(window: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode {
-    let now = qpc().qpc;
-    let received = match with_view(window, |view| view.pages.receive(page, batch, body, now)) {
-        None => return StatusCode::SERVICE_UNAVAILABLE,
-        Some(Err(status)) => return status,
-        Some(Ok(None)) => return StatusCode::NO_CONTENT,
-        Some(Ok(Some(received))) => received,
-    };
-    if let Some(old) = &received.replaced {
-        log::event(
-            "page.replaced",
-            json!({"window": window, "stats": old.stats()}),
-        );
-    }
-    if received.missing > 0 {
-        log::event(
-            "page.batchesLost",
-            json!({"window": window, "count": received.missing}),
-        );
-    }
-    for event in received.events {
-        match event {
-            Event::Message(message) => handle(window, page, message),
-            Event::Reply(reply) => answer(window, page, &reply),
-            Event::ProtocolError(error) => dropped(window, &error),
-            Event::UnknownNotification { method, first } => {
-                if first {
-                    dropped(window, &malformed(format!("unknown notification {method}")));
-                }
-            }
-            Event::Clock(_) => dropped(window, &malformed("a clock record from a page")),
-        }
-    }
-    StatusCode::NO_CONTENT
-}
-fn dropped(window: &str, error: &ErrorObject) {
-    log::event(
-        "page.messageDropped",
-        json!({"window": window, "error": error}),
-    );
-}
-
-fn handle(window: &str, page: &str, message: Envelope) {
-    let (id, method) = match &message {
-        Envelope::Request { id, method, .. } => (Some(id.clone()), method.clone()),
-        Envelope::Notification { method, .. } => (None, method.clone()),
-        // The shell sends no requests to a page, so the endpoint reports these as unsolicited.
-        Envelope::Response { .. } | Envelope::Error { .. } => return,
-    };
-    let refused = match (target(&method), id) {
-        (Target::Shell, Some(id)) => return serve(window, page, id, &message),
-        (Target::Core, id) => to_core(id),
-        (Target::Shell | Target::Refused, id) => id
-            .map(envelope::unknown_request)
-            .ok_or_else(|| malformed(format!("{method} is not a notification for the shell"))),
-    };
-    match refused {
-        Ok(reply) => answer(window, page, &reply),
-        Err(error) => dropped(window, &error),
-    }
-}
-
-/// Until the pipe to core exists, every message to it fails the way it does when core is gone.
-fn to_core(id: Option<Id>) -> Result<Envelope, ErrorObject> {
-    let mut error = coded(IPC_PEER_GONE, "there is no connection to core");
-    error.params.insert("component".into(), json!("core"));
-    id.map(|id| Envelope::Error {
-        id: Some(id),
-        error: RpcError::application(error.clone()),
-    })
-    .ok_or(error)
-}
-
-fn serve(window: &str, page: &str, id: Id, message: &Envelope) {
-    let reply = |id: &Id, result: Result<Envelope, ErrorObject>| {
-        result.unwrap_or_else(|error| Envelope::Error {
-            id: Some(id.clone()),
-            error: RpcError::application(error),
-        })
-    };
-    if let Ok(params) = envelope::typed_params::<ShellOpenWindowMethod>(message) {
-        let (window, page) = (window.to_string(), page.to_string());
-        later(move || {
-            let opened = open(params.kind, &params.params).map_err(|failure| match failure {
-                Failure::Window(error) => error,
-                Failure::Refused(refusal) => refusal.error,
-            });
-            let result =
-                opened.and_then(|o| envelope::response::<ShellOpenWindowMethod>(id.clone(), &o));
-            answer(&window, &page, &reply(&id, result));
-        });
-        return;
-    }
-    let result = envelope::response::<ShellQpcSyncMethod>(id.clone(), &qpc());
-    answer(window, page, &reply(&id, result));
-}
-
-/// Sends a message to a page, unless another page has taken its place.
-fn answer(window: &str, page: &str, message: &Envelope) {
-    let encoded = with_view(window, |view| {
-        let current = view.pages.current.as_mut().filter(|p| p.id == page)?;
-        Some((view.webview.clone(), current.encode(message)))
+/// A window is gone. One that was made again on a new engine is no longer listed under its old label.
+fn closed(label: &str) {
+    let gone = with_shell(|shell| {
+        // The other windows end with the main one, without an event of their own.
+        let main = shell.views.get(label)?.spec.number == 1;
+        let ends = |at: &String| main || at == label;
+        let gone: Vec<_> = shell.views.extract_if(|at, _| ends(at)).collect();
+        Some((main.then(|| shell.app.clone()), gone))
     });
-    match encoded.flatten() {
-        // SAFETY: a live webview of this thread and a null-terminated string; the call only queues the message.
-        Some((webview, Ok(text))) => unsafe {
-            if let Err(error) = webview.PostWebMessageAsString(&HSTRING::from(text)) {
-                log::event(
-                    "page.notReached",
-                    json!({"window": window, "error": error.to_string()}),
-                );
-            }
-        },
-        Some((_, Err(error))) => dropped(window, &error),
-        None => {}
+    let Some((app, gone)) = gone.flatten() else {
+        return;
+    };
+    for (_, view) in gone {
+        let stats = view.pages.current.map(|page| page.stats());
+        let fields = json!({"window": view.spec.id(), "stats": stats});
+        log::event("window.closed", fields);
+    }
+    if let Some(app) = app {
+        app.exit(0);
     }
 }
 
@@ -545,45 +456,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lost_renderer_is_reloaded_until_it_keeps_failing() {
-        let gone = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+    fn a_budget_allows_three_failures_within_five_minutes() {
         let start = Instant::now();
-        let at = |seconds| start + Duration::from_secs(seconds);
         let mut failures = VecDeque::new();
-        for n in 0..RESTART_MAX {
-            assert_eq!(remedy(gone, &mut failures, at(n)), RendererAction::Reload);
+        for (seconds, allowed) in [
+            (0, true),
+            (1, true),
+            (2, true),
+            (3, false),
+            (299, false),
+            // The first failure is five minutes old, which makes room for one more.
+            (300, true),
+            (300, false),
+            (301, true),
+        ] {
+            let now = start + Duration::from_secs(seconds);
+            assert_eq!(within_budget(&mut failures, now), allowed, "{seconds} s");
         }
-        assert_eq!(
-            remedy(gone, &mut failures, at(RESTART_MAX)),
-            RendererAction::None
-        );
-        // The first failure leaves the window, which makes room for one more reload.
-        assert_eq!(
-            remedy(gone, &mut failures, at(RESTART_WINDOW_SEC)),
-            RendererAction::Reload
-        );
-        assert_eq!(
-            remedy(gone, &mut failures, at(RESTART_WINDOW_SEC)),
-            RendererAction::None
-        );
     }
 
     #[test]
-    fn other_failures_are_left_to_the_engine() {
-        let mut failures = VecDeque::new();
-        for kind in (0..FAILED_KINDS.len() as i32).filter(|&kind| kind != 1) {
-            let kind = COREWEBVIEW2_PROCESS_FAILED_KIND(kind);
-            assert_eq!(
-                remedy(kind, &mut failures, Instant::now()),
-                RendererAction::None
-            );
-        }
-        assert!(failures.is_empty());
-        assert_eq!(FAILED_KINDS[1], "renderProcessExited");
-        assert_eq!(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0, 1);
-        assert_eq!(FAILED_KINDS[9], "unknownProcessExited");
-        assert_eq!(COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED.0, 9);
-        assert_eq!(FAILED_REASONS[6], "profileDeleted");
-        assert_eq!(COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED.0, 6);
+    fn a_window_keeps_its_id_and_its_parameters_in_its_address() {
+        let spec = |number| Spec {
+            number,
+            kind: "mixer".into(),
+            params: r#"{"n":1}"#.into(),
+        };
+        assert_eq!(spec(1).id(), "main");
+        assert_eq!(spec(2).id(), "w2");
+        assert_eq!(
+            spec(2).address().query(),
+            Some("window=w2&kind=mixer&params=%7B%22n%22%3A1%7D")
+        );
     }
 }

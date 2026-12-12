@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The engine's settings and events for one window.
+use crate::views::{self, with_view, within_budget};
+use crate::{log, pages, pins::Refusal};
+use serde_json::json;
+use std::time::Instant;
+use tauri::Url;
+use utai_ipc::coded;
+use utai_protocol::methods::{SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED};
+use utai_protocol::types::{RendererAction, RendererGone, UiAudioEmitted};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result};
+
+pub fn connect(label: &str, webview: &ICoreWebView2) -> Result<()> {
+    // SAFETY: all calls are on the main thread with a live webview.
+    unsafe {
+        let settings = webview.Settings()?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetIsBuiltInErrorPageEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        // The engine's own menu can read the page aloud and print it; the control kit brings its own menus.
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings
+            .cast::<ICoreWebView2Settings3>()?
+            .SetAreBrowserAcceleratorKeysEnabled(cfg!(debug_assertions))?;
+        settings
+            .cast::<ICoreWebView2Settings4>()?
+            .SetIsPasswordAutosaveEnabled(false)?;
+        // Only bundled pages are shown, so there is no address to look up at a reputation service.
+        settings
+            .cast::<ICoreWebView2Settings8>()?
+            .SetIsReputationCheckingRequired(false)?;
+    }
+    keep_on_our_page(webview)?;
+    guard_audio(label, webview)?;
+    let (of_failure, of_close) = (label.to_string(), label.to_string());
+    let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| match args {
+        Some(args) => process_failed(&of_failure, &args),
+        None => Ok(()),
+    }));
+    let closing = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        let label = of_close.clone();
+        views::later(move || views::close(&label));
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live webview of this thread; the handlers own what they use.
+    unsafe {
+        webview.add_ProcessFailed(&failed, &mut token)?;
+        webview.add_WindowCloseRequested(&closing, &mut token)
+    }
+}
+
+/// Lets the window show the UI's page only. This is not Tauri's on_navigation, which lets every address pass that its
+/// parser refuses, although the engine may accept it.
+fn keep_on_our_page(webview: &ICoreWebView2) -> Result<()> {
+    let navigation = NavigationStartingEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut address = PWSTR::null();
+        // SAFETY: the live arguments of the event and a valid out pointer; take_pwstr frees the string.
+        let address = unsafe {
+            args.Uri(&mut address)?;
+            take_pwstr(address)
+        };
+        if !Url::parse(&address).is_ok_and(|url| pages::may_show(&url)) {
+            // SAFETY: the live arguments of the event.
+            unsafe { args.SetCancel(true)? };
+            log::event("window.navigationBlocked", json!({"url": address}));
+        }
+        Ok(())
+    }));
+    let capture = ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
+        log::event("window.permissionDenied", json!({"kind": "ScreenCapture"}));
+        match args {
+            // SAFETY: the live arguments of the event.
+            Some(args) => unsafe { args.SetCancel(true) },
+            None => Ok(()),
+        }
+    }));
+    let mut token = 0;
+    // SAFETY: a live webview of this thread; the handlers own nothing.
+    unsafe {
+        webview.add_NavigationStarting(&navigation, &mut token)?;
+        webview
+            .cast::<ICoreWebView2_27>()?
+            .add_ScreenCaptureStarting(&capture, &mut token)
+    }
+}
+
+/// ADR-0015 item 12: every window is muted, and a page that plays sound anyway is an error.
+fn guard_audio(label: &str, webview: &ICoreWebView2) -> Result<()> {
+    let label = label.to_string();
+    let changed = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |view, _| {
+        let mut playing = BOOL(0);
+        if let Some(view) = view {
+            // SAFETY: the live webview of the event and a valid out pointer.
+            unsafe {
+                view.cast::<ICoreWebView2_8>()?
+                    .IsDocumentPlayingAudio(&mut playing)?;
+            }
+        }
+        if playing.as_bool() {
+            let report = UiAudioEmitted {
+                window_id: with_view(&label, |view| view.spec.id()).unwrap_or_default(),
+                error: coded("UI_AUDIO_EMITTED", "a page of the UI plays audio"),
+            };
+            log::event(SHELL_UI_AUDIO_EMITTED, json!(report));
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live webview of this thread; the handler owns its label.
+    unsafe {
+        let audio: ICoreWebView2_8 = webview.cast()?;
+        audio.SetIsMuted(true)?;
+        audio.add_IsDocumentPlayingAudioChanged(&changed, &mut token)
+    }
+}
+
+/// Names of COREWEBVIEW2_PROCESS_FAILED_KIND and _REASON, in the order of their values. The bindings do not name the
+/// last reason yet; the runtime reports it for a process that ended with exit code 0.
+const FAILED_KINDS: [&str; 10] = [
+    "browserProcessExited",
+    "renderProcessExited",
+    "renderProcessUnresponsive",
+    "frameRenderProcessExited",
+    "utilityProcessExited",
+    "sandboxHelperProcessExited",
+    "gpuProcessExited",
+    "ppapiPluginProcessExited",
+    "ppapiBrokerProcessExited",
+    "unknownProcessExited",
+];
+const FAILED_REASONS: [&str; 8] = [
+    "unexpected",
+    "unresponsive",
+    "terminated",
+    "crashed",
+    "launchFailed",
+    "outOfMemory",
+    "profileDeleted",
+    "normalExit",
+];
+fn name(names: &[&str], value: i32) -> String {
+    let known = usize::try_from(value).ok().and_then(|at| names.get(at));
+    known.map_or_else(|| value.to_string(), |name| name.to_string())
+}
+
+/// A lost renderer gets its page again and a lost browser process new windows, unless they keep failing. The engine
+/// restarts its helper processes itself.
+fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Result<()> {
+    let (mut kind, mut reason, mut exit_code) = Default::default();
+    // SAFETY: plain property reads on the live event arguments.
+    unsafe {
+        args.ProcessFailedKind(&mut kind)?;
+        let args: ICoreWebView2ProcessFailedEventArgs2 = args.cast()?;
+        args.Reason(&mut reason)?;
+        args.ExitCode(&mut exit_code)?;
+    }
+    let found = with_view(label, |view| {
+        let reload = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+            && within_budget(&mut view.failures, Instant::now());
+        let page = reload.then(|| (view.webview.clone(), view.spec.address()));
+        (view.spec.id(), page)
+    });
+    // A window of a former engine, which has been made again already.
+    let Some((window_id, page)) = found else {
+        return Ok(());
+    };
+    let browser = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+    let recreated = browser && views::browser_lost();
+    let report = RendererGone {
+        window_id,
+        kind: name(&FAILED_KINDS, kind.0),
+        reason: Some(name(&FAILED_REASONS, reason.0)),
+        pid: None,
+        exit_code: Some(format!("{exit_code:#010X}")),
+        action: match (&page, recreated) {
+            (Some(_), _) => RendererAction::Reload,
+            (None, true) => RendererAction::Recreate,
+            (None, false) => RendererAction::None,
+        },
+    };
+    log::event(SHELL_RENDERER_GONE, json!(report));
+    if browser && !recreated {
+        Refusal::window("the browser process ended").exit();
+    }
+    if let Some((webview, address)) = page {
+        // Not Reload, which would repeat the empty first page if the renderer ended before ours was there.
+        // SAFETY: a live webview of this thread and a null-terminated string; the call returns at once.
+        unsafe { webview.Navigate(&HSTRING::from(address.as_str()))? };
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_failure_has_the_name_of_its_constant() {
+        for (constant, expected) in [
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+                "browserProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+                "renderProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+                "renderProcessUnresponsive",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+                "frameRenderProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED,
+                "utilityProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_SANDBOX_HELPER_PROCESS_EXITED,
+                "sandboxHelperProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+                "gpuProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_PPAPI_PLUGIN_PROCESS_EXITED,
+                "ppapiPluginProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_PPAPI_BROKER_PROCESS_EXITED,
+                "ppapiBrokerProcessExited",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED,
+                "unknownProcessExited",
+            ),
+        ] {
+            assert_eq!(name(&FAILED_KINDS, constant.0), expected);
+        }
+        for (constant, expected) in [
+            (COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED, "unexpected"),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_REASON_UNRESPONSIVE,
+                "unresponsive",
+            ),
+            (COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED, "terminated"),
+            (COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED, "crashed"),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_REASON_LAUNCH_FAILED,
+                "launchFailed",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY,
+                "outOfMemory",
+            ),
+            (
+                COREWEBVIEW2_PROCESS_FAILED_REASON_PROFILE_DELETED,
+                "profileDeleted",
+            ),
+        ] {
+            assert_eq!(name(&FAILED_REASONS, constant.0), expected);
+        }
+        assert_eq!(name(&FAILED_REASONS, 7), "normalExit");
+        assert_eq!(name(&FAILED_REASONS, 8), "8");
+        assert_eq!(name(&FAILED_KINDS, -1), "-1");
+    }
+}

@@ -9,7 +9,9 @@ mod log;
 mod pages;
 mod pins;
 mod policies;
+mod relay;
 mod views;
+mod wire;
 
 use pins::Refusal;
 use serde_json::json;
@@ -48,6 +50,10 @@ fn run() -> Result<(), Refusal> {
     let runtime = folder.join("webview2");
     let ui = folder.join("ui");
 
+    // First, so that the values are in the log whatever else is refused (ADR-0015 item 8).
+    let policies = policies::read(&name).map_err(|e| Refusal::pin("policy", e))?;
+    log::event("shell.policies", json!({"policies": policies}));
+    pins::check_policies(&policies)?;
     pins::check_runtime(&runtime)?;
     pins::check_environment(std::env::vars_os(), &runtime)?;
     let app_root = std::env::var_os("UTAI_APP_ROOT")
@@ -57,8 +63,6 @@ fn run() -> Result<(), Refusal> {
     if !ui.join("index.html").is_file() {
         return Err(Refusal::window("the pages of the UI are missing"));
     }
-    let policies = policies::read(&name).map_err(|e| Refusal::pin("policy", e))?;
-    pins::check_policies(&policies)?;
     let folders = Folders {
         user_data: pins::user_data_folder(&app_root),
         runtime: runtime.clone(),
@@ -86,7 +90,7 @@ fn run() -> Result<(), Refusal> {
                 header(hop::BATCH_HEADER),
             ) {
                 (&Method::POST, Some(page), Some(batch)) => {
-                    views::receive(context.webview_label(), page, batch, request.body())
+                    relay::receive(context.webview_label(), page, batch, request.body())
                 }
                 _ => StatusCode::BAD_REQUEST,
             };

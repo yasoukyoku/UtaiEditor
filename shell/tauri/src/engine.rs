@@ -16,7 +16,13 @@ use windows::core::{Error, HSTRING, Interface, PWSTR, Result};
 
 /// The browser arguments of every window. Passing any replaces the default ones of wry, so its two features that draw
 /// Edge's own interface over the page stay switched off here.
-const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+///
+/// The engine has no business on the network, and the other two arguments keep it off: no name or address resolves, and
+/// no proxy is asked. Without them a navigation that the shell blocks still sends its request, and the request that
+/// follows a blocked popup goes past the shell to port 80 of this machine (both measured on 158). Files of the UI are
+/// not affected, because the shell answers for its origin before any name is looked up.
+const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
+    --host-resolver-rules=\"MAP * ~NOTFOUND\" --no-proxy-server";
 
 /// Must run on the main thread with COM initialised, outside every WebView2 event handler.
 pub fn create(runtime: &Path, user_data: &Path) -> Result<ICoreWebView2Environment> {

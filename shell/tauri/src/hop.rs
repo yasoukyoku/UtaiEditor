@@ -16,7 +16,8 @@ const MAX_BATCH_BYTES: usize = 3 * MAX_MESSAGE_BYTES as usize + 4096;
 const REMEMBERED_PAGES: usize = 8;
 
 /// Requests and notifications of a page that the shell passes on to core. Everything else is refused: a page has no
-/// business with the messages between the processes.
+/// business with the messages between the processes. The one exception is session.stats, which the endpoint of the page
+/// answers itself with the counters of that page.
 const TO_CORE: &[&str] = &[
     TASK_CANCEL,
     TASK_LIST,
@@ -253,12 +254,15 @@ mod tests {
         );
         assert_eq!(pages.current.as_ref().unwrap().id, "p2");
         for n in 3..40 {
-            pages
-                .receive(&format!("p{n}"), "1", text.as_bytes(), 0)
-                .unwrap();
+            let page = format!("p{n}");
+            pages.receive(&page, "1", text.as_bytes(), 0).unwrap();
         }
-        assert_eq!(pages.former.len(), REMEMBERED_PAGES);
-        assert_eq!(pages.former.back().unwrap(), "p38");
+        // A handful of former pages is remembered, not all of them: a late request is at most a reload or two old.
+        let late = |pages: &mut Pages, page| pages.receive(page, "9", text.as_bytes(), 0).err();
+        for page in ["p31", "p35", "p38"] {
+            assert_eq!(late(&mut pages, page), Some(StatusCode::GONE), "{page}");
+        }
+        assert_eq!(pages.former.len(), 8);
     }
 
     #[test]
@@ -286,6 +290,67 @@ mod tests {
             Some(StatusCode::PAYLOAD_TOO_LARGE)
         );
         assert!(pages.current.is_none());
+    }
+
+    #[test]
+    fn the_largest_batch_of_the_page_fits() {
+        // The page fills a batch up to 1 048 576 UTF-16 units, a newline for each message included; a character of
+        // Japanese or Chinese text is one unit and three bytes.
+        let around = request(1, SETTINGS_SET, json!({"key": "k", "value": ""})).len();
+        let units = 1_048_576 / 4 - 1;
+        let message = |id| {
+            let text = "\u{3042}".repeat(units - around);
+            request(id, SETTINGS_SET, json!({"key": "k", "value": text}))
+        };
+        let batch = [1, 2, 3, 4].map(message).join("\n");
+        assert_eq!(batch.encode_utf16().count(), 1_048_575);
+        assert!(batch.len() > 3_140_000);
+        let received = Pages::default()
+            .receive("p", "1", batch.as_bytes(), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests(&received).len(), 4);
+        assert!(
+            requests(&received)
+                .iter()
+                .all(|r| r.starts_with("settings.set"))
+        );
+    }
+
+    #[test]
+    fn both_ends_of_the_hop_use_the_same_names() {
+        let port = include_str!("../../../ui/src/bridge/webView2Port.ts");
+        for (name, value) in [
+            ("RPC_PATH", PATH),
+            ("PAGE_HEADER", PAGE_HEADER),
+            ("BATCH_HEADER", BATCH_HEADER),
+        ] {
+            let line = format!("export const {name} = \"{value}\";");
+            assert!(port.contains(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_page_reads_its_own_counters_and_no_other_message_between_processes() {
+        let mut pages = Pages::default();
+        let batch = [
+            request(1, SESSION_STATS, json!({})),
+            request(2, ENGINE_COUNTERS, json!({})),
+        ]
+        .join("\n");
+        let received = pages
+            .receive("p", "1", batch.as_bytes(), 0)
+            .unwrap()
+            .unwrap();
+        let [
+            Event::Reply(Envelope::Response { result, .. }),
+            Event::Message(_),
+        ] = received.events.as_slice()
+        else {
+            panic!("{:?}", received.events);
+        };
+        assert_eq!(result["byMethod"]["session.stats"]["msgsIn"], 1);
+        assert!(result["byMethod"].get(ENGINE_COUNTERS).is_none());
     }
 
     #[test]

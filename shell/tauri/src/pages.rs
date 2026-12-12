@@ -34,10 +34,10 @@ pub fn address(query: &[(&str, &str)]) -> Url {
     url
 }
 
-/// A window shows the UI's page and nothing else: no other page, no other origin, no file dropped on it.
+/// A window shows the UI's page and nothing else: no other page, no other origin, no file dropped on it. The empty page
+/// that a window starts with is there before this is asked.
 pub fn may_show(url: &Url) -> bool {
-    url.as_str() == "about:blank"
-        || (url.origin().ascii_serialization() == ORIGIN && url.path() == PAGE)
+    url.origin().ascii_serialization() == ORIGIN && url.path() == PAGE
 }
 
 /// The file behind a request path, with its type. Names are lowercase or mixed ASCII as the build writes them; anything
@@ -107,9 +107,9 @@ mod tests {
             "http://utai-ui.localhost/index.html?window=w2&params=%7B%22name%22%3A%22a+%26+b%22%2C%22n%22%3A1%7D"
         );
         assert!(may_show(&own));
-        for allowed in ["about:blank", "http://utai-ui.localhost/index.html#x"] {
-            assert!(may_show(&Url::parse(allowed).unwrap()), "{allowed}");
-        }
+        assert!(may_show(
+            &Url::parse("http://utai-ui.localhost/index.html#x").unwrap()
+        ));
         for refused in [
             "https://utai-ui.localhost/index.html",
             "http://utai-ui.localhost:8080/index.html",
@@ -118,6 +118,7 @@ mod tests {
             "http://utai-ui.localhost/",
             "http://utai-ui.localhost/assets/a.svg",
             "http://utai-ui.localhost/index.html/x",
+            "about:blank",
             "about:srcdoc",
             "file:///index.html",
             "data:text/html,x",
@@ -173,6 +174,8 @@ mod tests {
             "/Com1.html",
             "/aux.b.css",
             "/con/a.js",
+            "/prn.js",
+            "/lpt9.js",
             "/\u{661}.js",
             "/a\0.js",
         ] {
@@ -197,6 +200,7 @@ mod tests {
             "text/javascript; charset=utf-8"
         );
         assert_eq!(found.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(found.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(missing, [StatusCode::NOT_FOUND; 3]);
     }
 }
