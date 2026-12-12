@@ -299,8 +299,9 @@ pub enum Event {
 /// frame it decodes can give the peer its role, as only that frame can complete a handshake: a valid session.hello
 /// request on a side that has not sent its own hello, or the result of its own hello. The role is taken over also when
 /// the major version is then refused, so that the errors of later frames name it however the bytes are split. Any other
-/// session.hello request is answered with -32600 and an IPC_FRAME_MALFORMED that names the peer, which also comes as a
-/// ProtocolError, and is not delivered as a message.
+/// valid session.hello request whose id is not open already is answered with -32600 and an IPC_FRAME_MALFORMED that
+/// names the peer, which also comes as a ProtocolError, and is not delivered as a message. A hello with invalid params
+/// gets the -32602 of any invalid request, and one whose id is open gets only the duplicate-id diagnostic.
 pub struct Endpoint {
     decoder: Decoder,
     max: usize,
@@ -682,6 +683,38 @@ impl Endpoint {
     }
     /// Forgets an incoming request without answering it, as a runner does when it gives an automatic reply up, so that
     /// its id is not kept for the rest of the connection. Returns whether the request was registered.
+    /// Encodes a reply with the rule that a Connection applies to its automatic replies, for a host that drives the
+    /// endpoint itself: a reply too large for the peer is replaced by a -32603 error response that carries the size
+    /// error, and a request whose reply cannot be sent at all is released (see forget_request), so that a peer cannot
+    /// make the endpoint keep it. Returns the frame to send, if any, and the error that the reply met.
+    pub fn send_reply_or_replace(
+        &mut self,
+        reply: &Envelope,
+    ) -> (Option<Vec<u8>>, Option<ErrorObject>) {
+        let error = match self.send_reply(reply) {
+            Ok(bytes) => return (Some(bytes), None),
+            Err(error) => error,
+        };
+        let id = match reply {
+            Envelope::Response { id, .. } => Some(id.clone()),
+            Envelope::Error { id, .. } => id.clone(),
+            _ => None,
+        };
+        let Some(id) = id else {
+            return (None, Some(error));
+        };
+        if error.code == constants::IPC_MESSAGE_TOO_LARGE {
+            let replacement = Envelope::Error {
+                id: Some(id.clone()),
+                error: crate::RpcError::protocol(constants::INTERNAL_ERROR, error.clone()),
+            };
+            if let Ok(bytes) = self.send_reply(&replacement) {
+                return (Some(bytes), Some(error));
+            }
+        }
+        self.forget_request(&id);
+        (None, Some(error))
+    }
     pub fn forget_request(&mut self, id: &Id) -> bool {
         self.incoming.remove(id).is_some()
     }

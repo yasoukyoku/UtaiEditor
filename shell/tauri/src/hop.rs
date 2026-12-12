@@ -4,8 +4,8 @@
 use crate::{PAGE, SHELL};
 use std::collections::VecDeque;
 use tauri::http::StatusCode;
-use utai_ipc::{Endpoint, Envelope, Event, Frame, RpcError};
-use utai_protocol::constants::{self, MAX_MESSAGE_BYTES};
+use utai_ipc::{Endpoint, Envelope, Event, Frame};
+use utai_protocol::constants::MAX_MESSAGE_BYTES;
 use utai_protocol::methods::*;
 use utai_protocol::types::{ErrorObject, SessionStatsResult};
 
@@ -73,45 +73,28 @@ impl Page {
             endpoint: Endpoint::new(MAX_MESSAGE_BYTES as usize, now_qpc, SHELL, Some(PAGE)),
         }
     }
-    /// The text of a message to this page.
-    pub fn encode(&mut self, message: &Envelope) -> Result<String, ErrorObject> {
-        let framed = self.endpoint.send_reply(message)?;
-        let start = framed.windows(4).position(|w| w == b"\r\n\r\n");
-        let body = framed[start.map_or(0, |at| at + 4)..].to_vec();
-        String::from_utf8(body).map_err(|e| utai_ipc::malformed(SHELL, e.to_string()))
-    }
     /// The text of a message to this page, with the rule a Connection applies to its automatic replies: an answer
     /// that is too large is replaced by a -32603 error response carrying the size error, and a request whose answer
     /// cannot be sent at all is released, so that a page cannot make the endpoint keep it. Returns the text to post,
     /// if any, and the error the message met.
     pub fn encode_reply(&mut self, message: &Envelope) -> (Option<String>, Option<ErrorObject>) {
-        let error = match self.encode(message) {
-            Ok(text) => return (Some(text), None),
-            Err(error) => error,
-        };
-        let id = match message {
-            Envelope::Response { id, .. } => Some(id.clone()),
-            Envelope::Error { id, .. } => id.clone(),
-            _ => None,
-        };
-        let Some(id) = id else {
-            return (None, Some(error));
-        };
-        if error.code == constants::IPC_MESSAGE_TOO_LARGE {
-            let replacement = Envelope::Error {
-                id: Some(id.clone()),
-                error: RpcError::protocol(constants::INTERNAL_ERROR, error.clone()),
-            };
-            if let Ok(text) = self.encode(&replacement) {
-                return (Some(text), Some(error));
-            }
+        let (framed, error) = self.endpoint.send_reply_or_replace(message);
+        match framed.map(body_text) {
+            Some(Ok(text)) => (Some(text), error),
+            Some(Err(failure)) => (None, Some(error.unwrap_or(failure))),
+            None => (None, error),
         }
-        self.endpoint.forget_request(&id);
-        (None, Some(error))
     }
     pub fn stats(&self) -> SessionStatsResult {
         self.endpoint.stats.result()
     }
+}
+
+/// The JSON body of a frame, which is what a page receives.
+fn body_text(framed: Vec<u8>) -> Result<String, ErrorObject> {
+    let start = framed.windows(4).position(|w| w == b"\r\n\r\n");
+    let body = framed[start.map_or(0, |at| at + 4)..].to_vec();
+    String::from_utf8(body).map_err(|e| utai_ipc::malformed(SHELL, e.to_string()))
 }
 
 /// What a batch led to.
@@ -410,7 +393,7 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 Event::Reply(reply) => {
-                    Some(serde_json::from_str(&page.encode(reply).unwrap()).unwrap())
+                    Some(serde_json::from_str(&page.encode_reply(reply).0.unwrap()).unwrap())
                 }
                 _ => None,
             })
@@ -481,12 +464,15 @@ mod tests {
             id: utai_ipc::Id::Number(9),
             result: json!({"tasks": []}),
         };
-        let sent = page.encode(&reply).unwrap();
+        let sent = page.encode_reply(&reply).0.unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&sent).unwrap(),
             json!({"jsonrpc": "2.0", "id": 9, "result": {"tasks": []}})
         );
-        assert!(page.encode(&reply).is_err(), "a request has one answer");
+        assert!(
+            page.encode_reply(&reply).0.is_none(),
+            "a request has one answer"
+        );
         let stats = page.stats();
         assert_eq!(stats.since_qpc, 77);
         let row = &stats.by_method[TASK_LIST];
