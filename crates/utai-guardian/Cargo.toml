@@ -10,3 +10,29 @@ license = "GPL-3.0-or-later"
 [[bin]]
 name = "UtaiEditor"
 path = "src/main.rs"
+
+[features]
+# Accepts the diagnostic methods of the contract; never in a release.
+diag = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+utai-errors = { path = "../utai-errors" }
+utai-ipc = { path = "../utai-ipc" }
+utai-log = { path = "../utai-log" }
+utai-protocol = { path = "../utai-protocol" }
+utai-supervise = { path = "../utai-supervise" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

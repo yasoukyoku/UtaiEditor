@@ -8,12 +8,8 @@ utai-crash
 utai-doc
 utai-fake-backend
 utai-gpu-registry
-utai-guardian
 utai-jobs
-utai-log
 utai-ort-sys
 utai-probe
 utai-storage
-utai-supervise
-utai-test-child
 utai-wer-module

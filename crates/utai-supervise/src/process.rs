@@ -1,0 +1,630 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    Error, Result, classify,
+    environment::Environment,
+    exit_code_name,
+    output::{DRAIN_GRACE, Output},
+    quoting::command_line,
+};
+use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
+    mem,
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::PathBuf,
+    ptr,
+    sync::Arc,
+    time::Instant,
+};
+use utai_log::TextLog;
+use utai_protocol::constants::LOG_ROTATION_BYTES;
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::SECURITY_ATTRIBUTES,
+    Storage::FileSystem::*,
+    System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
+};
+
+fn owned(raw: HANDLE, call: &'static str) -> Result<OwnedHandle> {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(Error::last(call));
+    }
+    // SAFETY: A successful creation/open transferred one newly owned handle.
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+fn wide(s: &OsStr) -> Result<Vec<u16>> {
+    let mut units: Vec<_> = s.encode_wide().collect();
+    if units.contains(&0) {
+        return Err(Error::invalid("UTF-16 argument"));
+    }
+    units.push(0);
+    Ok(units)
+}
+pub struct Job {
+    handle: OwnedHandle,
+}
+#[derive(Debug)]
+pub struct Member {
+    pub pid: u32,
+    pub process_start_time: String,
+    pub in_our_job: bool,
+    pub in_any_job: bool,
+}
+#[derive(Debug)]
+pub struct MemberSkip {
+    pub pid: u32,
+    pub error: Error,
+}
+#[derive(Debug)]
+pub struct MemberSnapshot {
+    pub members: Vec<Member>,
+    pub skipped: Vec<MemberSkip>,
+}
+#[derive(Debug)]
+pub enum TargetError {
+    NotInJob,
+    Mismatch,
+    Call(Error),
+}
+impl Job {
+    pub fn new() -> Result<Self> {
+        // SAFETY: Null attributes explicitly create a non-inheritable unnamed job.
+        let handle = owned(
+            unsafe { CreateJobObjectW(ptr::null(), ptr::null()) },
+            "CreateJobObjectW",
+        )?;
+        // SAFETY: Zero initialization is valid for this input structure.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: The live job and correctly sized limit structure are valid.
+        if unsafe {
+            SetInformationJobObject(
+                handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                mem::size_of_val(&limits) as u32,
+            )
+        } == 0
+        {
+            return Err(Error::last("SetInformationJobObject"));
+        }
+        Ok(Self { handle })
+    }
+    pub fn members(&self) -> Result<Vec<Member>> {
+        Ok(self.members_with_skips()?.members)
+    }
+    pub fn members_with_skips(&self) -> Result<MemberSnapshot> {
+        let mut capacity = 32;
+        let ids = loop {
+            let bytes = mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()
+                + capacity * mem::size_of::<usize>();
+            let mut storage = vec![0usize; bytes.div_ceil(mem::size_of::<usize>())];
+            // SAFETY: Aligned storage has room for the fixed header and id array.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.handle.as_raw_handle(),
+                    JobObjectBasicProcessIdList,
+                    storage.as_mut_ptr().cast(),
+                    (storage.len() * mem::size_of::<usize>()) as u32,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                let error = Error::last("QueryInformationJobObject");
+                if error.os_error == ERROR_MORE_DATA {
+                    capacity *= 2;
+                    continue;
+                }
+                return Err(error);
+            }
+            let list = storage.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+            // SAFETY: The query initialized the header in aligned storage. No
+            // reference to the fixed-size struct bounds the variable-length array.
+            let count = unsafe { ptr::addr_of!((*list).NumberOfProcessIdsInList).read() } as usize;
+            let offset = mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+            let supplied =
+                (storage.len() * mem::size_of::<usize>() - offset) / mem::size_of::<usize>();
+            if count > supplied {
+                return Err(Error::invalid("QueryInformationJobObject id count"));
+            }
+            // SAFETY: The checked count fits the supplied allocation, and the id
+            // pointer derives directly from that allocation rather than a field reference.
+            let ids =
+                unsafe { std::slice::from_raw_parts(storage.as_ptr().byte_add(offset), count) }
+                    .to_vec();
+            break ids;
+        };
+        let mut members = Vec::new();
+        let mut skipped = Vec::new();
+        for pid in ids {
+            // SAFETY: Opened only for a snapshot; the resulting handle binds all queries.
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid as u32,
+                )
+            };
+            let handle = match owned(raw, "OpenProcess job member") {
+                Ok(handle) => handle,
+                Err(e) if e.os_error == ERROR_INVALID_PARAMETER => continue,
+                Err(error) => {
+                    skipped.push(MemberSkip {
+                        pid: pid as u32,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            let process_start_time = match creation_time(&handle) {
+                Ok(time) => time.to_string(),
+                Err(error) => {
+                    skipped.push(MemberSkip {
+                        pid: pid as u32,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            // SAFETY: The same handle also grants synchronization. A dead
+            // process may still be openable while its original handle is held.
+            match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+                WAIT_OBJECT_0 => continue,
+                WAIT_TIMEOUT => {}
+                _ => return Err(Error::last("WaitForSingleObject job member")),
+            }
+            if !in_job(&handle, self.handle.as_raw_handle())? {
+                continue;
+            }
+            members.push(Member {
+                pid: pid as u32,
+                process_start_time,
+                in_our_job: true,
+                in_any_job: in_job(&handle, ptr::null_mut())?,
+            });
+        }
+        Ok(MemberSnapshot { members, skipped })
+    }
+    pub fn terminate_member(
+        &self,
+        pid: u32,
+        start: &str,
+        code: u32,
+    ) -> std::result::Result<(), TargetError> {
+        // SAFETY: One open acquires the rights for identity, membership and termination.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        let handle =
+            owned(raw, "OpenProcess diagnostic target").map_err(|_| TargetError::Mismatch)?;
+        let time = creation_time(&handle).map_err(TargetError::Call)?;
+        if time.to_string() != start {
+            return Err(TargetError::Mismatch);
+        }
+        // SAFETY: The same opened handle grants synchronization. An ended
+        // process can still have the matching creation time while handles remain.
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => return Err(TargetError::Mismatch),
+            WAIT_TIMEOUT => {}
+            _ => {
+                return Err(TargetError::Call(Error::last(
+                    "WaitForSingleObject diagnostic target",
+                )));
+            }
+        }
+        if !in_job(&handle, self.handle.as_raw_handle()).map_err(TargetError::Call)? {
+            return Err(TargetError::NotInJob);
+        }
+        terminate(&handle, code).map_err(TargetError::Call)
+    }
+    pub fn spawn(&self, spec: &Spawn) -> Result<Child> {
+        self.spawn_registered(spec, |_| {})
+    }
+    /// Register the held identity after assignment and before the primary thread runs.
+    pub fn spawn_registered(
+        &self,
+        spec: &Spawn,
+        register: impl FnOnce(&Arc<Process>),
+    ) -> Result<Child> {
+        let mut command = command_line(&spec.exe, &spec.args)?;
+        let exe = wide(spec.exe.as_os_str())?;
+        if !spec.current_dir.is_absolute() {
+            return Err(Error::invalid("absolute child current directory"));
+        }
+        let current_dir = wide(spec.current_dir.as_os_str())?;
+        let environment = spec.environment.build()?;
+        let output = Output::new(
+            TextLog::new(&spec.log_dir, &spec.instance, &spec.run, LOG_ROTATION_BYTES)
+                .map_err(|e| Error::io("open child output", e))?,
+        );
+        let (out_read, out_write) = pipe()?;
+        let (err_read, err_write) = pipe()?;
+        let attributes = inheritable();
+        let nul = wide(OsStr::new("NUL"))?;
+        // SAFETY: NUL is a terminated device name; only the child inherits this read handle.
+        let input = owned(
+            unsafe {
+                CreateFileW(
+                    nul.as_ptr(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &attributes,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    ptr::null_mut(),
+                )
+            },
+            "CreateFileW NUL",
+        )?;
+        let handles = [
+            input.as_raw_handle(),
+            out_write.as_raw_handle(),
+            err_write.as_raw_handle(),
+        ];
+        let mut list = Attributes::new()?;
+        // SAFETY: The attribute's value points to exactly the three live inheritable
+        // standard handles, retained until CreateProcessW returns.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                list.pointer(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                mem::size_of_val(&handles),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Err(Error::last("UpdateProcThreadAttribute"));
+        }
+        // SAFETY: Zero is the initial state of both startup and output structures.
+        let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
+        startup.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = handles[0];
+        startup.StartupInfo.hStdOutput = handles[1];
+        startup.StartupInfo.hStdError = handles[2];
+        startup.lpAttributeList = list.pointer();
+        // SAFETY: Zero is valid before CreateProcessW fills PROCESS_INFORMATION.
+        let mut info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+        // SAFETY: All terminated strings, the mutable command, explicit environment,
+        // attribute storage and standard handles remain live for the entire call.
+        let created = unsafe {
+            CreateProcessW(
+                exe.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                environment.as_ptr().cast(),
+                current_dir.as_ptr(),
+                (&raw const startup).cast(),
+                &mut info,
+            )
+        };
+        let create_error = if created == 0 {
+            Some(Error::last("CreateProcessW"))
+        } else {
+            None
+        };
+        // No guardian copy of a child's pipe ends survives this point.
+        drop((input, out_write, err_write));
+        if let Some(error) = create_error {
+            return Err(error);
+        }
+        let process_handle = owned(info.hProcess, "CreateProcessW process handle")?;
+        let thread_handle = owned(info.hThread, "CreateProcessW thread handle")
+            .map_err(|error| cleanup_start(&process_handle, error))?;
+        let started = (|| {
+            // SAFETY: The process is still suspended and both handles are held.
+            if unsafe {
+                AssignProcessToJobObject(
+                    self.handle.as_raw_handle(),
+                    process_handle.as_raw_handle(),
+                )
+            } == 0
+            {
+                return Err(Error::last("AssignProcessToJobObject"));
+            }
+            let creation_time = creation_time(&process_handle)?;
+            output.start(File::from(out_read), 0)?;
+            output.start(File::from(err_read), 1)?;
+            Ok(creation_time)
+        })();
+        let creation_time = match started {
+            Ok(time) => time,
+            Err(error) => return Err(cleanup_start(&process_handle, error)),
+        };
+        let process = Arc::new(Process {
+            handle: process_handle,
+            pid: info.dwProcessId,
+            creation_time,
+        });
+        if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| register(&process)))
+        {
+            // The child is still suspended: end it before the panic goes on.
+            let _ = cleanup_start(
+                &process.handle,
+                Error {
+                    call: "registration callback",
+                    os_error: 0,
+                    cleanup: vec![],
+                },
+            );
+            std::panic::resume_unwind(payload);
+        }
+        let resumed = (|| {
+            // SAFETY: This is the primary thread returned by our suspended creation.
+            if unsafe { ResumeThread(thread_handle.as_raw_handle()) } == u32::MAX {
+                return Err(Error::last("ResumeThread"));
+            }
+            Ok(())
+        })();
+        if let Err(error) = resumed {
+            return Err(cleanup_start(&process.handle, error));
+        }
+        Ok(Child {
+            process,
+            output,
+            role: spec.role.clone(),
+            instance: spec.instance.clone(),
+        })
+    }
+}
+fn cleanup_start(handle: &OwnedHandle, mut error: Error) -> Error {
+    if let Err(cleanup) = terminate(handle, 1) {
+        error.cleanup.push(cleanup);
+    }
+    // SAFETY: Reap only our held process, with a bounded cleanup wait.
+    match unsafe { WaitForSingleObject(handle.as_raw_handle(), 5000) } {
+        WAIT_OBJECT_0 => {}
+        WAIT_TIMEOUT => error.cleanup.push(Error {
+            call: "WaitForSingleObject start cleanup",
+            os_error: WAIT_TIMEOUT,
+            cleanup: vec![],
+        }),
+        _ => error
+            .cleanup
+            .push(Error::last("WaitForSingleObject start cleanup")),
+    }
+    error
+}
+fn inheritable() -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
+        nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    }
+}
+fn pipe() -> Result<(OwnedHandle, OwnedHandle)> {
+    let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: Null attributes create both ends non-inheritable from the start.
+    if unsafe { CreatePipe(&mut read, &mut write, ptr::null(), 0) } == 0 {
+        return Err(Error::last("CreatePipe"));
+    }
+    let read = owned(read, "CreatePipe read")?;
+    let write = owned(write, "CreatePipe write")?;
+    // SAFETY: Only the child's write end is made inheritable.
+    if unsafe {
+        SetHandleInformation(
+            write.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    } == 0
+    {
+        return Err(Error::last("SetHandleInformation"));
+    }
+    Ok((read, write))
+}
+struct Attributes(Vec<usize>);
+impl Attributes {
+    fn new() -> Result<Self> {
+        let mut bytes = 0;
+        // SAFETY: The documented sizing query writes only the required size.
+        unsafe {
+            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes);
+        }
+        if bytes == 0 {
+            return Err(Error::last("InitializeProcThreadAttributeList size"));
+        }
+        let mut storage = vec![0usize; bytes.div_ceil(mem::size_of::<usize>())];
+        // SAFETY: Storage is pointer-aligned and at least the queried size.
+        if unsafe {
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
+        } == 0
+        {
+            // Do not delete an uninitialized attribute list.
+            let error = Error::last("InitializeProcThreadAttributeList");
+            return Err(error);
+        }
+        Ok(Self(storage))
+    }
+    fn pointer(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr().cast()
+    }
+}
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: This list was initialized once and remains live until deletion.
+        unsafe {
+            DeleteProcThreadAttributeList(self.pointer());
+        }
+    }
+}
+pub struct Spawn {
+    pub exe: PathBuf,
+    pub args: Vec<OsString>,
+    pub current_dir: PathBuf,
+    pub environment: Environment,
+    pub log_dir: PathBuf,
+    pub role: String,
+    pub instance: String,
+    pub run: String,
+}
+pub struct Process {
+    handle: OwnedHandle,
+    pid: u32,
+    creation_time: u64,
+}
+impl Process {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+    pub fn process_start_time(&self) -> String {
+        self.creation_time.to_string()
+    }
+    pub fn is_running(&self) -> Result<bool> {
+        // SAFETY: The process handle is retained from creation and grants synchronization.
+        match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } {
+            WAIT_TIMEOUT => Ok(true),
+            WAIT_OBJECT_0 => Ok(false),
+            _ => Err(Error::last("WaitForSingleObject")),
+        }
+    }
+    pub fn terminate(&self, code: u32) -> Result<()> {
+        terminate(&self.handle, code)
+    }
+    pub fn wait_until(&self, deadline: Instant) -> Result<bool> {
+        let millis = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min((INFINITE - 1) as u128) as u32;
+        // SAFETY: A held process handle remains valid even after the process ends.
+        match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), millis) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(Error::last("WaitForSingleObject")),
+        }
+    }
+}
+pub struct Child {
+    pub process: Arc<Process>,
+    output: Arc<Output>,
+    role: String,
+    instance: String,
+}
+#[derive(Debug)]
+pub struct EndReport {
+    pub role: String,
+    pub instance: String,
+    pub pid: u32,
+    pub process_start_time: String,
+    pub exit_code: u32,
+    pub exit_code_name: &'static str,
+    pub end_class: Option<&'static str>,
+    pub stdio_log_path: PathBuf,
+    pub last_log_lines: Vec<String>,
+    pub output_error: Option<Error>,
+}
+#[derive(Debug)]
+pub struct EndFailure {
+    pub error: Error,
+    pub exit_code: Option<u32>,
+    pub end_class: Option<&'static str>,
+    pub stdio_log_path: Option<PathBuf>,
+    pub last_log_lines: Vec<String>,
+}
+impl Child {
+    fn failure(&self, error: Error, exit_code: Option<u32>, done: bool) -> Box<EndFailure> {
+        let (stdio_log_path, last_log_lines) = self.output.partial_snapshot();
+        Box::new(EndFailure {
+            error,
+            exit_code,
+            end_class: exit_code.and_then(|code| classify(code, done)),
+            stdio_log_path,
+            last_log_lines,
+        })
+    }
+    /// Intended for one waiter thread per child. The callback shares the drain
+    /// deadline and supplies facts from a session without coupling this library to IPC.
+    pub fn wait(self, session: impl FnOnce(Instant) -> bool) -> Result<EndReport> {
+        self.wait_report(session).map_err(|failure| failure.error)
+    }
+    /// Preserve the exit code if a later output snapshot fails.
+    pub fn wait_report(
+        self,
+        session: impl FnOnce(Instant) -> bool,
+    ) -> std::result::Result<EndReport, Box<EndFailure>> {
+        // SAFETY: This waiter owns a reference to the original process handle.
+        if unsafe { WaitForSingleObject(self.process.handle.as_raw_handle(), INFINITE) }
+            != WAIT_OBJECT_0
+        {
+            return Err(self.failure(Error::last("WaitForSingleObject"), None, false));
+        }
+        let mut code = 0;
+        // SAFETY: The process has ended and the output points to a live DWORD.
+        if unsafe { GetExitCodeProcess(self.process.handle.as_raw_handle(), &mut code) } == 0 {
+            return Err(self.failure(Error::last("GetExitCodeProcess"), None, false));
+        }
+        let deadline = Instant::now() + DRAIN_GRACE;
+        self.output.wait(deadline);
+        let done = session(deadline);
+        let (stdio_log_path, last_log_lines, output_error) = self
+            .output
+            .snapshot()
+            .map_err(|error| self.failure(error, Some(code), done))?;
+        Ok(EndReport {
+            role: self.role,
+            instance: self.instance,
+            pid: self.process.pid,
+            process_start_time: self.process.process_start_time(),
+            exit_code: code,
+            exit_code_name: exit_code_name(code),
+            end_class: classify(code, done),
+            stdio_log_path,
+            last_log_lines,
+            output_error,
+        })
+    }
+}
+fn creation_time(handle: &OwnedHandle) -> Result<u64> {
+    let (mut start, mut end, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: All output pointers are live and this held handle grants query rights.
+    if unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(Error::last("GetProcessTimes"));
+    }
+    Ok(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
+}
+fn in_job(handle: &OwnedHandle, job: HANDLE) -> Result<bool> {
+    let mut result = 0;
+    // SAFETY: Both handles are live (or job is null for the any-job query).
+    if unsafe { IsProcessInJob(handle.as_raw_handle(), job, &mut result) } == 0 {
+        return Err(Error::last("IsProcessInJob"));
+    }
+    Ok(result != 0)
+}
+fn terminate(handle: &OwnedHandle, code: u32) -> Result<()> {
+    // SAFETY: The original or validated handle grants PROCESS_TERMINATE.
+    if unsafe { TerminateProcess(handle.as_raw_handle(), code) } == 0 {
+        return Err(Error::last("TerminateProcess"));
+    }
+    Ok(())
+}

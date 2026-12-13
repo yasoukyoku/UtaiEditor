@@ -9,6 +9,8 @@ pub use connection::{
     SendWait, Sender,
 };
 pub use names::RunId;
+#[doc(hidden)]
+pub mod clock_pattern;
 pub mod framing;
 #[cfg(windows)]
 pub mod pipe;

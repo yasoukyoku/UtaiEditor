@@ -3441,6 +3441,16 @@ version = "0.0.0"
 [[package]]
 name = "utai-guardian"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "utai-errors",
+ "utai-ipc",
+ "utai-log",
+ "utai-protocol",
+ "utai-supervise",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "utai-ipc"
@@ -3459,6 +3469,12 @@ version = "0.0.0"
 [[package]]
 name = "utai-log"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "utai-protocol",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "utai-ort-sys"
@@ -3505,10 +3521,21 @@ version = "0.0.0"
 [[package]]
 name = "utai-supervise"
 version = "0.0.0"
+dependencies = [
+ "utai-log",
+ "utai-protocol",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "utai-test-child"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "utai-ipc",
+ "utai-protocol",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "utai-wer-module"

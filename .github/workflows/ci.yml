@@ -101,6 +101,15 @@ jobs:
       - name: Tests of the shell with the diagnostic methods
         run: cargo test --locked --offline -p utai-shell-tauri --features diag
 
+      - name: Clippy of the guardian with the diagnostic methods
+        run: cargo clippy --locked --offline -p utai-guardian --features diag --all-targets -- -D warnings
+
+      - name: Build the test child
+        run: cargo build --locked --offline -p utai-test-child
+
+      - name: Tests of the guardian with the diagnostic methods
+        run: cargo test --locked --offline -p utai-guardian --features diag
+
       - name: Security advisories
         run: cargo deny --locked check advisories
 

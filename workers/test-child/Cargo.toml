@@ -10,3 +10,19 @@ license = "GPL-3.0-or-later"
 [[bin]]
 name = "test-child"
 path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+utai-ipc = { path = "../../crates/utai-ipc" }
+utai-protocol = { path = "../../crates/utai-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }

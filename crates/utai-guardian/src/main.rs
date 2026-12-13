@@ -1,3 +1,116 @@
-//! The guardian process, the launcher executable `UtaiEditor.exe`.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The guardian starts first, owns the job's only handle, and exits last.
+#![windows_subsystem = "windows"]
+mod plan;
+mod runtime;
+mod server;
+use std::{ffi::OsString, path::PathBuf};
+use utai_ipc::RunId;
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+};
 
-fn main() {}
+struct Options {
+    plan: PathBuf,
+    app_root: PathBuf,
+    run: RunId,
+}
+fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
+    let mut args = args.into_iter();
+    let (mut plan, mut app_root, mut run) = (None, None, None);
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or("option needs a value")?;
+        match flag.to_str() {
+            Some("--plan") if plan.is_none() => plan = Some(PathBuf::from(value)),
+            Some("--app-root") if app_root.is_none() => app_root = Some(PathBuf::from(value)),
+            Some("--run-id") if run.is_none() => {
+                run = Some(
+                    RunId::parse(value.to_str().ok_or("invalid run id")?)
+                        .map_err(str::to_string)?,
+                )
+            }
+            _ => return Err("unknown or repeated option".into()),
+        }
+    }
+    let plan = plan.ok_or("--plan is required")?;
+    let app_root = match app_root {
+        Some(root) => root,
+        None => std::env::current_exe()
+            .map_err(|_| "cannot locate guardian executable")?
+            .parent()
+            .ok_or("guardian executable has no folder")?
+            .into(),
+    };
+    if !app_root.is_absolute() {
+        return Err("--app-root must be absolute".into());
+    }
+    let run = match run {
+        Some(run) => run,
+        None => RunId::generate().map_err(|_| "run id generation failed")?,
+    };
+    Ok(Options {
+        plan,
+        app_root,
+        run,
+    })
+}
+fn main() {
+    // SAFETY: Set before argument parsing and any child starts; deliberately
+    // preserves WER (ADR-0013 item 5). The remaining flags are candidates.
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    }
+    let options = match parse(std::env::args_os().skip(1)) {
+        Ok(options) => options,
+        Err(_) => std::process::exit(1),
+    };
+    if runtime::run(options).is_err() {
+        std::process::exit(1);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_plan_argument_is_required_and_options_are_strict() {
+        assert!(parse([]).is_err());
+        let root = std::env::temp_dir();
+        let parsed = parse([
+            OsString::from("--app-root"),
+            root.clone().into(),
+            "--run-id".into(),
+            "0123456789abcdef0123456789abcdef".into(),
+            "--plan".into(),
+            "plan.json".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.plan, PathBuf::from("plan.json"));
+        assert_eq!(parsed.app_root, root);
+        assert!(parse(["--plan".into()]).is_err());
+        for args in [
+            vec!["--plan", "plan.json", "--unknown", "value"],
+            vec!["--plan", "one", "--plan", "two"],
+            vec!["--plan", "plan.json", "--app-root"],
+        ] {
+            assert!(parse(args.into_iter().map(OsString::from)).is_err());
+        }
+        assert!(
+            parse([
+                "--plan".into(),
+                "plan.json".into(),
+                "--app-root".into(),
+                "relative".into()
+            ])
+            .is_err()
+        );
+        assert!(
+            parse([
+                "--plan".into(),
+                "plan.json".into(),
+                "--run-id".into(),
+                "0123456789ABCDEF0123456789ABCDEF".into()
+            ])
+            .is_err()
+        );
+    }
+}

@@ -46,3 +46,21 @@ error-storage-cannot-read = UtaiEditor cannot read { $path } (system error { $os
 
 error-storage-corrupt = { $path } is damaged and cannot be loaded.
     .action = Restore the file from a backup if you have one. The details are in the log files.
+
+error-guardian-peer-refused = A program (process { $pid }) tried to connect to UtaiEditor as its { $role } part and was refused, because UtaiEditor did not start it or it did not identify itself correctly.
+    .action = No action is needed. If this keeps happening, report the problem with the log files.
+
+error-proc-start-failed = UtaiEditor could not start its { $role } part ({ $call } failed with system error { $os_error }).
+    .action = Restart UtaiEditor. If it keeps happening, check whether security software blocks UtaiEditor, and report the problem with the log files.
+
+error-proc-call-failed = UtaiEditor could not manage its parts ({ $call } failed with system error { $os_error }).
+    .action = Save your work and restart UtaiEditor. If it keeps happening, report the problem with the log files.
+
+error-diag-target-not-in-job = Diagnostics: process { $pid } does not belong to this UtaiEditor, so it was not ended.
+    .action = Name a process that this UtaiEditor started. This message appears only in diagnostic builds.
+
+error-diag-target-mismatch = Diagnostics: no running process has the id { $pid } together with the given start time, so nothing was ended.
+    .action = Request the current list of processes and use the start time it gives. This message appears only in diagnostic builds.
+
+error-diag-exit-code-invalid = Diagnostics: "{ $exit_code }" is not a valid exit code, so nothing was ended.
+    .action = Give the exit code as a decimal number, or as 0x followed by up to eight hexadecimal digits. This message appears only in diagnostic builds.

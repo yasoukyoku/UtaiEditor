@@ -94,6 +94,46 @@ export const errorCodes = {
       "path"
     ],
     "fluentId": "error-storage-corrupt"
+  },
+  "GUARDIAN_PEER_REFUSED": {
+    "params": [
+      "role",
+      "pid"
+    ],
+    "fluentId": "error-guardian-peer-refused"
+  },
+  "PROC_START_FAILED": {
+    "params": [
+      "role",
+      "call",
+      "os_error"
+    ],
+    "fluentId": "error-proc-start-failed"
+  },
+  "PROC_CALL_FAILED": {
+    "params": [
+      "call",
+      "os_error"
+    ],
+    "fluentId": "error-proc-call-failed"
+  },
+  "DIAG_TARGET_NOT_IN_JOB": {
+    "params": [
+      "pid"
+    ],
+    "fluentId": "error-diag-target-not-in-job"
+  },
+  "DIAG_TARGET_MISMATCH": {
+    "params": [
+      "pid"
+    ],
+    "fluentId": "error-diag-target-mismatch"
+  },
+  "DIAG_EXIT_CODE_INVALID": {
+    "params": [
+      "exit_code"
+    ],
+    "fluentId": "error-diag-exit-code-invalid"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;
