@@ -64,7 +64,8 @@ pub enum SendWait {
     /// queue has no room. The only mode for a thread that takes events.
     NoWait,
     /// Wait until this instant at most, then return `NoRoom`, also before the connection is ready.
-    /// A send that gives up leaves no turn and no counter behind.
+    /// A send that needs no wait goes even when the instant has passed. A send that gives up
+    /// leaves no turn and no counter behind.
     Until(Instant),
     /// Wait until the frame is queued or the connection ends.
     UntilEnd,
@@ -242,19 +243,22 @@ impl Sender {
         state.tickets.push_back(ticket);
         loop {
             let error = sending_error(&state);
-            if error.is_some() || matches!(wait, SendWait::Until(limit) if Instant::now() >= limit)
+            if error.is_none()
+                && state.ready.is_some()
+                && state.tickets.front() == Some(&ticket)
+                && room(&state)
+            {
+                break;
+            }
+            // A deadline limits the wait only: a send that finds its turn and room goes, even when the deadline has
+            // just passed.
+            if error.is_some()
+                || matches!(wait, SendWait::NoWait)
+                || matches!(wait, SendWait::Until(limit) if Instant::now() >= limit)
             {
                 state.tickets.retain(|value| *value != ticket);
                 self.shared.changed.notify_all();
                 return Err(error.unwrap_or(SendError::NoRoom));
-            }
-            if state.ready.is_some() && state.tickets.front() == Some(&ticket) && room(&state) {
-                break;
-            }
-            if matches!(wait, SendWait::NoWait) {
-                state.tickets.retain(|value| *value != ticket);
-                self.shared.changed.notify_all();
-                return Err(SendError::NoRoom);
             }
             state = self.shared.wait(
                 state,
@@ -296,6 +300,12 @@ impl Sender {
     }
     pub fn send_error(&self, id: Id, error: RpcError, wait: SendWait) -> Result<(), SendError> {
         self.send(wait, |endpoint| endpoint.send_error(id, error))
+    }
+    /// False once nothing more can be sent: the connection has ended or a write failed. A send that failed with
+    /// `SendError::Error` was not sent for that reason when this is false; while it is true, the message itself was
+    /// refused.
+    pub fn can_send(&self) -> bool {
+        sending_error(&self.shared.lock()).is_none()
     }
 }
 fn room(state: &State) -> bool {
