@@ -35,6 +35,57 @@ fn all_pairs() -> Vec<fn() -> (TransportParts, TransportParts)> {
     pairs
 }
 #[test]
+fn a_sender_tells_an_ended_connection_from_a_refused_message() {
+    use utai_ipc::{SendError, SendWait};
+    use utai_protocol::methods::SessionHeartbeatMethod;
+    let _guard = support::Watchdog::new("sender can send", Duration::from_secs(30));
+    for pair in all_pairs() {
+        let (client, server) = suite::connections(pair(), 65536, Default::default());
+        suite::ready(&client);
+        suite::ready(&server);
+        let sender = client.sender();
+        assert!(sender.can_send());
+        // Larger than the peer takes: the message is refused, the connection goes on.
+        let refused = sender.send_notification::<SessionHeartbeatMethod>(
+            &suite::heartbeat(1, 70_000),
+            SendWait::NoWait,
+        );
+        assert!(matches!(refused, Err(SendError::Error(_))), "{refused:?}");
+        assert!(sender.can_send());
+        server.close(Duration::ZERO);
+        suite::ended(&client);
+        assert!(!sender.can_send());
+        let lost = sender.send_notification::<SessionHeartbeatMethod>(
+            &suite::heartbeat(2, 10),
+            SendWait::NoWait,
+        );
+        assert!(matches!(lost, Err(SendError::Error(_))), "{lost:?}");
+    }
+}
+
+#[test]
+fn a_deadline_that_has_passed_does_not_stop_a_send_that_needs_no_wait() {
+    use utai_ipc::SendWait;
+    use utai_protocol::methods::SessionHeartbeatMethod;
+    let _guard = support::Watchdog::new("deadline in the past", Duration::from_secs(30));
+    for pair in all_pairs() {
+        let (client, server) = suite::connections(pair(), 65536, Default::default());
+        suite::ready(&client);
+        suite::ready(&server);
+        let past = std::time::Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let sent = client.sender().send_notification::<SessionHeartbeatMethod>(
+            &suite::heartbeat(1, 10),
+            SendWait::Until(past),
+        );
+        // Without room it gives up at once: until_gives_up_at_its_deadline (connection_rules.rs).
+        assert!(sent.is_ok(), "{sent:?}");
+        client.close(Duration::ZERO);
+        server.close(Duration::ZERO);
+    }
+}
+
+#[test]
 fn immediate_sends_stats_and_matching() {
     let _guard = support::Watchdog::new("runner immediate sends", Duration::from_secs(30));
     for pair in all_pairs() {
