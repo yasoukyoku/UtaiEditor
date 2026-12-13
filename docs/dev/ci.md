@@ -358,7 +358,13 @@ cargo build --locked --offline --workspace
 cargo test --locked --offline --workspace
 cargo fmt --all --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo clippy --locked --offline -p utai-shell-tauri --features diag --all-targets -- -D warnings
+cargo test --locked --offline -p utai-shell-tauri --features diag
 ```
+
+The last two cover the shell's `diag` feature, which accepts the diagnostic
+methods of the contract and is never part of a release; the workspace commands
+build it without the feature.
 
 `run_tests.py` uses Cargo metadata target names to attribute unit and doc-test
 results to packages, including binary targets whose name differs from their
@@ -392,8 +398,9 @@ job:
 4. installs the channel of `rust-toolchain.toml` with rustup;
 5. prints runner session facts: whether the process is interactive, its session
    id and whether a desktop shell is running;
-6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy and
-   the advisories check.
+6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy,
+   Clippy and the tests of the shell with its `diag` feature, and the advisories
+   check.
 
 The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
 version of `.node-version` (without setup-node's package cache), prints the

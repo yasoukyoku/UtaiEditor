@@ -3490,6 +3490,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utai-stand-in-core"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "utai-ipc",
+ "utai-protocol",
+]
+
+[[package]]
 name = "utai-storage"
 version = "0.0.0"
 

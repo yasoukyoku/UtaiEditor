@@ -22,6 +22,7 @@ members = [
     "shell/tauri",
     "workers/fake-backend",
     "workers/probe",
+    "workers/stand-in-core",
     "workers/test-child",
 ]
 

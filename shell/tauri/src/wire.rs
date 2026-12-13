@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The engine's settings and events for one window.
 use crate::views::{self, with_view, within_budget};
-use crate::{coded, log, pages, pins::Refusal};
+use crate::{coded, log, pages, pins::Refusal, relay};
 use serde_json::json;
 use std::time::Instant;
 use tauri::Url;
@@ -31,7 +31,7 @@ pub fn connect(label: &str, webview: &ICoreWebView2) -> Result<()> {
             .cast::<ICoreWebView2Settings8>()?
             .SetIsReputationCheckingRequired(false)?;
     }
-    keep_on_our_page(webview)?;
+    keep_on_our_page(label, webview)?;
     guard_audio(label, webview)?;
     let (of_failure, of_close) = (label.to_string(), label.to_string());
     let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| match args {
@@ -52,9 +52,10 @@ pub fn connect(label: &str, webview: &ICoreWebView2) -> Result<()> {
 }
 
 /// Lets the window show the UI's page only. This is not Tauri's on_navigation, which lets every address pass that its
-/// parser refuses, although the engine may accept it.
-fn keep_on_our_page(webview: &ICoreWebView2) -> Result<()> {
-    let navigation = NavigationStartingEventHandler::create(Box::new(|_, args| {
+/// parser refuses, although the engine may accept it. A document that may be shown ends the window's page at once.
+fn keep_on_our_page(label: &str, webview: &ICoreWebView2) -> Result<()> {
+    let label = label.to_string();
+    let navigation = NavigationStartingEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let mut address = PWSTR::null();
         // SAFETY: the live arguments of the event and a valid out pointer; take_pwstr frees the string.
@@ -62,7 +63,12 @@ fn keep_on_our_page(webview: &ICoreWebView2) -> Result<()> {
             args.Uri(&mut address)?;
             take_pwstr(address)
         };
-        if !Url::parse(&address).is_ok_and(|url| pages::may_show(&url)) {
+        if Url::parse(&address).is_ok_and(|url| pages::may_show(&url)) {
+            // The page ends when the navigation starts, not when it commits: from here on an answer for it might reach
+            // the next document. The UI's pages always commit (they are documents, never a 204 or a download), so a
+            // navigation that starts here does not leave the old page alive without its answers.
+            relay::retire(&label, "navigation");
+        } else {
             // SAFETY: the live arguments of the event.
             unsafe { args.SetCancel(true)? };
             log::event("window.navigationBlocked", json!({"url": address}));
@@ -168,6 +174,9 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
         return Ok(());
     };
     let browser = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+    if browser || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        relay::retire(label, "rendererGone");
+    }
     let recreated = browser && views::browser_lost();
     let report = RendererGone {
         window_id,

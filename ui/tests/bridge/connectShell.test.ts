@@ -47,10 +47,34 @@ test("in a shell every call gives the one connection of the window, which sends 
     assert.equal(connectShell(), shell);
     assert.equal(listeners, 1);
 
+    // The bridge measures the clock at once by itself, one round trip after another; that first message makes the page
+    // known to the shell, which passes core's notifications only to a page that has spoken.
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    for (let sample = 0; sample < 8; sample++) {
+      for (let turn = 0; requests.length <= sample; turn++) {
+        assert.ok(turn < 100, `the bridge sent no request ${sample + 1}`);
+        await tick();
+      }
+      const { url, batch, body } = requests[sample] as (typeof requests)[0];
+      assert.deepEqual([url, batch, body.method], ["/.rpc", String(sample + 1), "shell.qpcSync"]);
+      const result = { qpc: 1_000_000 + sample, qpcFrequency: 10_000_000 };
+      deliver({ data: JSON.stringify({ jsonrpc: "2.0", id: body.id, result }) });
+    }
+    // toQpc throws until the mapping is measured.
+    const synchronised = () => Number.isFinite((() => { try { return shell.bridge.qpc.toQpc(0); } catch { return Number.NaN; } })());
+    for (let turn = 0; !synchronised(); turn++) {
+      assert.ok(turn < 100, "the bridge's measurement did not end");
+      await tick();
+    }
+    assert.equal(requests.length, 8);
+
     const opened = shell.bridge.windows.open({ kind: "meters", params: {} });
-    while (requests.length < 1) await new Promise((resolve) => setImmediate(resolve));
-    const [{ url, batch, body }] = requests as [(typeof requests)[0]];
-    assert.deepEqual([url, batch, body.method], ["/.rpc", "1", "shell.openWindow"]);
+    for (let turn = 0; requests.length < 9; turn++) {
+      assert.ok(turn < 100, "the bridge did not send shell.openWindow");
+      await tick();
+    }
+    const { url, batch, body } = requests[8] as (typeof requests)[0];
+    assert.deepEqual([url, batch, body.method], ["/.rpc", "9", "shell.openWindow"]);
     deliver({ data: JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { windowId: "w3", ownerToken: "t" } }) });
     assert.deepEqual(await opened, { windowId: "w3", ownerToken: "t" });
     deliver({ data: "no JSON" });

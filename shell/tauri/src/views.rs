@@ -3,7 +3,7 @@
 //! handler must not open a window or wait (the engine cannot call back into a handler), so such work is done `later`.
 use crate::hop::Pages;
 use crate::pins::{self, Refusal};
-use crate::{PAGE, engine, log, pages, wire};
+use crate::{PAGE, engine, log, pages, relay, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -15,7 +15,7 @@ use tauri::{
     AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use utai_ipc::malformed;
+use utai_ipc::{Envelope, malformed};
 use utai_protocol::constants::*;
 use utai_protocol::methods::SHELL_PIN_CHECK;
 use utai_protocol::types::{ErrorObject, Policy, WindowOpened};
@@ -169,7 +169,33 @@ pub fn start(app: &AppHandle, folders: Folders, policies: Vec<Policy>) -> Result
         kind: MAIN.into(),
         params: "{}".into(),
     };
-    open(spec, None)
+    open(spec, None)?;
+    // Only a shell whose engine passed its check says hello to core.
+    relay::start_link(app);
+    Ok(())
+}
+
+/// Gives a notification of core to the current page of every window; a window without one counts it as missed.
+pub fn fan_out(message: &Envelope) {
+    let posts = with_shell(|shell| {
+        let views = shell.views.iter_mut();
+        let posts = views.map(|(label, view)| {
+            let (text, error) = view.pages.deliver(message);
+            (label.clone(), view.webview.clone(), text, error)
+        });
+        posts.collect::<Vec<_>>()
+    });
+    for (label, webview, text, error) in posts.unwrap_or_default() {
+        if let Some(error) = error {
+            log::event(
+                "page.messageDropped",
+                json!({"view": label, "error": error}),
+            );
+        }
+        if let Some(text) = text {
+            relay::post(&label, &webview, text);
+        }
+    }
 }
 
 /// Opens a window for a page (shell.openWindow).
@@ -410,10 +436,23 @@ fn recreate() -> Result<(), Refusal> {
     let environment = engine::create(&folders.runtime, &folders.user_data)
         .map_err(|e| failed("the web engine", e))?;
     let _former = with_shell(|shell| std::mem::replace(&mut shell.environment, environment));
-    for (label, view) in old {
+    for (label, mut view) in old {
+        // A page that is still current ends with its window: what it left waiting for core is given up.
+        if let Some(page) = view.pages.retire() {
+            let fields = json!({"view": label, "reason": "recreated", "stats": page.stats()});
+            log::event("page.replaced", fields);
+            relay::page_ended(&label, &page.id);
+        }
+        let (id, missed) = (view.spec.id(), view.pages.missed);
         let window = app.get_webview_window(&label);
         // The new window comes first: Tauri ends the program with its last window.
         open(view.spec, window.as_ref().and_then(Place::of))?;
+        // What the old window missed counts on in the new one, until its first page speaks.
+        if let Some(engines) = with_shell(|shell| shell.engines) {
+            with_view(&format!("{id}:{engines}"), |view| {
+                view.pages.missed += missed
+            });
+        }
         if let Some(window) = window {
             let _ = window.destroy();
         }
@@ -441,12 +480,18 @@ fn closed(label: &str) {
     let Some((app, gone)) = gone.flatten() else {
         return;
     };
-    for (_, view) in gone {
+    for (label, view) in gone {
+        if let Some(page) = &view.pages.current {
+            relay::page_ended(&label, &page.id);
+        }
         let stats = view.pages.current.map(|page| page.stats());
-        let fields = json!({"window": view.spec.id(), "stats": stats});
+        let missed = view.pages.missed;
+        let fields =
+            json!({"window": view.spec.id(), "stats": stats, "missedNotifications": missed});
         log::event("window.closed", fields);
     }
     if let Some(app) = app {
+        relay::stop();
         app.exit(0);
     }
 }

@@ -2,9 +2,11 @@
 //! The messages of one window's page (docs/dev/protocol.md). The page posts numbered batches of JSON-RPC messages, one
 //! per line, and repeats a batch under the same number when it did not see the answer (ui/src/bridge/webView2Port.ts).
 use crate::{PAGE, SHELL};
+use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::http::StatusCode;
-use utai_ipc::{Endpoint, Envelope, Event, Frame};
+use utai_ipc::{Endpoint, Envelope, Event, Frame, Id, SendError, SendWait, Sender, malformed};
 use utai_protocol::constants::MAX_MESSAGE_BYTES;
 use utai_protocol::methods::*;
 use utai_protocol::types::{ErrorObject, SessionStatsResult};
@@ -16,34 +18,98 @@ pub const BATCH_HEADER: &str = "x-utai-batch";
 const MAX_BATCH_BYTES: usize = 3 * MAX_MESSAGE_BYTES as usize + 4096;
 const REMEMBERED_PAGES: usize = 8;
 
-/// Requests and notifications of a page that the shell passes on to core. Everything else is refused: a page has no
-/// business with the messages between the processes. The one exception is session.stats, which the endpoint of the page
-/// answers itself with the counters of that page.
-const TO_CORE: &[&str] = &[
-    TASK_CANCEL,
-    TASK_LIST,
-    DOC_GET_SNAPSHOT,
-    DOC_GET_RANGE,
-    DOC_APPLY,
+/// Lists the messages of a page that the shell passes on to core, with the generated type of each: the list of names
+/// and the typed send come from the same entries, so that they cannot differ.
+macro_rules! to_core {
+    ($($(#[$attr:meta])* $method:ty,)*) => {
+        const TO_CORE: &[&str] = &[$($(#[$attr])* <$method as Method>::NAME,)*];
+        /// Sends a page's message for core as the generated type of its method; `id` is core's id for a request.
+        pub fn send_to_core(
+            sender: &Sender,
+            id: Option<Id>,
+            method: &str,
+            params: &Value,
+            wait: SendWait,
+        ) -> Result<(), SendError> {
+            $(
+                $(#[$attr])*
+                if method == <$method as Method>::NAME {
+                    return send_typed::<$method>(sender, id, params, wait);
+                }
+            )*
+            Err(SendError::Error(malformed(SHELL, format!("{method} is not passed on to core"))))
+        }
+    };
+}
+// Requests and notifications of a page that the shell passes on to core. Everything else is refused: a page has no
+// business with the messages between the processes. The one exception is session.stats, which the endpoint of the page
+// answers itself with the counters of that page.
+to_core! {
+    TaskCancelMethod,
+    TaskListMethod,
+    DocGetSnapshotMethod,
+    DocGetRangeMethod,
+    DocApplyMethod,
     #[cfg(feature = "diag")]
-    DOC_NEW_TEST_PROJECT,
-    SETTINGS_GET,
-    SETTINGS_SET,
-    LOG_SOURCES,
-    LOG_READ,
-    EXPORT_START,
-    HW_SUBSCRIBE,
-    HW_UNSUBSCRIBE,
+    DocNewTestProjectMethod,
+    SettingsGetMethod,
+    SettingsSetMethod,
+    LogSourcesMethod,
+    LogReadMethod,
+    ExportStartMethod,
+    HwSubscribeMethod,
+    HwUnsubscribeMethod,
     // Core relays these to audio until a direct connection is decided (ADR-0003, open questions).
-    TRANSPORT_COMMAND,
-    AUDITION_START,
-    AUDITION_STOP,
-    PREVIEW_START,
-    PREVIEW_STOP,
-    DEVICE_LIST,
-    DEVICE_SELECT,
-    ENGINE_COUNTERS,
+    TransportCommandMethod,
+    AuditionStartMethod,
+    AuditionStopMethod,
+    PreviewStartMethod,
+    PreviewStopMethod,
+    DeviceListMethod,
+    DeviceSelectMethod,
+    EngineCountersMethod,
+}
+fn send_typed<M: Method>(
+    sender: &Sender,
+    id: Option<Id>,
+    params: &Value,
+    wait: SendWait,
+) -> Result<(), SendError> {
+    let typed: M::Params = serde_json::from_value(params.clone())
+        .map_err(|e| SendError::Error(malformed(PAGE, format!("{}: {e}", M::NAME))))?;
+    match id {
+        Some(id) if !M::NOTIFICATION => sender.send_request::<M>(id, &typed, wait),
+        None if M::NOTIFICATION => sender.send_notification::<M>(&typed, wait),
+        _ => Err(SendError::Error(malformed(
+            PAGE,
+            format!("{} is sent as the wrong kind of message", M::NAME),
+        ))),
+    }
+}
+
+/// Notifications of core that the shell gives to the current page of every window: those whose route ends at the UI,
+/// and task.updated, whose route is not written as one.
+pub const FROM_CORE: &[&str] = &[
+    DOC_CHANGED,
+    LOG_APPENDED,
+    ENGINE_STATUS,
+    RENDER_PHRASE_STATE,
+    PRODUCT_READY,
+    TRANSPORT_STATE_CHANGED,
+    ENGINE_GLITCHES,
+    ENGINE_GLITCH_EVENTS,
+    DEVICE_CHANGED,
+    PEAKS_READY,
+    GPU_FALLBACK,
+    HW_USAGE,
+    TASK_UPDATED,
 ];
+
+/// Whether the diagnostic methods are passed on: they need the `diag` feature and UTAI_DIAG=1 (docs/dev/protocol.md).
+static DIAG: AtomicBool = AtomicBool::new(false);
+pub fn enable_diagnostics(enabled: bool) {
+    DIAG.store(cfg!(feature = "diag") && enabled, Ordering::Relaxed);
+}
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Target {
@@ -52,8 +118,12 @@ pub enum Target {
     Refused,
 }
 pub fn target(method: &str) -> Target {
+    route(method, DIAG.load(Ordering::Relaxed))
+}
+fn route(method: &str, diag: bool) -> Target {
     match method {
         SHELL_QPC_SYNC | SHELL_OPEN_WINDOW => Target::Shell,
+        DOC_NEW_TEST_PROJECT if !diag => Target::Refused,
         m if TO_CORE.contains(&m) => Target::Core,
         _ => Target::Refused,
     }
@@ -104,6 +174,8 @@ pub struct Received {
     pub replaced: Option<Page>,
     /// Batches that the page gave up on before this one.
     pub missing: u64,
+    /// Notifications that the window got while it had no page, counted when this batch made a page current.
+    pub missed: u64,
 }
 
 /// The pages of one window: the one that is loaded, and the names of those before it.
@@ -111,8 +183,46 @@ pub struct Received {
 pub struct Pages {
     pub current: Option<Page>,
     former: VecDeque<String>,
+    /// Notifications for this window since its last page was retired.
+    pub missed: u64,
 }
 impl Pages {
+    /// Ends the current page when the window shows another document or loses its renderer: answers for it are dropped
+    /// from now on, instead of reaching the next page, and a late batch of it is turned away.
+    pub fn retire(&mut self) -> Option<Page> {
+        let old = self.current.take()?;
+        self.remember(old.id.clone());
+        Some(old)
+    }
+    /// The page that may still get answers: the current one, if it is the one named.
+    pub fn page(&mut self, id: &str) -> Option<&mut Page> {
+        self.current.as_mut().filter(|page| page.id == id)
+    }
+    fn remember(&mut self, page: String) {
+        self.former.push_back(page);
+        if self.former.len() > REMEMBERED_PAGES {
+            self.former.pop_front();
+        }
+    }
+    /// The text of a notification for the current page, if there is one; without one, it is counted as missed. A
+    /// notification too large for the page is replaced by session.protocolError with the size error.
+    pub fn deliver(&mut self, message: &Envelope) -> (Option<String>, Option<ErrorObject>) {
+        let Some(page) = self.current.as_mut() else {
+            self.missed += 1;
+            return (None, None);
+        };
+        let (text, error) = page.encode_reply(message);
+        match (&text, &error) {
+            (None, Some(error)) => {
+                let notice = Envelope::Notification {
+                    method: SESSION_PROTOCOL_ERROR.into(),
+                    params: json!({"error": error}),
+                };
+                (page.encode_reply(&notice).0, Some(error.clone()))
+            }
+            _ => (text, error),
+        }
+    }
     /// Handles a batch once. `None` means that it was handled before; the status is what the page gets for a batch that
     /// it must not send again.
     pub fn receive(
@@ -132,15 +242,13 @@ impl Pages {
         if self.former.iter().any(|former| former == page) {
             return Err(StatusCode::GONE);
         }
-        let mut replaced = None;
+        let (mut replaced, mut missed) = (None, 0);
         if self.current.as_ref().is_none_or(|p| p.id != page) {
             replaced = self.current.replace(Page::new(page, now_qpc));
             if let Some(old) = &replaced {
-                self.former.push_back(old.id.clone());
-                if self.former.len() > REMEMBERED_PAGES {
-                    self.former.pop_front();
-                }
+                self.remember(old.id.clone());
             }
+            missed = std::mem::take(&mut self.missed);
         }
         let current = self.current.as_mut().expect("set above");
         if number <= current.last_batch {
@@ -156,6 +264,7 @@ impl Pages {
             events,
             replaced,
             missing,
+            missed,
         }))
     }
 }
@@ -185,12 +294,12 @@ mod tests {
             serde_json::from_str(include_str!("../../../protocol/schema/protocol.json")).unwrap();
         let mut counts = [0; 3];
         for method in schema["methods"].as_array().unwrap() {
-            let (name, route) = (
+            let (name, path) = (
                 method["name"].as_str().unwrap(),
                 method["route"].as_str().unwrap(),
             );
             let diagnostic = method["diagnostic"].as_bool().unwrap();
-            let (from, to) = route.split_once("->").unwrap_or((route, route));
+            let (from, to) = path.split_once("->").unwrap_or((path, path));
             // The shell and core may speak to audio for a page; core and the shell own these messages.
             let own = [
                 ENGINE_LOAD_PROJECT,
@@ -198,19 +307,108 @@ mod tests {
                 AUDITION_KEEP_ALIVE,
                 TRANSPORT_STOP_ALL,
             ];
+            let diag = cfg!(feature = "diag");
             let expected = match (from, to) {
                 ("ui", "shell") => Target::Shell,
-                ("ui", _) if diagnostic && !cfg!(feature = "diag") => Target::Refused,
+                ("ui", _) if diagnostic && !diag => Target::Refused,
                 ("ui", _) => Target::Core,
                 (from, "audio") if from.contains("shell") && !own.contains(&name) => Target::Core,
                 _ if [TASK_CANCEL, TASK_LIST].contains(&name) => Target::Core,
                 _ => Target::Refused,
             };
-            assert_eq!(target(name), expected, "{name} ({route})");
+            assert_eq!(route(name, diag), expected, "{name} ({path})");
+            // Without UTAI_DIAG=1 a diagnostic method is refused also in a diagnostic build.
+            if diagnostic {
+                assert_eq!(route(name, false), Target::Refused, "{name}");
+            }
             counts[expected as usize] += 1;
         }
         assert!(counts.iter().all(|&n| n > 1), "{counts:?}");
         assert_eq!(target("shell.unknown"), Target::Refused);
+    }
+
+    #[test]
+    fn every_notification_of_core_for_the_ui_reaches_the_pages_and_no_other() {
+        let schema: Value =
+            serde_json::from_str(include_str!("../../../protocol/schema/protocol.json")).unwrap();
+        let mut expected = vec![TASK_UPDATED];
+        for method in schema["methods"].as_array().unwrap() {
+            let route = method["route"].as_str().unwrap();
+            let to = route.split_once("->").map_or("", |(_, to)| to);
+            if method["notification"] == true && to.split(',').any(|to| to == "ui") {
+                expected.push(method["name"].as_str().unwrap());
+            }
+        }
+        expected.sort_unstable();
+        let mut listed = FROM_CORE.to_vec();
+        listed.sort_unstable();
+        assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn a_retired_page_gets_nothing_and_its_late_batches_are_turned_away() {
+        let mut pages = Pages::default();
+        let text = request(1, TASK_LIST, json!({}));
+        pages.receive("p1", "1", text.as_bytes(), 0).unwrap();
+        let notice = Envelope::Notification {
+            method: TRANSPORT_STATE_CHANGED.into(),
+            params: json!({"seq": 1, "state": "playing", "frame": 0, "epoch": 1}),
+        };
+        let delivered = |pages: &mut Pages| {
+            let (text, error) = pages.deliver(&notice);
+            assert_eq!(error, None);
+            let sent: Value = serde_json::from_str(&text.unwrap()).unwrap();
+            assert_eq!(sent["method"], TRANSPORT_STATE_CHANGED);
+            assert_eq!(sent["params"]["state"], "playing");
+        };
+        delivered(&mut pages);
+        assert_eq!(pages.retire().unwrap().id, "p1");
+        assert!(pages.retire().is_none());
+        assert_eq!(pages.deliver(&notice), (None, None));
+        assert_eq!(pages.deliver(&notice), (None, None));
+        assert_eq!(
+            pages.receive("p1", "2", text.as_bytes(), 0).err(),
+            Some(StatusCode::GONE)
+        );
+        let received = pages
+            .receive("p2", "1", text.as_bytes(), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!((received.missed, pages.missed), (2, 0));
+        assert!(received.replaced.is_none());
+        delivered(&mut pages);
+    }
+
+    #[test]
+    fn only_the_current_page_may_get_answers() {
+        let mut pages = Pages::default();
+        let text = request(1, TASK_LIST, json!({}));
+        assert!(pages.page("p1").is_none());
+        pages.receive("p1", "1", text.as_bytes(), 0).unwrap();
+        assert!(pages.page("p1").is_some());
+        assert!(pages.page("p2").is_none());
+        pages.retire();
+        assert!(pages.page("p1").is_none());
+        pages.receive("p2", "1", text.as_bytes(), 0).unwrap();
+        // A page that takes the window's place without a retirement ends the one before it too.
+        pages.receive("p3", "1", text.as_bytes(), 0).unwrap();
+        assert!(pages.page("p2").is_none());
+        assert!(pages.page("p3").is_some());
+    }
+
+    #[test]
+    fn a_notification_too_large_for_the_page_becomes_a_protocol_error() {
+        let mut pages = Pages::default();
+        pages.receive("p", "1", b"", 0).unwrap();
+        let notice = Envelope::Notification {
+            method: LOG_APPENDED.into(),
+            params: json!({"source": "x".repeat(MAX_MESSAGE_BYTES as usize), "nextOffset": 1}),
+        };
+        let (text, error) = pages.deliver(&notice);
+        assert_eq!(error.unwrap().code, "IPC_MESSAGE_TOO_LARGE");
+        let sent: Value = serde_json::from_str(&text.unwrap()).unwrap();
+        assert_eq!(sent["method"], SESSION_PROTOCOL_ERROR);
+        assert_eq!(sent["params"]["error"]["code"], "IPC_MESSAGE_TOO_LARGE");
     }
 
     #[test]

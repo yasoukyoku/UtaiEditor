@@ -1,0 +1,17 @@
+[package]
+name = "utai-stand-in-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "stand-in-core"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+utai-ipc = { path = "../../crates/utai-ipc" }
+utai-protocol = { path = "../../crates/utai-protocol" }
