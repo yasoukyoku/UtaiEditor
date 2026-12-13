@@ -148,10 +148,68 @@ test("a batch stays within the message limit unless one message fills it alone",
   assert.deepEqual(state.batches.map((batch) => batch.split("\n").map(({ length }) => length)), [[1], [500_000, 500_000], [500_000], [1_048_576], [1, 1]]);
 });
 
+test("a first measurement of the clock that fails is reported once", async () => {
+  const gone: ErrorObject = { code: "IPC_PEER_GONE", params: { component: "core" }, englishDetail: "not sent" };
+  const cases: [(id: number) => object, (report: ErrorObject) => void][] = [
+    [
+      (id) => ({ jsonrpc: "2.0", id, error: { code: 1, message: "gone", data: gone } }),
+      (report) => assert.deepEqual(report, gone),
+    ],
+    [
+      (id) => ({ jsonrpc: "2.0", id, result: { qpc: 1, qpcFrequency: 0 } }),
+      (report) => {
+        assert.equal(report.code, "IPC_FRAME_MALFORMED");
+        assert.match(report.englishDetail, /invalid QPC frequency 0/);
+      },
+    ],
+  ];
+  for (const [answer, check] of cases) {
+    let deliver: (message: string) => void = () => assert.fail("nobody listens");
+    let asked = 0;
+    const reports: ErrorObject[] = [];
+    const port = {
+      receive: (listener: (message: string) => void) => {
+        deliver = listener;
+      },
+      send: async (message: string) => {
+        const { id } = JSON.parse(message) as { id: number };
+        asked++;
+        queueMicrotask(() => deliver(JSON.stringify(answer(id))));
+      },
+    };
+    createShellBridge({ windowId: "main", port, clock: new ClockRecordReader(), report: (error) => reports.push(error) });
+    for (let turn = 0; reports.length === 0; turn++) {
+      assert.ok(turn < 100, "no report");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(asked, 8);
+    assert.equal(reports.length, 1);
+    check(reports[0]!);
+  }
+});
+
 test("the bridge sends its typed calls through the port and takes the shell's messages", async () => {
   const { state, port } = shell(() => "ok");
   const reports: ErrorObject[] = [];
   const bridge = createShellBridge({ windowId: "main", port: port(), clock: new ClockRecordReader(), report: (error) => reports.push(error) });
+  // The bridge measures the clock at once by itself, so that the shell knows the page.
+  for (let answered = 0, turn = 0; answered < 8; turn++) {
+    assert.ok(turn < 100, `the bridge sent ${answered} requests of its own`);
+    await new Promise((resolve) => setImmediate(resolve));
+    for (; answered < state.handled.length; answered++) {
+      const { id, method } = JSON.parse(state.handled[answered]!) as { id: number; method: string };
+      assert.equal(method, "shell.qpcSync");
+      state.listener({ data: JSON.stringify({ jsonrpc: "2.0", id, result: { qpc: 5_000_000, qpcFrequency: 10_000_000 } }) });
+    }
+  }
+  // toQpc throws until the mapping is measured.
+  const synchronised = () => Number.isFinite((() => { try { return bridge.qpc.toQpc(0); } catch { return Number.NaN; } })());
+  for (let turn = 0; !synchronised(); turn++) {
+    assert.ok(turn < 100, "the bridge's measurement did not end");
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(state.handled.length, 8);
+
   const changes: number[] = [];
   bridge.onNotification("doc.changed", ({ revision }) => changes.push(revision));
   state.listener({ data: '{"jsonrpc":"2.0","method":"doc.changed","params":{"revision":5}}' });
@@ -160,23 +218,15 @@ test("the bridge sends its typed calls through the port and takes the shell's me
 
   const opened = bridge.windows.open({ kind: "mixer", params: {} });
   bridge.audition.stop({ ownerToken: "o", voiceId: "v" });
-  while (state.handled.length < 2) await new Promise((resolve) => setImmediate(resolve));
-  const [open, stop] = state.handled.map((message) => JSON.parse(message) as { id?: number; method: string; params: unknown });
+  for (let turn = 0; state.handled.length < 10; turn++) {
+    assert.ok(turn < 100, `the bridge sent ${state.handled.length - 8} of its two calls`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const [open, stop] = state.handled.slice(8).map((message) => JSON.parse(message) as { id?: number; method: string; params: unknown });
   assert.deepEqual([open!.method, open!.params], ["shell.openWindow", { kind: "mixer", params: {} }]);
   assert.deepEqual(stop, { jsonrpc: "2.0", method: "audition.stop", params: { ownerToken: "o", voiceId: "v" } });
   state.listener({ data: JSON.stringify({ jsonrpc: "2.0", id: open!.id, result: { windowId: "w2", ownerToken: "t" } }) });
   assert.deepEqual(await opened, { windowId: "w2", ownerToken: "t" });
-
-  const synced = bridge.qpc.resync();
-  for (let answered = 2; answered < 10; ) {
-    await new Promise((resolve) => setImmediate(resolve));
-    for (; answered < state.handled.length; answered++) {
-      const { id, method } = JSON.parse(state.handled[answered]!) as { id: number; method: string };
-      assert.equal(method, "shell.qpcSync");
-      state.listener({ data: JSON.stringify({ jsonrpc: "2.0", id, result: { qpc: 5_000_000, qpcFrequency: 10_000_000 } }) });
-    }
-  }
-  assert.ok((await synced).rttUs >= 0);
   assert.equal(bridge.windowId, "main");
   assert.equal(bridge.diag, undefined);
   assert.deepEqual(reports, []);

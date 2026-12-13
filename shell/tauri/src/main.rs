@@ -3,8 +3,10 @@
 //! environment described in docs/dev/shell.md. It owns the windows and passes messages on; it keeps no document state.
 #![windows_subsystem = "windows"]
 #![deny(clippy::undocumented_unsafe_blocks)]
+mod core_relay;
 mod engine;
 mod hop;
+mod link;
 mod log;
 mod pages;
 mod pins;
@@ -81,6 +83,9 @@ fn run() -> Result<(), Refusal> {
         user_data: pins::user_data_folder(&app_root),
         runtime: runtime.clone(),
     };
+    // Without a run id the shell still shows its windows; requests for core are answered at once (docs/dev/shell.md).
+    let var = |name: &str| std::env::var(name).ok();
+    relay::init(relay::config(var), var("UTAI_DIAG").as_deref() == Some("1"));
 
     let mut context = tauri::generate_context!();
     // Not in tauri.conf.json, because the build would then copy the whole runtime into the source tree's build output.

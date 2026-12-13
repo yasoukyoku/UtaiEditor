@@ -95,6 +95,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 
+      - name: Clippy of the shell with the diagnostic methods
+        run: cargo clippy --locked --offline -p utai-shell-tauri --features diag --all-targets -- -D warnings
+
+      - name: Tests of the shell with the diagnostic methods
+        run: cargo test --locked --offline -p utai-shell-tauri --features diag
+
       - name: Security advisories
         run: cargo deny --locked check advisories
 

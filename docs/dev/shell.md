@@ -2,7 +2,7 @@
 
 `shell/tauri` is one of the two shell candidates of ADR-0015. Its program, `utai-ui.exe`, is the shell's main process:
 it owns the windows, checks that they run on the bundled web engine, and passes messages between the pages and core. It
-keeps no document state. Core is not connected yet, so every message to it fails with `IPC_PEER_GONE`.
+keeps no document state. It is a client of core's pipe (see "Core" below).
 
 ## Layout
 
@@ -12,10 +12,12 @@ keeps no document state. Core is not connected yet, so every message to it fails
 | `policies.rs` | Reads the six WebView2 policies that the loader honours, in HKLM and HKCU |
 | `engine.rs` | Makes the WebView2 environment and reads what it says about itself |
 | `pages.rs` | Serves the UI's files under `http://utai-ui.localhost`; decides which addresses a window may show |
-| `hop.rs` | Takes the numbered batches of a page, answers malformed messages, and holds the list of methods a page may call |
+| `hop.rs` | Takes the numbered batches of a page, answers malformed messages, holds the lists of methods that go to core and come from it, and sends a page's message to core as its generated type |
 | `views.rs` | Opens, closes and remakes the windows, and holds the shell's state |
 | `wire.rs` | Sets up the engine for one window and handles its events: navigation, sound, failed processes |
-| `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core |
+| `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
+| `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
+| `link.rs` | The connection to core, on a thread of its own: connects, says hello, checks the peer, hands core's messages to the main thread and connects again after a loss |
 | `log.rs` | Writes one JSON object per line to stderr; the engine adds lines of its own that are not JSON |
 
 `docs/dev/protocol.md` describes the messages between a page and the shell.
@@ -28,6 +30,12 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
 - `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` is that `webview2` folder. No other `WEBVIEW2_*` or `COREWEBVIEW2_*` variable may
   be set, because they win over the arguments of the program.
 - `UTAI_APP_ROOT` is the app root. The engine's data goes to `webview/<major version>/` in it.
+- `UTAI_RUN_ID` is the run's id, 32 lowercase hexadecimal digits; the pipe to core is named after it. Without it, or with
+  an invalid one, the shell still opens its windows, logs `core.disabled` with the reason, and every request for core
+  ends at once with `IPC_PEER_GONE`.
+- `UTAI_PIPE_CORE`, if it is set, must be the name made from `UTAI_RUN_ID`; otherwise the link is off in the same way.
+- `UTAI_INSTANCE` names the shell in its hello (`shell` if it is not set). `UTAI_DIAG=1` passes the diagnostic methods on,
+  in a build with the `diag` feature only.
 
 The values of the WebView2 policies are logged first, as `shell.policies`, whether or not they are refused. A start that is
 refused before the engine runs (a policy, a variable, missing files) logs only `shell.refused` after that. Once the engine
@@ -52,6 +60,47 @@ runs, it is checked before any page is loaded, and the result is logged as `shel
 Each case is logged as `shell.rendererGone`. A page that is loaded again keeps the id, the kind and the parameters of its
 window and nothing else.
 
+## Core
+
+The shell connects to core after its main window has passed the engine check, on a thread of its own (`link.rs`). It
+says hello as `shell` and keeps a connection only when the peer says it is `core`. What a page sees of the link, while it
+is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); every window shares the one connection.
+
+- The main thread is the only one that sends on the connection: a page's messages, and the refusal of a request of core.
+  The messages of one turn of the main thread (a batch of a page, or a batch from the link) share one wait of at most
+  100 ms for room; once it is over, a message of that turn goes only if there is room at once. The link thread only
+  takes what core sends and hands it to the main thread, one batch of at most 64 messages at a time, and hands over the
+  next batch only when the last one has been handled, 1 ms later after a full one, so that the windows get their input.
+- So when the main thread is away for long (a window is being opened or remade, which may take up to 30 s), core's
+  messages wait in the connection's queue, then in the pipe, and core's own write limit (10 s) may end the connection.
+  `core.lost` then shows `report.inboundWaits` above zero, which tells such a loss apart from a core that ended.
+- After a loss the shell connects again, with pauses of 100, 250, 500 and then 1000 ms, or 5000 ms when the last attempt
+  met a cause that the next one would meet too (another protocol version, a missing capability, a peer that is not core
+  or is of another run, a pipe of another owner). The pauses start over after a connection that stayed up for 5 s.
+- A window's page ends when the window starts to show another document, its renderer ends, the window closes, or the
+  windows are remade after the engine was lost. From then on answers for it are dropped (`page.answerDropped`) instead
+  of reaching the next page, what it left waiting for the link is given up (`page.heldDropped`), and notifications are
+  counted as missed until the next page sends its first message, also across a remade window (`page.notificationsMissed`,
+  and `window.closed`).
+- When the main window is closed, the connection is closed at once (`core.closed`). The link thread is not waited for.
+  A connection that ended by itself gets up to 1 s to write its last notice to core (a protocol error, say) before it
+  is closed.
+- The shell does not send `audition.keepAlive` yet, so an audition that a page starts ends after its keep-alive time.
+
+| Event | When |
+| --- | --- |
+| `core.disabled` | At the start, when the variables give no link: the reason, and the value that was refused (`given`) |
+| `core.linkNotStarted` | The link thread could not be started: the kind of error and its system number |
+| `core.connected` | A connection is up: its generation, the attempts it took, and the peer's hello (role, instance, build, protocol, process id) |
+| `core.unreachable` | An attempt failed: at the first failure, when the cause changes (its code, its parameters, or whether the next attempt would meet it too), and otherwise at most every 10 s |
+| `core.lost` | A connection ended: the reason, the requests that ended with it, answers that found no request, protocol errors, and the connection's statistics (the pipe hop's counts) |
+| `core.closed` | The shell closed the connection at its end: the connection's generation, the messages still unsent, and its statistics |
+| `core.linkFailed` | The link thread ended by a fault of its own; messages for core end at once from then on |
+| `core.protocolError`, `core.notificationDropped`, `core.requestRefused` | A message of core that is not passed on |
+| `core.clockDropped` | A clock record from core, which the shell does not take: logged once a run |
+| `core.notSent` | A notification for core, or the refusal of a request of core, that could not be sent |
+| `core.evicted` | A request given up because 1024 requests already waited for core: its method and its age |
+
 ## What a page cannot do
 
 It cannot call Tauri's commands (the shell declares no capability), open a window other than through `shell.openWindow`,
@@ -75,8 +124,13 @@ python tools/dev/app_root.py --out ROOT --program TARGET/release/utai-ui.exe --r
 ```
 
 `WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, stops, exports
-and opens windows. Then start `ROOT/app/<version>/utai-ui.exe` with the two variables above. `shell/tauri/icons/icon.ico`
+and opens windows. Then start `ROOT/app/<version>/utai-ui.exe` with the variables above. `shell/tauri/icons/icon.ico`
 is a placeholder until the application icon is drawn.
+
+Until core exists, `workers/stand-in-core` (test builds only) takes its place: `stand-in-core --run-id RUN` serves the
+core pipe of that run, answers play, stop and export as the slice page expects, and refuses every other request. Start it
+first and give the shell the same `UTAI_RUN_ID`. Its options `--answer-delay-ms`, `--close-after-ms`, `--role` and
+`--major` make it slow, drop the connection, or announce a peer that the shell refuses.
 
 ## Driving the windows in tests
 

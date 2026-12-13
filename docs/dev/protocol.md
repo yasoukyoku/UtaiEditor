@@ -352,6 +352,41 @@ has left may still be carried out, so after IPC_TIMEOUT the caller does not know
 whether the command took effect and has to ask for the state before it repeats a
 command. The shell checks what it receives from a window as well.
 
+Relays. A shell's main process is one client of core for all of its windows, and
+both shells behave alike in what a window can see. A window's request for core
+goes on under an id of the shell's own; core's answer comes back under the
+window's id, and core's error objects pass unchanged. Core's notifications whose
+route ends at ui, and task.updated, go to the current page of every window in
+the order in which core sent them; a page gets them from its first message on,
+and a window that has no page at that moment (between two loads) misses them,
+which the shell counts. While the link to core is not up, a request waits for it
+about 5000 ms (the shell looks at the next message of the link or of a window,
+about every 250 ms while its main thread is free) and then ends with
+IPC_PEER_GONE; when the last attempt met a cause that the next one would meet
+too (another protocol version, a missing capability, a peer that is not core or
+is of another run, a pipe of another owner), it ends at once with that cause's
+own error, and with no link configured at all it ends at once with
+IPC_PEER_GONE. A window's notifications for core wait with its requests, in the
+order the window sent them, and go when the link is up; one that is not sent is
+logged, since a notification has no answer. When a connection ends, each request
+sent on it ends with IPC_PEER_GONE whose detail says that it may have been
+carried out. A request that core never got ends with a detail that starts with
+"not sent", with the permanent cause's own error, or with the error of the
+shell's refusal of it (a message that its method's type does not take). A
+request that finds no room in the queue to core within 100 ms ends with
+IPC_TIMEOUT {timeout_ms: 100}; the requests that one batch of a window passes on
+share those 100 ms. At most 1024 requests wait for core at once; beyond that the
+oldest ends with IPC_TIMEOUT carrying its age. An answer of core is passed on
+under the window's id, which may be longer than the shell's own: an answer
+within a few bytes of the message limit may exceed it then, and the window gets
+IPC_MESSAGE_TOO_LARGE instead. A request from core to a shell gets -32601
+IPC_METHOD_NOT_FOUND. When a window starts to show another document, loses its
+renderer or closes, or the windows are remade after the engine was lost, its
+page ends: answers for it are dropped and logged, never given to the next page,
+and what it left waiting for the link is given up. The shell logs the pipe hop's
+statistics when a connection ends or is closed, and each page's statistics when
+the page ends or its window closes.
+
 ## Contract behavior by subsystem
 
 Guardian creates server endpoints before spawning suspended children, places
