@@ -1,0 +1,220 @@
+# Guardian and process supervision
+
+`UtaiEditor.exe --plan <path> [--app-root <absolute path>] [--run-id <32 lowercase hex digits>]`
+
+The plan is required. The app root defaults to the executable's folder and the
+run id defaults to `RunId::generate`. Invalid arguments exit with 1. The guardian
+sets `SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX` before parsing arguments;
+it preserves WER as required by ADR-0013 item 5.
+
+```json
+{"children":[{"role":"test","instance":"first","exe":"test-child.exe","args":["connect","--done-after-ms","200"],"env":{},"connects":true,"readyTimeoutMs":30000}]}
+```
+
+An executable is absolute or relative to the app root. After joining, it must
+be absolute and have a parent folder, or the plan is `STORAGE_CORRUPT`.
+Arguments and environment
+values may contain spaces and Unicode. Roles preserve the contract's extensible
+string values. Instance names are case-insensitively unique, 1-32 ASCII
+letters, digits, underscores or hyphens, excluding Windows device names.
+Unknown fields, reserved environment names and invalid values make a plan
+corrupt (`STORAGE_CORRUPT`); unreadable plans use `STORAGE_CANNOT_READ`.
+`args` and `env` default to empty, `connects` to true and `readyTimeoutMs` to
+`READINESS_TIMEOUT_MS`. An empty plan exits successfully.
+
+The guardian creates `logs/` and `data/temp/` under the app root. Each child runs
+with the app root as its current directory. JSON logs are
+`logs/guardian.<run8>.<n>.jsonl`; captured child streams are
+`logs/<instance>.<run8>.stdio.<n>.log`, starting at zero. Files rotate before a
+line would cross `LOG_ROTATION_BYTES` (currently 16 MiB). Oversized lines occupy
+a file alone. Files are created exclusively, never overwritten or deleted.
+Retention is deferred. Library constructors accept smaller rotation limits.
+
+Each JSON line has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg`, `f`, and
+optional `code`. `t` is local RFC 3339 time with milliseconds and the offset at
+the captured instant, based on `GetSystemTimePreciseAsFileTime`. Text owned by
+the program and top-level field names in `f` are ASCII; nested data, including
+nested object keys, remains UTF-8. Each
+completed line reaches the OS in one unbuffered write, under a mutex, without
+a disk flush. The timestamp is captured while holding that file mutex, preserving
+capture order within each file. This promises immediate visibility, not survival of power loss.
+
+The child environment starts with the parent's, preserving hidden drive entries.
+Names and removed prefixes use Windows ordinal case-insensitive comparison.
+All inherited `UTAI_*`, `WEBVIEW2_*` and `COREWEBVIEW2_*` entries are removed.
+The guardian then sets `UTAI_RUN_ID`, `UTAI_ROLE`, `UTAI_INSTANCE`,
+`UTAI_PARENT_PID`, `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO`,
+`UTAI_APP_ROOT`, `UTAI_DATA_ROOT`, and `UTAI_LOG_DIR`. The three pipe values use
+the protocol prefix, full run id and suffix constants. `TEMP` and `TMP` point
+to `data/temp`; `UTAI_DIAG=1` is added only when diagnostics are active. Shell
+children also receive `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` pointing to `webview2`
+beside their executable (ADR-0015 item 8). Plan environment entries are applied
+last and cannot name any of these variables or removed prefixes.
+`UTAI_CRASH_SOCKET` is not set.
+
+One unnamed, non-inheritable job has only `KILL_ON_JOB_CLOSE`; the guardian never
+duplicates its handle. `CreateProcessW` creates each child suspended, with no
+console window, a Unicode environment and extended startup information. Its
+handle list contains exactly NUL stdin and the stdout/stderr pipe write ends.
+Both pipe ends start non-inheritable; only each child's write end is then made
+inheritable. Assignment to the job precedes creation-time retrieval and
+`ResumeThread`. A registration callback records the held identity and
+`proc.started` before resume; the records lock covers only registration and that
+write. A failed start terminates the held process and waits at most five seconds;
+the error preserves the original call and any termination or cleanup-wait failure.
+Executable paths are absolute and command-line quoting follows
+`CommandLineToArgvW`. A caller mixing supervisor starts with std process starts
+in the same process must serialize them: std inherits all inheritable handles.
+
+Spawned, InJob and Running occur in that order inside the spawn call. Ready
+means the guardian handshake completed, or Running for a non-connecting child.
+The next child starts after Ready, actual process exit, or the readiness timeout
+measured immediately after the `proc.started` write. A timeout does not terminate
+the child. Start failures count as ended and the next entry is attempted. When
+all planned children end, the guardian exits 0 and job closure ends descendants.
+
+The pipe exists before spawning. Hello admission requires the pipe client PID
+to match the hello PID, a still-running held child process with that PID and
+creation FILETIME, and matching role and instance. Refusals use
+`GUARDIAN_PEER_REFUSED`. Diagnostics additionally allow outside clients of role
+`test` with their actual pipe client PID, without opening them or checking their
+job membership. Admission never looks up a child solely by PID.
+
+Diagnostics require both the `utai-guardian` feature `diag` and `UTAI_DIAG=1` at
+start. `diag.jobMembers {}` queries the guardian's own job, then opens each
+listed process once with limited query and synchronization rights for creation
+time, a zero-time exit check and both membership checks. Exited entries
+that cannot be opened are omitted. Open failures other than an already-gone PID,
+and creation-time query failures, omit that entry and produce `job.memberSkipped`
+warnings with the call and OS error. Entries outside our job are omitted.
+`diag.kill` requires `pid`, decimal FILETIME
+`processStartTime` and a decimal or `0x` hexadecimal 32-bit `exitCode`. Direct
+children use their retained handles; other members are opened once, checked and
+terminated through that same handle. Outside, mismatched and invalid-code
+targets get the corresponding `DIAG_*` error. Missing `exitCode` is rejected by
+IPC with -32602. With diagnostics off, requests receive -32601 and outside test
+clients are refused. RPC application errors include the English detail and an
+`ErrorObject` in their data.
+
+Events are `guardian.started`, `guardian.exiting`, `guardian.failed`,
+`proc.started`, `proc.ready`, `proc.readyTimeout`, `proc.startFailed`,
+`proc.ended`, `listener.acceptFailed`, `session.refused`, `session.ended`,
+`session.replyFailed` and `job.memberSkipped`. Process events contain role, instance, PID and `processStartTime`;
+start failures instead contain role, instance, call and OS error. End events add
+`exitCode`, `exitCodeName`, optional `endClass`, `stdioLogPath` and `lastLogLines`.
+Start failures use `PROC_START_FAILED`; other supervision calls use
+`PROC_CALL_FAILED`. A process waiter reads the actual handle's exit code, then
+shares a two-second deadline between output draining and consuming session Ended.
+No waiter relies on pipe EOF: grandchildren can keep the streams open.
+A waiter failure still writes `proc.ended` with the known identity, available
+exit facts and error code, and makes the guardian exit nonzero after the plan.
+Failed reply sends are `session.replyFailed` warnings with the method and request id. Session event
+threads always send with `SendWait::NoWait`. Finished sessions release their
+connections, and the listener joins finished session threads between accept attempts.
+
+Listener accept errors are logged as `listener.acceptFailed` with their code. A
+failure that repeats is logged when it starts and then once a minute with a
+`repeats` count. The listener tries again after a delay that starts at 50 ms,
+doubles up to two seconds and returns to 50 ms after an accept attempt that does
+not fail. Existing sessions and the launch plan continue. Failed
+guardian log writes are reported on stderr once per guardian; the plan and its
+children continue. These failure policies are candidates.
+Refused hellos produce `session.refused` at warn with role, instance, PID and
+`GUARDIAN_PEER_REFUSED` (candidate). A session end carrying an error is logged
+as `session.ended` at debug. The guardian hello reports the system's actual
+`QueryPerformanceFrequency` value.
+
+Exit text is eight uppercase hex digits after `0x`. Known NTSTATUS values,
+`MSVC_CPP_EXCEPTION` and the three reserved protocol exits have symbolic names;
+others have name `unknown`. Code zero is `cleanExit` with `session.done` and
+`silentExit` without it. The specified native exception codes are `nativeCrash`.
+Other nonzero codes have no class; diagnostic kills are not a separate class.
+`hang` and `pythonError` are not inferred (ADR-0013 item 12 and open questions).
+
+`test-child <mode> [options]` supports these contract mode names:
+
+| Mode | Effect |
+| --- | --- |
+| `accessViolation`, `fastFail`, `heapCorruption`, `stackOverflow` | Set `GetErrorMode() \| SEM_NOGPFAULTERRORBOX`, then deliberately trigger the four measured native failures. The flag keeps the crashes that reach the unhandled-exception filter (access violation, stack overflow) from waiting at a crash dialog or a just-in-time debugger prompt; fail-fast ends (`fastFail`, `heapCorruption`) do not pass through that filter. The guardian keeps its own two flags. |
+| `floodStdout <bytes>` | Write lines and a final `floodStdout done <bytes>` line. |
+| `spawnGrandchild` | Print `console-window none` or `console-window present`, start an inherited-output, windowless `idle` grandchild (which also prints its console line), then print `grandchild <pid> <creation time>`. |
+| `clockWriter --kind static\|sequence --section <name>` | Publish vector record 42, or the shared `clock_pattern::record(n)` at full speed. Print `ready <name>` and remain alive. |
+
+These additional modes are test-only and are not added to the contract:
+
+| Mode | Effect |
+| --- | --- |
+| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. |
+| `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
+| `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
+| `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
+| `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
+| `idle` | Report console presence on stdout and `idle ready` on stderr, then remain alive. |
+| `breakaway` | Query its innermost job and print `job-limits 0x<8 uppercase hex digits>`, attempt breakaway, print refusal or success, then end a successfully started child through its handle. |
+| `printEnv` | Print sorted environment entries and exit. Tests supply an environment without account or machine data. |
+| `zeroWrite` | Call `WriteFile` directly on stdout with zero bytes, write at least 70000 bytes in lines, print `zeroWrite done` last, and exit zero. |
+
+Every unknown or unimplemented mode, missing mode and bad argument exits 2;
+command-line errors are printed on stderr. Connect's results are below; the
+exit-0 and exit-2 cases print nothing on stdout:
+
+| Printed line or condition | Exit |
+| --- | --- |
+| Successful done, exit timer, or pipe closure after Ready | 0 |
+| `refused <code>`, only for `EndReason::Refused` | 1 |
+| Invalid or missing connect environment, including the guardian pipe spelling | 2 |
+| `handshake-failed <code>`, for other connection or handshake failures | 3 |
+| `runtime-failed <detail>`, including request timeout, undecodable reply, or send queue `NoRoom` | 3 |
+| `ask-job-members ok` or `ask-job-members error <JSON-RPC code> <error code>` | Continue to timers and heartbeats |
+
+The job-member request uses `SendWait::NoWait` from the event thread. A closed
+pipe during a heartbeat or done send waits for `Ended` and exits zero. Other
+contract modes remain unimplemented.
+The static clock writer prepares and discards 41 records before its only
+publication. Sequence readers check every field against the same function that
+the IPC stress tests re-export. The wrong-sequence comparison is a positive
+control. The shared function is public, doc-hidden and built unconditionally.
+
+Guardian tests find `test-child.exe` beside `CARGO_BIN_EXE_UtaiEditor`.
+Supervisor tests find the profile folder above their test executable. The pinned
+Cargo can put tests under `build/<package>/<hash>/out`, so the lookup recognizes
+both layouts and checks only the profile folder. Missing executables fail with
+`cargo build -p utai-test-child`. Select `-p utai-test-child` with guardian tests
+so that Cargo builds it before execution, including in an empty target folder.
+Tests use separate marked app roots, held process guards, bounded waits and
+watchdogs that terminate only their own processes. Successful roots are removed;
+failed roots remain for inspection. Heavy tests share a poison-tolerant mutex.
+
+All the following are candidates, not settled policy:
+
+| Choice implemented | What settles it |
+| --- | --- |
+| JSONL fields, file naming by name/run8/index, raw UTF-8 field values, separate stdio files | Log reader integration and the ADR-0013 logging decision; later. |
+| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; no retention | Logging measurements and a retention decision; later. |
+| Direct `CreateProcessW` with an explicit handle list | Stable std support for handle lists and concurrent-start measurements. |
+| Child current directory is the app root | Packaged component startup measurements; later. |
+| Combined last 20 output lines, `out ` / `err ` prefixes | Diagnostic readability and stream-drain measurements. |
+| 8 KiB retained bytes plus ` [cut]`; invalid UTF-8 replaced and marked ` [invalid utf-8]` | Output stress and diagnostic readability measurements. |
+| Listener accept failures log their code, wait 50 ms and retry without ending sessions or the plan; guardian log failures report once on stderr and continue | Failure-injection and operational logging review; later. |
+| Refused hello uses warn `session.refused` with role, instance, PID and `GUARDIAN_PEER_REFUSED` | Session diagnostics and log consumer review; later. |
+| Two seconds shared by stream EOF and session Ended consumption | Delayed final-message and inherited-pipe measurements. |
+| Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
+| Clean/silent/native classification only; all other nonzero exits unclassified | Crash drills and ADR-0013's unclassified-exit decision. |
+| Test-only mode set and names | Supervision test requirements; later contract review if needed. |
+| Optional explicit run id, otherwise generated | Launcher/test interoperability; later. |
+| Error mode contains only the two stated flags | Crash drill comparing WER reporting and fault UI (ADR-0013 item 5 and open questions). |
+| Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
+| Spawned/InJob/Running/Ready/Ended lifecycle and handshake readiness | Per-role readiness integration; later. |
+| Start failure logs and continues; timeout advances without terminating | Component startup/failure measurements; later. |
+| Event names and output filenames use instance instead of role | Log consumer integration, including repeated roles. |
+| Compile-time feature plus runtime opt-in for diagnostics | Diagnostic availability/release review; later. |
+
+Additional implementation choices: instance uniqueness ignores ASCII case because
+Windows filenames do; plans cannot set hidden drive entries or NUL-containing
+strings; equal connect timers send done; embedded carriage returns in captured output become `\r`, and a final
+unterminated line is retained. The CR in a CRLF ending does not count against the
+8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
+write; drains continue until the OS reports broken pipe or handle EOF.
+Files use exclusive creation to avoid truncation.
+Shutdown, restart, heartbeat deadlines, dumps, retention, WER configuration and
+the packaged default plan remain outside this implementation.

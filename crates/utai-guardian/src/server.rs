@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::runtime::{Record, Shared, call_error, error, io_error};
+use serde_json::json;
+use std::{
+    io,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use utai_errors::ErrorCode;
+use utai_ipc::{
+    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, PeerHello, RunId, SendWait,
+    Sender, envelope,
+    pipe::{PipeCloser, PipeListener, PipeName, PipeSuffix},
+};
+use utai_log::Level;
+use utai_protocol::{constants::*, methods::*, types::*};
+use utai_supervise::Job;
+#[cfg(feature = "diag")]
+use utai_supervise::TargetError;
+use windows_sys::Win32::{
+    Foundation::FILETIME,
+    System::{
+        Performance::QueryPerformanceFrequency,
+        Threading::{GetCurrentProcess, GetProcessTimes},
+    },
+};
+
+pub struct Server {
+    stop: Arc<AtomicBool>,
+    closer: PipeCloser,
+    listener: Option<JoinHandle<()>>,
+    connections: Arc<Mutex<Vec<Arc<Connection>>>>,
+}
+/// The listener retries a failed accept after this delay, doubled on every further failure up to the maximum.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(50);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(2);
+/// A failure that repeats is logged when it starts and then at most this often, with its count.
+const ACCEPT_REPORT_EVERY: Duration = Duration::from_secs(60);
+fn hello() -> Result<Hello, ErrorObject> {
+    let (mut start, mut end, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: This process's pseudo-handle requires no close.
+    let current = unsafe { GetCurrentProcess() };
+    // SAFETY: All outputs are live and the pseudo-handle refers to this process.
+    if unsafe { GetProcessTimes(current, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
+        return Err(io_error(
+            "GetProcessTimes guardian",
+            io::Error::last_os_error(),
+        ));
+    }
+    let mut frequency = 0;
+    // SAFETY: Output points to a live i64. Supported Windows systems provide this counter.
+    if unsafe { QueryPerformanceFrequency(&mut frequency) } == 0 {
+        return Err(io_error(
+            "QueryPerformanceFrequency",
+            io::Error::last_os_error(),
+        ));
+    }
+    Ok(Hello {
+        protocol: ProtocolVersion {
+            major: PROTOCOL_MAJOR as u16,
+            minor: PROTOCOL_MINOR as u16,
+        },
+        role: Role("guardian".into()),
+        instance: "guardian".into(),
+        pid: std::process::id(),
+        process_start_time: (u64::from(start.dwHighDateTime) << 32
+            | u64::from(start.dwLowDateTime))
+        .to_string(),
+        build_id: "guardian".into(),
+        capabilities: vec![],
+        max_message_bytes: MAX_MESSAGE_BYTES as u32,
+        qpc_frequency: frequency,
+    })
+}
+
+impl Server {
+    pub fn start(run: &RunId, shared: Arc<Shared>, job: Arc<Job>) -> Result<Self, ErrorObject> {
+        let local = hello()?;
+        let mut listener =
+            PipeListener::new(PipeName::new(run, PipeSuffix::Guardian), "guardian", None)?;
+        let closer = listener.closer();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let connections = Arc::new(Mutex::new(Vec::new()));
+        let accepted = connections.clone();
+        let run = run.clone();
+        let listener = thread::Builder::new()
+            .name("guardian listener".into())
+            .spawn(move || {
+                let mut sessions: Vec<JoinHandle<()>> = Vec::new();
+                let mut backoff = ACCEPT_BACKOFF_MIN;
+                let mut failing: Option<(String, u64, Instant)> = None;
+                while !stopping.load(Ordering::Acquire) {
+                    let mut index = 0;
+                    while index < sessions.len() {
+                        if sessions[index].is_finished() {
+                            let _ = sessions.swap_remove(index).join();
+                        } else {
+                            index += 1;
+                        }
+                    }
+                    let outcome =
+                        listener.accept(Some(Instant::now() + Duration::from_millis(100)));
+                    if outcome.is_ok() {
+                        backoff = ACCEPT_BACKOFF_MIN;
+                        failing = None;
+                    }
+                    let stream = match outcome {
+                        Ok(Some(stream)) => stream,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            if !stopping.load(Ordering::Acquire) {
+                                let now = Instant::now();
+                                let report = match &mut failing {
+                                    Some((code, repeats, logged)) if *code == e.code => {
+                                        *repeats += 1;
+                                        if now.duration_since(*logged) >= ACCEPT_REPORT_EVERY {
+                                            *logged = now;
+                                            Some(*repeats)
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    _ => {
+                                        failing = Some((e.code.clone(), 1, now));
+                                        Some(1)
+                                    }
+                                };
+                                if let Some(repeats) = report {
+                                    shared.log(
+                                        Level::Warn,
+                                        "listener.acceptFailed",
+                                        "The pipe listener could not accept a connection.",
+                                        json!({"error":e,"repeats":repeats}),
+                                        Some(&e.code),
+                                    );
+                                }
+                                thread::sleep(backoff);
+                                backoff = (backoff * 2).min(ACCEPT_BACKOFF_MAX);
+                            }
+                            continue;
+                        }
+                    };
+                    let admitted = Arc::new(Mutex::new(None));
+                    let checked = admitted.clone();
+                    let checking = shared.clone();
+                    let check = move |hello: &Hello, peer: Option<u32>| {
+                        let records = checking
+                            .records
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if peer == Some(hello.pid) {
+                            if let Some(record) =
+                                records.iter().find(|r| r.process.pid() == hello.pid)
+                            {
+                                let running = match record.process.is_running() {
+                                    Ok(running) => running,
+                                    Err(e) => {
+                                        checking.failed_call(call_error(e));
+                                        false
+                                    }
+                                };
+                                if running
+                                    && record.process.process_start_time()
+                                        == hello.process_start_time
+                                    && record.entry.role == hello.role
+                                    && record.entry.instance == hello.instance
+                                {
+                                    record
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .active_sessions += 1;
+                                    *checked.lock().unwrap_or_else(PoisonError::into_inner) =
+                                        Some(record.clone());
+                                    return Ok(());
+                                }
+                            } else if checking.diag && hello.role.0 == "test" {
+                                return Ok(());
+                            }
+                        }
+                        checking.log(
+                            Level::Warn,
+                            "session.refused",
+                            "The guardian refused the peer identity.",
+                            json!({"role":hello.role,"instance":hello.instance,"pid":hello.pid}),
+                            Some(ErrorCode::GuardianPeerRefused.as_str()),
+                        );
+                        Err(error(
+                            ErrorCode::GuardianPeerRefused,
+                            json!({"role":hello.role,"pid":hello.pid}),
+                            "The guardian refused the peer identity.",
+                        ))
+                    };
+                    let connection = match Connection::server(
+                        stream,
+                        local.clone(),
+                        [],
+                        None,
+                        run.clone(),
+                        check,
+                        ConnectionOptions::default(),
+                    ) {
+                        Ok(c) => Arc::new(c),
+                        Err(e) => {
+                            shared.failed_call(e);
+                            continue;
+                        }
+                    };
+                    accepted
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(connection.clone());
+                    let session_shared = shared.clone();
+                    let session_job = job.clone();
+                    let session_connections = accepted.clone();
+                    let failed_connection = connection.clone();
+                    let failed_admitted = admitted.clone();
+                    let session = thread::Builder::new()
+                        .name("guardian session".into())
+                        .spawn(move || {
+                            serve(connection.clone(), admitted, session_shared, session_job);
+                            session_connections
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .retain(|c| !Arc::ptr_eq(c, &connection));
+                        });
+                    match session {
+                        Ok(session) => sessions.push(session),
+                        Err(e) => {
+                            shared.failed_call(io_error("start session thread", e));
+                            failed_connection.close(Duration::ZERO);
+                            // close() has joined the reader, so no hello check can still admit.
+                            if let Some(record) = failed_admitted
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .take()
+                            {
+                                let mut state =
+                                    record.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                state.active_sessions -= 1;
+                                record.changed.notify_all();
+                            }
+                            accepted
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .retain(|c| !Arc::ptr_eq(c, &failed_connection));
+                        }
+                    }
+                }
+                for connection in accepted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+                {
+                    connection.close(Duration::ZERO);
+                }
+                for session in sessions {
+                    let _ = session.join();
+                }
+            })
+            .map_err(|e| io_error("start listener thread", e))?;
+        Ok(Self {
+            stop,
+            closer,
+            listener: Some(listener),
+            connections,
+        })
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.closer.close();
+        for connection in self
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            connection.close(Duration::ZERO);
+        }
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+    }
+}
+fn serve(
+    connection: Arc<Connection>,
+    admitted: Arc<Mutex<Option<Arc<Record>>>>,
+    shared: Arc<Shared>,
+    job: Arc<Job>,
+) {
+    let sender = connection.sender();
+    loop {
+        match connection.next_event(None) {
+            Some(ConnectionEvent::Ready(ready)) => {
+                if let PeerHello::Client(_) = ready.peer
+                    && let Some(record) = admitted
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                {
+                    record.ready(&shared);
+                }
+            }
+            Some(ConnectionEvent::Event(Event::Message(Envelope::Notification {
+                method, ..
+            }))) if method == SESSION_DONE => {
+                if let Some(record) = admitted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                {
+                    record
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .done = true;
+                }
+            }
+            Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
+                answer(&sender, message, &shared, &job)
+            }
+            Some(ConnectionEvent::Ended(reason)) => {
+                if let Some(error) = reason.error() {
+                    shared.log(
+                        Level::Debug,
+                        "session.ended",
+                        "The session ended with an error.",
+                        json!({"error":error}),
+                        Some(&error.code),
+                    );
+                }
+                break;
+            }
+            None => break,
+            _ => {}
+        }
+    }
+    if let Some(record) = admitted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active_sessions -= 1;
+        record.changed.notify_all();
+    }
+    // A refusal also produces Ended. Give its queued error response time to
+    // leave before cancelling the writer, so the peer receives the coded refusal.
+    connection.close(Duration::from_secs(1));
+}
+fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
+    let Envelope::Request { id, method, .. } = &message else {
+        return;
+    };
+    let result = (|| {
+        #[cfg(feature = "diag")]
+        if shared.diag {
+            if method == DIAG_JOB_MEMBERS {
+                let result = job.members_with_skips().map(|snapshot| {
+                    for skip in snapshot.skipped {
+                        let error = call_error(skip.error);
+                        shared.log(
+                            Level::Warn,
+                            "job.memberSkipped",
+                            "A job member could not be queried.",
+                            json!({"pid":skip.pid,"error":error}),
+                            Some(&error.code),
+                        );
+                    }
+                    JobMembers {
+                        members: snapshot
+                            .members
+                            .into_iter()
+                            .map(|m| JobMember {
+                                pid: m.pid,
+                                process_start_time: m.process_start_time,
+                                in_our_job: m.in_our_job,
+                                in_any_job: m.in_any_job,
+                            })
+                            .collect(),
+                    }
+                });
+                return match result {
+                    Ok(result) => sender.send_response::<DiagJobMembersMethod>(
+                        id.clone(),
+                        &result,
+                        SendWait::NoWait,
+                    ),
+                    Err(e) => sender.send_error(
+                        id.clone(),
+                        utai_ipc::RpcError::application(call_error(e)),
+                        SendWait::NoWait,
+                    ),
+                };
+            }
+            if method == DIAG_KILL {
+                let request = match envelope::typed_params::<DiagKillMethod>(&message, "test") {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return sender.send_error(
+                            id.clone(),
+                            utai_ipc::RpcError::protocol(-32602, error),
+                            SendWait::NoWait,
+                        );
+                    }
+                };
+                return match kill(shared, job, &request) {
+                    Ok(()) => sender.send_response::<DiagKillMethod>(
+                        id.clone(),
+                        &Killed { killed: true },
+                        SendWait::NoWait,
+                    ),
+                    Err(e) => sender.send_error(
+                        id.clone(),
+                        utai_ipc::RpcError::application(e),
+                        SendWait::NoWait,
+                    ),
+                };
+            }
+        }
+        #[cfg(not(feature = "diag"))]
+        let _ = job;
+        if let Envelope::Error { error, .. } =
+            envelope::unknown_request(id.clone(), method, "guardian")
+        {
+            return sender.send_error(id.clone(), error, SendWait::NoWait);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let code = match &error {
+            utai_ipc::SendError::Error(error) => Some(error.code.as_str()),
+            _ => None,
+        };
+        shared.log(
+            Level::Warn,
+            "session.replyFailed",
+            "A session reply could not be sent.",
+            json!({"method":method,"id":id,"error":format!("{error:?}")}),
+            code,
+        );
+    }
+}
+#[cfg(feature = "diag")]
+fn exit_code(text: &str) -> Option<u32> {
+    if let Some(hex) = text.strip_prefix("0x") {
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    }
+}
+#[cfg(feature = "diag")]
+fn kill(shared: &Shared, job: &Job, request: &DiagKill) -> Result<(), ErrorObject> {
+    let code = exit_code(&request.exit_code).ok_or_else(|| {
+        error(
+            ErrorCode::DiagExitCodeInvalid,
+            json!({"exit_code":request.exit_code}),
+            "The diagnostic exit code is invalid.",
+        )
+    })?;
+    let records = shared
+        .records
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(record) = records.iter().find(|r| r.process.pid() == request.pid) {
+        if record.process.process_start_time() != request.process_start_time
+            || !record.process.is_running().map_err(call_error)?
+        {
+            return Err(error(
+                ErrorCode::DiagTargetMismatch,
+                json!({"pid":request.pid}),
+                "The diagnostic target identity differs.",
+            ));
+        }
+        return record.process.terminate(code).map_err(call_error);
+    }
+    match job.terminate_member(request.pid, &request.process_start_time, code) {
+        Ok(()) => Ok(()),
+        Err(TargetError::Mismatch) => Err(error(
+            ErrorCode::DiagTargetMismatch,
+            json!({"pid":request.pid}),
+            "The diagnostic target identity differs.",
+        )),
+        Err(TargetError::NotInJob) => Err(error(
+            ErrorCode::DiagTargetNotInJob,
+            json!({"pid":request.pid}),
+            "The diagnostic target is outside the job.",
+        )),
+        Err(TargetError::Call(e)) => Err(call_error(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hello_uses_the_system_counter_frequency() {
+        let mut frequency = 0;
+        // SAFETY: The output is a live i64.
+        assert_ne!(unsafe { QueryPerformanceFrequency(&mut frequency) }, 0);
+        assert_eq!(hello().unwrap().qpc_frequency, frequency);
+    }
+}

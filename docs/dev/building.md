@@ -2,6 +2,8 @@
 
 This document describes how to build UtaiEditor from a clone of this repository on Windows 10 or 11 (x64). So far the repository holds a skeleton: Rust crates that compile to empty libraries and programs, and a UI package (React with Vite, ADR-0023) whose window shows nothing yet, together with its lint rules and their controls. The pinning rules themselves are owned by ADR-0019; where build outputs go is set by ADR-0018 item 3.
 
+[guardian.md](guardian.md) describes launch plans, process supervision and the test child.
+
 ## Toolchains
 
 | Tool | Pin | Pinned in |

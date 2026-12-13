@@ -360,11 +360,15 @@ cargo fmt --all --check
 cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 cargo clippy --locked --offline -p utai-shell-tauri --features diag --all-targets -- -D warnings
 cargo test --locked --offline -p utai-shell-tauri --features diag
+cargo clippy --locked --offline -p utai-guardian --features diag --all-targets -- -D warnings
+cargo build --locked --offline -p utai-test-child
+cargo test --locked --offline -p utai-guardian --features diag
 ```
 
-The last two cover the shell's `diag` feature, which accepts the diagnostic
-methods of the contract and is never part of a release; the workspace commands
-build it without the feature.
+The last five cover the `diag` features of the shell and the guardian, which
+accept the diagnostic methods of the contract and are never part of a release;
+the workspace commands build both without the feature. The guardian's tests
+start `test-child.exe` from the same target folder, so it is built first.
 
 `run_tests.py` uses Cargo metadata target names to attribute unit and doc-test
 results to packages, including binary targets whose name differs from their
@@ -399,8 +403,9 @@ job:
 5. prints runner session facts: whether the process is interactive, its session
    id and whether a desktop shell is running;
 6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy,
-   Clippy and the tests of the shell with its `diag` feature, and the advisories
-   check.
+   Clippy and the tests of the shell with its `diag` feature, Clippy of the
+   guardian with its `diag` feature, the build of the test child, the tests of
+   the guardian with its `diag` feature, and the advisories check.
 
 The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
 version of `.node-version` (without setup-node's package cache), prints the

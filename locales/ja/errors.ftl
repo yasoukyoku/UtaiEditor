@@ -46,3 +46,21 @@ error-storage-cannot-read = { $path } を読み込めません（システムエ
 
 error-storage-corrupt = { $path } は破損しているため、読み込めません。
     .action = バックアップがあれば、そこからファイルを復元してください。詳しい情報はログファイルにあります。
+
+error-guardian-peer-refused = UtaiEditor が起動していないか、正しく名乗らなかったプログラム（プロセス { $pid }）が、構成要素「{ $role }」として接続しようとしたため、接続を拒否しました。
+    .action = 操作は必要ありません。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。
+
+error-proc-start-failed = UtaiEditor の構成要素「{ $role }」を起動できませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。
+    .action = UtaiEditor を再起動してください。繰り返し起こる場合は、セキュリティソフトが UtaiEditor をブロックしていないか確認し、ログファイルを添えて問題を報告してください。
+
+error-proc-call-failed = UtaiEditor が構成要素を管理できませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。
+    .action = 作業を保存して UtaiEditor を再起動してください。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。
+
+error-diag-target-not-in-job = 診断：プロセス { $pid } はこの UtaiEditor に属していないため、終了しませんでした。
+    .action = この UtaiEditor が起動したプロセスを指定してください。このメッセージは診断用ビルドでのみ表示されます。
+
+error-diag-target-mismatch = 診断：ID { $pid } と指定された開始時刻の両方に一致する実行中のプロセスがないため、何も終了しませんでした。
+    .action = 現在のプロセス一覧を取得し、そこに示された開始時刻を指定してください。このメッセージは診断用ビルドでのみ表示されます。
+
+error-diag-exit-code-invalid = 診断：「{ $exit_code }」は有効な終了コードではないため、何も終了しませんでした。
+    .action = 終了コードは 10 進数、または 0x に続く 8 桁までの 16 進数で指定してください。このメッセージは診断用ビルドでのみ表示されます。

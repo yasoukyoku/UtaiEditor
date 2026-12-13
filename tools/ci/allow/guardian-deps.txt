@@ -7,3 +7,17 @@ utai-log
 utai-crash
 utai-supervise
 utai-storage
+# Third-party crates that the guardian reaches through utai-ipc and utai-protocol (serialisation and Windows bindings).
+itoa
+memchr
+proc-macro2
+quote
+serde
+serde_core
+serde_derive
+serde_json
+syn
+unicode-ident
+windows-link
+windows-sys
+zmij

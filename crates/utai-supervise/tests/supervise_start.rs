@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use utai_supervise::{Child, EndReport, Job, Process, Spawn, environment::Environment};
+
+struct Run {
+    child: Option<Child>,
+    process: Arc<Process>,
+    job: Job,
+    folder: PathBuf,
+    finished: Option<mpsc::Sender<()>>,
+    watchdog: Option<thread::JoinHandle<()>>,
+    failed: Arc<AtomicBool>,
+}
+fn cleanup_error(detail: &str) {
+    if thread::panicking() {
+        eprintln!("{detail}");
+    } else {
+        panic!("{detail}");
+    }
+}
+impl Run {
+    fn start(args: &[&str]) -> Self {
+        let folder = std::env::temp_dir().join(format!(
+            "supervise start caf\u{e9} {}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("test-owned"), b"utai-supervise").unwrap();
+        let executable = folder.join("test child caf\u{e9}.exe");
+        fs::copy(test_child(), &executable).unwrap();
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let child = job
+            .spawn(&Spawn {
+                exe: executable,
+                args: args.iter().map(Into::into).collect(),
+                current_dir: folder.clone(),
+                environment: Environment::default(),
+                log_dir: folder.clone(),
+                role: "test".into(),
+                instance: "child".into(),
+                run: "0123456789abcdef0123456789abcdef".into(),
+            })
+            .expect("CreateProcessW, handle list, AssignProcessToJobObject and ResumeThread");
+        let process = child.process.clone();
+        let watched = process.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let timed_out = failed.clone();
+        let (finished, until_finished) = mpsc::channel();
+        let watchdog = thread::spawn(move || {
+            if until_finished.recv_timeout(Duration::from_secs(60))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                timed_out.store(true, Ordering::Release);
+                if let Err(error) = watched.terminate(1) {
+                    eprintln!("{error}");
+                }
+                if let Err(error) = watched.wait_until(Instant::now() + Duration::from_secs(5)) {
+                    eprintln!("{error}");
+                }
+            }
+        });
+        Self {
+            child: Some(child),
+            process,
+            job,
+            folder,
+            finished: Some(finished),
+            watchdog: Some(watchdog),
+            failed,
+        }
+    }
+    fn wait(&mut self) -> EndReport {
+        let child = self.child.take().unwrap();
+        let (ended, reports) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let _ = ended.send(child.wait(|_| false));
+        });
+        let report = reports
+            .recv_timeout(Duration::from_secs(55))
+            .expect("process waiter deadline")
+            .unwrap();
+        let _ = waiter.join();
+        assert!(
+            !self.failed.load(Ordering::Acquire),
+            "supervision watchdog fired"
+        );
+        assert!(report.output_error.is_none(), "{:?}", report.output_error);
+        report
+    }
+    fn cleanup(self) {
+        assert_eq!(
+            fs::read(self.folder.join("test-owned")).unwrap(),
+            b"utai-supervise"
+        );
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+impl Drop for Run {
+    fn drop(&mut self) {
+        if self.process.is_running().unwrap_or(true)
+            && let Err(error) = self.process.terminate(1)
+        {
+            cleanup_error(&error.to_string());
+        }
+        match self
+            .process
+            .wait_until(Instant::now() + Duration::from_secs(5))
+        {
+            Ok(true) => {}
+            Ok(false) => cleanup_error("supervised process cleanup deadline"),
+            Err(error) => cleanup_error(&error.to_string()),
+        }
+        self.finished.take();
+        if let Some(watchdog) = self.watchdog.take() {
+            let _ = watchdog.join();
+        }
+        if self.failed.load(Ordering::Acquire) && !thread::panicking() {
+            panic!("supervision watchdog fired");
+        }
+    }
+}
+fn test_child() -> PathBuf {
+    // Cargo may place hashed test executables below build/<package>/<hash>/out.
+    // Recognize both Cargo layouts, and inspect only the profile folder.
+    let this = std::env::current_exe().unwrap();
+    let folder = this.parent().unwrap();
+    let profile = if folder.file_name().is_some_and(|name| name == "out") {
+        let build = folder.ancestors().nth(3).expect("Cargo artifact layout");
+        assert_eq!(build.file_name().unwrap(), "build", "Cargo artifact layout");
+        build.parent().unwrap()
+    } else {
+        assert_eq!(folder.file_name().unwrap(), "deps", "Cargo artifact layout");
+        folder.parent().unwrap()
+    };
+    let path = profile.join("test-child.exe");
+    assert!(
+        path.is_file(),
+        "test-child.exe is missing; run cargo build -p utai-test-child"
+    );
+    path
+}
+#[test]
+fn suspended_handle_list_job_assignment_and_resume_run_the_parser() {
+    let mut run = Run::start(&[]);
+    let report = run.wait();
+    assert_eq!(report.exit_code, 2);
+    assert!(
+        report
+            .last_log_lines
+            .iter()
+            .any(|line| line == "err a mode is required")
+    );
+    run.cleanup();
+}
+#[test]
+fn first_check_captures_both_streams_and_ends_before_the_grace() {
+    let mut run = Run::start(&["idle"]);
+    let members = run.job.members().expect("QueryInformationJobObject");
+    assert!(members.iter().any(|member| member.pid == run.process.pid()
+        && member.process_start_time == run.process.process_start_time()
+        && member.in_our_job));
+    let path = run.folder.join("child.01234567.stdio.0.log");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = fs::read_to_string(&path).unwrap();
+        if output.contains("out console-window none\n") && output.contains("err idle ready\n") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "both output streams deadline");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    run.process
+        .terminate(7)
+        .expect("TerminateProcess held child");
+    let report = run.wait();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "end report used the drain grace"
+    );
+    assert_eq!(report.exit_code, 7);
+    for line in ["out console-window none", "err idle ready"] {
+        assert!(report.last_log_lines.iter().any(|kept| kept == line));
+    }
+    run.cleanup();
+}
+#[test]
+fn zero_length_write_does_not_end_the_output_drain() {
+    let mut run = Run::start(&["zeroWrite"]);
+    let report = run.wait();
+    assert_eq!(report.exit_code, 0);
+    let text = fs::read_to_string(&report.stdio_log_path).unwrap();
+    assert!(text.len() > 70000);
+    assert_eq!(text.lines().last(), Some("out zeroWrite done"));
+    assert_eq!(
+        report.last_log_lines.last().map(String::as_str),
+        Some("out zeroWrite done")
+    );
+    run.cleanup();
+}

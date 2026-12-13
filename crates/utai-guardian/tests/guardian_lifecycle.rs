@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+mod support;
+use serde_json::json;
+use std::{
+    fs,
+    sync::PoisonError,
+    time::{Duration, Instant},
+};
+use support::*;
+use utai_ipc::SendError;
+use utai_protocol::constants::*;
+
+#[test]
+fn end_decoding_uses_process_handles_and_session_done() {
+    let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+    let test = Test::new(60);
+    let cases = [
+        (
+            "av",
+            "accessViolation",
+            "0xC0000005",
+            "STATUS_ACCESS_VIOLATION",
+        ),
+        (
+            "fast",
+            "fastFail",
+            "0xC0000409",
+            "STATUS_STACK_BUFFER_OVERRUN",
+        ),
+        (
+            "heap",
+            "heapCorruption",
+            "0xC0000374",
+            "STATUS_HEAP_CORRUPTION",
+        ),
+        (
+            "stack",
+            "stackOverflow",
+            "0xC00000FD",
+            "STATUS_STACK_OVERFLOW",
+        ),
+    ];
+    let mut children: Vec<_> = cases
+        .iter()
+        .map(|(instance, mode, _, _)| entry(instance, &[mode], false))
+        .collect();
+    children.push(entry("seven", &["exitCode", "7"], false));
+    children.push(entry("done", &["connect", "--done-after-ms", "200"], true));
+    children.push(entry(
+        "silent",
+        &["connect", "--exit-after-ms", "200"],
+        true,
+    ));
+    let app = App::start(&test, children, false);
+    assert!(app.process.wait(&test, Duration::from_secs(45)).success());
+    for (instance, _, code, name) in cases {
+        let f = ended_fields(&app, instance);
+        assert_eq!(f["exitCode"], code, "{f}");
+        assert_eq!(f["exitCodeName"], name);
+        assert_eq!(f["endClass"], "nativeCrash");
+    }
+    let seven = ended_fields(&app, "seven");
+    assert_eq!(seven["exitCode"], "0x00000007");
+    assert_eq!(seven["exitCodeName"], "unknown");
+    assert!(seven.get("endClass").is_none());
+    assert_eq!(ended_fields(&app, "done")["endClass"], "cleanExit");
+    assert_eq!(ended_fields(&app, "silent")["endClass"], "silentExit");
+    test.check();
+    app.cleanup();
+}
+#[test]
+fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {
+    let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+    let test = Test::new(120);
+    let started = Instant::now();
+    let app = App::start(
+        &test,
+        vec![entry("flood", &["floodStdout", "104857600"], false)],
+        false,
+    );
+    assert!(app.process.wait(&test, Duration::from_secs(110)).success());
+    let files = app.output_files("flood");
+    assert!(files.len() > 1);
+    for path in &files {
+        assert!(fs::metadata(path).unwrap().len() <= LOG_ROTATION_BYTES);
+    }
+    let text = fs::read_to_string(files.last().unwrap()).unwrap();
+    assert_eq!(text.lines().last(), Some("out floodStdout done 104857600"));
+    let f = ended_fields(&app, "flood");
+    assert_eq!(
+        f["lastLogLines"].as_array().unwrap().last().unwrap(),
+        "out floodStdout done 104857600"
+    );
+    assert_eq!(
+        std::path::Path::new(f["stdioLogPath"].as_str().unwrap()),
+        files.last().unwrap()
+    );
+    println!(
+        "flood stdout: bytes=104857600 files={} elapsed_ms={}",
+        files.len(),
+        started.elapsed().as_millis()
+    );
+    test.check();
+    app.cleanup();
+}
+#[test]
+fn no_breakaway_is_enforced_by_the_guardians_job() {
+    let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+    let test = Test::new(60);
+    let app = App::start(
+        &test,
+        vec![entry("breakaway", &["breakaway"], false)],
+        false,
+    );
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let expected = format!(
+        "out job-limits 0x{:08X}",
+        windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    );
+    assert_eq!(
+        app.output("breakaway")
+            .lines()
+            .find(|line| line.starts_with("out job-limits ")),
+        Some(expected.as_str())
+    );
+    assert!(
+        app.output("breakaway")
+            .lines()
+            .any(|l| l == "out breakaway refused 5")
+    );
+    app.cleanup();
+}
+fn environment_case(diag: bool) {
+    let test = Test::new(60);
+    let mut one = entry("envTest", &["printEnv"], false);
+    let mut two = entry("envShell", &["printEnv"], false);
+    one["env"] = json!({"PLAN_VALUE":"planned"});
+    two["env"] = json!({"PLAN_VALUE":"planned"});
+    two["role"] = "shell".into();
+    let app = App::with_env(
+        &test,
+        vec![one, two],
+        diag,
+        &[
+            ("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "leak"),
+            ("COREWEBVIEW2_TEST", "leak"),
+            ("UTAI_TEST_LEAK", "leak"),
+            ("utai_lower_leak", "leak"),
+            ("webview2_lower", "leak"),
+            ("TEMP", "inherited-temp"),
+            ("TMP", "inherited-tmp"),
+            ("PASSTHROUGH_VALUE", "inherited"),
+        ],
+    );
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    for (instance, role) in [("envTest", "test"), ("envShell", "shell")] {
+        let text = app.output(instance);
+        let vars: std::collections::BTreeMap<_, _> = text
+            .lines()
+            .map(|l| l.strip_prefix("out ").unwrap().split_once('=').unwrap())
+            .collect();
+        for (name, path) in [
+            ("TEMP", app.root.join("data").join("temp")),
+            ("TMP", app.root.join("data").join("temp")),
+            ("UTAI_APP_ROOT", app.root.clone()),
+            ("UTAI_DATA_ROOT", app.root.join("data")),
+            ("UTAI_LOG_DIR", app.root.join("logs")),
+        ] {
+            assert_eq!(vars[name], path.to_str().unwrap());
+        }
+        assert_eq!(vars["UTAI_RUN_ID"], app.run.as_str());
+        assert_eq!(vars["UTAI_ROLE"], role);
+        assert_eq!(vars["UTAI_INSTANCE"], instance);
+        assert_eq!(vars["UTAI_PARENT_PID"], app.process.pid().to_string());
+        for (name, suffix) in [
+            ("UTAI_PIPE_GUARDIAN", PIPE_GUARDIAN_SUFFIX),
+            ("UTAI_PIPE_CORE", PIPE_CORE_SUFFIX),
+            ("UTAI_PIPE_AUDIO", PIPE_AUDIO_SUFFIX),
+        ] {
+            assert_eq!(vars[name], format!("{PIPE_PREFIX}{}-{suffix}", app.run));
+        }
+        assert_eq!(
+            vars.get("UTAI_DIAG").copied(),
+            (diag && cfg!(feature = "diag")).then_some("1")
+        );
+        for name in [
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "COREWEBVIEW2_TEST",
+            "UTAI_TEST_LEAK",
+            "utai_lower_leak",
+            "webview2_lower",
+            "UTAI_CRASH_SOCKET",
+        ] {
+            assert!(!vars.contains_key(name));
+        }
+        assert_eq!(vars["PASSTHROUGH_VALUE"], "inherited");
+        assert_eq!(vars["PLAN_VALUE"], "planned");
+        if role == "shell" {
+            assert_eq!(
+                vars["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"],
+                test_child()
+                    .parent()
+                    .unwrap()
+                    .join("webview2")
+                    .to_str()
+                    .unwrap()
+            );
+        } else {
+            assert!(!vars.contains_key("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"));
+        }
+        let expected: std::collections::BTreeSet<_> = [
+            "UTAI_RUN_ID",
+            "UTAI_ROLE",
+            "UTAI_INSTANCE",
+            "UTAI_PARENT_PID",
+            "UTAI_PIPE_GUARDIAN",
+            "UTAI_PIPE_CORE",
+            "UTAI_PIPE_AUDIO",
+            "UTAI_APP_ROOT",
+            "UTAI_DATA_ROOT",
+            "UTAI_LOG_DIR",
+        ]
+        .into_iter()
+        .chain((diag && cfg!(feature = "diag")).then_some("UTAI_DIAG"))
+        .collect();
+        assert_eq!(
+            vars.keys()
+                .copied()
+                .filter(|k| k.starts_with("UTAI_"))
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+    }
+    test.check();
+    app.cleanup();
+}
+#[test]
+fn child_environment_is_filtered_and_redirected() {
+    environment_case(false);
+}
+#[test]
+fn diagnostic_child_environment_sets_the_opt_in() {
+    environment_case(true);
+}
+
+fn refused(connection: &utai_ipc::Connection) {
+    match connection.wait_ready(Some(Instant::now() + Duration::from_secs(5))) {
+        Err(SendError::Error(error)) => assert_eq!(error.code, "GUARDIAN_PEER_REFUSED"),
+        other => panic!("expected guardian refusal, got {other:?}"),
+    }
+}
+#[test]
+fn outside_test_clients_are_refused_without_runtime_opt_in() {
+    let test = Test::new(60);
+    let app = App::start(&test, vec![entry("idle", &["idle"], false)], false);
+    app.started(&test, 1);
+    let client = app.client(&test, "test", std::process::id());
+    refused(&client);
+    client.close(Duration::ZERO);
+    let lines = app.until(&test, |lines| {
+        lines.iter().any(|line| line["evt"] == "session.ended")
+    });
+    let refusal = lines
+        .iter()
+        .find(|line| line["evt"] == "session.refused")
+        .unwrap();
+    assert_eq!(refusal["lvl"], "warn");
+    assert_eq!(refusal["code"], "GUARDIAN_PEER_REFUSED");
+    assert_eq!(refusal["f"]["role"], "test");
+    assert_eq!(refusal["f"]["instance"], "outside");
+    assert_eq!(refusal["f"]["pid"], std::process::id());
+    assert!(lines.iter().any(|line| line["evt"] == "session.ended"
+        && line["lvl"] == "debug"
+        && line.get("code").is_some()));
+    app.cleanup();
+}
+#[cfg(not(feature = "diag"))]
+#[test]
+fn build_without_diag_refuses_runtime_opt_in() {
+    let test = Test::new(60);
+    let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
+    app.started(&test, 1);
+    let client = app.client(&test, "test", std::process::id());
+    refused(&client);
+    client.close(Duration::ZERO);
+    app.cleanup();
+}
+#[test]
+fn child_diagnostic_request_obeys_both_switches() {
+    let test = Test::new(60);
+    for diag in [false, true] {
+        let app = App::start(
+            &test,
+            vec![entry(
+                "ask",
+                &["connect", "--ask-job-members", "--done-after-ms", "200"],
+                true,
+            )],
+            diag,
+        );
+        assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+        let expected = if diag && cfg!(feature = "diag") {
+            "out ask-job-members ok"
+        } else {
+            "out ask-job-members error -32601 IPC_METHOD_NOT_FOUND"
+        };
+        assert!(app.output("ask").lines().any(|l| l == expected));
+        app.cleanup();
+    }
+}
+fn timestamp_ms(text: &str) -> i64 {
+    let n = |range: std::ops::Range<usize>| text[range].parse::<i64>().unwrap();
+    let year = n(0..4);
+    let month = n(5..7);
+    let day = n(8..10);
+    let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = 365 * (year - 1) + (year - 1) / 4 - (year - 1) / 100
+        + (year - 1) / 400
+        + [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][month as usize - 1]
+        + i64::from(month > 2 && leap(year))
+        + day;
+    let offset = (n(24..26) * 60 + n(27..29)) * if &text[23..24] == "+" { 1 } else { -1 };
+    ((days * 24 + n(11..13)) * 60 + n(14..16) - offset) * 60_000 + n(17..19) * 1000 + n(20..23)
+}
+#[test]
+fn children_start_after_readiness_or_the_readiness_deadline() {
+    let test = Test::new(60);
+    let children = (1..=3)
+        .map(|n| {
+            entry(
+                &format!("c{n}"),
+                &["connect", "--done-after-ms", "500"],
+                true,
+            )
+        })
+        .collect();
+    let app = App::start(&test, children, false);
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let lines = app.logs();
+    for n in 1..3 {
+        let ready = lines
+            .iter()
+            .position(|v| v["evt"] == "proc.ready" && v["f"]["instance"] == format!("c{n}"))
+            .unwrap();
+        let started = lines
+            .iter()
+            .position(|v| v["evt"] == "proc.started" && v["f"]["instance"] == format!("c{}", n + 1))
+            .unwrap();
+        assert!(ready < started);
+    }
+    app.cleanup();
+    let mut idle = entry("slow", &["idle"], true);
+    idle["readyTimeoutMs"] = 1000.into();
+    let app = App::start(
+        &test,
+        vec![
+            idle,
+            entry("next", &["connect", "--done-after-ms", "200"], true),
+        ],
+        false,
+    );
+    let lines = app.until(&test, |ls| {
+        ls.iter()
+            .any(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "next")
+    });
+    let start = lines
+        .iter()
+        .find(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "slow")
+        .unwrap();
+    let next = lines
+        .iter()
+        .find(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "next")
+        .unwrap();
+    let elapsed =
+        timestamp_ms(next["t"].as_str().unwrap()) - timestamp_ms(start["t"].as_str().unwrap());
+    assert!(
+        (950..=5000).contains(&elapsed),
+        "readiness elapsed {elapsed}"
+    );
+    assert!(lines.iter().any(|v| v["evt"] == "proc.readyTimeout"));
+    app.cleanup();
+}
+#[test]
+fn start_failure_does_not_prevent_the_next_child() {
+    let test = Test::new(60);
+    let mut missing = entry("missing", &[], false);
+    missing["exe"] = "absent-program.exe".into();
+    let app = App::start(
+        &test,
+        vec![missing, entry("good", &["exitCode", "0"], false)],
+        false,
+    );
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let lines = app.logs();
+    let failed = lines
+        .iter()
+        .find(|v| v["evt"] == "proc.startFailed")
+        .unwrap();
+    assert_eq!(failed["code"], "PROC_START_FAILED");
+    assert_eq!(failed["f"]["call"], "CreateProcessW");
+    assert_eq!(ended_fields(&app, "good")["exitCode"], "0x00000000");
+    app.cleanup();
+}
+
+#[test]
+fn executable_without_a_parent_is_storage_corrupt() {
+    let test = Test::new(60);
+    let mut child = entry("root", &[], false);
+    let executable = std::env::current_exe().unwrap();
+    child["exe"] = json!(executable.ancestors().last().unwrap());
+    let app = App::start(&test, vec![child], false);
+    assert_eq!(
+        app.process.wait(&test, Duration::from_secs(10)).code(),
+        Some(1)
+    );
+    let lines = app.logs();
+    assert!(lines.iter().any(|line| line["code"] == "STORAGE_CORRUPT"));
+    assert!(!lines.iter().any(|line| line["evt"] == "proc.started"));
+    app.cleanup();
+}
+
+#[cfg(feature = "diag")]
+mod diagnostics {
+    use super::*;
+    use serde_json::Value;
+    use utai_ipc::{Connection, Decoder, Endpoint, Envelope, Event, Frame, Id, Transport};
+    use utai_protocol::methods::*;
+    use utai_protocol::types::*;
+    fn members(client: &Connection) -> Vec<JobMember> {
+        request::<DiagJobMembersMethod>(client, &Empty {})
+            .unwrap()
+            .members
+    }
+    fn tree(test: &Test) -> App {
+        let app = App::start(
+            test,
+            vec![
+                entry("connected", &["connect"], true),
+                entry("parent", &["spawnGrandchild"], false),
+                entry("idle", &["idle"], false),
+            ],
+            true,
+        );
+        app.started(test, 3);
+        grandchild(&app, test, "parent");
+        app
+    }
+    #[test]
+    fn job_members_and_console_checks_include_the_whole_tree() {
+        let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+        let test = Test::new(60);
+        let app = tree(&test);
+        let client = app.client(&test, "test", std::process::id());
+        ready(&client);
+        let listed = members(&client);
+        let mut identities: Vec<_> = app
+            .started(&test, 3)
+            .iter()
+            .map(|f| {
+                (
+                    f["pid"].as_u64().unwrap() as u32,
+                    f["processStartTime"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        identities.push(grandchild(&app, &test, "parent"));
+        for (pid, start) in &identities {
+            assert!(listed.iter().any(|m| m.pid == *pid
+                && m.process_start_time == *start
+                && m.in_our_job
+                && m.in_any_job));
+        }
+        let idle = app.output_until(&test, "idle", |s| s.contains("out console-window none\n"));
+        assert!(!idle.contains("present"));
+        let parent = app.output_until(&test, "parent", |s| {
+            s.lines()
+                .filter(|l| *l == "out console-window none")
+                .count()
+                >= 2
+        });
+        assert!(!parent.contains("present"));
+        let mut visible = Vec::<u32>::new();
+        unsafe extern "system" fn window(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            param: isize,
+        ) -> i32 {
+            let mut pid = 0;
+            // SAFETY: EnumWindows supplies a live window and pid is writable.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    hwnd, &mut pid,
+                );
+            }
+            // SAFETY: Query only; EnumWindows keeps the callback's window valid.
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) } != 0 {
+                // SAFETY: param points to this test's Vec for the duration of enumeration.
+                unsafe {
+                    (&mut *(param as *mut Vec<u32>)).push(pid);
+                }
+            }
+            1
+        }
+        // SAFETY: Callback uses the live vector exclusively until enumeration returns.
+        assert_ne!(
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
+                    Some(window),
+                    (&mut visible as *mut Vec<u32>) as isize,
+                )
+            },
+            0,
+            "EnumWindows: {}",
+            std::io::Error::last_os_error()
+        );
+        assert!(!listed.iter().any(|m| visible.contains(&m.pid)));
+        client.close(Duration::ZERO);
+        app.cleanup();
+    }
+    #[test]
+    fn killing_the_guardian_ends_members_and_preserves_an_outside_control() {
+        let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+        let test = Test::new(60);
+        let control = test.external(&["idle"], 0).unwrap();
+        let app = tree(&test);
+        let client = app.client(&test, "test", std::process::id());
+        ready(&client);
+        let mut listed = members(&client);
+        assert!(!listed.is_empty());
+        app.stop();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            test.check();
+            // Once gone, never open that pid again: it can be reused.
+            listed.retain(|m| alive(m.pid, &m.process_start_time));
+            if listed.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "job members survived guardian death"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(control.alive());
+        client.close(Duration::ZERO);
+        app.cleanup();
+    }
+    #[test]
+    fn diagnostic_kill_checks_identity_membership_and_exit_code() {
+        let test = Test::new(60);
+        let app = tree(&test);
+        let client = app.client(&test, "test", std::process::id());
+        ready(&client);
+        let outside = test.external(&["idle"], 0).unwrap();
+        let identities = app.started(&test, 3);
+        let child = identities.iter().find(|f| f["instance"] == "idle").unwrap();
+        let pid = child["pid"].as_u64().unwrap() as u32;
+        let start = child["processStartTime"].as_str().unwrap().to_owned();
+        let (grand_pid, grand_start) = grandchild(&app, &test, "parent");
+        for (target, time, code, expected) in [
+            (
+                outside.pid(),
+                outside.start(),
+                "0xE0000001",
+                "DIAG_TARGET_NOT_IN_JOB",
+            ),
+            (pid, "0".into(), "0xE0000001", "DIAG_TARGET_MISMATCH"),
+            (grand_pid, "0".into(), "0xE0000001", "DIAG_TARGET_MISMATCH"),
+            (pid, start.clone(), "banana", "DIAG_EXIT_CODE_INVALID"),
+        ] {
+            let failure = request::<DiagKillMethod>(
+                &client,
+                &DiagKill {
+                    pid: target,
+                    process_start_time: time,
+                    exit_code: code.into(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(failure.data.code, expected);
+            assert!(outside.alive());
+            assert!(alive(pid, &start));
+            assert!(alive(grand_pid, &grand_start));
+        }
+        missing_exit_code(&app, &test, pid, &start);
+        assert!(alive(pid, &start));
+        for (target, time) in [(grand_pid, grand_start.clone()), (pid, start.clone())] {
+            assert!(
+                request::<DiagKillMethod>(
+                    &client,
+                    &DiagKill {
+                        pid: target,
+                        process_start_time: time,
+                        exit_code: "0xE0000001".into()
+                    }
+                )
+                .unwrap()
+                .killed
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive(grand_pid, &grand_start) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.until(&test, |ls| {
+            ls.iter()
+                .any(|v| v["evt"] == "proc.ended" && v["f"]["instance"] == "idle")
+        });
+        assert_eq!(ended_fields(&app, "idle")["exitCode"], "0xE0000001");
+        assert!(outside.alive());
+        client.close(Duration::ZERO);
+        app.cleanup();
+    }
+    fn missing_exit_code(app: &App, test: &Test, pid: u32, start: &str) {
+        let mut parts = app.stream(test).into_parts();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut endpoint = Endpoint::new(MAX_MESSAGE_BYTES as usize, 0, "test", Some("guardian"));
+        let wire = endpoint
+            .send_request::<SessionHelloMethod>(Id::Number(0), &hello("test", std::process::id()))
+            .unwrap();
+        parts.writer.write_all(&wire, Some(deadline)).unwrap();
+        let mut buffer = [0; 65536];
+        loop {
+            let n = parts.reader.read(&mut buffer, Some(deadline)).unwrap();
+            assert!(n > 0);
+            let events = endpoint.feed(&buffer[..n]);
+            if events
+                .iter()
+                .any(|e| matches!(e, Event::Message(Envelope::Response { .. })))
+            {
+                break;
+            }
+        }
+        let body=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":7,"method":"diag.kill","params":{"pid":pid,"processStartTime":start}})).unwrap();
+        parts
+            .writer
+            .write_all(&Frame::Json(body).encode(), Some(deadline))
+            .unwrap();
+        let mut decoder = Decoder::new(MAX_MESSAGE_BYTES as usize, "guardian");
+        loop {
+            let n = parts.reader.read(&mut buffer, Some(deadline)).unwrap();
+            assert!(n > 0);
+            for frame in decoder.feed(&buffer[..n]) {
+                if let Frame::Json(body) = frame.unwrap() {
+                    let reply: Value = serde_json::from_slice(&body).unwrap();
+                    if reply["id"] == 7 {
+                        assert_eq!(reply["error"]["code"], -32602);
+                        assert_eq!(reply["error"]["data"]["code"], "IPC_FRAME_MALFORMED");
+                        parts.closer.close();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn hello_rejects_another_pid_and_an_outside_core() {
+        let test = Test::new(60);
+        let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
+        app.started(&test, 1);
+        for (role, pid) in [("test", app.process.pid()), ("core", std::process::id())] {
+            let client = app.client(&test, role, pid);
+            refused(&client);
+            client.close(Duration::ZERO);
+        }
+        app.cleanup();
+    }
+    #[test]
+    fn two_guardians_have_disjoint_job_members() {
+        let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+        let test = Test::new(60);
+        let a = App::start(&test, vec![entry("a", &["idle"], false)], true);
+        let b = App::start(&test, vec![entry("b", &["idle"], false)], true);
+        let a_pid = a.started(&test, 1)[0]["pid"].as_u64().unwrap() as u32;
+        let b_pid = b.started(&test, 1)[0]["pid"].as_u64().unwrap() as u32;
+        let ca = a.client(&test, "test", std::process::id());
+        let cb = b.client(&test, "test", std::process::id());
+        ready(&ca);
+        ready(&cb);
+        let ma = members(&ca);
+        let mb = members(&cb);
+        assert!(ma.iter().any(|m| m.pid == a_pid));
+        assert!(!ma.iter().any(|m| m.pid == b_pid));
+        assert!(mb.iter().any(|m| m.pid == b_pid));
+        assert!(!mb.iter().any(|m| m.pid == a_pid));
+        ca.close(Duration::ZERO);
+        cb.close(Duration::ZERO);
+        a.cleanup();
+        b.cleanup();
+    }
+}

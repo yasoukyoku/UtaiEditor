@@ -46,3 +46,21 @@ error-storage-cannot-read = 无法读取 { $path }（系统错误 { $os_error }�
 
 error-storage-corrupt = { $path } 已损坏，无法载入。
     .action = 如果有备份，请从备份恢复该文件。详细信息在日志文件中。
+
+error-guardian-peer-refused = 一个不是由 UtaiEditor 启动、或没有正确表明身份的程序（进程 { $pid }）试图以组成部分“{ $role }”的身份连接，连接已被拒绝。
+    .action = 无需操作。如果反复出现，请附上日志文件报告问题。
+
+error-proc-start-failed = 无法启动 UtaiEditor 的组成部分“{ $role }”（{ $call } 失败，系统错误 { $os_error }）。
+    .action = 请重新启动 UtaiEditor。如果反复出现，请检查安全软件是否拦截了 UtaiEditor，并附上日志文件报告问题。
+
+error-proc-call-failed = UtaiEditor 无法管理它的组成部分（{ $call } 失败，系统错误 { $os_error }）。
+    .action = 请保存工作并重新启动 UtaiEditor。如果反复出现，请附上日志文件报告问题。
+
+error-diag-target-not-in-job = 诊断：进程 { $pid } 不属于这个 UtaiEditor，因此没有结束它。
+    .action = 请指定由这个 UtaiEditor 启动的进程。这条消息只在诊断版本中出现。
+
+error-diag-target-mismatch = 诊断：没有正在运行的进程同时符合 ID { $pid } 与给定的启动时间，因此没有结束任何进程。
+    .action = 请先获取当前的进程列表，并使用其中给出的启动时间。这条消息只在诊断版本中出现。
+
+error-diag-exit-code-invalid = 诊断：“{ $exit_code }”不是有效的退出代码，因此没有结束任何进程。
+    .action = 请用十进制数，或用 0x 加最多八位十六进制数给出退出代码。这条消息只在诊断版本中出现。
