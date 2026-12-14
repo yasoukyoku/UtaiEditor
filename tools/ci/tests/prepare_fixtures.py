@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from _common import ROOT, parser, read, toml
+from _common import ROOT, parser, read
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 
@@ -96,13 +96,6 @@ def main():
     # Listed controls are also created in external scratch folders during tests,
     # using extended paths on Windows so they are literal names, not devices.
     put(FIXTURES / 'reserved/paths.txt', 'aux.txt\ncon\n')
-    packages = []
-    for member in toml(ROOT / 'Cargo.toml')['workspace']['members']:
-        package = toml(ROOT / member / 'Cargo.toml')['package']['name']
-        if package != 'utai-errors':
-            packages.append(package)
-    put(ROOT / 'tools/ci/allow/no-tests.txt', '# Empty skeleton packages; remove entries when real tests are added.\n' +
-        '\n'.join(sorted(packages)) + '\n')
     print('Fixture trees and offline locks prepared.')
 
 
