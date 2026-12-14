@@ -693,6 +693,9 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
     let sending = thread::spawn(move || {
         for n in 0..1100 {
             let id = sender.allocate_request_id().unwrap();
+            // Taken before the request is queued: core starts its 10 s timer only after
+            // that, so this instant is a sound start for the lower bound.
+            let before = Instant::now();
             sender
                 .send_request::<TransportCommandMethod>(
                     id.clone(),
@@ -705,8 +708,10 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
                     SendWait::Until(Instant::now() + Duration::from_secs(5)),
                 )
                 .unwrap();
-            // Taken once the request is queued, so that a send that waited for room does not widen the bounds.
-            sent.send((id, Instant::now())).unwrap();
+            // Taken once the request is queued, so that a send that waited for room does not
+            // widen the upper bound of an immediate answer.
+            let queued = Instant::now();
+            sent.send((id, (before, queued))).unwrap();
         }
     });
     let sent_at: BTreeMap<_, _> = (0..1100)
@@ -730,10 +735,11 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
                 error,
             } => {
                 assert!(seen.insert(id.clone()), "duplicate answer");
-                let elapsed = sent_at[&id].elapsed();
+                let (before, queued) = sent_at[&id];
                 assert_eq!(error.data.code, IPC_TIMEOUT);
                 match error.data.params["timeout_ms"].as_u64().unwrap() {
                     0 => {
+                        let elapsed = queued.elapsed();
                         assert!(
                             elapsed < Duration::from_secs(5),
                             "immediate timeout took {elapsed:?}"
@@ -741,6 +747,7 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
                         immediate += 1;
                     }
                     10000 => {
+                        let elapsed = before.elapsed();
                         assert!(
                             elapsed >= Duration::from_secs(10),
                             "audio timeout arrived after {elapsed:?}"
