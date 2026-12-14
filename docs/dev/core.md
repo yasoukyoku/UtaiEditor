@@ -82,9 +82,10 @@ with a repeat count.
 
 Core relays only `transport.command` to audio for now, together with its own
 load-project, export-run and task-cancel requests. Settings, log, hardware,
-audition, preview, device, engine-counter and other requests receive
+audition, device, engine-counter and other requests receive
 `envelope::unknown_request` (-32601, `IPC_METHOD_NOT_FOUND`, component `core`).
-All session notifications are accepted and ignored.
+All session notifications, `audition.stop`, `preview.start` and `preview.stop`
+among them, are accepted and ignored.
 
 ## Document and commands
 

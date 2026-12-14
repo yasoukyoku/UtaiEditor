@@ -393,7 +393,9 @@ Guardian creates server endpoints before spawning suspended children, places
 them in the top-level Job before resume, and drains their stdio on dedicated
 threads. Candidate pipe names use a random 128-bit runId and guardian, core,
 audio and audio-clock suffixes. Guardian accepts core, audio, shell, probe and
-test clients; core accepts shell and probe; audio accepts core and optionally
+test clients; core accepts shell and probe, and test when diagnostics are on
+(the minimal core admits at most 16 sessions at once, a candidate in
+docs/dev/core.md); audio accepts core and optionally
 shell, with a dedicated shell-only clock path. Windows pipes use overlapped duplex
 handles, byte mode, 64 KiB buffers,
 unlimited instances and PIPE_REJECT_REMOTE_CLIENTS. The first listener instance
@@ -484,7 +486,9 @@ window refetches state. Snapshot/range queries page large document data; edits
 have client sequence and durable revision acknowledgements. Settings live under
 config and use atomic writes. Logs are read from disk by offset. Exports are core
 tasks. Transport and audition have identical types whether core relays them or
-audio.direct is negotiated. The initial integration uses core. Popup creation
+audio.direct is negotiated. The initial integration routes them through core;
+the minimal core relays only `transport.command` so far (see "What the minimal
+core and the guardian do not do yet"). Popup creation
 requests the shell main process to create a top-level window; renderer window.open
 is refused. Shell-specific adapters stay outside the shared UI. Audition
 keep-alive belongs to the main process and stops when its renderer dies.
@@ -622,6 +626,54 @@ The application share covers all its workers. Sampler placement, source APIs and
 complete Job membership need measurements. Candidates are guardian process list,
 querying the sampler's direct Job, or a short-lived duplicated handle. No process
 except guardian may keep the top-level Job handle: that would defeat kill-on-close.
+
+## What the minimal core and the guardian do not do yet
+
+The sections above state the contract. The minimal core and the guardian
+implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
+
+- Readiness: the guardian counts a child Ready when the child's guardian
+  handshake completes, or once it runs if the launch plan says it does not
+  connect. The shell has no guardian connection, so its pin checks and primary
+  window play no part. Core reaches Ready after reading its environment,
+  opening its log and creating its listener; it has no journal to replay and
+  does not wait for audio.
+- Journal and restart: nothing restarts core, and its document lives in memory
+  only. `doc.apply` answers `committed: true` after the in-memory apply, not
+  after a durable flush; `clientSeq` is only logged. Replay after a restart,
+  describing audio and reconciling transport and exports do not exist yet.
+- Snapshots: `doc.getSnapshot` carries the revision and the tracks' ids and
+  names only, which is all the candidate `DocSnapshot` type holds, so a rebuilt
+  window cannot refetch track kinds, clips, mix settings, the format, the tempo
+  or the meter until that type grows; `doc.getRange` checks the tick order, the
+  track id and that the track exists, and returns no items.
+- Messages a window sends to core: core answers `settings.*`, `log.*`,
+  `hw.subscribe`, `hw.unsubscribe`, `audition.start`, `device.list`,
+  `device.select` and `engine.counters` with -32601 `IPC_METHOD_NOT_FOUND`
+  (component core), and ignores every notification from a session,
+  `audition.stop`, `preview.start` and `preview.stop` among them. Of the
+  messages routed to audio it relays only `transport.command`, with its own
+  sequence numbers, and cancels exports with `task.cancel`. The shell passes
+  all of these to core (`shell/tauri/src/hop.rs`), while the routes of the
+  schema name audio or the hardware sampler for most of them.
+- Messages from audio: core passes on `transport.stateChanged` and turns
+  `export.progress` and `export.finished` into task updates; it drops the other
+  notifications of audio, `device.changed` and the glitch notifications among
+  them. Once a format is set, it sends the whole `engine.loadProject` after
+  every successful edit and whenever audio connects, and does not use
+  `engine.applyEdits` or `engine.describe`.
+- Audio loss: core reports the engine down, fails running exports and pending
+  relayed requests with `IPC_PEER_GONE`, and reconnects. Nothing restarts audio
+  or restores the transport position, a failed task carries no worker
+  diagnostic, and core keeps the last transport state of the lost audio for
+  sessions that connect later.
+- Heartbeats: core sends them to the guardian; neither the guardian nor core
+  checks any heartbeat deadline, and the shell sends none. The guardian sends no
+  `session.shutdown` and no `proc.*` notifications yet.
+- Elsewhere: the guardian restarts no process, the shell included, answers
+  `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state, sets
+  no `UTAI_CRASH_SOCKET` and does not infer the hang or Python-error end
+  classes. The only audio process is the test-only `workers/stand-in-audio`.
 
 ## Vectors and validation
 
