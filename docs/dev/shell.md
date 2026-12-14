@@ -86,6 +86,7 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
   A connection that ended by itself gets up to 1 s to write its last notice to core (a protocol error, say) before it
   is closed.
 - The shell does not send `audition.keepAlive` yet, so an audition that a page starts ends after its keep-alive time.
+  With the current core no audition starts at all: core answers `audition.start` with method-not-found.
 
 | Event | When |
 | --- | --- |
@@ -127,9 +128,12 @@ python tools/dev/app_root.py --out ROOT --program TARGET/release/utai-ui.exe --r
 and opens windows. Then start `ROOT/app/<version>/utai-ui.exe` with the variables above. `shell/tauri/icons/icon.ico`
 is a placeholder until the application icon is drawn.
 
-Until core exists, `workers/stand-in-core` (test builds only) takes its place: `stand-in-core --run-id RUN` serves the
-core pipe of that run, answers play, stop and export as the slice page expects, and refuses every other request. Start it
-first and give the shell the same `UTAI_RUN_ID`. Its options `--answer-delay-ms`, `--close-after-ms`, `--role` and
+The real core (`crates/utai-core`, docs/dev/core.md) answers play and stop only while an audio process is connected
+(today the test-only `workers/stand-in-audio`), and export only when the document also has a format and clips. The slice
+page creates no project, so with audio connected and an absolute output path its export, which sends no range, gets
+`EXPORT_RANGE_EMPTY`. For hand runs of the shell alone, `workers/stand-in-core` (test builds only) still takes core's place: `stand-in-core --run-id RUN` serves
+the core pipe of that run, answers play, stop and export as the slice page expects, and refuses every other request.
+Start it first and give the shell the same `UTAI_RUN_ID`. Its options `--answer-delay-ms`, `--close-after-ms`, `--role` and
 `--major` make it slow, drop the connection, or announce a peer that the shell refuses.
 
 ## Driving the windows in tests

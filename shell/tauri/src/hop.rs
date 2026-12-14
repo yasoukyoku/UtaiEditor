@@ -59,7 +59,8 @@ to_core! {
     ExportStartMethod,
     HwSubscribeMethod,
     HwUnsubscribeMethod,
-    // Core relays these to audio until a direct connection is decided (ADR-0003, open questions).
+    // Routed to audio; the shell sends them to core until a direct connection is decided (ADR-0003, open
+    // questions). Core relays only transport.command for now and answers or ignores the rest (docs/dev/core.md).
     TransportCommandMethod,
     AuditionStartMethod,
     AuditionStopMethod,
