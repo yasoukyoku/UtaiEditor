@@ -339,7 +339,7 @@ failure. Keep entries narrow and remove them as their reason stops applying.
 | `han-kana.txt` | exact relative path, tab, reason; the file must exist and still contain a scanned character |
 | `prerelease.txt` | kind (`cargo`, `npm`, `uv`), package, exact version, reason, separated by tabs; ADR-0019 item 2's optional experimental, tested and mirrored requirements still apply |
 | `guardian-deps.txt` | one crate name per line; includes every direct and transitive normal dependency, all targets |
-| `no-tests.txt` | one empty skeleton package per line; the error crate has tests and is excluded; remove an entry when tests are added |
+| `no-tests.txt` | kept by hand, no tool writes it: one package without tests per line; remove an entry when tests are added |
 | `privacy.txt` | the reviewed rules described above |
 
 `toolchain-pins.toml` records `unpinned` for the MSVC toolset and Windows SDK:
