@@ -64,3 +64,24 @@ error-diag-target-mismatch = 诊断：没有正在运行的进程同时符合 ID
 
 error-diag-exit-code-invalid = 诊断：“{ $exit_code }”不是有效的退出代码，因此没有结束任何进程。
     .action = 请用十进制数，或用 0x 加最多八位十六进制数给出退出代码。这条消息只在诊断版本中出现。
+
+error-core-peer-refused = 核心进程拒绝了来自 { $role } 进程（{ $pid }）的连接。
+    .action = 只有这个 UtaiEditor 的窗口和工具才能连接核心进程。如果反复出现，请重新启动 UtaiEditor。详细信息在日志文件中。
+
+error-doc-command-invalid = 无法修改或读取工程：“{ $op }”无效。
+    .action = 请再编辑一次。如果反复失败，详细信息在日志文件中。
+
+error-doc-target-not-found = 工程中已经没有这次编辑或请求所指的项目（{ $target }）。
+    .action = 请刷新视图后再试一次。
+
+error-doc-template-unsupported = 诊断：这个版本无法创建测试工程“{ $template }”。
+    .action = 请使用这个版本支持的测试工程。这条消息只在诊断版本中出现。
+
+error-export-path-invalid = 无法导出到“{ $path }”，因为这不是完整的文件路径。
+    .action = 请在导出对话框中重新选择目标文件。
+
+error-export-range-empty = 没有可导出的内容：工程或所选范围内没有音频。
+    .action = 请向工程添加音频或选择更长的范围，然后再导出。
+
+error-export-failed = 导出失败，音频引擎没有给出原因。
+    .action = 请再导出一次。如果反复失败，详细信息在日志文件中。

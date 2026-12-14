@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use utai_ipc::{
+    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, RunId, SendWait, envelope,
+    pipe::{self, PipeName, PipeSuffix},
+};
+use utai_protocol::{methods::*, types::*};
+use utai_stand_in_audio::{Handle, Options, Received};
+
+struct Test {
+    server: Handle,
+    connection: Arc<Connection>,
+    notices: Vec<Envelope>,
+    folder: PathBuf,
+    finish: Option<mpsc::Sender<()>>,
+    watchdog: Option<thread::JoinHandle<()>>,
+    fired: Arc<AtomicBool>,
+}
+impl Test {
+    fn new(options: Options) -> Self {
+        let run = RunId::generate().unwrap();
+        let folder = std::env::temp_dir().join(format!("stand-in-audio-{run}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("test.marker"), b"stand-in audio test").unwrap();
+        let server = utai_stand_in_audio::start(run.clone(), options).unwrap();
+        let mut hello = utai_stand_in_audio::hello().unwrap();
+        hello.role = Role("core".into());
+        hello.instance = "test-core".into();
+        let stream = pipe::connect(
+            &PipeName::new(&run, PipeSuffix::Audio),
+            "core",
+            Some("audio"),
+            Some(Instant::now() + Duration::from_secs(5)),
+        )
+        .unwrap();
+        let connection = Arc::new(
+            Connection::client(
+                stream,
+                hello,
+                [],
+                Some("audio"),
+                Some(run),
+                ConnectionOptions::default(),
+            )
+            .unwrap(),
+        );
+        connection
+            .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
+            .unwrap();
+        let watched = connection.clone();
+        let fired = Arc::new(AtomicBool::new(false));
+        let did_fire = fired.clone();
+        let (finish, done) = mpsc::channel();
+        let watchdog = thread::spawn(move || {
+            if done.recv_timeout(Duration::from_secs(60)).is_err() {
+                did_fire.store(true, Ordering::Release);
+                watched.close(Duration::ZERO);
+            }
+        });
+        Self {
+            server,
+            connection,
+            notices: vec![],
+            folder,
+            finish: Some(finish),
+            watchdog: Some(watchdog),
+            fired,
+        }
+    }
+    fn call<M: Method>(&mut self, params: &M::Params) -> M::Result {
+        let sender = self.connection.sender();
+        let id = sender.allocate_request_id().unwrap();
+        sender
+            .send_request::<M>(id.clone(), params, SendWait::NoWait)
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.connection.next_event(Some(until)) {
+                Some(ConnectionEvent::Event(Event::Message(
+                    ref message @ Envelope::Response { id: ref reply, .. },
+                ))) if *reply == id => {
+                    return envelope::typed_result::<M>(message, "core").unwrap();
+                }
+                Some(ConnectionEvent::Event(Event::Message(
+                    notice @ Envelope::Notification { .. },
+                ))) => self.notices.push(notice),
+                Some(ConnectionEvent::Ready(_)) => {}
+                other => panic!("unexpected event while waiting for {}: {other:?}", M::NAME),
+            }
+        }
+    }
+    fn notice<M: Method>(&mut self) -> M::Params {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(index) = self
+                .notices
+                .iter()
+                .position(|n| matches!(n,Envelope::Notification{method,..} if method==M::NAME))
+            {
+                return envelope::typed_params::<M>(&self.notices.remove(index), "core").unwrap();
+            }
+            match self.connection.next_event(Some(until)) {
+                Some(ConnectionEvent::Event(Event::Message(
+                    notice @ Envelope::Notification { .. },
+                ))) => self.notices.push(notice),
+                Some(ConnectionEvent::Ready(_)) => {}
+                other => panic!("unexpected event while waiting for {}: {other:?}", M::NAME),
+            }
+        }
+    }
+    fn export(&self, id: &str) -> ExportRun {
+        ExportRun {
+            task_id: id.into(),
+            output_path: self
+                .folder
+                .join(format!("{id}.wav"))
+                .to_string_lossy()
+                .into_owned(),
+            temp_path: self
+                .folder
+                .join(format!("{id}.partial"))
+                .to_string_lossy()
+                .into_owned(),
+            format: ExportFormat::Wav,
+            bit_depth: 24,
+            sample_format: SampleFormat::Int,
+            range_frames: FrameRange {
+                start_frame: 100,
+                end_frame: 1100,
+            },
+            include_metronome: false,
+        }
+    }
+}
+impl Drop for Test {
+    fn drop(&mut self) {
+        self.connection.close(Duration::ZERO);
+        self.server.stop();
+        if let Some(finish) = self.finish.take() {
+            let _ = finish.send(());
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            let _ = watchdog.join();
+        }
+        if self.fired.load(Ordering::Acquire) {
+            if thread::panicking() {
+                eprintln!("watchdog fired");
+            } else {
+                panic!("watchdog fired");
+            }
+        }
+        if !thread::panicking()
+            && fs::read(self.folder.join("test.marker")).ok().as_deref()
+                == Some(b"stand-in audio test")
+        {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+}
+
+#[test]
+fn transport_state_machine_and_sequence_echo() {
+    let mut test = Test::new(Options::default());
+    let mut frame = 0;
+    for (n, (op, wanted)) in [
+        (TransportOp::Play, TransportState::Playing),
+        (TransportOp::Seek, TransportState::Playing),
+        (TransportOp::Pause, TransportState::Paused),
+        (TransportOp::SetLoop, TransportState::Paused),
+        (TransportOp::Stop, TransportState::Stopped),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = n as u64 + 1;
+        let command = TransportCommand {
+            seq,
+            frame: if op == TransportOp::Seek {
+                Some(1234)
+            } else {
+                None
+            },
+            r#loop: if op == TransportOp::SetLoop {
+                Some(Loop {
+                    enabled: true,
+                    start_frame: 10,
+                    end_frame: 100,
+                })
+            } else {
+                None
+            },
+            op,
+        };
+        if command.frame.is_some() {
+            frame = 1234;
+        }
+        let result = test.call::<TransportCommandMethod>(&command);
+        assert_eq!(
+            result,
+            TransportResult {
+                seq,
+                accepted: true,
+                state: wanted.clone()
+            }
+        );
+        let changed = test.notice::<TransportStateChangedMethod>();
+        assert_eq!(
+            (changed.seq, changed.state, changed.frame, changed.epoch),
+            (seq, wanted, frame, 1)
+        );
+    }
+    for op in [TransportOp::Seek, TransportOp::SetLoop] {
+        let result = test.call::<TransportCommandMethod>(&TransportCommand {
+            seq: 99,
+            op,
+            frame: None,
+            r#loop: None,
+        });
+        assert!(!result.accepted);
+        assert_eq!(result.seq, 99);
+    }
+    assert!(test.notices.is_empty(), "refused transport sent a notice");
+    let quiet_deadline = Instant::now() + Duration::from_millis(100);
+    assert!(
+        test.connection.next_event(Some(quiet_deadline)).is_none(),
+        "refused transport sent an event"
+    );
+    let description = test.call::<EngineDescribeMethod>(&Empty {});
+    assert_eq!(description.transport.frame, 1234);
+    assert_eq!(description.transport.state, TransportState::Stopped);
+    assert_eq!(description.counters.underruns, 0);
+    assert!(description.exports.is_empty());
+    let records = test.server.received();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r, Received::Transport(_)))
+            .count(),
+        7
+    );
+}
+
+#[test]
+fn completed_export_renames_and_replaces_the_placeholder() {
+    let steps = 7;
+    let mut test = Test::new(Options {
+        export_steps: steps,
+        export_interval: Duration::from_millis(5),
+        ..Default::default()
+    });
+    let run = test.export("completed");
+    fs::write(&run.output_path, b"previous").unwrap();
+    assert!(test.call::<ExportRunMethod>(&run).accepted);
+    let finished = test.notice::<ExportFinishedMethod>();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert!(!PathBuf::from(&run.temp_path).exists());
+    let text = fs::read_to_string(&run.output_path).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines[0], "utai stand-in export");
+    assert_eq!(serde_json::from_str::<ExportRun>(lines[1]).unwrap(), run);
+    let progress: Vec<_> = (0..steps)
+        .map(|_| test.notice::<ExportProgressMethod>())
+        .collect();
+    assert!(progress.iter().all(|p| p.total_frames == 1000));
+    assert_eq!(progress.last().unwrap().rendered_frames, 1000);
+    assert!(
+        !test
+            .notices
+            .iter()
+            .any(|m| matches!(m,Envelope::Notification{method,..} if method == EXPORT_PROGRESS))
+    );
+    assert!(
+        test.connection
+            .next_event(Some(Instant::now() + Duration::from_millis(100)))
+            .is_none()
+    );
+}
+
+#[test]
+fn cancelled_export_removes_the_temporary_file() {
+    let mut test = Test::new(Options {
+        export_steps: 50,
+        ..Default::default()
+    });
+    let run = test.export("cancelled");
+    assert!(test.call::<ExportRunMethod>(&run).accepted);
+    let _ = test.notice::<ExportProgressMethod>();
+    assert!(PathBuf::from(&run.temp_path).exists());
+    assert!(
+        test.call::<TaskCancelMethod>(&TaskCancel {
+            task_id: run.task_id.clone()
+        })
+        .accepted
+    );
+    assert!(
+        !test
+            .notices
+            .iter()
+            .any(|m| matches!(m,Envelope::Notification{method,..} if method == EXPORT_FINISHED)),
+        "export finished before cancel answer"
+    );
+    let finished = test.notice::<ExportFinishedMethod>();
+    assert_eq!(finished.outcome, Outcome::Cancelled);
+    assert!(!PathBuf::from(&run.temp_path).exists());
+    assert!(!PathBuf::from(&run.output_path).exists());
+}
+
+#[test]
+fn held_answers_do_not_change_transport_until_released() {
+    let mut test = Test::new(Options {
+        hold_transport: true,
+        ..Default::default()
+    });
+    let sender = test.connection.sender();
+    let id = sender.allocate_request_id().unwrap();
+    sender
+        .send_request::<TransportCommandMethod>(
+            id,
+            &TransportCommand {
+                seq: 8,
+                op: TransportOp::Seek,
+                frame: Some(789),
+                r#loop: None,
+            },
+            SendWait::NoWait,
+        )
+        .unwrap();
+    let before = test.call::<EngineDescribeMethod>(&Empty {});
+    assert_eq!(before.transport.frame, 0);
+    test.server.release_held_answers();
+    let until = Instant::now() + Duration::from_secs(5);
+    match test.connection.next_event(Some(until)) {
+        Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Response { .. }))) => {
+            let result =
+                envelope::typed_result::<TransportCommandMethod>(&message, "core").unwrap();
+            assert_eq!(result.seq, 8);
+        }
+        other => panic!("expected held result: {other:?}"),
+    }
+    assert_eq!(test.notice::<TransportStateChangedMethod>().frame, 789);
+    assert_eq!(test.server.held_answers_sent(), 1);
+}
+
+#[test]
+fn connection_loss_removes_a_slow_exports_temporary_file() {
+    let mut test = Test::new(Options {
+        export_steps: 50,
+        ..Default::default()
+    });
+    let run = test.export("lost");
+    assert!(test.call::<ExportRunMethod>(&run).accepted);
+    let _ = test.notice::<ExportProgressMethod>();
+    assert!(PathBuf::from(&run.temp_path).exists());
+    test.server.end_connection();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while PathBuf::from(&run.temp_path).exists() {
+        assert!(Instant::now() < deadline, "temporary file cleanup deadline");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!PathBuf::from(&run.output_path).exists());
+}
+
+#[test]
+fn option_changes_validate_atomically_and_releases_do_not_cover_later_commands() {
+    let mut test = Test::new(Options {
+        hold_transport: true,
+        ..Default::default()
+    });
+    assert!(
+        test.server
+            .set_options(|options| options.export_steps = 0)
+            .is_err()
+    );
+    assert!(
+        test.server
+            .set_options(|options| options.export_interval = Duration::MAX)
+            .is_err()
+    );
+    test.server.release_held_answers();
+    let sender = test.connection.sender();
+    let id = sender.allocate_request_id().unwrap();
+    sender
+        .send_request::<TransportCommandMethod>(
+            id,
+            &TransportCommand {
+                seq: 1,
+                op: TransportOp::Seek,
+                frame: Some(99),
+                r#loop: None,
+            },
+            SendWait::NoWait,
+        )
+        .unwrap();
+    assert_eq!(
+        test.call::<EngineDescribeMethod>(&Empty {}).transport.frame,
+        0
+    );
+    assert_eq!(test.server.held_answers_sent(), 0);
+    assert!(
+        test.connection
+            .next_event(Some(Instant::now() + Duration::from_millis(100)))
+            .is_none()
+    );
+    test.server.release_held_answers();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(matches!(
+        test.connection.next_event(Some(deadline)),
+        Some(ConnectionEvent::Event(Event::Message(
+            Envelope::Response { .. }
+        )))
+    ));
+    assert_eq!(test.notice::<TransportStateChangedMethod>().frame, 99);
+}
+
+#[test]
+fn worker_role_is_refused_with_a_coded_invalid_request() {
+    use utai_ipc::{Decoder, Frame, Transport};
+    let _watchdog = Test::new(Options::default());
+    let run = RunId::generate().unwrap();
+    let _server = utai_stand_in_audio::start(run.clone(), Options::default()).unwrap();
+    let stream = pipe::connect(
+        &PipeName::new(&run, PipeSuffix::Audio),
+        "worker",
+        Some("audio"),
+        Some(Instant::now() + Duration::from_secs(5)),
+    )
+    .unwrap();
+    let mut raw = stream.into_parts();
+    struct Close(Arc<dyn utai_ipc::transport::Close>);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+    let _close = Close(raw.closer.clone());
+    let mut hello = utai_stand_in_audio::hello().unwrap();
+    hello.role = Role("worker".into());
+    let request =
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"session.hello","params":hello});
+    let deadline = Instant::now() + Duration::from_secs(5);
+    raw.writer
+        .write_all(
+            &Frame::Json(serde_json::to_vec(&request).unwrap()).encode(),
+            Some(deadline),
+        )
+        .unwrap();
+    let mut decoder = Decoder::new(
+        utai_protocol::constants::MAX_MESSAGE_BYTES as usize,
+        "audio",
+    );
+    let mut buffer = [0; 8192];
+    loop {
+        let size = raw.reader.read(&mut buffer, Some(deadline)).unwrap();
+        assert_ne!(size, 0, "missing refusal");
+        if let Some(frame) = decoder.feed(&buffer[..size]).into_iter().next() {
+            let Frame::Json(body) = frame.unwrap() else {
+                panic!("expected JSON")
+            };
+            let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(reply["error"]["code"], -32600);
+            assert_eq!(reply["error"]["data"]["code"], "IPC_FRAME_MALFORMED");
+            assert!(
+                reply["error"]["data"]["englishDetail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("worker")
+            );
+            break;
+        }
+    }
+}

@@ -1,0 +1,325 @@
+# Core, document and export tasks
+
+`utai-core.exe` is a windowless process. It owns the in-memory document, task
+table and pending audio requests on one dispatcher thread. Connection threads
+deliver ordered events through a bounded channel; every dispatcher send uses
+`SendWait::NoWait`. Core loads no decoder, audio device or ML runtime.
+
+## Environment and lifetime
+
+Core reads only its environment, with no command-line options:
+
+| Variable | Check |
+| --- | --- |
+| `UTAI_RUN_ID` | Exactly 32 lowercase hexadecimal digits, parsed by `RunId`. |
+| `UTAI_ROLE` | `core`. |
+| `UTAI_INSTANCE` | 1-32 ASCII letters, digits, underscores or hyphens. |
+| `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO` | Protocol pipe prefix, run id, hyphen and corresponding suffix, exactly. |
+| `UTAI_LOG_DIR` | Absolute folder path; created if missing. |
+| `UTAI_DIAG` | `1` enables diagnostics only with the Cargo feature `diag`. |
+
+Missing or invalid configuration produces one English stderr line naming the
+variable and exits 1. Core writes nothing to stdout. Exit 0 follows shutdown;
+configuration, startup or guardian-link failure exits 1; a panic logs
+`core.panic` and exits 101. Panic capture and dumps come later.
+
+Startup opens the rolling log, writes `core.started`, creates the core listener,
+then connects to the guardian. The listener therefore exists before the
+guardian sees core Ready. Core's hello reports its actual PID, process creation
+FILETIME and QPC frequency, protocol version constants, no capabilities,
+`MAX_MESSAGE_BYTES`, and build id `utai-core`. After Ready it verifies the
+guardian role. Only then does it accept sessions, connect to audio and send the
+initial heartbeat. The dispatcher sends increasing heartbeat sequences from 1
+at `HEARTBEAT_INTERVAL_MS`; audio availability does not delay readiness.
+A heartbeat with `NoRoom` is skipped. Any other send error logs
+`core.forwardFailed {component: guardian, reason}` and exits 1, just as Ended does.
+Pump, accept and audio-link threads use fallible thread creation. A failed pump
+closes its connection and returns any admission place, with a failure log;
+failed startup threads exit 1. Shutdown falls back to closing on the calling
+thread if a parallel close thread cannot start.
+
+Shutdown stops acceptance, sends cancellation requests for running exports,
+drains audio for at most 500 ms or a third of the remaining deadline, and closes
+all session connections in parallel under one shared drain of at most one
+second or half the remaining deadline. It then sends `session.done`, drains
+the guardian for at most one second or the remaining deadline, and exits.
+A guardian disconnect without shutdown exits 1. `proc.started`, `proc.ended`
+and `proc.restarting` are logged; guardian requests, including
+`app.prepareQuit`, receive method-not-found.
+
+## Admission and methods
+
+The core pipe accepts `shell` and `probe`, plus `test` when diagnostics are on.
+The hello PID must equal the pipe client's PID. An atomic compare-and-swap
+reserves one of 16 places during the hello check; the dispatcher releases it
+only when it handles Ended. Other peers receive `CORE_PEER_REFUSED {role, pid}`.
+Refusals drain on their own connection threads for up to one second. Job
+membership checks and heartbeat deadlines for sessions come later.
+
+Ready shell and test sessions receive `doc.changed`, `task.updated`,
+`transport.stateChanged` and `engine.status` in production order. Probe sessions
+receive none. The session that connects first and every session that connects
+after it receive current engine status before the last transport state, when
+one exists. A send with no queue room is dropped and counted, with at most one
+`core.fanoutDropped` line per session per minute. A reply refused by the sender
+logs `core.forwardFailed` with its method and error, then attempts the same id
+once with JSON-RPC -32603 carrying that error object. Notification send errors
+log at most once per session per 60 seconds, with a repeat count.
+
+| Method | Behaviour |
+| --- | --- |
+| `doc.getSnapshot` | Revision and track ids/names. |
+| `doc.getRange` | Checks reversed ticks, UUID syntax, then track existence; otherwise returns empty items. Errors are `DOC_COMMAND_INVALID {op}` or `DOC_TARGET_NOT_FOUND {target}`. |
+| `doc.apply` | Applies one validated command, answers revision and `committed: true`, broadcasts its resolved form, then refreshes audio. `clientSeq` is logged only. |
+| `doc.newTestProject` | Diagnostics only; replaces content, answers revision, broadcasts `refetch: true`, then refreshes audio. |
+| `transport.command` | Without a Ready audio link: `IPC_PEER_GONE` (component audio). Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. Otherwise replaces the client's sequence with core's sequence and forwards to audio. |
+| `export.start` | Creates an export task after validating audio, path and range, in that order. |
+| `task.cancel` | Forwards cancellation of a running export while audio is ready; otherwise answers `accepted: false`. |
+| `task.list` | All running tasks and retained terminal tasks. |
+
+Core relays only `transport.command` to audio for now, together with its own
+load-project, export-run and task-cancel requests. Settings, log, hardware,
+audition, preview, device, engine-counter and other requests receive
+`envelope::unknown_request` (-32601, `IPC_METHOD_NOT_FOUND`, component `core`).
+All session notifications are accepted and ignored.
+
+## Document and commands
+
+`utai-doc` is pure Rust: no clock, randomness, filesystem or OS calls. Its
+document starts at revision 0 with no sample rate, tempo `[{tick: 0, bpm: 120}]`,
+meter `[{bar: 0, num: 4, den: 4}]` and no tracks. Every successful command adds
+one revision; replacing test-project content preserves that progression.
+Failed commands change neither content nor revision.
+
+Tracks preserve document order and their declared kind. The registered
+capability descriptors are `audio` (holds clips) and `vocal` (no clips yet).
+Tracks hold id, name, kind, gain, pan, mute and insertion-ordered clips. Clips
+hold id, absolute source path, source start and length in sample frames,
+timeline start in ticks, gain and fades in source frames. UUIDs are lowercase,
+hyphenated and 36 characters. Names count Unicode scalar values.
+
+The candidate command vocabulary is:
+
+| Operation | Target and fields |
+| --- | --- |
+| `project.setFormat` | No target. Integer `sampleRateHz` 8000-384000; finite `bpm` greater than 0 and at most 1000. Refused while any clip exists. Replaces the single tick-zero tempo. |
+| `track.add` | Optional unused UUID target; otherwise caller-supplied id. `name` 1-128 scalars, `kind` `audio` or `vocal`. Appends with gain 0 dB, pan 0 and mute false. |
+| `track.remove` | Required track UUID, no fields. Removes the track and its clips. |
+| `track.set` | Required track UUID; at least one of `name` (same range), finite `gainDb` at most 24 with no lower bound, `pan` -1 through 1, `mute` bool. |
+| `clip.add` | Optional unused UUID target. Required `trackId`, `sourcePath`, integer `sourceStartFrame` and `timelineStartTick` at least 0, integer `lengthFrames` greater than 0. Optional finite `gainDb` at most 24 defaults to 0; nonnegative integer `fadeInFrames` and `fadeOutFrames` default to 0 and sum to at most the clip length. Requires format and an audio track. |
+| `clip.remove` | Required clip UUID, no fields. |
+
+Unknown operations, missing/unknown/mistyped fields, malformed UUIDs, duplicate
+add ids, invalid values or forbidden state changes use `DOC_COMMAND_INVALID
+{op}`, with the failing rule in the English detail. A well-formed missing
+track or clip target uses `DOC_TARGET_NOT_FOUND {target}`. All track and clip
+ids share one namespace. `MAX_SAFE_INTEGER = 9007199254740991` (2^53 - 1)
+is the contract's largest safe integer. Source start, timeline tick, length,
+each fade, converted start frame and start frame plus length must not exceed
+it. A violation gets `DOC_COMMAND_INVALID`; content end therefore stays within
+this bound. Paths accept absolute Windows drive,
+UNC and extended-length syntax, with no NUL; core never opens source paths.
+
+`Document::apply` is the only command mutation path. It accepts an id source
+and returns the resolved command, including created ids in `targetId` and all
+filled optional defaults. Replay uses those ids without consulting the source.
+Validation applies to a temporary document copy before commit. Public model
+access is read-only. Snapshot, graph, load-project and content-end views derive
+from this model; the frame-based graph and load-project exist only after format
+is set. Buses, sends and inserts are empty. Metronome is disabled for playback
+and export. Empty content has end 0.
+
+The public `tick_to_frame(tick, tempo_map, sample_rate_hz)` is the only
+conversion used by command validation and graph generation. It accepts exactly
+one tempo at tick zero and returns `Option<i64>`; invalid tempo, non-finite or
+out-of-bound results return `None` instead of saturating. Its formula is:
+
+```text
+frame = round(tick * 60 * sampleRateHz / (480 * bpm))
+```
+
+It uses f64 and half-away-from-zero `f64::round`, with named resolution
+`TICKS_PER_QUARTER = 480`. Device rate never enters this calculation. Unit
+tests compare against independent i128 arithmetic over ticks 0-100000 at
+three integer tempo/rate pairs, and also check negative and half-frame cases.
+
+The diagnostic `wavPlayback` template takes required `wavPath` (absolute) and
+positive integer `lengthFrames`, optional `sampleRateHz` (default
+`TEST_SAMPLE_RATE_HZ`) and `bpm` (default 120). It resets content and applies
+format, an `Audio 1` audio track and a whole-file clip at tick zero through the
+command path. Splitmix64 seeded by `seed` supplies big-endian version-4,
+variant-1 UUIDs. Equal starting revision and seed produce equal documents;
+replacing content repeatedly preserves ids while revision grows by three.
+Other templates use `DOC_TEMPLATE_UNSUPPORTED {template}`. Unknown or invalid
+parameters use `DOC_COMMAND_INVALID {op: doc.newTestProject}` atomically.
+
+## Audio, transport and exports
+
+Core verifies audio's role after Ready. It retries missing/busy pipes and other
+transient failures after 100, 250, 500 and then 1000 ms without limit. Version,
+capability or malformed-handshake errors, connection failure with OS error 5,
+and a non-audio peer retry every five seconds. A Ready connection's end always
+uses the short steps; five seconds of uptime resets those steps. Every
+permanent failure is logged. Transient failures log when their code changes,
+otherwise at most once per 60 seconds with a repeat count. Listener accept
+failures use 50 ms backoff doubling to two seconds, reset by a successful
+accept result, and `listener.acceptFailed` uses the same log interval and count.
+
+With format set, every connection and successful document edit sends the whole
+`engine.loadProject`; core does not use `engine.applyEdits`. Its answer supplies
+the epoch. Each link-up logs one `core.audioUp` after the initial load answer, with
+its epoch when available. Without format it logs immediately without an epoch.
+A link that ends before its initial load answer logs `core.audioUp` without an
+epoch just before `core.audioDown`. Later load answers log `core.audioUp` only
+when the epoch changes.
+Without format, audio Ready directly produces running status without epoch. Engine notifications suppress identical states, epochs and errors;
+load errors report running with any known epoch and the error. Before audio
+exists status is down. Lost audio reports down with `IPC_PEER_GONE {component:
+audio}`, fails running exports and answers pending forwarded requests with that
+error. Its English detail acknowledges that audio may have carried them out.
+
+Core assigns transport sequence numbers from 1, across all sessions and audio
+reconnections. A client's own `seq` has no meaning outside that client. Commands
+without audio or above the forwarding cap consume no sequence; a send that then
+finds no room consumes one. Results and errors return to the requesting session
+unchanged; answers for departed sessions are dropped. Audio's transport notices
+are retained and broadcast unchanged; the stand-in never advances time itself.
+
+Audio requests time out after 10000 ms. Late answers are dropped. At most 1024
+transport and session cancellation requests wait; load-project and export-run
+requests do not count. Cap overflow or `NoRoom` returns `IPC_TIMEOUT {component:
+audio, timeout_ms: 0}`; its English detail says the request was not sent to
+audio. Only timeout_ms 10000 says audio may have carried it out. A send error
+while the sender can no longer send is `IPC_PEER_GONE` (audio), including the
+interval before Ended is dispatched; message refusal errors pass through. Export-run
+errors fail the task; load-project errors become engine status errors.
+Application and IPC errors use `RpcError::application`.
+
+Export validation checks: audio ready, then an absolute output file path with
+no trailing separator and no final `.` or `..` component (splitting on either
+Windows separator), then a nonempty range. Errors are `IPC_PEER_GONE`,
+`EXPORT_PATH_INVALID {path}` and `EXPORT_RANGE_EMPTY`, respectively. The default
+range is `[0, content end)`. No format, no clips, negative start or start at or
+past end is empty. Other format fields pass unchanged to audio.
+
+An export gets a random version-4 UUID, log timestamp and a running task with
+zero completed frames and the range length as total. Core answers the task id,
+broadcasts task creation, then sends `export.run`. The temporary sibling name is
+`<output file name>.<first eight hexadecimal task-id digits>.utai-partial`.
+Core never manages export files. Audio progress updates the task table, which
+emits at most `TASK_UPDATE_HZ` nonterminal updates per second and retains the
+latest withheld progress for a timer tick. Terminal updates bypass throttling.
+Terminal tasks are immutable; refused mutations are logged. Task listing keeps
+all running tasks and the most recent 256 terminal tasks, evicting by completion
+order. Running tasks list by id, followed by terminals in completion order.
+
+An export refusal or failed outcome without an error gets `EXPORT_FAILED`.
+Other errors are retained. Completed, failed, cancelled and lost outcomes set
+the corresponding terminal task state, with an end timestamp captured by core.
+Cancellation acceptance means only that audio accepted the request; its later
+finished notification determines the outcome.
+
+## Logs and the stand-in
+
+Core logs to `<instance>.<run8>.<n>.jsonl`. Event names are `core.started`,
+`core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
+`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docCommitted`
+(debug), `task.started`, `task.ended`, `core.forwardFailed`,
+`core.fanoutDropped`, `listener.acceptFailed`, `core.shutdown`, `core.exiting` and `core.panic`, plus
+received process lifecycle event names. Program-owned text and field names are
+ASCII English. Values in `f` remain UTF-8. The first event is `core.started`,
+including run, instance, pipe names and diagnostic mode. `core.sessionEnded`
+is logged only for admitted connections; refused peers have only their
+`core.sessionRefused` admission line.
+
+`stand-in-audio.exe` is a test-only, windowless process, never a release
+component. It reads `UTAI_RUN_ID` and matching `UTAI_PIPE_AUDIO`, and accepts
+`--export-steps <positive integer>` and `--export-step-ms <unsigned integer>`.
+Defaults are four steps at 100 ms. Invalid environment or options emits one
+stderr line and exits 2, including arguments that are not valid Unicode
+(read with `args_os`). A start failure after valid configuration, such as an
+occupied pipe name, exits 1. Stdout is unused. It does not connect to guardian.
+
+The library's `start(run, options)` creates the audio listener synchronously
+and returns an RAII `Handle`. `received()` preserves load-project, transport,
+export and cancellation arrival order; `held_answers_sent()` counts released
+held answers as soon as each response is queued, before its state notice.
+Requests waiting in the answer channel at disconnect remain in `received()`
+in arrival order and are not answered. `set_options` validates timing as
+`start` does (positive steps and a representable interval), returns an error
+without changing options when invalid, and changes export refusal, failure after the first
+step without an error, load-project error, transport holding and export timing.
+`release_held_answers`, `end_connection` and `stop` control lifetime; stopping
+joins the server and export threads. A release covers only commands received
+up to the call on its current connection; a later command is held only while the
+hold switch was on at its arrival and is still on, and a release is consumed by
+that connection. Epoch is fixed
+at start, default 1.
+
+Only core clients are admitted; another role gets `utai_ipc::malformed` naming
+that role. The server finishes and closes each connection before accepting
+again, so another core waits in its handshake. Its hello uses the real PID,
+creation time and QPC frequency. It stores load-project parameters, answers
+apply-edits at block 0 and describes zero counters with no exports. Transport
+starts stopped at frame 0; play/pause/stop change state, seek changes frame,
+setLoop stores the loop, and missing seek/loop fields return accepted false.
+Every accepted answer precedes its state-changed notice; held commands act only
+when released and answers after disconnect are dropped. Transport changes are
+computed on a copy and committed only after the answer is queued. Refused seek
+and loop commands produce no state notice.
+
+Export creates the temporary file, sends configurable frame progress, writes
+`utai stand-in export` and the export parameters as two ASCII/JSON lines, then
+renames over the output. This placeholder is not audio. Cancellation stops the
+export, removes the temporary file and reports cancelled after the cancel
+answer. Cancellation is decided under the exports lock. Before its final
+cancellation check, export marks itself committing under that lock; cancellation
+then returns accepted false, as it does for missing entries. Completed exports
+send exactly the configured number of progress notices and finish at the total. Connection loss also
+stops exports and removes temporary files. Unknown requests use the protocol's
+method-not-found response.
+
+## Provisional choices and remaining work
+
+Every row below is a candidate, implemented for this minimal integration and
+not settled by this implementation.
+
+| Candidate | What will settle it |
+| --- | --- |
+| Initial/default tempo 120; single tempo at tick 0 and 4/4 meter at bar 0 | Later document and tempo-map integration. |
+| The command vocabulary, defaults and validation ranges above | Later command and journal design. |
+| f64 half-away-from-zero tick conversion | ADR-0007 rounding decision and timing measurements. |
+| wavPlayback parameter names/defaults and splitmix64 UUID layout | Later diagnostic-template interoperability. |
+| 256 retained terminal tasks; task updates at the contract's current 10 Hz | Task-service measurements and later retention policy. |
+| Stand-in invalid-configuration exit 2; four export steps of 100 ms; epoch 1 | Later test-tool policy. |
+| Compile-time `diag` plus `UTAI_DIAG=1`; admitting role test only then | ADR-0013 diagnostic-switch and release policy. |
+| Log files named after instance | Later log-consumer integration. |
+| Guardian retry every 20 ms for 10 seconds | Startup and supervision measurements. |
+| 16 sessions with atomic admission | Session-load measurements. |
+| clientSeq is logged and has no other effect | Later journal and deduplication design. |
+| Full engine.loadProject after each edit; no applyEdits | Later engine-edit integration. |
+| Permanent audio failure retry 5 seconds; transient 100/250/500/1000 ms; stable reset at 5 seconds | Audio-link recovery measurements. |
+| Audio request limit 10 seconds; 1024 pending forwarded requests | Load, fairness and timeout measurements. |
+| Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
+| Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
+| Panic log followed by process exit 101 | ADR-0013 crash-path decision and crash-capture work. |
+| Event names above, ASCII program text with unchanged UTF-8 data values | ADR-0013 log-format and English-only scope decisions. |
+
+Known gaps: `committed: true` means in-memory application, without a durable
+journal flush. The contract snapshot exposes only track ids and names, not
+kind, clips or mix fields. `clientSeq` has no effect beyond logging. Transport
+sequence ownership needs revisiting if the shell talks directly to audio.
+An export failed by audio loss has no WorkerDiagnostic (exit code, log tail or
+dump), required by ADR-0013 items 11 and 25. Ownership of partial files after a
+dead real audio process is undecided. Notes, lyrics, pitch and the reserved
+slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
+lanes, chord, key and section tracks) are absent. Journal, undo, recovery,
+project files, restart policy, hang detection and real audio remain later work.
+Panic behaviour is implemented but has no automated test yet.
+
+Integration tests use overall deadlines for engine readiness, task completion,
+shutdown and process disappearance. Transport tests keep several requests in
+flight across shell and probe clients, match answers by frame, and measure each
+timeout from its send. Process cleanup returns errors; guards panic only when
+not already unwinding and otherwise print. Fired watchdogs preserve marked test
+folders and are reported without a second panic during unwinding.

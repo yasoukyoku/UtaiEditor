@@ -42,7 +42,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | --- | --- | --- |
 | `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0023 item 3; ADR-0018 item 4 |
 | `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases, npm updater packages and the audio and media packages of `ui/lint/audio-packages.json` (also as transitive entries) fail | ADR-0019 items 4, 7, 8; UI audio lint rules 6, 7 and 14 |
-| `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies | UI audio lint rule 13; ADR-0017 item 2a |
+| `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates or ONNX Runtime bindings; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies | UI audio lint rule 13; ADR-0002 (core loads no ML runtime); ADR-0017 item 2a |
 | `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
 | `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0024 item 2 |
 | `check_version.py` | Every workspace member inherits its version; UI, shell and Tauri JSON copies equal `workspace.package.version` | ADR-0018 items 9, 10 |
@@ -363,12 +363,17 @@ cargo test --locked --offline -p utai-shell-tauri --features diag
 cargo clippy --locked --offline -p utai-guardian --features diag --all-targets -- -D warnings
 cargo build --locked --offline -p utai-test-child
 cargo test --locked --offline -p utai-guardian --features diag
+cargo clippy --locked --offline -p utai-core --features diag --all-targets -- -D warnings
+cargo build --locked --offline -p utai-guardian -p utai-stand-in-audio
+cargo test --locked --offline -p utai-core --features diag
 ```
 
-The last five cover the `diag` features of the shell and the guardian, which
-accept the diagnostic methods of the contract and are never part of a release;
-the workspace commands build both without the feature. The guardian's tests
-start `test-child.exe` from the same target folder, so it is built first.
+The last eight cover the `diag` features of the shell, the guardian and core,
+which accept the diagnostic methods of the contract and are never part of a
+release; the workspace commands build all three without the feature. The
+guardian's tests start `test-child.exe` from the same target folder, so it is
+built first. One test of core starts the guardian with the stand-in audio
+process, so both are built before core's tests.
 
 `run_tests.py` uses Cargo metadata target names to attribute unit and doc-test
 results to packages, including binary targets whose name differs from their
@@ -405,7 +410,9 @@ job:
 6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy,
    Clippy and the tests of the shell with its `diag` feature, Clippy of the
    guardian with its `diag` feature, the build of the test child, the tests of
-   the guardian with its `diag` feature, and the advisories check.
+   the guardian with its `diag` feature, Clippy of core with its `diag`
+   feature, the build of the guardian and the stand-in audio, the tests of core
+   with its `diag` feature, and the advisories check.
 
 The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
 version of `.node-version` (without setup-node's package cache), prints the

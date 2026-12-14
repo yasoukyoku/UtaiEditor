@@ -7,6 +7,9 @@ class CrateGraphTests(CheckTest):
     def test_core_cpal(self):
         self.assert_cli_finding(self.cli('check_crate_graph.py', root=FIXTURES / 'graph-audio'), 'GRAPH_AUDIO')
 
+    def test_core_ort(self):
+        self.assert_cli_finding(self.cli('check_crate_graph.py', root=FIXTURES / 'graph-ml'), 'GRAPH_ML')
+
     def test_guardian(self):
         self.assert_cli_finding(self.cli('check_crate_graph.py', root=FIXTURES / 'graph-guardian'), 'GRAPH_GUARDIAN')
 

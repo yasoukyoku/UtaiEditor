@@ -64,3 +64,24 @@ error-diag-target-mismatch = Diagnostics: no running process has the id { $pid }
 
 error-diag-exit-code-invalid = Diagnostics: "{ $exit_code }" is not a valid exit code, so nothing was ended.
     .action = Give the exit code as a decimal number, or as 0x followed by up to eight hexadecimal digits. This message appears only in diagnostic builds.
+
+error-core-peer-refused = The core process refused a connection from a { $role } process ({ $pid }).
+    .action = Only the windows and tools of this UtaiEditor connect to the core process. If this keeps happening, restart UtaiEditor. The details are in the log files.
+
+error-doc-command-invalid = The project could not be changed or read: "{ $op }" is not valid.
+    .action = Try the edit again. If it keeps failing, the details are in the log files.
+
+error-doc-target-not-found = The project no longer contains the item that this edit or request refers to ({ $target }).
+    .action = Reload the view and try again.
+
+error-doc-template-unsupported = Diagnostics: this build cannot create the test project "{ $template }".
+    .action = Use a test project that this build supports. This message appears only in diagnostic builds.
+
+error-export-path-invalid = Cannot export to "{ $path }" because it is not a complete file path.
+    .action = Choose the destination file again in the export dialog.
+
+error-export-range-empty = There is nothing to export: the project or the chosen range contains no audio.
+    .action = Add audio to the project or choose a longer range, then export again.
+
+error-export-failed = The export failed, and the audio engine gave no reason.
+    .action = Try the export again. If it keeps failing, the details are in the log files.
