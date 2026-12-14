@@ -369,7 +369,7 @@ pub fn audio(
                         ConnectionEvent::Ended(reason) => {
                             if !was_ready {
                                 is_permanent = reason.error().is_some_and(permanent);
-                                // Nothing is logged once core is stopping.
+                                // Nothing is logged once the stop flag is seen.
                                 if let Some(error) = reason
                                     .error()
                                     .filter(|_| !control.stop.load(Ordering::Acquire))
@@ -404,7 +404,7 @@ pub fn audio(
             if let Err(error) = outcome {
                 is_permanent |= permanent(&error);
                 if control.stop.load(Ordering::Acquire) {
-                    // Nothing is logged once core is stopping.
+                    // Nothing is logged once the stop flag is seen.
                 } else if is_permanent {
                     write_log(&log, Level::Warn, "core.forwardFailed", json!({"component":"audio","error":error}), Some(&error.code));
                     failing = None;

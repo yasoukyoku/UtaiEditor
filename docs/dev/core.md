@@ -63,8 +63,11 @@ after it receive current engine status before the last transport state, when
 one exists. A send with no queue room is dropped and counted, with at most one
 `core.fanoutDropped` line per session per minute. A reply refused by the sender
 logs `core.forwardFailed` with its method and error, then attempts the same id
-once with JSON-RPC -32603 carrying that error object. Notification send errors
-log at most once per session per 60 seconds, with a repeat count.
+once with JSON-RPC -32603 carrying that error object. A reply that fails because
+the session can no longer send is dropped without a line or a second attempt;
+the session's end is logged as `core.sessionEnded` when its Ended event is
+handled. Notification send errors log at most once per session per 60 seconds,
+with a repeat count.
 
 | Method | Behaviour |
 | --- | --- |
@@ -159,19 +162,26 @@ Core verifies audio's role after Ready. It retries missing/busy pipes and other
 transient failures after 100, 250, 500 and then 1000 ms without limit. Version,
 capability or malformed-handshake errors, connection failure with OS error 5,
 and a non-audio peer retry every five seconds. A Ready connection's end always
-uses the short steps; five seconds of uptime resets those steps. Every
-permanent failure is logged. Transient failures log when their code changes,
-otherwise at most once per 60 seconds with a repeat count. Listener accept
-failures use 50 ms backoff doubling to two seconds, reset by a successful
-accept result, and `listener.acceptFailed` uses the same log interval and count.
+uses the short steps; five seconds of uptime resets those steps. Every permanent
+failure is logged, without a repeat count. Transient failures are counted in
+runs: a failure that starts a run (the first one, the first after a Ready link
+or after a permanent failure, or one whose code differs from the previous
+failure's) logs at once with repeats 1, and repeats of the same code log at most
+once per 60 seconds with the run's count. Listener accept failures use 50 ms
+backoff doubling to two seconds; any accept attempt that does not fail resets
+the backoff and ends the run, and `listener.acceptFailed` follows the same run
+rule. Neither audio-link nor listener failures are logged once core has set
+their stop flags, which it does when it shuts down or exits.
 
 With format set, every connection and successful document edit sends the whole
 `engine.loadProject`; core does not use `engine.applyEdits`. Its answer supplies
-the epoch. Each link-up logs one `core.audioUp` after the initial load answer, with
-its epoch when available. Without format it logs immediately without an epoch.
-A link that ends before its initial load answer logs `core.audioUp` without an
-epoch just before `core.audioDown`. Later load answers log `core.audioUp` only
-when the epoch changes.
+the epoch. A link-up's first `core.audioUp` is logged when a load answers, with
+its epoch, or when a load fails (its send fails, audio answers with an error, or
+it times out) while no other load is in flight, without an epoch. Without format
+it is logged immediately without an epoch. A link that ends before either logs
+`core.audioUp` without an epoch just before `core.audioDown`. Later load answers
+log `core.audioUp` again only when their epoch differs from the last one logged;
+a line without an epoch counts as different.
 Without format, audio Ready directly produces running status without epoch. Engine notifications suppress identical states, epochs and errors;
 load errors report running with any known epoch and the error. Before audio
 exists status is down. Lost audio reports down with `IPC_PEER_GONE {component:
@@ -251,10 +261,11 @@ without changing options when invalid, and changes export refusal, failure after
 step without an error, load-project error, transport holding and export timing.
 `release_held_answers`, `end_connection` and `stop` control lifetime; stopping
 joins the server and export threads. A release covers only commands received
-up to the call on its current connection; a later command is held only while the
-hold switch was on at its arrival and is still on, and a release is consumed by
-that connection. Epoch is fixed
-at start, default 1.
+up to the call on its current connection, and a release is consumed by that
+connection. Transport commands are answered in arrival order: a command is held
+while the hold switch was on at its arrival, is still on, and no release covers
+it, and a later command waits behind an earlier held one. Epoch is fixed at
+start, default 1.
 
 Only core clients are admitted; another role gets `utai_ipc::malformed` naming
 that role. The server finishes and closes each connection before accepting
@@ -263,8 +274,9 @@ creation time and QPC frequency. It stores load-project parameters, answers
 apply-edits at block 0 and describes zero counters with no exports. Transport
 starts stopped at frame 0; play/pause/stop change state, seek changes frame,
 setLoop stores the loop, and missing seek/loop fields return accepted false.
-Every accepted answer precedes its state-changed notice; held commands act only
-when released and answers after disconnect are dropped. Transport changes are
+Every accepted answer precedes its state-changed notice; held commands act when a
+release covers them or the hold switch is turned off, in arrival order, and
+answers after disconnect are dropped. Transport changes are
 computed on a copy and committed only after the answer is queued. Refused seek
 and loop commands produce no state notice.
 
@@ -315,7 +327,14 @@ dead real audio process is undecided. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
 lanes, chord, key and section tracks) are absent. Journal, undo, recovery,
 project files, restart policy, hang detection and real audio remain later work.
-Panic behaviour is implemented but has no automated test yet.
+Panic behaviour is implemented but has no automated test yet. Failure runs
+(audio link and listener; the guardian's listener likewise) do not report
+repeats counted after their last line when the run ends or its code changes;
+the per-session counts of notification send errors and fan-out drops lose theirs
+when the session ends. Replies dropped because their session ended are not
+counted, and `core.sessionEnded` does not carry the end reason. A closing
+summary line when a run, its code or a session ends is the candidate follow-up
+under ADR-0013's rule that nothing may disappear silently.
 
 Integration tests use overall deadlines for engine readiness, task completion,
 shutdown and process disappearance. Transport tests keep several requests in

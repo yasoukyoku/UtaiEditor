@@ -114,9 +114,10 @@ connections, and the listener joins finished session threads between accept atte
 
 Listener accept errors are logged as `listener.acceptFailed` with their code. A
 failure that repeats is logged when it starts and then once a minute with a
-`repeats` count. The listener tries again after a delay that starts at 50 ms,
-doubles up to two seconds and returns to 50 ms after an accept attempt that does
-not fail. Existing sessions and the launch plan continue. Failed
+`repeats` count; repeats counted after the last line are not reported when the
+run ends or its code changes. The listener tries again after a delay that
+starts at 50 ms, doubles up to two seconds and returns to 50 ms after an accept
+attempt that does not fail. Existing sessions and the launch plan continue. Failed
 guardian log writes are reported on stderr once per guardian; the plan and its
 children continue. These failure policies are candidates.
 Refused hellos produce `session.refused` at warn with role, instance, PID and
