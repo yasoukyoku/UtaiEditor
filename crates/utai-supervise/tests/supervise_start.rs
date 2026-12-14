@@ -4,13 +4,16 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use utai_supervise::{Child, EndReport, Job, Process, Spawn, environment::Environment};
+
+/// Tests run in parallel threads of one process and can read the same clock value, so folder names also count.
+static NEXT_FOLDER: AtomicU64 = AtomicU64::new(0);
 
 struct Run {
     child: Option<Child>,
@@ -31,8 +34,9 @@ fn cleanup_error(detail: &str) {
 impl Run {
     fn start(args: &[&str]) -> Self {
         let folder = std::env::temp_dir().join(format!(
-            "supervise start caf\u{e9} {}-{}",
+            "supervise start caf\u{e9} {}-{}-{}",
             std::process::id(),
+            NEXT_FOLDER.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
