@@ -110,6 +110,15 @@ jobs:
       - name: Tests of the guardian with the diagnostic methods
         run: cargo test --locked --offline -p utai-guardian --features diag
 
+      - name: Clippy of core with the diagnostic methods
+        run: cargo clippy --locked --offline -p utai-core --features diag --all-targets -- -D warnings
+
+      - name: Build the guardian and the stand-in audio
+        run: cargo build --locked --offline -p utai-guardian -p utai-stand-in-audio
+
+      - name: Tests of core with the diagnostic methods
+        run: cargo test --locked --offline -p utai-core --features diag
+
       - name: Security advisories
         run: cargo deny --locked check advisories
 

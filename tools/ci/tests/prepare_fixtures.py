@@ -79,6 +79,7 @@ def main():
         put(base / f'locales/{lang}/errors.ftl', '# Missing on purpose.\n' if lang == 'zh' else
             'error-fixture-error = Problem { $value }\n    .action = Retry\n')
     workspace('graph-audio', 'utai-core', 'cpal')
+    workspace('graph-ml', 'utai-core', 'utai-ort-sys')
     workspace('graph-updater', 'fixture-app', 'tauri-plugin-updater')
     workspace('graph-guardian', 'utai-guardian', 'unapproved-fixture')
     workspace('graph-license', 'fixture-protocol', 'fixture-gpl', 'MIT OR Apache-2.0', 'GPL-3.0-or-later')

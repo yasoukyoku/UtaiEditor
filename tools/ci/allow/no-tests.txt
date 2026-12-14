@@ -3,12 +3,9 @@ utai-audio-decode
 utai-audio-device
 utai-audio-engine
 utai-audio-wav
-utai-core
 utai-crash
-utai-doc
 utai-fake-backend
 utai-gpu-registry
-utai-jobs
 utai-ort-sys
 utai-probe
 utai-storage

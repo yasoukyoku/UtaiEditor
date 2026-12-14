@@ -1,0 +1,941 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+mod support;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use support::*;
+use utai_ipc::{ConnectionEvent, Envelope, Event, SendError, SendWait, envelope};
+use utai_protocol::{constants::*, methods::*, types::*};
+use utai_stand_in_audio::{Options, Received};
+
+#[test]
+fn start_hello_pipe_and_heartbeats() {
+    let test = Fixture::new(false, None);
+    assert_eq!(test.core_hello.role.0, "core");
+    assert_eq!(test.core_hello.instance, "core-test");
+    assert_eq!(test.core_hello.pid, test.core.pid());
+    assert_eq!(
+        test.core_hello.process_start_time,
+        test.core.creation_time()
+    );
+    let _client = test.client("shell");
+    let until = test.guardian_ready_at + Duration::from_secs(3);
+    let mut seqs = vec![];
+    while seqs.len() < 2 {
+        if let ConnectionEvent::Event(Event::Message(message @ Envelope::Notification { .. })) =
+            test.guardian_events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap()
+            && let Ok(beat) = envelope::typed_params::<SessionHeartbeatMethod>(&message, "guardian")
+        {
+            seqs.push(beat.seq);
+        }
+    }
+    assert_eq!(seqs[0], 1);
+    assert!(seqs[1] > seqs[0]);
+    test.shutdown();
+}
+
+#[test]
+fn session_admission_checks_role_pid_and_the_atomic_limit() {
+    let test = Fixture::new(false, None);
+    let mut clients = vec![test.client("shell"), test.client("probe")];
+    for (role, pid) in [
+        ("worker", None),
+        ("shell", Some(std::process::id().wrapping_add(1))),
+        ("test", None),
+    ] {
+        match Client::connect(&test.run, role, pid) {
+            Err(SendError::Error(error)) => assert_eq!(error.code, "CORE_PEER_REFUSED"),
+            _ => panic!("expected CORE_PEER_REFUSED for {role}"),
+        }
+    }
+    while clients.len() < 16 {
+        clients.push(test.client("shell"));
+    }
+    match Client::connect(&test.run, "shell", None) {
+        Err(SendError::Error(error)) => assert_eq!(error.code, "CORE_PEER_REFUSED"),
+        _ => panic!("session cap did not refuse"),
+    }
+    clients.pop();
+    let mut replacement = None;
+    wait_until(
+        || match Client::connect(&test.run, "shell", None) {
+            Ok(client) => {
+                replacement = Some(client);
+                true
+            }
+            Err(_) => false,
+        },
+        3,
+    );
+    assert!(replacement.is_some());
+    test.shutdown();
+}
+
+#[cfg(feature = "diag")]
+#[test]
+fn diagnostics_admit_test_clients_and_build_deterministic_projects() {
+    let test = Fixture::new(true, Some(Options::default()));
+    let mut client = test.client("test");
+    test.running(&mut client);
+    let request = TestProject {
+        template: TestTemplate::WavPlayback,
+        seed: 123,
+        params: serde_json::from_value(
+            json!({"wavPath":test.folder.0.join("source.wav"),"lengthFrames":1000}),
+        )
+        .unwrap(),
+    };
+    let a = client.call::<DocNewTestProjectMethod>(&request).unwrap();
+    assert_eq!(a.revision, 3);
+    assert_eq!(client.notice::<DocChangedMethod>(5).refetch, Some(true));
+    wait_until(
+        || {
+            test.audio
+                .as_ref()
+                .unwrap()
+                .received()
+                .iter()
+                .any(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
+        },
+        3,
+    );
+    let b = client.call::<DocNewTestProjectMethod>(&request).unwrap();
+    assert_eq!(b.revision, 6);
+    wait_until(
+        || {
+            test.audio
+                .as_ref()
+                .unwrap()
+                .received()
+                .iter()
+                .any(|r| matches!(r,Received::LoadProject(p) if p.revision==6))
+        },
+        3,
+    );
+    let projects: Vec<_> = test
+        .audio
+        .as_ref()
+        .unwrap()
+        .received()
+        .into_iter()
+        .filter_map(|r| {
+            if let Received::LoadProject(p) = r {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(projects[0].graph, projects[1].graph);
+    assert_eq!(projects[0].graph.tracks.len(), 1);
+    assert_eq!(projects[0].graph.tracks[0].clips.len(), 1);
+    let mut unsupported = request;
+    unsupported.template = TestTemplate::ClickTrack;
+    assert_eq!(
+        client
+            .call::<DocNewTestProjectMethod>(&unsupported)
+            .unwrap_err()
+            .data
+            .code,
+        "DOC_TEMPLATE_UNSUPPORTED"
+    );
+    test.shutdown();
+}
+
+#[test]
+fn test_projects_are_unknown_without_runtime_diagnostics() {
+    let test = Fixture::new(false, None);
+    let mut client = test.client("shell");
+    let error = client
+        .call::<DocNewTestProjectMethod>(&TestProject {
+            template: TestTemplate::WavPlayback,
+            seed: 1,
+            params: BTreeMap::new(),
+        })
+        .unwrap_err();
+    assert_eq!(error.code, -32601);
+    test.shutdown();
+}
+
+#[test]
+fn commands_snapshots_fanout_graph_and_rejections() {
+    let test = Fixture::new(false, Some(Options::default()));
+    let mut client = test.client("shell");
+    let mut observer = test.client("shell");
+    test.running(&mut client);
+    let (track, clip) = test.project(&mut client);
+    for revision in 1..=3 {
+        let changed = observer.notice::<DocChangedMethod>(5);
+        assert_eq!(changed.revision, revision);
+        let resolved = &changed.changes.unwrap()[0];
+        if revision == 2 {
+            assert_eq!(resolved.target_id.as_deref(), Some(track.as_str()));
+        }
+        if revision == 3 {
+            assert_eq!(resolved.target_id.as_deref(), Some(clip.as_str()));
+            assert_eq!(resolved.fields["gainDb"], 0.0);
+        }
+    }
+    wait_until(
+        || {
+            test.audio
+                .as_ref()
+                .unwrap()
+                .received()
+                .iter()
+                .any(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
+        },
+        3,
+    );
+    let project = test
+        .audio
+        .as_ref()
+        .unwrap()
+        .received()
+        .into_iter()
+        .find_map(|r| {
+            if let Received::LoadProject(p) = r
+                && p.revision == 3
+            {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(project.graph.tracks[0].clips[0].timeline_start_frame, 24000);
+    assert_eq!(project.graph.tracks[0].clips[0].clip_id, clip);
+    let invalid = [
+        command(
+            "project.setFormat",
+            None,
+            json!({"sampleRateHz":48000,"bpm":120}),
+        ),
+        command("track.add", None, json!({"name":"","kind":"audio"})),
+        command("track.set", Some(&track), json!({"pan":2})),
+        command("track.remove", Some("bad"), json!({})),
+        command("clip.add", None, json!({"trackId":track,"lengthFrames":0})),
+        command("clip.remove", Some("bad"), json!({})),
+        command("unknown", None, json!({})),
+    ];
+    for command in invalid {
+        let error = client
+            .call::<DocApplyMethod>(&DocApply {
+                client_seq: 100,
+                command,
+            })
+            .unwrap_err();
+        assert_eq!(error.data.code, "DOC_COMMAND_INVALID");
+        assert_eq!(
+            client
+                .call::<DocGetSnapshotMethod>(&Empty {})
+                .unwrap()
+                .revision,
+            3
+        );
+    }
+    let missing = "00000000-0000-4000-8000-000000000000";
+    for op in ["track.remove", "clip.remove"] {
+        assert_eq!(
+            client
+                .call::<DocApplyMethod>(&DocApply {
+                    client_seq: 0,
+                    command: command(op, Some(missing), json!({}))
+                })
+                .unwrap_err()
+                .data
+                .code,
+            "DOC_TARGET_NOT_FOUND"
+        );
+        assert_eq!(
+            client
+                .call::<DocGetSnapshotMethod>(&Empty {})
+                .unwrap()
+                .revision,
+            3
+        );
+    }
+    for (track_id, start, end, code) in [
+        ("bad", 10, 0, "DOC_COMMAND_INVALID"),
+        ("bad", 0, 10, "DOC_COMMAND_INVALID"),
+        (missing, 0, 10, "DOC_TARGET_NOT_FOUND"),
+    ] {
+        let error = client
+            .call::<DocGetRangeMethod>(&DocRange {
+                track_id: track_id.into(),
+                kind: RangeKind::Notes,
+                tick_start: start,
+                tick_end: end,
+                cursor: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.data.code, code);
+        assert_eq!(
+            client
+                .call::<DocGetSnapshotMethod>(&Empty {})
+                .unwrap()
+                .revision,
+            3
+        );
+    }
+    assert!(
+        client
+            .call::<DocGetRangeMethod>(&DocRange {
+                track_id: track,
+                kind: RangeKind::Pitch,
+                tick_start: 0,
+                tick_end: 1,
+                cursor: None
+            })
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    test.shutdown();
+}
+
+#[test]
+fn transport_sequences_are_shared_and_fanout_excludes_probe() {
+    let test = Fixture::new(false, Some(Options::default()));
+    let mut a = test.client("shell");
+    let mut b = test.client("shell");
+    let mut probe = test.client("probe");
+    test.running(&mut a);
+    test.running(&mut b);
+    let mut sent = vec![];
+    for n in 0..18 {
+        let owner = n % 3;
+        let client = match owner {
+            0 => &a,
+            1 => &b,
+            _ => &probe,
+        };
+        let frame = n as i64 + 100;
+        let id = client.send::<TransportCommandMethod>(&TransportCommand {
+            seq: 999,
+            op: TransportOp::Seek,
+            frame: Some(frame),
+            r#loop: None,
+        });
+        sent.push((owner, id, frame));
+    }
+    let mut answers = vec![];
+    for (owner, id, frame) in &sent {
+        let client = match owner {
+            0 => &mut a,
+            1 => &mut b,
+            _ => &mut probe,
+        };
+        let result =
+            envelope::typed_result::<TransportCommandMethod>(&client.answer(id, 5), "shell")
+                .unwrap();
+        answers.push((*frame, result));
+    }
+    let records: Vec<_> = test
+        .audio
+        .as_ref()
+        .unwrap()
+        .received()
+        .into_iter()
+        .filter_map(|r| {
+            if let Received::Transport(command) = r {
+                Some(command)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let seq_of: BTreeMap<_, _> = records.iter().map(|r| (r.frame.unwrap(), r.seq)).collect();
+    assert_eq!(records.len(), sent.len());
+    assert_eq!(
+        seq_of.keys().copied().collect::<BTreeSet<_>>(),
+        sent.iter().map(|(_, _, frame)| *frame).collect()
+    );
+    assert_eq!(
+        records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        (1..=sent.len() as u64).collect::<Vec<_>>()
+    );
+    for (frame, answer) in answers {
+        assert_eq!(answer.seq, seq_of[&frame]);
+    }
+    let mut last_state = None;
+    for n in 1..=sent.len() as u64 {
+        let x = a.notice::<TransportStateChangedMethod>(5);
+        let y = b.notice::<TransportStateChangedMethod>(5);
+        assert_eq!(x, y);
+        assert_eq!(x.seq, n);
+        last_state = Some(x);
+    }
+    assert!(
+        !probe.saved.iter().any(
+            |m| matches!(m,Envelope::Notification{method,..} if method==TRANSPORT_STATE_CHANGED)
+        )
+    );
+    assert!(
+        probe
+            .events
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+    let mut later = test.client("shell");
+    let engine = later.find(5, |_| true);
+    let last = later.find(5, |_| true);
+    assert_eq!(
+        envelope::typed_params::<EngineStatusMethod>(&engine, "shell")
+            .unwrap()
+            .state,
+        EngineState::Running
+    );
+    assert_eq!(
+        envelope::typed_params::<TransportStateChangedMethod>(&last, "shell").unwrap(),
+        last_state.unwrap()
+    );
+    test.shutdown();
+}
+
+#[test]
+fn export_completes_with_throttled_progress_and_a_retained_task() {
+    let test = Fixture::new(
+        false,
+        Some(Options {
+            export_steps: 200,
+            export_interval: Duration::from_millis(5),
+            ..Default::default()
+        }),
+    );
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    test.project(&mut client);
+    let request = test.export();
+    let started = Instant::now();
+    let task = client.call::<ExportStartMethod>(&request).unwrap();
+    let mut running = 0;
+    let mut partial = 0;
+    let update_deadline = started + Duration::from_secs(10);
+    loop {
+        let update = client
+            .notice_until::<TaskUpdatedMethod>(update_deadline)
+            .task;
+        if update.task_id != task.task_id {
+            continue;
+        }
+        if update.state != TaskState::Running {
+            assert_eq!(update.state, TaskState::Completed);
+            break;
+        }
+        running += 1;
+        if update.progress.done > 0 && Some(update.progress.done) < update.progress.total {
+            partial += 1;
+        }
+    }
+    assert!((running as f64) <= 10.0 * started.elapsed().as_secs_f64() + 2.0);
+    assert!(partial >= 3);
+    assert!(
+        fs::read_to_string(&request.output_path)
+            .unwrap()
+            .starts_with("utai stand-in export\n")
+    );
+    let run = test
+        .audio
+        .as_ref()
+        .unwrap()
+        .received()
+        .into_iter()
+        .find_map(|r| {
+            if let Received::Export(run) = r {
+                Some(run)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    let list = client.call::<TaskListMethod>(&Empty {}).unwrap();
+    assert_eq!(list.tasks.len(), 1);
+    assert_eq!(list.tasks[0].state, TaskState::Completed);
+    test.shutdown();
+}
+
+#[test]
+fn export_cancel_is_cooperative_and_terminal_tasks_cannot_be_cancelled() {
+    let test = Fixture::new(
+        false,
+        Some(Options {
+            export_steps: 50,
+            ..Default::default()
+        }),
+    );
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    test.project(&mut client);
+    let request = test.export();
+    let task = client.call::<ExportStartMethod>(&request).unwrap();
+    wait_until(
+        || {
+            test.audio
+                .as_ref()
+                .unwrap()
+                .received()
+                .iter()
+                .any(|r| matches!(r, Received::Export(_)))
+        },
+        3,
+    );
+    let cancel = TaskCancel {
+        task_id: task.task_id.clone(),
+    };
+    assert!(client.call::<TaskCancelMethod>(&cancel).unwrap().accepted);
+    assert_eq!(client.terminal(&task.task_id).state, TaskState::Cancelled);
+    let quiet_deadline = Instant::now() + Duration::from_millis(300);
+    let is_update = |message: &Envelope| matches!(message, Envelope::Notification { method, params } if method == TASK_UPDATED && params["task"]["taskId"] == task.task_id);
+    assert!(!client.saved.iter().any(is_update));
+    loop {
+        match client
+            .events
+            .recv_timeout(quiet_deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(ConnectionEvent::Event(Event::Message(message))) => {
+                assert!(!is_update(&message), "task changed after terminal update");
+                client.saved.push_back(message);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            other => panic!("unexpected quiet-period event: {other:?}"),
+        }
+    }
+    assert!(!client.call::<TaskCancelMethod>(&cancel).unwrap().accepted);
+    let run = test
+        .audio
+        .as_ref()
+        .unwrap()
+        .received()
+        .into_iter()
+        .find_map(|r| {
+            if let Received::Export(run) = r {
+                Some(run)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    assert!(!std::path::Path::new(&request.output_path).exists());
+    test.shutdown();
+}
+
+#[test]
+fn export_refusal_failure_and_validation_use_the_assigned_codes() {
+    let test = Fixture::new(
+        false,
+        Some(Options {
+            refuse_exports: true,
+            ..Default::default()
+        }),
+    );
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    let mut invalid = test.export();
+    invalid.output_path = "relative.wav".into();
+    assert_eq!(
+        client
+            .call::<ExportStartMethod>(&invalid)
+            .unwrap_err()
+            .data
+            .code,
+        "EXPORT_PATH_INVALID"
+    );
+    for tail in [".", ".."] {
+        for separator in ['/', '\\'] {
+            let mut request = test.export();
+            request.output_path = format!("{}{separator}{tail}", test.folder.0.display());
+            assert_eq!(
+                client
+                    .call::<ExportStartMethod>(&request)
+                    .unwrap_err()
+                    .data
+                    .code,
+                "EXPORT_PATH_INVALID"
+            );
+        }
+    }
+    assert_eq!(
+        client
+            .call::<ExportStartMethod>(&test.export())
+            .unwrap_err()
+            .data
+            .code,
+        "EXPORT_RANGE_EMPTY"
+    );
+    test.project(&mut client);
+    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+    let failed = client.terminal(&task.task_id);
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.error.unwrap().code, "EXPORT_FAILED");
+    test.audio
+        .as_ref()
+        .unwrap()
+        .set_options(|o| {
+            o.refuse_exports = false;
+            o.fail_exports = true;
+        })
+        .unwrap();
+    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+    let failed = client.terminal(&task.task_id);
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.error.unwrap().code, "EXPORT_FAILED");
+    test.shutdown();
+}
+
+#[test]
+fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
+    let mut test = Fixture::new(false, None);
+    let mut client = test.client("shell");
+    assert_eq!(
+        client.notice::<EngineStatusMethod>(5).state,
+        EngineState::Down
+    );
+    let command = TransportCommand {
+        seq: 0,
+        op: TransportOp::Play,
+        frame: None,
+        r#loop: None,
+    };
+    for error in [
+        client.call::<TransportCommandMethod>(&command).unwrap_err(),
+        client
+            .call::<ExportStartMethod>(&test.export())
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.data.code, IPC_PEER_GONE);
+        assert_eq!(error.data.params["component"], "audio");
+    }
+    assert!(
+        client
+            .call::<TaskListMethod>(&Empty {})
+            .unwrap()
+            .tasks
+            .is_empty()
+    );
+    test.project(&mut client);
+    test.audio = Some(
+        utai_stand_in_audio::start(
+            test.run.clone(),
+            Options {
+                hold_transport: true,
+                export_steps: 50,
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let status = test.running(&mut client);
+    assert_eq!(status.epoch, Some(1));
+    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+    let held = client.send::<TransportCommandMethod>(&command);
+    wait_until(
+        || {
+            test.audio
+                .as_ref()
+                .unwrap()
+                .received()
+                .iter()
+                .any(|r| matches!(r, Received::Transport(_)))
+        },
+        3,
+    );
+    test.audio.as_ref().unwrap().end_connection();
+    let reconnect_deadline = Instant::now() + Duration::from_secs(3);
+    let error = client.answer(&held, 3);
+    assert!(matches!(error,Envelope::Error{error,..} if error.data.code==IPC_PEER_GONE));
+    let ended = client.terminal(&task.task_id);
+    assert_eq!(ended.state, TaskState::Failed);
+    assert_eq!(ended.error.unwrap().code, IPC_PEER_GONE);
+    assert_eq!(
+        client.notice::<EngineStatusMethod>(3).state,
+        EngineState::Down
+    );
+    let status = test.running_until(&mut client, reconnect_deadline);
+    assert_eq!(status.epoch, Some(1));
+    assert!(Instant::now() < reconnect_deadline);
+    assert!(
+        test.audio
+            .as_ref()
+            .unwrap()
+            .received()
+            .iter()
+            .filter(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
+            .count()
+            >= 2
+    );
+    test.shutdown();
+}
+
+#[test]
+fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
+    let started = Instant::now();
+    let test = Fixture::new(
+        false,
+        Some(Options {
+            hold_transport: true,
+            ..Default::default()
+        }),
+    );
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    let sender = client.connection.sender();
+    let (sent, ids) = mpsc::channel();
+    let sending = thread::spawn(move || {
+        for n in 0..1100 {
+            let id = sender.allocate_request_id().unwrap();
+            sender
+                .send_request::<TransportCommandMethod>(
+                    id.clone(),
+                    &TransportCommand {
+                        seq: 9000,
+                        op: TransportOp::Seek,
+                        frame: Some(n),
+                        r#loop: None,
+                    },
+                    SendWait::Until(Instant::now() + Duration::from_secs(5)),
+                )
+                .unwrap();
+            // Taken once the request is queued, so that a send that waited for room does not widen the bounds.
+            sent.send((id, Instant::now())).unwrap();
+        }
+    });
+    let sent_at: BTreeMap<_, _> = (0..1100)
+        .map(|_| {
+            ids.recv_timeout(Duration::from_secs(5))
+                .expect("send request deadline")
+        })
+        .collect();
+    assert_eq!(sent_at.len(), 1100);
+    let answer_deadline = Instant::now() + Duration::from_secs(15);
+    let mut immediate = 0;
+    let mut delayed = 0;
+    let mut seen = BTreeSet::new();
+    for _ in 0..1100 {
+        let answer = client.find_until(answer_deadline, |m| {
+            matches!(m, Envelope::Response { .. } | Envelope::Error { .. })
+        });
+        match answer {
+            Envelope::Error {
+                id: Some(id),
+                error,
+            } => {
+                assert!(seen.insert(id.clone()), "duplicate answer");
+                let elapsed = sent_at[&id].elapsed();
+                assert_eq!(error.data.code, IPC_TIMEOUT);
+                match error.data.params["timeout_ms"].as_u64().unwrap() {
+                    0 => {
+                        assert!(
+                            elapsed < Duration::from_secs(5),
+                            "immediate timeout took {elapsed:?}"
+                        );
+                        immediate += 1;
+                    }
+                    10000 => {
+                        assert!(
+                            elapsed >= Duration::from_secs(10),
+                            "audio timeout arrived after {elapsed:?}"
+                        );
+                        delayed += 1;
+                    }
+                    other => panic!("unexpected timeout {other}"),
+                }
+            }
+            other => panic!("held command succeeded: {other:?}"),
+        }
+    }
+    sending.join().unwrap();
+    assert!(immediate >= 76);
+    assert_eq!(immediate + delayed, 1100);
+    let audio = test.audio.as_ref().unwrap();
+    let count = audio
+        .received()
+        .iter()
+        .filter(|r| matches!(r, Received::Transport(_)))
+        .count();
+    audio.set_options(|o| o.hold_transport = false).unwrap();
+    audio.release_held_answers();
+    wait_until(|| audio.held_answers_sent() as usize == count, 5);
+    let mut frames = BTreeSet::new();
+    for _ in 0..count {
+        frames.insert(client.notice::<TransportStateChangedMethod>(5).frame);
+    }
+    assert_eq!(frames.len(), count);
+    let result = client
+        .call::<TransportCommandMethod>(&TransportCommand {
+            seq: 0,
+            op: TransportOp::Seek,
+            frame: Some(2000),
+            r#loop: None,
+        })
+        .unwrap();
+    assert_eq!(result.seq, count as u64 + 1);
+    assert!(
+        !client
+            .saved
+            .iter()
+            .any(|m| matches!(m, Envelope::Response { .. } | Envelope::Error { .. })),
+        "late answers were forwarded"
+    );
+    assert_eq!(client.notice::<TransportStateChangedMethod>(5).frame, 2000);
+    test.shutdown();
+    eprintln!(
+        "timing forwarding_limits_time_out_once_and_drop_every_late_answer: {:.3}s",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn known_but_unserved_methods_return_method_not_found() {
+    let test = Fixture::new(false, None);
+    let mut client = test.client("shell");
+    let error = client
+        .call::<SettingsGetMethod>(&SettingsGet { key: None })
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.data.code.as_str()),
+        (-32601, IPC_METHOD_NOT_FOUND)
+    );
+    assert_eq!(error.data.params["component"], "core");
+    let params = AuditionStart {
+        owner_token: "owner".into(),
+        voice_id: "voice".into(),
+        source: AuditionSource {
+            path: "unused.wav".into(),
+            start_frame: None,
+        },
+        keep_alive_timeout_ms: 1000,
+    };
+    let error = client.call::<AuditionStartMethod>(&params).unwrap_err();
+    assert_eq!(error.code, -32601);
+    assert_eq!(error.data.code, IPC_METHOD_NOT_FOUND);
+    test.shutdown();
+}
+
+#[test]
+fn shutdown_ends_sessions_and_guardian_loss_exits_with_failure() {
+    let test = Fixture::new(false, None);
+    let client = test.client("shell");
+    test.shutdown();
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if matches!(
+            client
+                .events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap(),
+            ConnectionEvent::Ended(_)
+        ) {
+            break;
+        }
+    }
+    let test = Fixture::new(false, None);
+    test.guardian.close(Duration::ZERO);
+    assert_eq!(test.core.wait(3).code(), Some(1));
+}
+
+#[test]
+fn logs_are_parseable_record_refusals_and_leave_stdout_empty() {
+    let test = Fixture::with_stdout(false, None, true);
+    assert!(Client::connect(&test.run, "worker", None).is_err());
+    test.shutdown();
+    let path = test
+        .folder
+        .0
+        .join("logs")
+        .join(format!("core-test.{}.0.jsonl", &test.run.as_str()[..8]));
+    let lines: Vec<serde_json::Value> = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["evt"], "core.started");
+    assert!(lines.iter().any(|l| l["evt"] == "core.sessionRefused"
+        && l["code"] == "CORE_PEER_REFUSED"
+        && l["f"]["role"] == "worker"));
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l["evt"] == "core.sessionEnded" && l["f"]["role"] == "worker")
+    );
+    assert_eq!(
+        fs::metadata(test.folder.0.join("stdout.log"))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn oversized_session_replies_are_replaced_and_notice_failures_are_throttled() {
+    let test = Fixture::new(false, None);
+    let mut writer = test.client("shell");
+    let mut small = Client::connect_with_limit(&test.run, "shell", None, 1024).unwrap();
+    let (track, _) = test.project(&mut writer);
+    for n in 10..22 {
+        let id = format!("00000000-0000-4000-8000-{n:012x}");
+        writer
+            .call::<DocApplyMethod>(&DocApply {
+                client_seq: n,
+                command: command(
+                    "track.add",
+                    Some(&id),
+                    json!({"name":"a".repeat(128),"kind":"audio"}),
+                ),
+            })
+            .unwrap();
+    }
+    let error = small.call::<DocGetSnapshotMethod>(&Empty {}).unwrap_err();
+    assert_eq!(error.code, -32603);
+    assert_eq!(error.data.code, IPC_MESSAGE_TOO_LARGE);
+    assert!(
+        small
+            .call::<TaskListMethod>(&Empty {})
+            .unwrap()
+            .tasks
+            .is_empty()
+    );
+    for n in 30..33 {
+        let source = test
+            .folder
+            .0
+            .join("a".repeat(2000))
+            .to_string_lossy()
+            .into_owned();
+        writer.call::<DocApplyMethod>(&DocApply { client_seq:n, command:command("clip.add",None,json!({"trackId":track,"sourcePath":source,"sourceStartFrame":0,"timelineStartTick":0,"lengthFrames":1000})) }).unwrap();
+    }
+    test.shutdown();
+    let path = test
+        .folder
+        .0
+        .join("logs")
+        .join(format!("core-test.{}.0.jsonl", &test.run.as_str()[..8]));
+    let lines: Vec<serde_json::Value> = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l["evt"] == "core.forwardFailed" && l["f"]["method"] == DOC_GET_SNAPSHOT)
+            .count(),
+        1
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l["evt"] == "core.forwardFailed" && l["f"]["method"] == DOC_CHANGED)
+            .count(),
+        1
+    );
+}

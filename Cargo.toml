@@ -23,6 +23,7 @@ members = [
     "workers/fake-backend",
     "workers/probe",
     "workers/stand-in-core",
+    "workers/stand-in-audio",
     "workers/test-child",
 ]
 

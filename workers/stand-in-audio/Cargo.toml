@@ -1,0 +1,24 @@
+[package]
+name = "utai-stand-in-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "stand-in-audio"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+utai-errors = { path = "../../crates/utai-errors" }
+utai-ipc = { path = "../../crates/utai-ipc" }
+utai-protocol = { path = "../../crates/utai-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Threading"] }

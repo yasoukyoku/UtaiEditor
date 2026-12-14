@@ -1,4 +1,4 @@
-"""Check audio boundaries, guardian dependencies and licence direction."""
+"""Check audio and ML-runtime boundaries, guardian dependencies and licence direction."""
 import re
 import sys
 from pathlib import Path
@@ -7,6 +7,7 @@ from _common import Report, command, entries, metadata, parser, run
 
 BANNED = {'cpal', 'wasapi', 'coreaudio-rs', 'symphonia', 'creek', 'asio-sys', 'rodio', 'kira',
           'utai-audio-device', 'utai-audio-decode'}
+ML_BANNED = {'utai-ort-sys', 'ort', 'ort-sys', 'onnxruntime', 'onnxruntime-sys'}
 
 
 def tree_names(text):
@@ -40,6 +41,8 @@ def check(root):
         for name in sorted(names):
             if name in BANNED or name.startswith('symphonia-'):
                 report.add('Cargo.toml', 1, 'GRAPH_AUDIO', f'{binary} reaches forbidden audio crate {name}')
+            if name in ML_BANNED:
+                report.add('Cargo.toml', 1, 'GRAPH_ML', f'{binary} reaches forbidden ML runtime crate {name}')
             if binary == 'utai-guardian' and name not in allowed:
                 report.add('tools/ci/allow/guardian-deps.txt', 1, 'GRAPH_GUARDIAN', f'unapproved guardian dependency: {name}')
     result = command(['cargo', 'tree', '--locked', '--offline', '--target', 'x86_64-pc-windows-msvc',

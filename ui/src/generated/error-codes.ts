@@ -134,6 +134,45 @@ export const errorCodes = {
       "exit_code"
     ],
     "fluentId": "error-diag-exit-code-invalid"
+  },
+  "CORE_PEER_REFUSED": {
+    "params": [
+      "role",
+      "pid"
+    ],
+    "fluentId": "error-core-peer-refused"
+  },
+  "DOC_COMMAND_INVALID": {
+    "params": [
+      "op"
+    ],
+    "fluentId": "error-doc-command-invalid"
+  },
+  "DOC_TARGET_NOT_FOUND": {
+    "params": [
+      "target"
+    ],
+    "fluentId": "error-doc-target-not-found"
+  },
+  "DOC_TEMPLATE_UNSUPPORTED": {
+    "params": [
+      "template"
+    ],
+    "fluentId": "error-doc-template-unsupported"
+  },
+  "EXPORT_PATH_INVALID": {
+    "params": [
+      "path"
+    ],
+    "fluentId": "error-export-path-invalid"
+  },
+  "EXPORT_RANGE_EMPTY": {
+    "params": [],
+    "fluentId": "error-export-range-empty"
+  },
+  "EXPORT_FAILED": {
+    "params": [],
+    "fluentId": "error-export-failed"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;

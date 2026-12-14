@@ -3417,6 +3417,18 @@ version = "0.0.0"
 [[package]]
 name = "utai-core"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "utai-doc",
+ "utai-errors",
+ "utai-ipc",
+ "utai-jobs",
+ "utai-log",
+ "utai-protocol",
+ "utai-stand-in-audio",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "utai-crash"
@@ -3425,6 +3437,11 @@ version = "0.0.0"
 [[package]]
 name = "utai-doc"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "utai-protocol",
+]
 
 [[package]]
 name = "utai-errors"
@@ -3465,6 +3482,10 @@ dependencies = [
 [[package]]
 name = "utai-jobs"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "utai-protocol",
+]
 
 [[package]]
 name = "utai-log"
@@ -3503,6 +3524,17 @@ dependencies = [
  "utai-protocol",
  "webview2-com",
  "windows",
+]
+
+[[package]]
+name = "utai-stand-in-audio"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "utai-errors",
+ "utai-ipc",
+ "utai-protocol",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
