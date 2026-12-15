@@ -1,0 +1,1177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+mod support;
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+use support::*;
+use utai_ipc::{ConnectionEvent, Envelope, Event};
+use utai_protocol::{methods::*, types::*};
+#[test]
+fn startup_admission_reconnection_and_log() {
+    let f = Fixture::new(false, "null", false);
+    assert_eq!(f.hello.role.0, "audio");
+    assert_eq!(f.hello.instance, "audio-test");
+    assert_eq!(f.hello.pid, f.audio.pid());
+    assert_eq!(f.hello.process_start_time, f.audio.creation_time());
+    for (role, pid) in [
+        ("shell", None),
+        ("probe", None),
+        ("worker", None),
+        ("core", Some(f.audio.pid())),
+        ("test", None),
+    ] {
+        let error = Client::connect(&f.run, role, pid)
+            .err()
+            .expect("peer refused");
+        let utai_ipc::SendError::Error(error) = error else {
+            panic!("wrong refusal")
+        };
+        assert_eq!(error.code, "AUDIO_PEER_REFUSED");
+        assert_eq!(error.params["role"], role);
+        assert_eq!(error.params["pid"], pid.unwrap_or(std::process::id()));
+    }
+    let mut client = f.client();
+    let (path, _) = f.source(
+        "admission.wav",
+        utai_audio_wav::SampleFormat::Int16,
+        2,
+        48000,
+        4,
+    );
+    let loaded = project(&path, 4);
+    let epoch = client
+        .call::<EngineLoadProjectMethod>(&loaded)
+        .unwrap()
+        .epoch;
+    assert_ne!(epoch, 0);
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut seq = vec![];
+    while seq.len() < 2 {
+        if let ConnectionEvent::Event(Event::Message(Envelope::Notification { method, params })) = f
+            .guardian_events
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .unwrap()
+            && method == "session.heartbeat"
+        {
+            seq.push(params["seq"].as_u64().unwrap());
+        }
+    }
+    assert!(seq[1] > seq[0]);
+    // Only a second core here: without diagnostics the role check already refuses `test`, so
+    // test-while-core is checked in the diagnostic build.
+    let error = Client::connect(&f.run, "core", None)
+        .err()
+        .expect("occupied session refused");
+    assert!(
+        matches!(error, utai_ipc::SendError::Error(e) if e.code == "AUDIO_PEER_REFUSED" && e.params["role"] == "core" && e.params["pid"] == std::process::id())
+    );
+    drop(client);
+    let mut client = f.reconnect();
+    assert_eq!(
+        client
+            .call::<EngineDescribeMethod>(&Empty {})
+            .unwrap()
+            .epoch,
+        epoch
+    );
+    assert_eq!(
+        client
+            .call::<EngineLoadProjectMethod>(&loaded)
+            .unwrap()
+            .epoch,
+        epoch
+    );
+    f.shutdown();
+    let log = f
+        .folder
+        .0
+        .join("logs")
+        .join(format!("audio-test.{}.0.jsonl", &f.run.as_str()[..8]));
+    let lines: Vec<serde_json::Value> = fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(lines[0]["evt"], "audio.started");
+    assert!(
+        lines
+            .iter()
+            .any(|v| v["evt"] == "stream.open" && v["f"]["kind"] == "null")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|v| v["evt"] == "audio.sessionRefused" && v["code"] == "AUDIO_PEER_REFUSED")
+    );
+    assert_eq!(lines.last().unwrap()["evt"], "audio.exiting");
+    assert_eq!(lines.last().unwrap()["f"]["exitCode"], 0);
+}
+#[test]
+fn loads_cache_refusals_and_ordered_export_snapshot() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let mut p = mix_project(&f);
+    let valid = c.send::<EngineLoadProjectMethod>(&p);
+    let mut invalid_rate = p.clone();
+    invalid_rate.sample_rate_hz = 7999;
+    let invalid = c.send::<EngineLoadProjectMethod>(&invalid_rate);
+    let first=c.find(5,|e|matches!(e,Envelope::Response{id,..}|Envelope::Error{id:Some(id),..} if *id==valid || *id==invalid));
+    assert!(
+        matches!(first,Envelope::Response{id,..} if id==valid),
+        "load answers retain arrival order including rate refusals"
+    );
+    assert!(matches!(c.answer(&invalid,5),Envelope::Error{error,..} if error.code==-32602));
+    let epoch = c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch;
+    assert_eq!(c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch, epoch);
+    let mut invalid = p.clone();
+    invalid.sample_rate_hz = 7999;
+    assert_eq!(
+        c.call::<EngineLoadProjectMethod>(&invalid)
+            .unwrap_err()
+            .code,
+        -32602
+    );
+    assert_eq!(
+        c.call::<EngineApplyEditsMethod>(&ApplyEdits {
+            revision: 1,
+            edits: vec![]
+        })
+        .unwrap_err()
+        .code,
+        -32601
+    );
+    let run = f.export("baseline", 96000, SampleFormat::Float, 32);
+    assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
+    let baseline = utai_audio_decode::decode_file(&run.output_path).unwrap();
+    let bad = f.folder.0.join("bad.wav");
+    fs::write(&bad, b"broken").unwrap();
+    let unsupported = f.folder.0.join("unsupported.wav");
+    let mut bytes = fs::read(&p.graph.tracks[0].clips[0].source_path).unwrap();
+    bytes[20..22].copy_from_slice(&2_u16.to_le_bytes());
+    fs::write(&unsupported, bytes).unwrap();
+    let (rate, _) = f.source("rate.wav", utai_audio_wav::SampleFormat::Int16, 1, 44100, 4);
+    for (path, start, length, code) in [
+        (
+            f.folder.0.join("absent.wav").to_string_lossy().into_owned(),
+            0,
+            4,
+            "STORAGE_CANNOT_READ",
+        ),
+        (bad.to_string_lossy().into_owned(), 0, 4, "DECODE_CORRUPT"),
+        (
+            unsupported.to_string_lossy().into_owned(),
+            0,
+            4,
+            "DECODE_UNSUPPORTED_FORMAT",
+        ),
+        (rate, 0, 4, "DECODE_RATE_MISMATCH"),
+        (
+            p.graph.tracks[0].clips[0].source_path.clone(),
+            0,
+            96001,
+            "AUDIO_CLIP_BEYOND_SOURCE",
+        ),
+        (
+            p.graph.tracks[0].clips[0].source_path.clone(),
+            -1,
+            4,
+            "AUDIO_CLIP_BEYOND_SOURCE",
+        ),
+    ] {
+        let mut refused = p.clone();
+        let clip = &mut refused.graph.tracks[0].clips[0];
+        clip.clip_id = "distinctive-refused-clip".into();
+        clip.source_path = path.clone();
+        clip.source_start_frame = start;
+        clip.length_frames = length;
+        let e = c.call::<EngineLoadProjectMethod>(&refused).unwrap_err();
+        assert_eq!(e.data.code, code);
+        assert_eq!(e.data.params["path"], path);
+        assert!(e.data.english_detail.contains("distinctive-refused-clip"));
+        assert!(e.data.english_detail.contains(&path));
+        if code == "STORAGE_CANNOT_READ" {
+            assert_eq!(e.data.params["os_error"], 2);
+        }
+        if code == "DECODE_RATE_MISMATCH" {
+            assert_eq!(e.data.params["file_rate_hz"], 44100);
+            assert_eq!(e.data.params["project_rate_hz"], 48000);
+        }
+        if code == "AUDIO_CLIP_BEYOND_SOURCE" {
+            assert_eq!(e.data.params["source_frames"], 96000);
+        }
+        let run = f.export("after-refusal", 96000, SampleFormat::Float, 32);
+        assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
+        assert_bits(
+            &baseline.samples,
+            &utai_audio_decode::decode_file(&run.output_path)
+                .unwrap()
+                .samples,
+        );
+    }
+    p.revision = 7;
+    p.graph.tracks[0].mute = true;
+    let load = c.send::<EngineLoadProjectMethod>(&p);
+    let run = f.export("pending-load", 96000, SampleFormat::Float, 32);
+    let export = c.send::<ExportRunMethod>(&run);
+    c.answer(&load, 5);
+    c.answer(&export, 5);
+    assert_eq!(finished(&mut c, "pending-load").outcome, Outcome::Completed);
+    let expected = f.export("after-pending-load", 96000, SampleFormat::Float, 32);
+    run_export(&mut c, &expected);
+    let pending = utai_audio_decode::decode_file(&run.output_path).unwrap();
+    assert_bits(
+        &pending.samples,
+        &utai_audio_decode::decode_file(&expected.output_path)
+            .unwrap()
+            .samples,
+    );
+    assert!(
+        pending
+            .samples
+            .iter()
+            .zip(&baseline.samples)
+            .any(|(a, b)| a.to_bits() != b.to_bits())
+    );
+    let log = fs::read_to_string(
+        f.folder
+            .0
+            .join("logs")
+            .join(format!("audio-test.{}.0.jsonl", &f.run.as_str()[..8])),
+    )
+    .unwrap();
+    let loads: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["evt"] == "audio.loaded")
+        .collect();
+    assert_eq!(loads[0]["f"]["decodedFiles"], 3);
+    assert_eq!(loads[1]["f"]["decodedFiles"], 0);
+    f.shutdown();
+}
+#[test]
+fn identity_exports_and_negative_zero_bus_rule() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    for (format, sample, bits) in [
+        (utai_audio_wav::SampleFormat::Int16, SampleFormat::Int, 16),
+        (utai_audio_wav::SampleFormat::Int24, SampleFormat::Int, 24),
+        (
+            utai_audio_wav::SampleFormat::Float32,
+            SampleFormat::Float,
+            32,
+        ),
+    ] {
+        let (path, _) = f.source("identity.wav", format, 2, 48000, 4096);
+        let p = project(&path, 4096);
+        c.call::<EngineLoadProjectMethod>(&p).unwrap();
+        let run = f.export("identity-export", 4096, sample, bits);
+        assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
+        assert_bits(
+            &utai_audio_decode::decode_file(&path).unwrap().samples,
+            &utai_audio_decode::decode_file(&run.output_path)
+                .unwrap()
+                .samples,
+        );
+    }
+    use utai_audio_wav::Encoder;
+    let path = f.folder.0.join("negative-zero.wav");
+    let mut writer = utai_audio_wav::WavWriter::create(
+        &path,
+        utai_audio_wav::Spec {
+            sample_rate: 48000,
+            channels: 2,
+            format: utai_audio_wav::SampleFormat::Float32,
+        },
+        1,
+    )
+    .unwrap();
+    writer.write_frames(&[-0.0, -0.0]).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    assert_eq!(
+        utai_audio_decode::decode_file(&path).unwrap().samples[0].to_bits(),
+        0x80000000
+    );
+    c.call::<EngineLoadProjectMethod>(&project(&path.to_string_lossy(), 1))
+        .unwrap();
+    let run = f.export("positive-zero", 1, SampleFormat::Float, 32);
+    assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
+    assert_eq!(
+        utai_audio_decode::decode_file(run.output_path)
+            .unwrap()
+            .samples
+            .iter()
+            .map(|s| s.to_bits())
+            .collect::<Vec<_>>(),
+        vec![0, 0]
+    );
+    f.shutdown();
+}
+#[test]
+fn transport_sequence_positions_and_output_unavailable() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let epoch = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().epoch;
+    let mut state = TransportState::Stopped;
+    let mut paused_frame = None;
+    for (index, (op, frame, range, accepted, expected)) in [
+        (TransportOp::Seek, Some(123), None, true, Some(123)),
+        (TransportOp::Play, None, None, true, Some(123)),
+        (TransportOp::Seek, Some(999), None, true, Some(999)),
+        (TransportOp::Stop, None, None, true, Some(123)),
+        (TransportOp::Seek, None, None, false, None),
+        (TransportOp::Seek, Some(-1), None, false, None),
+        (
+            TransportOp::SetLoop,
+            None,
+            Some(Loop {
+                enabled: false,
+                start_frame: 0,
+                end_frame: 0,
+            }),
+            true,
+            Some(123),
+        ),
+        (
+            TransportOp::SetLoop,
+            None,
+            Some(Loop {
+                enabled: true,
+                start_frame: 0,
+                end_frame: 0,
+            }),
+            false,
+            None,
+        ),
+        (TransportOp::Play, None, None, true, Some(123)),
+        (TransportOp::Seek, Some(5000), None, true, Some(5000)),
+        (TransportOp::Pause, None, None, true, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = index as u64 + 1;
+        let next = match op {
+            TransportOp::Play => TransportState::Playing,
+            TransportOp::Pause => TransportState::Paused,
+            TransportOp::Stop => TransportState::Stopped,
+            _ => state.clone(),
+        };
+        let result = c
+            .call::<TransportCommandMethod>(&command(seq, op, frame, range))
+            .unwrap();
+        assert_eq!((result.seq, result.accepted), (seq, accepted));
+        if accepted {
+            state = next;
+        }
+        assert_eq!(result.state, state);
+        if accepted {
+            let notice = c.notice::<TransportStateChangedMethod>(2);
+            assert_eq!((notice.seq, notice.epoch), (seq, epoch));
+            assert_eq!(notice.state, state);
+            if let Some(expected) = expected {
+                assert_eq!(notice.frame, expected);
+            }
+            if state == TransportState::Paused {
+                assert!(notice.frame >= 5000);
+                assert_ne!(notice.frame, 123);
+                paused_frame = Some(notice.frame);
+            }
+        } else {
+            c.assert_no_notice("transport.stateChanged");
+        }
+    }
+    let description = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+    let paused = paused_frame.unwrap();
+    assert_eq!(description.transport.state, TransportState::Paused);
+    assert_eq!(description.transport.frame, paused);
+    assert_eq!(description.transport.epoch, epoch);
+    let result = c
+        .call::<TransportCommandMethod>(&command(99, TransportOp::Play, None, None))
+        .unwrap();
+    assert_eq!(result.state, TransportState::Playing);
+    let notice = c.notice::<TransportStateChangedMethod>(2);
+    assert_eq!(notice.frame, paused);
+    assert_eq!(notice.state, TransportState::Playing);
+    assert_eq!(notice.epoch, epoch);
+    // A seek beyond an enabled loop's end must stay there while playing.
+    let result = c
+        .call::<TransportCommandMethod>(&command(
+            100,
+            TransportOp::SetLoop,
+            None,
+            Some(Loop {
+                enabled: true,
+                start_frame: 10,
+                end_frame: 20,
+            }),
+        ))
+        .unwrap();
+    assert_eq!(result.state, TransportState::Playing);
+    let notice = c.notice::<TransportStateChangedMethod>(2);
+    assert_eq!(notice.state, TransportState::Playing);
+    assert_eq!(notice.epoch, epoch);
+    let result = c
+        .call::<TransportCommandMethod>(&command(101, TransportOp::Seek, Some(9000), None))
+        .unwrap();
+    assert_eq!(result.state, TransportState::Playing);
+    let notice = c.notice::<TransportStateChangedMethod>(2);
+    assert_eq!((notice.frame, notice.epoch), (9000, epoch));
+    assert_eq!(notice.state, TransportState::Playing);
+    wait_until(
+        || {
+            c.call::<EngineDescribeMethod>(&Empty {})
+                .unwrap()
+                .transport
+                .frame
+                > 9000
+        },
+        2,
+    );
+    f.shutdown();
+    let f = Fixture::new(false, "default", false);
+    let mut c = f.client();
+    assert_eq!(
+        c.call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
+            .unwrap_err()
+            .data
+            .code,
+        "AUDIO_OUTPUT_UNAVAILABLE"
+    );
+    c.assert_no_notice("transport.stateChanged");
+    assert_eq!(
+        c.call::<EngineDescribeMethod>(&Empty {})
+            .unwrap()
+            .transport
+            .state,
+        TransportState::Stopped
+    );
+    f.shutdown();
+}
+#[test]
+fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
+    let start = Instant::now();
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let empty = f.export("no-project", 4, SampleFormat::Int, 16);
+    assert_eq!(
+        c.call::<ExportRunMethod>(&empty).unwrap_err().data.code,
+        "AUDIO_NO_PROJECT"
+    );
+    let p = mix_project(&f);
+    c.call::<EngineLoadProjectMethod>(&p).unwrap();
+    for (index, (sample, bits, header, tag)) in [
+        (SampleFormat::Int, 16, 44, 1),
+        (SampleFormat::Int, 24, 68, 65534),
+        (SampleFormat::Int, 32, 68, 65534),
+        (SampleFormat::Float, 32, 56, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = f.export(&format!("format-{index}"), 96000, sample, bits);
+        fs::write(&run.output_path, b"old").unwrap();
+        assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
+        let mut progress = 0;
+        loop {
+            let event=c.find(10,|m|matches!(m,Envelope::Notification{method,params} if (method=="export.progress"||method=="export.finished") && params["taskId"]==run.task_id));
+            if let Envelope::Notification { method, params } = event {
+                if method == "export.finished" {
+                    assert_eq!(params["outcome"], "completed");
+                    break;
+                }
+                let n = params["renderedFrames"].as_u64().unwrap();
+                assert!(n >= progress);
+                progress = n;
+            }
+        }
+        assert_eq!(progress, 96000);
+        assert!(!std::path::Path::new(&run.temp_path).exists());
+        let bytes = fs::read(&run.output_path).unwrap();
+        assert_wav_header(&bytes, tag, bits, 48000, 96000);
+        assert_eq!(bytes.len(), header + 96000 * 2 * usize::from(bits / 8));
+    }
+    let full = f.export("full", 96000, SampleFormat::Float, 32);
+    run_export(&mut c, &full);
+    let mut part = f.export("part", 70000, SampleFormat::Float, 32);
+    part.range_frames.start_frame = 12345;
+    run_export(&mut c, &part);
+    let full = utai_audio_decode::decode_file(full.output_path).unwrap();
+    assert_bits(
+        &full.samples[12345 * 2..70000 * 2],
+        &utai_audio_decode::decode_file(part.output_path)
+            .unwrap()
+            .samples,
+    );
+    let snapshot = f.export("snapshot", 96000, SampleFormat::Float, 32);
+    let export_id = c.send::<ExportRunMethod>(&snapshot);
+    let mut muted = p.clone();
+    for t in &mut muted.graph.tracks {
+        t.mute = true;
+    }
+    let load_id = c.send::<EngineLoadProjectMethod>(&muted);
+    c.answer(&export_id, 5);
+    c.answer(&load_id, 5);
+    assert_eq!(finished(&mut c, "snapshot").outcome, Outcome::Completed);
+    assert_bits(
+        &full.samples,
+        &utai_audio_decode::decode_file(snapshot.output_path)
+            .unwrap()
+            .samples,
+    );
+    for (format, bits, sample) in [
+        (ExportFormat::Rf64, 16, SampleFormat::Int),
+        (ExportFormat::W64, 16, SampleFormat::Int),
+        (ExportFormat::Wav, 16, SampleFormat::Float),
+        (ExportFormat::Wav, 24, SampleFormat::Float),
+    ] {
+        let mut run = f.export("unsupported", 1, sample, bits);
+        run.format = format;
+        let error = c.call::<ExportRunMethod>(&run).unwrap_err().data;
+        assert_eq!(error.code, "EXPORT_FORMAT_UNSUPPORTED");
+        assert_eq!(
+            error.params["format"],
+            serde_json::to_value(&run.format).unwrap()
+        );
+        assert_eq!(error.params["bit_depth"], bits);
+        assert_eq!(
+            error.params["sample_format"],
+            serde_json::to_value(&run.sample_format).unwrap()
+        );
+    }
+    let mut bad = f.export("bad-folder", 32, SampleFormat::Int, 16);
+    bad.output_path = f
+        .folder
+        .0
+        .join("absent/output.wav")
+        .to_string_lossy()
+        .into_owned();
+    bad.temp_path = f
+        .folder
+        .0
+        .join("absent/output.partial")
+        .to_string_lossy()
+        .into_owned();
+    let result = run_export(&mut c, &bad);
+    assert_eq!(result.outcome, Outcome::Failed);
+    let error = result.error.unwrap();
+    assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
+    assert_eq!(error.params["path"], bad.output_path);
+    assert!(!std::path::Path::new(&bad.temp_path).exists());
+    let too_large = f.export("too-large", 2_000_000_000, SampleFormat::Int, 32);
+    let e = c.call::<ExportRunMethod>(&too_large).unwrap_err();
+    assert_eq!(e.data.code, "EXPORT_TOO_LARGE");
+    assert_eq!(e.data.params["limit_bytes"], 4294967295_u64);
+    let empty = f.export("empty-range", 0, SampleFormat::Int, 16);
+    assert_eq!(
+        c.call::<ExportRunMethod>(&empty).unwrap_err().data.code,
+        "EXPORT_RANGE_EMPTY"
+    );
+    let long = f.export("long", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&long).unwrap().accepted);
+    // Single gaps depend on delivery through several threads, so only the mean spacing of the
+    // intermediate notices is checked against the 100 ms send interval.
+    let notices = 5;
+    let mut previous = 0;
+    let mut received = vec![];
+    for _ in 0..notices {
+        let event = c.find(5, |e| matches!(e,Envelope::Notification{method,params} if method=="export.progress" && params["taskId"]=="long"));
+        let Envelope::Notification { params, .. } = event else {
+            unreachable!()
+        };
+        let progress: ExportProgress = serde_json::from_value(params).unwrap();
+        received.push(Instant::now());
+        assert_eq!(
+            progress.total_frames,
+            (long.range_frames.end_frame - long.range_frames.start_frame) as u64
+        );
+        assert!(
+            progress.rendered_frames >= previous
+                && progress.rendered_frames < progress.total_frames
+        );
+        previous = progress.rendered_frames;
+    }
+    let mean = received[notices - 1].duration_since(received[0]) / (notices as u32 - 1);
+    assert!(
+        mean >= Duration::from_millis(80),
+        "progress notices are {mean:?} apart on average"
+    );
+    assert!(!c.call::<ExportRunMethod>(&long).unwrap().accepted);
+    for n in 0..3 {
+        assert!(
+            c.call::<ExportRunMethod>(&f.export(
+                &format!("parallel-{n}"),
+                300_000_000,
+                SampleFormat::Int,
+                16
+            ))
+            .unwrap()
+            .accepted
+        );
+    }
+    assert!(
+        !c.call::<ExportRunMethod>(&f.export("fifth", 300_000_000, SampleFormat::Int, 16))
+            .unwrap()
+            .accepted
+    );
+    for task in ["long", "parallel-0", "parallel-1", "parallel-2"] {
+        assert!(
+            c.call::<TaskCancelMethod>(&TaskCancel {
+                task_id: task.into()
+            })
+            .unwrap()
+            .accepted
+        );
+        assert_eq!(finished(&mut c, task).outcome, Outcome::Cancelled);
+        assert!(
+            !c.call::<TaskCancelMethod>(&TaskCancel {
+                task_id: task.into()
+            })
+            .unwrap()
+            .accepted
+        );
+        assert!(!f.folder.0.join(format!("{task}.partial")).exists());
+        assert!(!f.folder.0.join(format!("{task}.wav")).exists());
+    }
+    f.shutdown();
+    eprintln!(
+        "export suite duration: {:.3} s",
+        start.elapsed().as_secs_f64()
+    );
+}
+#[test]
+fn core_loss_cancels_export_and_preserves_project_and_position() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let p = mix_project(&f);
+    c.call::<EngineLoadProjectMethod>(&p).unwrap();
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
+        .unwrap();
+    let mut observed = 0;
+    wait_until(
+        || {
+            observed = c
+                .call::<EngineDescribeMethod>(&Empty {})
+                .unwrap()
+                .transport
+                .frame;
+            observed > 0
+        },
+        2,
+    );
+    let run = f.export("interrupted", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
+    wait_until(
+        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
+        3,
+    );
+    drop(c);
+    let mut c = f.reconnect();
+    let description = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+    assert_eq!(description.transport.state, TransportState::Stopped);
+    assert!(description.transport.frame >= observed);
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    assert!(!std::path::Path::new(&run.output_path).exists());
+    assert_eq!(
+        run_export(
+            &mut c,
+            &f.export("reconnected", 96000, SampleFormat::Float, 32)
+        )
+        .outcome,
+        Outcome::Completed
+    );
+    f.shutdown();
+}
+#[test]
+fn shutdown_cancels_export_and_guardian_loss_exits() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let run = f.export("shutdown", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
+    wait_until(
+        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
+        3,
+    );
+    f.shutdown();
+    assert_eq!(finished(&mut c, "shutdown").outcome, Outcome::Cancelled);
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    assert!(!std::path::Path::new(&run.output_path).exists());
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let run = f.export("guardian-loss", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
+    wait_until(
+        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
+        3,
+    );
+    f.guardian.close(Duration::ZERO);
+    assert_eq!(f.audio.wait(3).code(), Some(1));
+    assert_eq!(
+        finished(&mut c, "guardian-loss").outcome,
+        Outcome::Cancelled
+    );
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    assert!(!std::path::Path::new(&run.output_path).exists());
+}
+#[cfg(feature = "diag")]
+#[test]
+fn diagnostic_test_admission_and_null_tap_matches_export() {
+    let start = Instant::now();
+    let f = Fixture::new(true, "null", true);
+    let core = f.client();
+    let error = Client::connect(&f.run, "test", None)
+        .err()
+        .expect("test while core is open is refused");
+    assert!(
+        matches!(error,utai_ipc::SendError::Error(e) if e.code=="AUDIO_PEER_REFUSED" && e.params["role"] == "test" && e.params["pid"] == std::process::id())
+    );
+    drop(core);
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut c = loop {
+        match Client::connect(&f.run, "test", None) {
+            Ok(c) => break c,
+            Err(utai_ipc::SendError::Error(e))
+                if e.code == "AUDIO_PEER_REFUSED" && Instant::now() < until =>
+            {
+                thread::sleep(Duration::from_millis(10))
+            }
+            other => panic!("diagnostic reconnect: {:?}", other.err()),
+        }
+    };
+
+    let p = mix_project(&f);
+    c.call::<EngineLoadProjectMethod>(&p).unwrap();
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(0), None))
+        .unwrap();
+    c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
+        .unwrap();
+    wait_until(
+        || fs::metadata(f.folder.0.join("tap.wav")).is_ok_and(|m| m.len() >= 56 + 96000 * 8),
+        5,
+    );
+    c.call::<TransportCommandMethod>(&command(3, TransportOp::Stop, None, None))
+        .unwrap();
+    let tap = utai_audio_decode::decode_file(f.folder.0.join("tap.wav")).unwrap();
+    assert!(tap.frames >= 96000);
+    let run = f.export("tap-export", 96000, SampleFormat::Float, 32);
+    assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
+    assert_bits(
+        &tap.samples[..96000 * 2],
+        &utai_audio_decode::decode_file(run.output_path)
+            .unwrap()
+            .samples,
+    );
+    f.shutdown();
+    eprintln!("tap test duration: {:.3} s", start.elapsed().as_secs_f64());
+}
+
+fn assert_wav_header(bytes: &[u8], tag: u16, bits: u16, rate: u32, frames: u32) {
+    let word = |at| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let dword = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let align = 2 * (bits / 8);
+    let data = frames * u32::from(align);
+    let fmt_size = if tag == 65534 { 40 } else { 16 };
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(dword(4), bytes.len() as u32 - 8);
+    assert_eq!(&bytes[8..12], b"WAVE");
+    assert_eq!(&bytes[12..16], b"fmt ");
+    assert_eq!(dword(16), fmt_size);
+    assert_eq!(word(20), tag);
+    assert_eq!(word(22), 2);
+    assert_eq!(dword(24), rate);
+    assert_eq!(dword(28), rate * u32::from(align));
+    assert_eq!(word(32), align);
+    assert_eq!(word(34), bits);
+    let data_at = if tag == 65534 {
+        assert_eq!(word(36), 22);
+        assert_eq!(word(38), bits);
+        assert_eq!(dword(40), 3);
+        assert_eq!(
+            &bytes[44..60],
+            &[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
+        );
+        60
+    } else if tag == 3 {
+        assert_eq!(&bytes[36..40], b"fact");
+        assert_eq!(dword(40), 4);
+        assert_eq!(dword(44), frames);
+        48
+    } else {
+        36
+    };
+    assert_eq!(&bytes[data_at..data_at + 4], b"data");
+    assert_eq!(dword(data_at + 4), data);
+    assert_eq!(bytes.len(), data_at + 8 + data as usize);
+}
+#[test]
+fn project_rate_reopens_null_and_exports_at_source_rate_without_moving_transport() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(5000), None))
+        .unwrap();
+    c.notice::<TransportStateChangedMethod>(2);
+    c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
+        .unwrap();
+    c.notice::<TransportStateChangedMethod>(2);
+    // The play start is 5000; a frame past it shows that the output has played from there, so
+    // a reopen that went back to the play start would be seen below.
+    let mut before = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().transport;
+    wait_until(
+        || {
+            before = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().transport;
+            before.frame > 5000
+        },
+        2,
+    );
+    assert_eq!(before.state, TransportState::Playing);
+    let (path, _) = f.source(
+        "other-rate.wav",
+        utai_audio_wav::SampleFormat::Int16,
+        2,
+        44100,
+        4096,
+    );
+    let mut p = project(&path, 4096);
+    p.sample_rate_hz = 44100;
+    c.call::<EngineLoadProjectMethod>(&p).unwrap();
+    let after = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().transport;
+    assert_eq!(after.state, TransportState::Playing);
+    assert_eq!(after.epoch, before.epoch);
+    assert!(
+        after.frame >= before.frame,
+        "the reopen moved the position back from {} to {}",
+        before.frame,
+        after.frame
+    );
+    let run = f.export("other-rate-export", 4096, SampleFormat::Int, 16);
+    assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
+    assert_wav_header(&fs::read(&run.output_path).unwrap(), 1, 16, 44100, 4096);
+    f.shutdown();
+    let text = fs::read_to_string(
+        f.folder
+            .0
+            .join("logs")
+            .join(format!("audio-test.{}.0.jsonl", &f.run.as_str()[..8])),
+    )
+    .unwrap();
+    let opens: Vec<_> = text
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|v| v["evt"] == "stream.open")
+        .collect();
+    assert_eq!(opens[0]["f"]["sampleRateHz"], 48000);
+    assert!(opens.iter().any(|v| v["f"]["sampleRateHz"] == 44100));
+}
+/// Starts exports until one is past its commit point, and returns that one with the handle that
+/// keeps its output path from being replaced.
+///
+/// - The handle is open without sharing, so every rename over the output path fails with a sharing
+///   error, and a worker past its commit point retries the rename for about one second.
+/// - The worker closes its finished temporary file and takes its commit point right after it; the
+///   test sees that close by opening the file without sharing.
+/// - `task.cancel` then proves that the commit point was passed: it is accepted only while the job
+///   is running, and the job's status never goes back from committing to running. If it is accepted,
+///   the worker was held between the close and the commit point; that export is cancelled and
+///   another one tries again, so a missed window can never pass.
+fn export_held_in_its_commit(f: &Fixture, c: &mut Client) -> (ExportRun, fs::File) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let frames = 96000;
+    // 16-bit stereo: a 44-byte header and four bytes per frame.
+    let length = 44 + frames as u64 * 4;
+    for attempt in 0..3 {
+        let run = f.export(&format!("commit-{attempt}"), frames, SampleFormat::Int, 16);
+        fs::write(&run.output_path, b"kept by the test").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&run.output_path)
+            .unwrap();
+        assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
+        await_closed_export_file(&run.temp_path, length);
+        // Time for the worker to take its commit point after the close; task.cancel checks it.
+        thread::sleep(Duration::from_millis(20));
+        let cancel = TaskCancel {
+            task_id: run.task_id.clone(),
+        };
+        if !c.call::<TaskCancelMethod>(&cancel).unwrap().accepted {
+            return (run, held);
+        }
+        assert_eq!(finished(c, &run.task_id).outcome, Outcome::Cancelled);
+        eprintln!("commit attempt {attempt}: the cancellation came before the commit point");
+    }
+    panic!("no export was past its commit point in three attempts");
+}
+/// A shutdown deadline shorter than the remaining rename retries, so cleanup has to wait past it.
+const COMMIT_DEADLINE_MS: u32 = 500;
+/// The bound of docs/dev/audio.md for that shutdown: up to 1.2 s past the deadline for a committing
+/// export, then at least 200 ms of drain each for the session link and for session.done, and 100 ms
+/// joins of the loader and the render thread; one second covers those and a margin.
+const COMMIT_EXIT_BOUND: Duration = Duration::from_millis(COMMIT_DEADLINE_MS as u64 + 1200 + 1000);
+#[test]
+fn shutdown_during_an_export_commit_reports_its_outcome_not_cancelled() {
+    use std::io::Read;
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    // The shutdown is sent right after the job is known to be committing, well inside the second
+    // of retries, and the log check below shows that the export was still unfinished when the
+    // shutdown was handled.
+    let (run, held) = export_held_in_its_commit(&f, &mut c);
+    let exited = f.shutdown_within(COMMIT_DEADLINE_MS, COMMIT_EXIT_BOUND);
+    eprintln!(
+        "shutdown during the commit exited after {:.3} s",
+        exited.as_secs_f64()
+    );
+    let end = finished(&mut c, &run.task_id);
+    assert_eq!(end.outcome, Outcome::Failed, "{end:?}");
+    let error = end.error.expect("the failure carries its error");
+    assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
+    assert_eq!(error.params["path"], run.output_path);
+    assert!(
+        matches!(error.params["os_error"].as_u64(), Some(5 | 32 | 33)),
+        "{error:?}"
+    );
+    let mut kept = Vec::new();
+    (&held).read_to_end(&mut kept).unwrap();
+    assert_eq!(kept, b"kept by the test");
+    drop(held);
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    let lines = f.log_lines();
+    let shutdown = lines
+        .iter()
+        .position(|v| v["evt"] == "audio.shutdown")
+        .expect("audio.shutdown is logged");
+    let ended = lines
+        .iter()
+        .position(|v| v["evt"] == "export.ended" && v["f"]["taskId"] == run.task_id)
+        .expect("export.ended is logged");
+    assert!(
+        ended > shutdown,
+        "the export had ended before the shutdown was handled: the commit window was missed"
+    );
+    assert_eq!(lines[ended]["f"]["outcome"], "failed");
+    assert_eq!(lines[ended]["code"], "STORAGE_CANNOT_WRITE");
+    assert!(!lines.iter().any(|v| v["evt"] == "export.commitUnfinished"));
+    assert_eq!(lines.last().unwrap()["evt"], "audio.exiting");
+    assert_eq!(lines.last().unwrap()["f"]["exitCode"], 0);
+}
+/// Plays from frame 0 until the tap holds some audio, and returns the tap's path.
+#[cfg(feature = "diag")]
+fn record_into_tap(f: &Fixture, c: &mut Client) -> std::path::PathBuf {
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(0), None))
+        .unwrap();
+    c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
+        .unwrap();
+    let tap = f.folder.0.join("tap.wav");
+    // While it records, the streaming header still says 0 frames; wait for audio behind it.
+    wait_until(
+        || fs::metadata(&tap).is_ok_and(|m| m.len() >= 56 + 4800 * 8),
+        5,
+    );
+    assert!(!tap_is_finished(&tap), "the tap ended while it was playing");
+    tap
+}
+/// True once the tap's RIFF and data sizes match its length; both are 0 while it records.
+#[cfg(feature = "diag")]
+fn tap_is_finished(tap: &std::path::Path) -> bool {
+    fs::read(tap).is_ok_and(|bytes| {
+        let size = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        bytes.len() > 56 && size(4) == bytes.len() - 8 && size(52) == bytes.len() - 56
+    })
+}
+#[cfg(feature = "diag")]
+#[test]
+fn diagnostic_tap_is_finished_by_a_shutdown_during_playback() {
+    let f = Fixture::new(true, "null", true);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let reference = f.export("tap-reference", 96000, SampleFormat::Float, 32);
+    assert_eq!(run_export(&mut c, &reference).outcome, Outcome::Completed);
+    let tap = record_into_tap(&f, &mut c);
+    // No stop or pause: the shutdown itself has to end the recording and patch the sizes.
+    f.shutdown();
+    let bytes = fs::read(&tap).unwrap();
+    let data = bytes.len() - 56;
+    assert!(data > 0 && data.is_multiple_of(8), "tap data bytes: {data}");
+    let frames = (data / 8) as u32;
+    eprintln!("tap frames finished by the shutdown: {frames}");
+    assert_wav_header(&bytes, 3, 32, 48000, frames);
+    let decoded = utai_audio_decode::decode_file(&tap).unwrap();
+    assert_eq!(
+        (decoded.sample_rate, decoded.channels, decoded.frames),
+        (48000, 2, u64::from(frames))
+    );
+    assert_eq!(decoded.samples.len(), data / 4);
+    // The recorded frames are the played ones from frame 0: the content, then silence.
+    let expected = utai_audio_decode::decode_file(&reference.output_path)
+        .unwrap()
+        .samples;
+    let shared = decoded.samples.len().min(expected.len());
+    assert_bits(&decoded.samples[..shared], &expected[..shared]);
+    assert!(decoded.samples[shared..].iter().all(|s| s.to_bits() == 0));
+    let lines = f.log_lines();
+    assert!(
+        !lines
+            .iter()
+            .any(|v| v["evt"] == "tap.failed" || v["evt"] == "tap.overflow")
+    );
+}
+#[cfg(feature = "diag")]
+#[test]
+fn shutdown_finishes_the_tap_before_it_waits_for_a_committing_export() {
+    // Cleanup waits for a committing export until its worker has recorded the outcome, and a
+    // worker whose rename gave up removes its temporary file before it records that. So a tap that
+    // is finished while the temporary file still exists was finished before that wait ended, and a
+    // tap that is finished after the wait never meets the file. Only a stall of the watcher below
+    // of most of a second can hide the file from a correct build; another attempt covers that.
+    for attempt in 0..3 {
+        let f = Fixture::new(true, "null", true);
+        let mut c = f.client();
+        c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+        let tap = record_into_tap(&f, &mut c);
+        let (run, held) = export_held_in_its_commit(&f, &mut c);
+        let export_waits = thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    if tap_is_finished(&tap) {
+                        return Some(std::path::Path::new(&run.temp_path).exists());
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                None
+            });
+            f.shutdown_within(COMMIT_DEADLINE_MS, COMMIT_EXIT_BOUND);
+            watcher.join().unwrap()
+        });
+        drop(held);
+        if export_waits.expect("the shutdown finishes the tap") {
+            return;
+        }
+        eprintln!("tap attempt {attempt}: the export had ended when the finished tap was seen");
+    }
+    panic!("the tap was finished only after the wait for the committing export");
+}
+#[cfg(feature = "diag")]
+#[test]
+fn core_disconnect_finishes_the_tap_and_keeps_the_process() {
+    let f = Fixture::new(true, "null", true);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let tap = record_into_tap(&f, &mut c);
+    // No stop, pause or shutdown: the end of the core session has to finish the recording.
+    drop(c);
+    wait_until(|| tap_is_finished(&tap), 5);
+    assert!(f.audio.0.lock().unwrap().try_wait().unwrap().is_none());
+    let decoded = utai_audio_decode::decode_file(&tap).unwrap();
+    assert!(decoded.frames >= 4800);
+    f.shutdown();
+}
+#[test]
+fn core_disconnect_with_pending_answers_logs_no_forward_failure() {
+    // An attempt proves nothing if this test was stalled for most of a second; see below.
+    assert!(
+        (0..3).any(|_| closed_core_with_pending_answers_is_not_logged()),
+        "no attempt closed the second core while the dispatcher was still waiting"
+    );
+}
+/// One attempt with its own audio process; false when the held file was released too late.
+fn closed_core_with_pending_answers_is_not_logged() -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new(false, "null", false);
+    let mut first = f.client();
+    first
+        .call::<EngineLoadProjectMethod>(&mix_project(&f))
+        .unwrap();
+    let run = f.export("held", 300_000_000, SampleFormat::Int, 16);
+    assert!(first.call::<ExportRunMethod>(&run).unwrap().accepted);
+    wait_until(
+        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
+        3,
+    );
+    // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE: the worker keeps writing, and
+    // nothing can delete the file while this handle is open.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(&run.temp_path)
+        .unwrap();
+    // How the second core's answers are known to be pending when it closes:
+    // - When the first core ends, the dispatcher frees its place, then cancels its export and
+    //   retries removing the held file for up to one second, counted from after the first core's
+    //   close. It handles nothing else until that ends. This test relies on that removal running
+    //   on the dispatcher; if it moves elsewhere, the test needs another way to hold the dispatcher.
+    // - The second core is admitted only after that handling has begun, so its requests wait
+    //   behind it. The second core sends them and closes, and only then is the file released.
+    // - The release comes within a second of the first core's close (checked below), so the
+    //   dispatcher was still waiting then: it answers every request of the second core, and sends
+    //   its notice, on a link that is already closed.
+    let first_closed = Instant::now();
+    drop(first);
+    let second = f.reconnect();
+    let requests = 64_u64;
+    for seq in 1..=requests {
+        let frame = seq as i64 * 100;
+        second.send::<TransportCommandMethod>(&command(seq, TransportOp::Seek, Some(frame), None));
+    }
+    // The drain only lets the writer finish, so every request has left when the handle closes.
+    assert_eq!(
+        second.connection.close(Duration::from_secs(5)),
+        0,
+        "requests were left unsent"
+    );
+    // Audio's reader does not wait for the dispatcher; this gives it time to meet the closed pipe.
+    // It is the one step here that is assumed and not checked.
+    thread::sleep(Duration::from_millis(200));
+    drop(held);
+    let released = first_closed.elapsed();
+    if released >= Duration::from_secs(1) {
+        eprintln!("the file was released only {released:?} after the first core closed");
+        return false;
+    }
+    let mut answered = 0;
+    loop {
+        match second.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            ConnectionEvent::Event(Event::Message(Envelope::Response { .. })) => answered += 1,
+            ConnectionEvent::Ended(_) => break,
+            _ => {}
+        }
+    }
+    eprintln!(
+        "released {:.3} s after the first core closed; the second read {answered} answers",
+        released.as_secs_f64()
+    );
+    assert_eq!(answered, 0, "the second core was answered before it closed");
+    drop(second);
+    let mut third = f.reconnect();
+    // Every request of the second core was handled, so its answer and its notice were sent to it.
+    let transport = third
+        .call::<EngineDescribeMethod>(&Empty {})
+        .unwrap()
+        .transport;
+    assert_eq!(
+        (transport.seq, transport.frame),
+        (requests, requests as i64 * 100)
+    );
+    assert_eq!(transport.state, TransportState::Stopped);
+    assert!(f.audio.0.lock().unwrap().try_wait().unwrap().is_none());
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    f.shutdown();
+    let lines = f.log_lines();
+    let failures: Vec<_> = lines
+        .iter()
+        .filter(|v| v["evt"] == "audio.forwardFailed")
+        .collect();
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|v| v["evt"] == "audio.sessionAccepted")
+            .count(),
+        3
+    );
+    true
+}

@@ -85,3 +85,33 @@ error-export-range-empty = There is nothing to export: the project or the chosen
 
 error-export-failed = The export failed, and the audio engine gave no reason.
     .action = Try the export again. If it keeps failing, the details are in the log files.
+
+error-storage-cannot-write = UtaiEditor cannot write { $path } (system error { $os_error }). The folder may not exist, the disk may be full, another program may be using the file, or you may lack permission.
+    .action = Check that the folder exists and the disk has free space, close programs that may be using the file, check its permissions and try again.
+
+error-export-format-unsupported = This version cannot export { $format } files with { $bit_depth }-bit { $sample_format } samples.
+    .action = Choose WAV with 16, 24 or 32-bit integer samples or 32-bit floating-point samples, then export again.
+
+error-export-too-large = The export would be larger than { $limit_bytes } bytes, the limit of a WAV file.
+    .action = Export a shorter range or choose a lower bit depth, then export again.
+
+error-audio-peer-refused = The audio process refused a connection from a { $role } process ({ $pid }).
+    .action = Only the core process of this UtaiEditor connects to the audio process. If this keeps happening, restart UtaiEditor. The details are in the log files.
+
+error-audio-output-unavailable = Playback cannot start: no audio output is open.
+    .action = Check that an output device is connected and enabled in Windows, then restart UtaiEditor. The details are in the log files.
+
+error-audio-no-project = The audio engine has no project loaded, so it cannot export.
+    .action = Wait until the project has loaded, or fix the problem the project reported, then export again.
+
+error-audio-clip-beyond-source = A clip reaches past the end of { $path }, which has { $source_frames } sample frames.
+    .action = Shorten the clip or move its start inside the file, then try again.
+
+error-decode-corrupt = { $path } is damaged or is not a valid audio file.
+    .action = Replace the file with an undamaged copy, or export it again from the program that made it.
+
+error-decode-unsupported-format = UtaiEditor cannot play { $path }: this version does not support its encoding, sample format or number of channels.
+    .action = Convert the file to a mono or stereo PCM WAV file, then add it again.
+
+error-decode-rate-mismatch = { $path } has a sample rate of { $file_rate_hz } Hz, but the project uses { $project_rate_hz } Hz. This version cannot convert it yet.
+    .action = Convert the file to { $project_rate_hz } Hz, or use a project with the file's sample rate.

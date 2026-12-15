@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use utai_audio_device::{NullOutput, OutputControl, OutputFormat};
+use utai_audio_engine::{
+    project::{Clip, Project, Track},
+    render::{self, RenderState},
+    rt::{self, Shared},
+};
+thread_local! {static FLAG:Cell<bool>=const{Cell::new(false)};}
+static ALLOCS: AtomicU64 = AtomicU64::new(0);
+static FREES: AtomicU64 = AtomicU64::new(0);
+struct Counting;
+fn count(counter: &AtomicU64) {
+    if FLAG.try_with(Cell::get).unwrap_or(false) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+// SAFETY: Each operation forwards the unchanged allocation and layout to System.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(&ALLOCS); // SAFETY: Forwarding the caller's valid layout.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(&ALLOCS); // SAFETY: Forwarding the caller's valid layout.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        count(&FREES); // SAFETY: Forwarding the allocation and original layout.
+        unsafe { System.dealloc(p, layout) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        count(&ALLOCS);
+        count(&FREES); // SAFETY: Forwarding the allocation, original layout and requested size.
+        unsafe { System.realloc(p, layout, size) }
+    }
+}
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+struct TraceLogger;
+impl log::Log for TraceLogger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+    fn log(&self, _: &log::Record<'_>) {}
+    fn flush(&self) {}
+}
+static LOGGER: TraceLogger = TraceLogger;
+#[test]
+fn sixty_seconds_have_no_realtime_allocations_or_frees() {
+    let started = Instant::now();
+    // The device log edge enables max_level_off, so this Trace logger observes
+    // nothing in this build. The lint and static level keep real-time logging
+    // out; this logger guards against the static level being dropped later.
+    log::set_logger(&LOGGER).unwrap();
+    log::set_max_level(log::LevelFilter::Trace);
+    let shared = Arc::new(Shared::default());
+    shared.publish_transport(1, true);
+    let source = Arc::new(utai_audio_decode::Decoded {
+        sample_rate: 48000,
+        channels: 2,
+        frames: 2048,
+        samples: vec![0.125; 4096],
+    });
+    let project = Arc::new(Project {
+        revision: 1,
+        sample_rate: 48000,
+        tracks: vec![Track {
+            id: "track".into(),
+            gain: 1.0,
+            pan: [1.0; 2],
+            mute: false,
+            clips: vec![Clip {
+                id: "clip".into(),
+                source,
+                source_start: 0,
+                start: 0,
+                length: 2048,
+                gain: 1.0,
+                fade_in: 0,
+                fade_out: 0,
+            }],
+        }],
+    });
+    let state = Arc::new(Mutex::new(RenderState {
+        generation: 1,
+        playing: true,
+        start: 0,
+        loop_range: Some(utai_protocol::types::Loop {
+            enabled: true,
+            start_frame: 0,
+            end_frame: 2048,
+        }),
+        project: Some(project),
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (mut producer, consumer) = render::ring();
+    // Deliberately queued old blocks establish the stale-drop positive case.
+    for _ in 0..3 {
+        producer
+            .push(rt::Block {
+                generation: 0,
+                frames: 512,
+                ..rt::Block::default()
+            })
+            .ok()
+            .unwrap();
+    }
+    let renderer = render::spawn(producer, state.clone(), shared.clone(), stop.clone()).unwrap();
+    let mut output = NullOutput::default();
+    let opened = output
+        .open(OutputFormat {
+            sample_rate: 48000,
+            channels: 2,
+            period_frames: 512,
+        })
+        .unwrap();
+    output.start().unwrap();
+    let reading = shared.clone();
+    let realtime = thread::spawn(move || {
+        FLAG.set(true);
+        let returned = rt::run(opened.realtime, consumer, &reading, None);
+        let before = (
+            ALLOCS.load(Ordering::Relaxed),
+            FREES.load(Ordering::Relaxed),
+        );
+        let positive = std::hint::black_box(vec![0_u8; 128]);
+        std::hint::black_box(&positive);
+        drop(positive);
+        let after = (
+            ALLOCS.load(Ordering::Relaxed),
+            FREES.load(Ordering::Relaxed),
+        );
+        FLAG.set(false);
+        (returned, before, after)
+    });
+    let start = Instant::now();
+    let mut stale_before_seek = None;
+    let mut stale_after_seek = None;
+    let mut stale_before_pause = None;
+    let mut seek = false;
+    let mut pause = false;
+    let mut play = false;
+    let mut held = false;
+    while start.elapsed() < Duration::from_secs(60) {
+        let elapsed = start.elapsed();
+        if !seek && elapsed >= Duration::from_secs(5) {
+            let mut s = state.lock().unwrap();
+            stale_before_seek = Some(shared.stale_dropped.load(Ordering::Relaxed));
+            s.generation += 1;
+            shared.publish_transport(s.generation, true);
+            s.start = 100;
+            seek = true;
+        }
+        if seek && stale_after_seek.is_none() && elapsed >= Duration::from_secs(6) {
+            let after = shared.stale_dropped.load(Ordering::Relaxed);
+            assert!(
+                after > stale_before_seek.unwrap(),
+                "seek must drop newly stale blocks"
+            );
+            stale_after_seek = Some(after);
+        }
+        if !pause && elapsed >= Duration::from_secs(10) {
+            let mut s = state.lock().unwrap();
+            s.generation += 1;
+            stale_before_pause = Some(shared.stale_dropped.load(Ordering::Relaxed));
+            shared.publish_transport(s.generation, false);
+            s.playing = false;
+            s.start = shared.position(s.generation - 1, 0);
+            pause = true;
+        }
+        if !play && elapsed >= Duration::from_secs(11) {
+            assert!(
+                shared.stale_dropped.load(Ordering::Relaxed) > stale_before_pause.unwrap(),
+                "pause must drop newly stale blocks"
+            );
+            let mut s = state.lock().unwrap();
+            s.generation += 1;
+            shared.publish_transport(s.generation, true);
+            s.playing = true;
+            play = true;
+        }
+        if !held && elapsed >= Duration::from_secs(15) {
+            let _held = state.lock().unwrap();
+            thread::sleep(Duration::from_millis(250));
+            held = true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    output.stop().unwrap();
+    join_deadline(&realtime, "real-time");
+    let (returned, before, after) = realtime.join().unwrap();
+    stop.store(true, Ordering::Release);
+    join_deadline(&renderer, "render");
+    renderer.join().unwrap();
+    drop(returned);
+    output.close();
+    assert_eq!(before, (0, 0));
+    assert_eq!(after, (1, 1));
+    assert!(shared.heartbeat.load(Ordering::Relaxed) >= ((60.0 * 48000.0 / 512.0) * 0.9) as u64);
+    assert!(shared.blocks_written.load(Ordering::Relaxed) > 0);
+    assert!(shared.stale_dropped.load(Ordering::Relaxed) > 0);
+    assert!(shared.underruns.load(Ordering::Relaxed) > 0);
+    eprintln!(
+        "allocation acceptance duration: {:.3} s",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+fn join_deadline<T>(thread: &thread::JoinHandle<T>, name: &str) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while !thread.is_finished() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(thread.is_finished(), "{name} thread exceeded join deadline");
+}

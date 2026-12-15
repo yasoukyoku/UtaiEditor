@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Ordered loader queue and project-local decoded-file cache.
+use crate::{
+    project::{self, Clip, Project, Track},
+    runtime::{Input, app_error},
+    unwind,
+};
+use serde_json::json;
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+    time::SystemTime,
+};
+use utai_audio_decode::{DecodeError, Decoded};
+use utai_errors::ErrorCode;
+use utai_ipc::Id;
+use utai_protocol::types::{ErrorObject, LoadProject};
+#[derive(Hash, PartialEq, Eq)]
+struct Key {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
+type Cache = HashMap<Key, Arc<Decoded>>;
+pub enum Work {
+    Load {
+        session: u64,
+        id: Id,
+        load: LoadProject,
+    },
+    Export {
+        task: String,
+        serial: u64,
+    },
+    Stop,
+}
+pub enum LoadFailure {
+    InvalidRate,
+    Application(Box<ErrorObject>),
+}
+pub struct Loaded {
+    pub project: Arc<Project>,
+    pub decoded_files: usize,
+}
+pub fn spawn(
+    receive: mpsc::Receiver<Work>,
+    send: mpsc::SyncSender<Input>,
+) -> std::io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("audio loader".into())
+        .spawn(move || {
+            unwind::outer(|| {
+                let mut cache = Cache::new();
+                let mut current = None;
+                while let Ok(work) = receive.recv() {
+                    match work {
+                        Work::Load { session, id, load } => {
+                            let result = if !(8000..=384000).contains(&load.sample_rate_hz) {
+                                Err(LoadFailure::InvalidRate)
+                            } else {
+                                load_caught(|| prepare(&load, &mut cache))
+                                    .map_err(LoadFailure::Application)
+                            };
+                            if let Ok(loaded) = &result {
+                                current = Some(loaded.project.clone());
+                            }
+                            if send
+                                .send(Input::Loaded {
+                                    session,
+                                    id,
+                                    result,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Work::Export { task, serial } => {
+                            if send
+                                .send(Input::Snapshot {
+                                    task,
+                                    serial,
+                                    project: current.clone(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Work::Stop => break,
+                    }
+                }
+            })
+        })
+}
+pub fn decode_caught<T>(
+    path: &str,
+    clip: &str,
+    work: impl FnOnce() -> Result<T, Box<ErrorObject>>,
+) -> Result<T, Box<ErrorObject>> {
+    unwind::caught(work).unwrap_or_else(|_| {
+        Err(Box::new(app_error(
+            ErrorCode::DecodeCorrupt,
+            json!({"path":path}),
+            &format!("Clip {clip} at {path}: source preparation panicked."),
+        )))
+    })
+}
+/// Covers the track and project assembly around the per-clip catches, which name no clip.
+pub fn load_caught<T>(
+    work: impl FnOnce() -> Result<T, Box<ErrorObject>>,
+) -> Result<T, Box<ErrorObject>> {
+    unwind::caught(work).unwrap_or_else(|_| {
+        Err(Box::new(app_error(
+            ErrorCode::DecodeCorrupt,
+            json!({"path":""}),
+            "Load preparation panicked outside a clip.",
+        )))
+    })
+}
+fn prepare(load: &LoadProject, cache: &mut Cache) -> Result<Loaded, Box<ErrorObject>> {
+    let mut retained = Cache::new();
+    let mut decoded_files = 0;
+    let mut tracks = Vec::new();
+    for track in &load.graph.tracks {
+        let mut clips = Vec::new();
+        for clip in &track.clips {
+            decode_caught(&clip.source_path, &clip.clip_id, || {
+                let path = &clip.source_path;
+                let detail = |why: &str| format!("Clip {} at {}: {why}", clip.clip_id, path);
+                let read_error = |e: std::io::Error| {
+                    Box::new(app_error(
+                        ErrorCode::StorageCannotRead,
+                        json!({"path":path,"os_error":e.raw_os_error().unwrap_or(0)}),
+                        &detail("source cannot be read"),
+                    ))
+                };
+                let file = fs::File::open(path).map_err(read_error)?;
+                let canonical = fs::canonicalize(path)
+                    .or_else(|_| std::path::absolute(path))
+                    .map_err(read_error)?;
+                let metadata = file.metadata().map_err(read_error)?;
+                let key = Key {
+                    path: canonical,
+                    size: metadata.len(),
+                    modified: metadata.modified().map_err(read_error)?,
+                };
+                let decoded = if let Some(decoded) = retained.get(&key).or_else(|| cache.get(&key))
+                {
+                    decoded.clone()
+                } else {
+                    let decoded = match utai_audio_decode::decode_file(&key.path) {
+                        Err(error) => {
+                            let (code, params) = match error {
+                                DecodeError::CannotRead { os_error } => (
+                                    ErrorCode::StorageCannotRead,
+                                    json!({"path":path,"os_error":os_error}),
+                                ),
+                                DecodeError::Damaged => {
+                                    (ErrorCode::DecodeCorrupt, json!({"path":path}))
+                                }
+                                DecodeError::NotSupported => {
+                                    (ErrorCode::DecodeUnsupportedFormat, json!({"path":path}))
+                                }
+                            };
+                            return Err(Box::new(app_error(
+                                code,
+                                params,
+                                &detail("source decoding failed"),
+                            )));
+                        }
+                        Ok(decoded) => Arc::new(decoded),
+                    };
+                    decoded_files += 1;
+                    decoded
+                };
+                if decoded.sample_rate != load.sample_rate_hz {
+                    return Err(Box::new(app_error(
+                        ErrorCode::DecodeRateMismatch,
+                        json!({"path":path,"file_rate_hz":decoded.sample_rate,"project_rate_hz":load.sample_rate_hz}),
+                        &detail("source rate differs from project rate"),
+                    )));
+                }
+                let end = clip.source_start_frame.checked_add(clip.length_frames);
+                if clip.source_start_frame < 0
+                    || clip.length_frames < 0
+                    || end.is_none_or(|v| v as u64 > decoded.frames)
+                    || clip
+                        .timeline_start_frame
+                        .checked_add(clip.length_frames)
+                        .is_none()
+                {
+                    return Err(Box::new(app_error(
+                        ErrorCode::AudioClipBeyondSource,
+                        json!({"path":path,"source_frames":decoded.frames}),
+                        &detail("clip lies beyond its source"),
+                    )));
+                }
+                retained.insert(key, decoded.clone());
+                clips.push(Clip {
+                    id: clip.clip_id.clone(),
+                    source: decoded,
+                    source_start: clip.source_start_frame,
+                    start: clip.timeline_start_frame,
+                    length: clip.length_frames,
+                    gain: project::gain(clip.gain_db),
+                    fade_in: clip.fade_in_frames,
+                    fade_out: clip.fade_out_frames,
+                });
+                Ok(())
+            })?;
+        }
+        tracks.push(Track {
+            id: track.track_id.clone(),
+            gain: project::gain(track.gain_db),
+            pan: project::pan(track.pan),
+            mute: track.mute,
+            clips,
+        });
+    }
+    let project = Arc::new(Project {
+        revision: load.revision,
+        sample_rate: load.sample_rate_hz,
+        tracks,
+    });
+    // Last, so that a refused load, including a caught panic, leaves the cache as it was.
+    *cache = retained;
+    Ok(Loaded {
+        project,
+        decoded_files,
+    })
+}

@@ -6,3 +6,11 @@ rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
 license = "GPL-3.0-or-later"
+
+[dependencies]
+# The static maximum level compiles out the per-period trace calls of the backend (ADR-0008 item 7, ADR-0019).
+log = { version = "=0.4.35", features = ["max_level_off", "release_max_level_off"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "=0.28.0"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Performance", "Win32_System_Threading"] }

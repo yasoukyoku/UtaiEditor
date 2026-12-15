@@ -173,6 +173,69 @@ export const errorCodes = {
   "EXPORT_FAILED": {
     "params": [],
     "fluentId": "error-export-failed"
+  },
+  "STORAGE_CANNOT_WRITE": {
+    "params": [
+      "path",
+      "os_error"
+    ],
+    "fluentId": "error-storage-cannot-write"
+  },
+  "EXPORT_FORMAT_UNSUPPORTED": {
+    "params": [
+      "format",
+      "bit_depth",
+      "sample_format"
+    ],
+    "fluentId": "error-export-format-unsupported"
+  },
+  "EXPORT_TOO_LARGE": {
+    "params": [
+      "limit_bytes"
+    ],
+    "fluentId": "error-export-too-large"
+  },
+  "AUDIO_PEER_REFUSED": {
+    "params": [
+      "role",
+      "pid"
+    ],
+    "fluentId": "error-audio-peer-refused"
+  },
+  "AUDIO_OUTPUT_UNAVAILABLE": {
+    "params": [],
+    "fluentId": "error-audio-output-unavailable"
+  },
+  "AUDIO_NO_PROJECT": {
+    "params": [],
+    "fluentId": "error-audio-no-project"
+  },
+  "AUDIO_CLIP_BEYOND_SOURCE": {
+    "params": [
+      "path",
+      "source_frames"
+    ],
+    "fluentId": "error-audio-clip-beyond-source"
+  },
+  "DECODE_CORRUPT": {
+    "params": [
+      "path"
+    ],
+    "fluentId": "error-decode-corrupt"
+  },
+  "DECODE_UNSUPPORTED_FORMAT": {
+    "params": [
+      "path"
+    ],
+    "fluentId": "error-decode-unsupported-format"
+  },
+  "DECODE_RATE_MISMATCH": {
+    "params": [
+      "path",
+      "file_rate_hz",
+      "project_rate_hz"
+    ],
+    "fluentId": "error-decode-rate-mismatch"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;

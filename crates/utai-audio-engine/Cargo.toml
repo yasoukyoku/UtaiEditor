@@ -10,3 +10,32 @@ license = "GPL-3.0-or-later"
 [[bin]]
 name = "audio"
 path = "src/main.rs"
+
+[features]
+# Accepts the diagnostic role and the tap; never in a release.
+diag = []
+
+[dependencies]
+rtrb = "=0.4.1"
+rubato = "=5.1.0"
+serde.workspace = true
+serde_json.workspace = true
+utai-audio-decode = { path = "../utai-audio-decode" }
+utai-audio-device = { path = "../utai-audio-device" }
+utai-audio-wav = { path = "../utai-audio-wav" }
+utai-errors = { path = "../utai-errors" }
+utai-ipc = { path = "../utai-ipc" }
+utai-log = { path = "../utai-log" }
+utai-protocol = { path = "../utai-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Performance", "Win32_System_Threading"] }
+
+[dev-dependencies]
+log = "=0.4.35"
+serde_json.workspace = true
+utai-ipc = { path = "../utai-ipc" }
+utai-protocol = { path = "../utai-protocol" }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
