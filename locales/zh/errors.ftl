@@ -85,3 +85,33 @@ error-export-range-empty = 没有可导出的内容：工程或所选范围内�
 
 error-export-failed = 导出失败，音频引擎没有给出原因。
     .action = 请再导出一次。如果反复失败，详细信息在日志文件中。
+
+error-storage-cannot-write = 无法写入 { $path }（系统错误 { $os_error }）。文件夹可能不存在、磁盘可能已满、该文件可能正被其他程序使用，或者您没有访问权限。
+    .action = 请确认文件夹存在、磁盘有剩余空间，关闭可能正在使用该文件的程序，检查访问权限，然后再试一次。
+
+error-export-format-unsupported = 当前版本无法导出采样为 { $bit_depth } 位 { $sample_format } 的 { $format } 文件。
+    .action = 请选择 WAV，采样格式选 16、24、32 位整数或 32 位浮点，然后再导出。
+
+error-export-too-large = 导出的文件将超过 WAV 文件的上限 { $limit_bytes } 字节。
+    .action = 请缩短导出范围或选择更低的位深，然后再导出。
+
+error-audio-peer-refused = 音频进程拒绝了来自 { $role } 进程（{ $pid }）的连接。
+    .action = 只有这个 UtaiEditor 的核心进程才能连接音频进程。如果反复出现，请重新启动 UtaiEditor。详细信息在日志文件中。
+
+error-audio-output-unavailable = 无法开始播放：没有已打开的音频输出。
+    .action = 请确认输出设备已连接并在 Windows 中启用，然后重新启动 UtaiEditor。详细信息在日志文件中。
+
+error-audio-no-project = 音频引擎尚未载入工程，无法导出。
+    .action = 请等待工程载入完成，或先解决工程报告的问题，然后再导出。
+
+error-audio-clip-beyond-source = 有片段超出了 { $path } 的末尾（该文件共 { $source_frames } 个采样帧）。
+    .action = 请缩短该片段，或把它的起点移到文件范围之内，然后再试一次。
+
+error-decode-corrupt = { $path } 已损坏，或者不是有效的音频文件。
+    .action = 请换成未损坏的副本，或用制作它的程序重新导出。
+
+error-decode-unsupported-format = 无法播放 { $path }：当前版本不支持它的编码方式、采样格式或声道数。
+    .action = 请把文件转换为单声道或立体声的 PCM WAV 文件，然后重新添加。
+
+error-decode-rate-mismatch = { $path } 的采样率是 { $file_rate_hz } Hz，而工程使用 { $project_rate_hz } Hz。当前版本还不能转换。
+    .action = 请把文件转换为 { $project_rate_hz } Hz，或使用与该文件采样率相同的工程。

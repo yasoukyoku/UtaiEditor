@@ -28,3 +28,13 @@ DOC_TEMPLATE_UNSUPPORTED	candidate	template	A diagnostic request asked for a tes
 EXPORT_PATH_INVALID	candidate	path	An export destination is not an absolute file path.
 EXPORT_RANGE_EMPTY	candidate	-	An export has nothing to render: the document has no format or no clips, or the requested range is empty.
 EXPORT_FAILED	candidate	-	The audio engine refused an export, or ended it as failed, without an error of its own.
+STORAGE_CANNOT_WRITE	candidate	path,os_error	Writing, flushing or renaming a file failed.
+EXPORT_FORMAT_UNSUPPORTED	candidate	format,bit_depth,sample_format	An export asked for a combination of file format, bit depth and sample format that this build does not write.
+EXPORT_TOO_LARGE	candidate	limit_bytes	An export would be larger than its file format allows.
+AUDIO_PEER_REFUSED	candidate	role,pid	The audio process refused a connection from a process that may not connect to it.
+AUDIO_OUTPUT_UNAVAILABLE	candidate	-	Playback was requested while the audio process has no open output.
+AUDIO_NO_PROJECT	candidate	-	An export was requested before the audio process had a project loaded.
+AUDIO_CLIP_BEYOND_SOURCE	candidate	path,source_frames	A clip reaches past the end of its source file.
+DECODE_CORRUPT	candidate	path	A source audio file is damaged or not valid for its format.
+DECODE_UNSUPPORTED_FORMAT	candidate	path	A source audio file uses an encoding, sample format or channel count that this build does not read.
+DECODE_RATE_MISMATCH	candidate	path,file_rate_hz,project_rate_hz	A source audio file's sample rate differs from the project's, and this build does not convert it.

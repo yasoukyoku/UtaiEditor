@@ -119,6 +119,12 @@ jobs:
       - name: Tests of core with the diagnostic methods
         run: cargo test --locked --offline -p utai-core --features diag
 
+      - name: Clippy of the audio engine with its diagnostics
+        run: cargo clippy --locked --offline -p utai-audio-engine --features diag --all-targets -- -D warnings
+
+      - name: Tests of the audio engine with its diagnostics
+        run: cargo test --locked --offline -p utai-audio-engine --features diag
+
       - name: Security advisories
         run: cargo deny --locked check advisories
 

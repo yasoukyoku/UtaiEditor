@@ -85,3 +85,33 @@ error-export-range-empty = 書き出す内容がありません：プロジェ�
 
 error-export-failed = 書き出しに失敗しました。オーディオエンジンから理由は示されませんでした。
     .action = もう一度書き出してください。繰り返し失敗する場合、詳しい情報はログファイルにあります。
+
+error-storage-cannot-write = { $path } に書き込めません（システムエラー { $os_error }）。フォルダーが存在しないか、ディスクがいっぱいか、他のプログラムがファイルを使用しているか、アクセス権がない可能性があります。
+    .action = フォルダーがあり、ディスクに空きがあるか確認し、ファイルを使用している可能性のあるプログラムを閉じ、アクセス権を確認してから、もう一度試してください。
+
+error-export-format-unsupported = このバージョンでは、{ $bit_depth } ビットの { $sample_format } サンプルの { $format } ファイルを書き出せません。
+    .action = WAV を選び、16、24、32 ビット整数か 32 ビット浮動小数点のサンプルにしてから、もう一度書き出してください。
+
+error-export-too-large = 書き出すファイルが WAV ファイルの上限 { $limit_bytes } バイトを超えます。
+    .action = 範囲を短くするか、ビット深度を下げてから、もう一度書き出してください。
+
+error-audio-peer-refused = オーディオプロセスが { $role } プロセス（{ $pid }）からの接続を拒否しました。
+    .action = オーディオプロセスに接続できるのは、この UtaiEditor のコアプロセスだけです。繰り返し起きる場合は UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
+
+error-audio-output-unavailable = 再生を開始できません：開いているオーディオ出力がありません。
+    .action = 出力デバイスが接続され、Windows で有効になっているか確認してから、UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
+
+error-audio-no-project = オーディオエンジンにプロジェクトが読み込まれていないため、書き出せません。
+    .action = プロジェクトの読み込みが終わるまで待つか、プロジェクトが報告した問題を直してから、もう一度書き出してください。
+
+error-audio-clip-beyond-source = クリップが { $path } の終わりを越えています（このファイルは { $source_frames } サンプルフレームです）。
+    .action = クリップを短くするか、開始位置をファイルの範囲内に移してから、もう一度試してください。
+
+error-decode-corrupt = { $path } は破損しているか、正しいオーディオファイルではありません。
+    .action = 破損していないコピーに差し替えるか、作成したプログラムからもう一度書き出してください。
+
+error-decode-unsupported-format = { $path } を再生できません：このバージョンはその符号化方式、サンプル形式またはチャンネル数に対応していません。
+    .action = ファイルをモノラルまたはステレオの PCM WAV ファイルに変換してから、もう一度追加してください。
+
+error-decode-rate-mismatch = { $path } のサンプルレートは { $file_rate_hz } Hz ですが、プロジェクトは { $project_rate_hz } Hz です。このバージョンはまだ変換できません。
+    .action = ファイルを { $project_rate_hz } Hz に変換するか、ファイルと同じサンプルレートのプロジェクトを使ってください。

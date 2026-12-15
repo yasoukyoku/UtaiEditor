@@ -51,6 +51,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `check_privacy.py` | Local paths, private words and roots, contact addresses, token shapes, internal identifiers in documentation and Markdown/TOML, tracked tool configuration, and optional Git identities | ADR-0018 items 23, 24, 24a, 26 |
 | `check_fluent.py` | Every catalogue exists in all three languages with matching messages, attributes and per-field variable sets | ADR-0016 item 15 |
 | `gen_error_codes.py --check` | The checked-in TypeScript catalogue equals the two error tables | ADR-0013 items 14-16; ADR-0016 item 15 |
+| `check_realtime.py` | List-based tripwire for listed logs, panics, locks, allocation and I/O in audio `src/rt/`; rejects renamed/glob imports (after any attribute), extern crates, owning/locking aliases, path/include escapes (also through `cfg_attr`) and workspace paths that do not enter `rt` directly below a crate root (self/super resolved per file) except per-crate plain data; lexes literals, precise captures and qualified calls; requires engine/device root modules when their crates exist and fails if no real-time file exists | ADR-0008 item 7 |
 | `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
 | `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
@@ -366,11 +367,14 @@ cargo test --locked --offline -p utai-guardian --features diag
 cargo clippy --locked --offline -p utai-core --features diag --all-targets -- -D warnings
 cargo build --locked --offline -p utai-guardian -p utai-stand-in-audio
 cargo test --locked --offline -p utai-core --features diag
+cargo clippy --locked --offline -p utai-audio-engine --features diag --all-targets -- -D warnings
+cargo test --locked --offline -p utai-audio-engine --features diag
 ```
 
-The last eight cover the `diag` features of the shell, the guardian and core,
-which accept the diagnostic methods of the contract and are never part of a
-release; the workspace commands build all three without the feature. The
+The last ten cover the `diag` features of the shell, the guardian and core,
+which accept the diagnostic methods of the contract, and of the audio engine,
+which admits a test session and records its output to a file. None is ever part
+of a release; the workspace commands build all four without the feature. The
 guardian's tests start `test-child.exe` from the same target folder, so it is
 built first. One test of core starts the guardian with the stand-in audio
 process, so both are built before core's tests.
@@ -412,7 +416,8 @@ job:
    guardian with its `diag` feature, the build of the test child, the tests of
    the guardian with its `diag` feature, Clippy of core with its `diag`
    feature, the build of the guardian and the stand-in audio, the tests of core
-   with its `diag` feature, and the advisories check.
+   with its `diag` feature, Clippy and the tests of the audio engine with its
+   `diag` feature, and the advisories check.
 
 The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
 version of `.node-version` (without setup-node's package cache), prints the
@@ -455,3 +460,9 @@ clean checkout. They run by hand when the design changes. The one exception is
 the variable generator of `build_kit.py`, which `gen_ui_tokens.py --check` calls.
 
 A headless smoke test of the native processes joins this workflow when it lands.
+
+The real-time lint is a list-based tripwire, not a proof that arbitrary Rust code
+cannot allocate or free. The separate sixty-second real-time allocation/free
+test is the backstop for allocations and frees. Removing whole crates is outside
+the lint's file-based scope; an existing engine or output crate must keep its
+real-time root module.

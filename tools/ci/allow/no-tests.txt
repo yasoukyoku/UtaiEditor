@@ -1,8 +1,4 @@
 # Empty skeleton packages; remove entries when real tests are added.
-utai-audio-decode
-utai-audio-device
-utai-audio-engine
-utai-audio-wav
 utai-crash
 utai-fake-backend
 utai-gpu-registry

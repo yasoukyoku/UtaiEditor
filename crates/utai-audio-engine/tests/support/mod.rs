@@ -1,0 +1,726 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(dead_code)]
+use std::{
+    collections::VecDeque,
+    fs,
+    os::windows::io::AsRawHandle,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use utai_ipc::{
+    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, Id, RpcError, RunId, SendWait,
+    envelope,
+    pipe::{self, PipeListener, PipeName, PipeSuffix},
+};
+use utai_protocol::{constants::*, methods::*, types::*};
+use windows_sys::Win32::{Foundation::*, System::Threading::*};
+
+pub type HeldChild = Arc<Mutex<Child>>;
+pub struct Guard(pub HeldChild);
+impl Guard {
+    pub fn wait(&self, seconds: u64) -> ExitStatus {
+        self.wait_until(Instant::now() + Duration::from_secs(seconds))
+    }
+    pub fn wait_until(&self, until: Instant) -> ExitStatus {
+        loop {
+            if let Some(status) = self.0.lock().unwrap().try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < until, "process exit deadline");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    pub fn kill(&self) -> Result<(), String> {
+        end_child(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    pub fn pid(&self) -> u32 {
+        self.0.lock().unwrap().id()
+    }
+    pub fn creation_time(&self) -> String {
+        creation_time(self.0.lock().unwrap().as_raw_handle())
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        cleanup_result(self.kill());
+    }
+}
+
+fn end_child(child: &mut Child) -> Result<(), String> {
+    if child
+        .try_wait()
+        .map_err(|e| format!("GetExitCodeProcess cleanup: {e}"))?
+        .is_none()
+    {
+        child
+            .kill()
+            .map_err(|e| format!("TerminateProcess cleanup: {e}"))?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child
+        .try_wait()
+        .map_err(|e| format!("GetExitCodeProcess after cleanup: {e}"))?
+        .is_none()
+    {
+        if Instant::now() >= deadline {
+            return Err("process cleanup deadline".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+fn cleanup_result(result: Result<(), String>) {
+    if let Err(error) = result {
+        if thread::panicking() {
+            eprintln!("{error}");
+        } else {
+            panic!("{error}");
+        }
+    }
+}
+
+pub fn creation_time(handle: HANDLE) -> String {
+    let (mut start, mut end, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: The caller retains the process handle and each output is live.
+    assert_ne!(
+        unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) },
+        0,
+        "GetProcessTimes failed: {}",
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    );
+    (u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime)).to_string()
+}
+
+pub struct Watchdog {
+    registry: Arc<Mutex<Vec<HeldChild>>>,
+    fired: Arc<AtomicBool>,
+    done: Option<mpsc::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Watchdog {
+    pub fn new() -> Self {
+        let registry: Arc<Mutex<Vec<HeldChild>>> = Arc::default();
+        let fired = Arc::new(AtomicBool::new(false));
+        let (done, receive) = mpsc::channel();
+        let watching = registry.clone();
+        let failed = fired.clone();
+        let thread = thread::spawn(move || {
+            if receive.recv_timeout(Duration::from_secs(90)) == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                failed.store(true, Ordering::Release);
+                for child in watching.lock().unwrap().iter() {
+                    if let Err(error) =
+                        end_child(&mut child.lock().unwrap_or_else(|e| e.into_inner()))
+                    {
+                        eprintln!("{error}");
+                    }
+                }
+            }
+        });
+        Self {
+            registry,
+            fired,
+            done: Some(done),
+            thread: Some(thread),
+        }
+    }
+    pub fn spawn(&self, command: &mut Command) -> Guard {
+        let child = Arc::new(Mutex::new(
+            command.spawn().expect("CreateProcessW test child"),
+        ));
+        self.registry.lock().unwrap().push(child.clone());
+        Guard(child)
+    }
+}
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            let _ = done.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        if self.fired.load(Ordering::Acquire) {
+            if thread::panicking() {
+                eprintln!("watchdog fired");
+            } else {
+                panic!("watchdog fired");
+            }
+        }
+    }
+}
+
+pub struct Folder(pub PathBuf, Arc<AtomicBool>);
+impl Folder {
+    pub fn new(run: &RunId, watchdog: &Watchdog) -> Self {
+        let folder = std::env::temp_dir().join(format!("audio-test-{run}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("test.marker"), b"audio test").unwrap();
+        Self(folder, watchdog.fired.clone())
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if !thread::panicking()
+            && !self.1.load(Ordering::Acquire)
+            && fs::read(self.0.join("test.marker")).ok().as_deref() == Some(b"audio test")
+        {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+pub fn clean_command(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(exe);
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("UTAI_")
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+pub fn audio_command(run: &RunId, folder: &Path, diag: bool) -> Command {
+    let mut command = clean_command(env!("CARGO_BIN_EXE_audio"));
+    command
+        .env("UTAI_RUN_ID", run.as_str())
+        .env("UTAI_ROLE", "audio")
+        .env("UTAI_INSTANCE", "audio-test")
+        .env(
+            "UTAI_PIPE_GUARDIAN",
+            format!("{PIPE_PREFIX}{run}-{PIPE_GUARDIAN_SUFFIX}"),
+        )
+        .env(
+            "UTAI_PIPE_CORE",
+            format!("{PIPE_PREFIX}{run}-{PIPE_CORE_SUFFIX}"),
+        )
+        .env(
+            "UTAI_PIPE_AUDIO",
+            format!("{PIPE_PREFIX}{run}-{PIPE_AUDIO_SUFFIX}"),
+        )
+        .env("UTAI_LOG_DIR", folder.join("logs"));
+    if diag {
+        command.env("UTAI_DIAG", "1");
+    }
+    command
+}
+
+pub struct Client {
+    pub connection: Arc<Connection>,
+    pub events: mpsc::Receiver<ConnectionEvent>,
+    pub saved: VecDeque<Envelope>,
+}
+impl Client {
+    pub fn connect(run: &RunId, role: &str, pid: Option<u32>) -> Result<Self, utai_ipc::SendError> {
+        Self::connect_with_limit(run, role, pid, MAX_MESSAGE_BYTES as u32)
+    }
+    pub fn connect_with_limit(
+        run: &RunId,
+        role: &str,
+        pid: Option<u32>,
+        limit: u32,
+    ) -> Result<Self, utai_ipc::SendError> {
+        let stream = pipe::connect(
+            &PipeName::new(run, PipeSuffix::Audio),
+            role,
+            Some("audio"),
+            Some(Instant::now() + Duration::from_secs(5)),
+        )
+        .unwrap();
+        let mut hello = utai_audio_engine::platform::hello("client").unwrap();
+        hello.role = Role(role.into());
+        hello.max_message_bytes = limit;
+        if let Some(pid) = pid {
+            hello.pid = pid;
+        }
+        let connection = Arc::new(
+            Connection::client(
+                stream,
+                hello,
+                [],
+                Some("audio"),
+                Some(run.clone()),
+                ConnectionOptions::default(),
+            )
+            .unwrap(),
+        );
+        if let Err(error) = connection.wait_ready(Some(Instant::now() + Duration::from_secs(6))) {
+            connection.close(Duration::from_secs(1));
+            return Err(error);
+        }
+        let (send, events) = mpsc::channel();
+        let receiving = connection.clone();
+        thread::spawn(move || {
+            while let Some(event) = receiving.next_event(None) {
+                let ended = matches!(event, ConnectionEvent::Ended(_));
+                if send.send(event).is_err() || ended {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            connection,
+            events,
+            saved: VecDeque::new(),
+        })
+    }
+    pub fn send<M: Method>(&self, params: &M::Params) -> Id {
+        let sender = self.connection.sender();
+        let id = sender.allocate_request_id().unwrap();
+        sender
+            .send_request::<M>(id.clone(), params, SendWait::NoWait)
+            .unwrap();
+        id
+    }
+    pub fn answer(&mut self, id: &Id, seconds: u64) -> Envelope {
+        self.find(seconds,|m|matches!(m,Envelope::Response{id:reply,..}|Envelope::Error{id:Some(reply),..} if reply==id))
+    }
+    pub fn call<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, RpcError> {
+        let id = self.send::<M>(params);
+        let answer = self.answer(&id, 5);
+        match answer {
+            Envelope::Error { error, .. } => Err(error),
+            _ => Ok(envelope::typed_result::<M>(&answer, "core").unwrap()),
+        }
+    }
+    pub fn notice<M: Method>(&mut self, seconds: u64) -> M::Params {
+        self.notice_until::<M>(Instant::now() + Duration::from_secs(seconds))
+    }
+    pub fn notice_until<M: Method>(&mut self, until: Instant) -> M::Params {
+        envelope::typed_params::<M>(
+            &self.find_until(
+                until,
+                |m| matches!(m,Envelope::Notification{method,..} if method==M::NAME),
+            ),
+            "core",
+        )
+        .unwrap()
+    }
+    pub fn find(&mut self, seconds: u64, predicate: impl Fn(&Envelope) -> bool) -> Envelope {
+        self.find_until(Instant::now() + Duration::from_secs(seconds), predicate)
+    }
+    pub fn find_until(
+        &mut self,
+        until: Instant,
+        predicate: impl Fn(&Envelope) -> bool,
+    ) -> Envelope {
+        loop {
+            assert!(Instant::now() < until, "client overall deadline");
+            if let Some(index) = self.saved.iter().position(&predicate) {
+                return self.saved.remove(index).unwrap();
+            }
+            match self
+                .events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(ConnectionEvent::Event(Event::Message(message))) => {
+                    if predicate(&message) {
+                        return message;
+                    }
+                    self.saved.push_back(message);
+                }
+                Ok(ConnectionEvent::Ready(_)) => {}
+                other => panic!("client event deadline or unexpected event: {other:?}"),
+            }
+        }
+    }
+    pub fn assert_no_notice(&mut self, name: &str) {
+        let matches =
+            |e: &Envelope| matches!(e,Envelope::Notification{method,..} if method == name);
+        assert!(
+            !self.saved.iter().any(matches),
+            "unexpected saved notice: {name}"
+        );
+        let until = Instant::now() + Duration::from_millis(100);
+        loop {
+            match self
+                .events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(ConnectionEvent::Event(Event::Message(message))) => {
+                    assert!(!matches(&message), "unexpected notice: {name}");
+                    self.saved.push_back(message);
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(error) => panic!("notice check connection ended: {error}"),
+            }
+        }
+    }
+    pub fn terminal(&mut self, task: &str) -> Task {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let updated = self.notice_until::<TaskUpdatedMethod>(until);
+            if updated.task.task_id == task && updated.task.state != TaskState::Running {
+                return updated.task;
+            }
+        }
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.connection.close(Duration::ZERO);
+    }
+}
+
+/// Waits until an export worker has finished its temporary file and closed it, and checks that the
+/// file then has its final length and RIFF size. The worker keeps the file open from its creation
+/// until `finish` has patched the header and synced it, so an open without sharing succeeds only
+/// once that handle is closed. The probe closes its own handle at once; a commit rename that meets
+/// it fails with a sharing error and is retried by the worker.
+pub fn await_closed_export_file(path: &str, length: u64) {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(mut file) = fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+            let mut riff = [0; 8];
+            file.read_exact(&mut riff).unwrap();
+            assert_eq!(&riff[..4], b"RIFF");
+            assert_eq!(file.metadata().unwrap().len(), length);
+            assert_eq!(
+                u64::from(u32::from_le_bytes(riff[4..].try_into().unwrap())),
+                length - 8,
+                "the export closed its temporary file without finishing it"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "the export did not close a finished temporary file within 10 s (or had already \
+             given up its commit and removed it)"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+pub fn wait_until(mut predicate: impl FnMut() -> bool, seconds: u64) {
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while !predicate() {
+        assert!(Instant::now() < until, "condition deadline");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub struct Fixture {
+    pub run: RunId,
+    pub audio: Guard,
+    pub guardian: Arc<Connection>,
+    pub guardian_events: mpsc::Receiver<ConnectionEvent>,
+    pub hello: Hello,
+    pub folder: Folder,
+    pub watchdog: Watchdog,
+}
+impl Fixture {
+    pub fn new(diag: bool, output: &str, tap: bool) -> Self {
+        let watchdog = Watchdog::new();
+        let run = RunId::generate().unwrap();
+        let folder = Folder::new(&run, &watchdog);
+        let mut listener = PipeListener::new(
+            PipeName::new(&run, PipeSuffix::Guardian),
+            "guardian",
+            Some("audio"),
+        )
+        .unwrap();
+        let mut command = audio_command(&run, &folder.0, diag);
+        command.args(["--output", output]);
+        if tap {
+            command.arg("--tap").arg(folder.0.join("tap.wav"));
+        }
+        let audio = watchdog.spawn(&mut command);
+        let stream = listener
+            .accept(Some(Instant::now() + Duration::from_secs(5)))
+            .unwrap()
+            .expect("audio guardian connect deadline");
+        let mut hello = utai_audio_engine::platform::hello("guardian").unwrap();
+        hello.role = Role("guardian".into());
+        let captured = Arc::new(Mutex::new(None));
+        let checked = captured.clone();
+        let guardian = Arc::new(
+            Connection::server(
+                stream,
+                hello,
+                [],
+                Some("audio"),
+                run.clone(),
+                move |hello, _| {
+                    *checked.lock().unwrap() = Some(hello.clone());
+                    Ok(())
+                },
+                ConnectionOptions::default(),
+            )
+            .unwrap(),
+        );
+        guardian
+            .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
+            .unwrap();
+        let hello = captured.lock().unwrap().clone().unwrap();
+        let (send, guardian_events) = mpsc::channel();
+        let receiving = guardian.clone();
+        thread::spawn(move || {
+            while let Some(event) = receiving.next_event(None) {
+                let ended = matches!(event, ConnectionEvent::Ended(_));
+                if send.send(event).is_err() || ended {
+                    break;
+                }
+            }
+        });
+        Self {
+            run,
+            audio,
+            guardian,
+            guardian_events,
+            hello,
+            folder,
+            watchdog,
+        }
+    }
+    pub fn client(&self) -> Client {
+        Client::connect(&self.run, "core", None).unwrap()
+    }
+    pub fn reconnect(&self) -> Client {
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            match Client::connect(&self.run, "core", None) {
+                Ok(c) => return c,
+                Err(utai_ipc::SendError::Error(e))
+                    if e.code == "AUDIO_PEER_REFUSED" && Instant::now() < until =>
+                {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                other => panic!("reconnection: {:?}", other.err()),
+            }
+        }
+    }
+    pub fn shutdown(&self) {
+        self.shutdown_within(3000, Duration::from_secs(4));
+    }
+    /// Sends `session.shutdown` with this deadline; `session.done` and exit code 0 must both come
+    /// within `bound` of the send. Returns the time from the send to the observed exit.
+    pub fn shutdown_within(&self, deadline_ms: u32, bound: Duration) -> Duration {
+        let sent = Instant::now();
+        let until = sent + bound;
+        self.guardian
+            .sender()
+            .send_notification::<SessionShutdownMethod>(
+                &Shutdown {
+                    reason: "test".into(),
+                    deadline_ms,
+                },
+                SendWait::NoWait,
+            )
+            .unwrap();
+        loop {
+            match self
+                .guardian_events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(ConnectionEvent::Event(Event::Message(Envelope::Notification {
+                    method,
+                    ..
+                }))) if method == SESSION_DONE => break,
+                Ok(ConnectionEvent::Ready(_)) | Ok(ConnectionEvent::Event(_)) => {}
+                other => panic!("session.done deadline: {other:?}"),
+            }
+        }
+        assert_eq!(self.audio.wait_until(until).code(), Some(0));
+        sent.elapsed()
+    }
+    /// Every line of the first log file, parsed; read it after the process has exited.
+    pub fn log_lines(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(
+            self.folder
+                .0
+                .join("logs")
+                .join(format!("audio-test.{}.0.jsonl", &self.run.as_str()[..8])),
+        )
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+    }
+    pub fn source(
+        &self,
+        name: &str,
+        format: utai_audio_wav::SampleFormat,
+        channels: u16,
+        rate: u32,
+        frames: usize,
+    ) -> (String, Vec<f32>) {
+        use utai_audio_wav::{Encoder, Spec, WavWriter};
+        let path = self.folder.0.join(name);
+        let samples = generated(frames * usize::from(channels), format);
+        let mut writer = WavWriter::create(
+            &path,
+            Spec {
+                sample_rate: rate,
+                channels,
+                format,
+            },
+            frames as u64,
+        )
+        .unwrap();
+        writer.write_frames(&samples).unwrap();
+        writer.finish().unwrap();
+        (path.to_string_lossy().into_owned(), samples)
+    }
+    pub fn export(&self, task: &str, frames: i64, format: SampleFormat, bits: u16) -> ExportRun {
+        ExportRun {
+            task_id: task.into(),
+            output_path: self
+                .folder
+                .0
+                .join(format!("{task}.wav"))
+                .to_string_lossy()
+                .into_owned(),
+            temp_path: self
+                .folder
+                .0
+                .join(format!("{task}.partial"))
+                .to_string_lossy()
+                .into_owned(),
+            format: ExportFormat::Wav,
+            bit_depth: bits,
+            sample_format: format,
+            range_frames: FrameRange {
+                start_frame: 0,
+                end_frame: frames,
+            },
+            include_metronome: false,
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        cleanup_result(self.audio.kill());
+        self.guardian.close(Duration::ZERO);
+    }
+}
+pub fn generated(count: usize, format: utai_audio_wav::SampleFormat) -> Vec<f32> {
+    let mut state = 1_u64;
+    let mut samples = Vec::with_capacity(count);
+    for index in 0..count {
+        state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^= z >> 31;
+        samples.push(match format {
+            utai_audio_wav::SampleFormat::Int16 => {
+                f32::from(
+                    [i16::MIN, i16::MIN + 1, -1, 0, 1, i16::MAX]
+                        .get(index)
+                        .copied()
+                        .unwrap_or(z as i16),
+                ) / 32768.0
+            }
+            utai_audio_wav::SampleFormat::Int24 => {
+                let n = [-8388608, -8388607, -1, 0, 1, 8388607]
+                    .get(index)
+                    .copied()
+                    .unwrap_or((z as i32) >> 8);
+                n as f32 / 8388608.0
+            }
+            _ => [-1.0, 1.0, 1.5, -2.0, f32::from_bits(1)]
+                .get(index)
+                .copied()
+                .unwrap_or(((z >> 40) as i32 - 8388608) as f32 / 8388608.0),
+        });
+    }
+    samples
+}
+pub fn project(path: &str, frames: i64) -> LoadProject {
+    serde_json::from_value(serde_json::json!({"revision":1,"sampleRateHz":48000,"tempoMap":[],"meterMap":[],"metronome":{"enabled":false,"includeInExport":false},"graph":{"tracks":[{"trackId":"track","gainDb":0,"pan":0,"mute":false,"clips":[{"clipId":"clip","sourcePath":path,"sourceStartFrame":0,"timelineStartFrame":0,"lengthFrames":frames,"gainDb":0,"fadeInFrames":0,"fadeOutFrames":0}]}],"buses":[],"sends":[],"inserts":[]}})).unwrap()
+}
+pub fn mix_project(f: &Fixture) -> LoadProject {
+    let (a, _) = f.source(
+        "stereo-a.wav",
+        utai_audio_wav::SampleFormat::Float32,
+        2,
+        48000,
+        96000,
+    );
+    let (b, _) = f.source(
+        "stereo-b.wav",
+        utai_audio_wav::SampleFormat::Int24,
+        2,
+        48000,
+        96000,
+    );
+    let (c, _) = f.source(
+        "mono.wav",
+        utai_audio_wav::SampleFormat::Int16,
+        1,
+        48000,
+        96000,
+    );
+    let mut p = project(&a, 96000);
+    p.graph.tracks[0].gain_db = -6.0;
+    p.graph.tracks[0].pan = -0.5;
+    p.graph.tracks[0].clips[0].fade_in_frames = 512;
+    p.graph.tracks[0].clips[0].fade_out_frames = 700;
+    let mut second = p.graph.tracks[0].clips[0].clone();
+    second.clip_id = "overlap".into();
+    second.source_path = b;
+    second.timeline_start_frame = 1000;
+    second.length_frames = 95000;
+    second.gain_db = -3.0;
+    p.graph.tracks[0].clips.push(second);
+    let mut track = p.graph.tracks[0].clone();
+    track.track_id = "mono-track".into();
+    track.pan = 0.5;
+    track.clips.truncate(1);
+    track.clips[0].source_path = c;
+    track.clips[0].clip_id = "mono-clip".into();
+    p.graph.tracks.push(track);
+    p
+}
+pub fn command(
+    seq: u64,
+    op: TransportOp,
+    frame: Option<i64>,
+    range: Option<Loop>,
+) -> TransportCommand {
+    TransportCommand {
+        seq,
+        op,
+        frame,
+        r#loop: range,
+    }
+}
+pub fn finished(client: &mut Client, task: &str) -> ExportFinished {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let f = client.notice_until::<ExportFinishedMethod>(until);
+        if f.task_id == task {
+            return f;
+        }
+    }
+}
+pub fn run_export(client: &mut Client, run: &ExportRun) -> ExportFinished {
+    assert!(client.call::<ExportRunMethod>(run).unwrap().accepted);
+    finished(client, &run.task_id)
+}
+pub fn assert_bits(a: &[f32], b: &[f32]) {
+    assert_eq!(
+        a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        b.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+}
