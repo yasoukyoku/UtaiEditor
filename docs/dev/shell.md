@@ -129,7 +129,8 @@ and opens windows. Then start `ROOT/app/<version>/utai-ui.exe` with the variable
 is a placeholder until the application icon is drawn.
 
 The real core (`crates/utai-core`, docs/dev/core.md) answers play and stop only while an audio process is connected
-(today the test-only `workers/stand-in-audio`), and export only when the document also has a format and clips. The slice
+(today the test-only `workers/stand-in-audio`; the audio process of `crates/utai-audio-engine` has only a null output and
+no launch plan starts it yet, docs/dev/audio.md), and export only when the document also has a format and clips. The slice
 page creates no project, so with audio connected and an absolute output path its export, which sends no range, gets
 `EXPORT_RANGE_EMPTY`. For hand runs of the shell alone, `workers/stand-in-core` (test builds only) still takes core's place: `stand-in-core --run-id RUN` serves
 the core pipe of that run, answers play, stop and export as the slice page expects, and refuses every other request.
