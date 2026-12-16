@@ -99,7 +99,7 @@ error-audio-peer-refused = The audio process refused a connection from a { $role
     .action = Only the core process of this UtaiEditor connects to the audio process. If this keeps happening, restart UtaiEditor. The details are in the log files.
 
 error-audio-output-unavailable = Playback cannot start: no audio output is open.
-    .action = Check that an output device is connected and enabled in Windows, then restart UtaiEditor. The details are in the log files.
+    .action = Check that an output device is connected and enabled in Windows, then press Play again. The details are in the log files.
 
 error-audio-no-project = The audio engine has no project loaded, so it cannot export.
     .action = Wait until the project has loaded, or fix the problem the project reported, then export again.
@@ -115,3 +115,9 @@ error-decode-unsupported-format = UtaiEditor cannot play { $path }: this version
 
 error-decode-rate-mismatch = { $path } has a sample rate of { $file_rate_hz } Hz, but the project uses { $project_rate_hz } Hz. This version cannot convert it yet.
     .action = Convert the file to { $project_rate_hz } Hz, or use a project with the file's sample rate.
+
+error-audio-output-open-failed = The audio output could not be opened (step { $step }, error { $hresult }).
+    .action = Check that the output device is connected and enabled in Windows and that no other program is using it exclusively, then press Play again. The details are in the log files.
+
+error-audio-output-lost = Playback was interrupted: the audio output was lost (error { $hresult }).
+    .action = Check that the output device is still connected and enabled in Windows, then press Play again. The details are in the log files.

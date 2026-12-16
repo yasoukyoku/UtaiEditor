@@ -2,6 +2,7 @@
 //! Native graph rendering, output and process control.
 pub mod config;
 mod control;
+pub mod convert;
 mod export;
 mod links;
 mod loader;

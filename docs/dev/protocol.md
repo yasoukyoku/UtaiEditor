@@ -674,8 +674,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state, sets
   no `UTAI_CRASH_SOCKET` and does not infer the hang or Python-error end
   classes. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
-  has only a null output so far and no launch plan starts it yet; core's tests
-  still use the test-only `workers/stand-in-audio`.
+  has a WASAPI output that opens at the first Play and a null output for
+  tests; no launch plan starts it yet, and core's tests still use the
+  test-only `workers/stand-in-audio`.
 
 ## Vectors and validation
 

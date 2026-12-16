@@ -111,14 +111,16 @@ pub struct Watchdog {
 }
 impl Watchdog {
     pub fn new() -> Self {
+        Self::with_limit(Duration::from_secs(90))
+    }
+    pub fn with_limit(limit: Duration) -> Self {
         let registry: Arc<Mutex<Vec<HeldChild>>> = Arc::default();
         let fired = Arc::new(AtomicBool::new(false));
         let (done, receive) = mpsc::channel();
         let watching = registry.clone();
         let failed = fired.clone();
         let thread = thread::spawn(move || {
-            if receive.recv_timeout(Duration::from_secs(90)) == Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            if receive.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
                 failed.store(true, Ordering::Release);
                 for child in watching.lock().unwrap().iter() {
                     if let Err(error) =
@@ -420,6 +422,7 @@ pub fn wait_until(mut predicate: impl FnMut() -> bool, seconds: u64) {
 }
 
 pub struct Fixture {
+    allow_device: bool,
     pub run: RunId,
     pub audio: Guard,
     pub guardian: Arc<Connection>,
@@ -430,7 +433,19 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(diag: bool, output: &str, tap: bool) -> Self {
-        let watchdog = Watchdog::new();
+        Self::build(diag, output, tap, false, 90)
+    }
+    pub fn with_device(diag: bool, output: &str, tap: bool, watchdog_seconds: u64) -> Self {
+        Self::build(diag, output, tap, true, watchdog_seconds)
+    }
+    fn build(
+        diag: bool,
+        output: &str,
+        tap: bool,
+        allow_device: bool,
+        watchdog_seconds: u64,
+    ) -> Self {
+        let watchdog = Watchdog::with_limit(Duration::from_secs(watchdog_seconds));
         let run = RunId::generate().unwrap();
         let folder = Folder::new(&run, &watchdog);
         let mut listener = PipeListener::new(
@@ -483,6 +498,7 @@ impl Fixture {
             }
         });
         Self {
+            allow_device,
             run,
             audio,
             guardian,
@@ -611,6 +627,15 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         cleanup_result(self.audio.kill());
         self.guardian.close(Duration::ZERO);
+        if !thread::panicking() && !self.allow_device {
+            assert!(
+                !self
+                    .log_lines()
+                    .iter()
+                    .any(|v| v["evt"] == "stream.open" && v["f"]["kind"] == "wasapi"),
+                "an ordinary process test opened a WASAPI stream"
+            );
+        }
     }
 }
 pub fn generated(count: usize, format: utai_audio_wav::SampleFormat) -> Vec<f32> {

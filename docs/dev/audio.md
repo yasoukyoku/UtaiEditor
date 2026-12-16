@@ -18,9 +18,26 @@ output resources. Export workers use the same deterministic render function.
 | `UTAI_LOG_DIR` | Absolute folder path, created if missing. |
 | `UTAI_DIAG` | `1` enables diagnostics only in a build with feature `diag`. |
 
-The candidate command line is `audio --output default|null [--tap PATH]`.
-The output defaults to `default`. The tap requires an absolute path and both
-diagnostic switches. Unknown, repeated, missing-value or unavailable arguments
+The command line is `audio [--output OUTPUT] [--tap PATH]`. The output defaults
+to `default`. Output forms are `default`, `null`, `id:<endpoint id>` and,
+with both diagnostic switches, `null:<rate>:<channels>[:<mask>[:fail<n>]]`.
+An id has 1-512 printable ASCII characters (0x20-0x7E); pass an id containing
+spaces as one argument. A diagnostic rate is 8000-384000 Hz, with 1-8 channels. Rate, channel
+count and fail count require non-empty ASCII decimal digits without a sign.
+The optional mask is `0x` followed by hexadecimal digits, with either no set
+bits or exactly the channel count. Without it the default mask table below
+applies. The optional `fail<n>` requires the mask and a count from 1 to 100000;
+it fails once, on that numbered wake while transport is playing, with
+`0x88890004`. Idle wakes do not count, and tap relaunches do not reset the count.
+For example, `--output null:48000:2:0x3:fail200` exercises the loss path without
+a device. A diagnostic null stream opens at startup and never follows project
+rate changes. A plain `null` stream follows the project rate.
+
+Every `null:` value without diagnostics says `--output null:<rate>:<channels>
+is unavailable because diagnostics are off`. Other invalid or missing output
+values say `--output requires default, null or id:<endpoint id>`. The tap
+requires an absolute path and both diagnostic switches. Unknown, repeated,
+missing-value or unavailable arguments
 fail configuration. Configuration failures emit one English stderr line naming
 the variable or argument and exit 1. Unknown/repeated arguments are printed as
 given: printable ASCII (0x20-0x7E) unchanged, every other character as a
@@ -28,9 +45,11 @@ given: printable ASCII (0x20-0x7E) unchanged, every other character as a
 diagnostics are off`. Stdout is unused.
 
 Startup opens `Logger::new(log_dir, instance, "audio", run)` and writes
-`audio.started`, creates the exclusive audio pipe listener, then opens or
-reports the output on the control thread. Only then does it connect to guardian.
-Thus the output's status is logged before guardian sees Ready. The hello carries
+`audio.started`, creates the exclusive audio pipe listener, then
+starts output control. A null output opens or reports its failure there; a
+device output opens nothing and logs `stream.deferred`. Only then does audio
+connect to guardian, so that startup status is logged before guardian sees Ready.
+The hello carries
 the actual PID, creation FILETIME, QPC frequency, protocol constants and build id
 `utai-audio-engine`. The dispatcher sends increasing heartbeat sequences at
 `HEARTBEAT_INTERVAL_MS`, skipping `NoRoom`. Other guardian send failures log
@@ -40,12 +59,19 @@ The epoch is a nonzero system-random `u32`, fixed for the life of the process.
 It is returned by successful loads and included in transport notices and the
 engine description. No project sample rate is inferred from the output.
 
-There is no device backend yet. `default` starts successfully, logs
-`stream.unavailable`, and refuses Play with `AUDIO_OUTPUT_UNAVAILABLE`.
+`default` resolves the Console-role render endpoint when the first Play opens
+it. `id:<endpoint id>` opens that endpoint only. WASAPI uses shared, event-driven
+output at the mix format, category Media, with a logged stereo float fallback
+when needed. The stream stays running and writes silence while transport is
+idle. A loss closes the output and, while playing, holds at the last position
+handed to the device with `AUDIO_OUTPUT_LOST`. Nothing reopens automatically;
+the next Play tries once to open again. A failed open refuses Play with
+`AUDIO_OUTPUT_OPEN_FAILED` and leaves transport unchanged.
+
 `null` opens at the candidate startup rate of 48000 Hz, stereo, with a period
-of one engine block. A project with a different rate causes control to stop and
-join the real-time thread, close and reopen the output at that rate, and resume
-with a new generation and the same transport position and state.
+of one engine block. A different project rate stops and joins its real-time
+thread, closes and reopens it at that rate, and starts a new generation at the
+same position and state. The diagnostic null form keeps its fixed format.
 
 ## Sessions and shutdown
 
@@ -88,7 +114,7 @@ no `session.done`, and exits 1; an explicit shutdown exits 0.
 | `export.run` | Validate and accept immediately; render on a worker after earlier loads. |
 | `task.cancel` | Accept only before an export's commit arbitration point. |
 | `engine.describe` | Current epoch, revision, transport position, running exports and counters. |
-| `engine.counters` | Engine underruns; other contract counters are zero or empty. |
+| `engine.counters` | Engine underruns and suspected device starvation; other contract counters are zero or empty. |
 
 Every other request on any link receives method-not-found (-32601), component
 `audio`. This includes apply-edits, devices, audition, stop-all, clocks, peaks
@@ -125,9 +151,14 @@ The loader is an ordered queue and may remain unbounded. Dispatcher input is
 bounded independently. Several load requests may wait without blocking
 the dispatcher; answers and successful project commits preserve arrival order.
 The last successful load wins. A normal load preserves state, position and
-generation. Render takes the project at a block boundary; queued blocks remain.
-A rate-changing null-output reopen changes the generation. Small test sources
-load within core's ten-second request limit; large files may take longer.
+generation. In bypass, render takes the project at a block boundary; queued
+blocks remain. On the resampled path a same-rate replacement enters at the next
+512-project-frame feed, after audio already in the converter. A project rate
+change starts a new generation: plain null reopens, while a device output or
+diagnostic null form keeps its stream and replaces its render converter.
+The position, project and source rate change under one render-lock hold. A rate
+change ends an active tap. Small test sources load within core's ten-second
+request limit; large files may take longer.
 
 `utai-audio-decode::decode_file` returns the file rate, one or two channels,
 frame count and interleaved `f32` samples. Its format registry currently has WAV
@@ -186,90 +217,180 @@ sends and inserts are ignored; the metronome is never exported.
 
 ## Transport, generations and positions
 
-The candidate block size is 512 frames. Enabled loops end a rendered block at
-the loop end and start another at its start, even when a loop is shorter than a
-block. Only playback reaching the loop end from below wraps; Play or Seek at
-or past that end continues linearly. Loop wraps do not change generation. A block records generation, timeline
-start, frame count and the next timeline position for a completed loop span.
-Playback renders silence indefinitely beyond content.
+Blocks contain 1-512 output-rate frames at the stream's channel count, plus raw
+project-rate stereo source frames for the tap. Enabled loops split blocks at
+the output-side wrap, including loops shorter than a block. Only playback that
+starts before the loop end wraps; Play or Seek at or past it stays linear.
+Playback-order stream frames keep increasing across timeline wraps. Loop wraps
+do not change generation, and playback renders silence indefinitely past content.
 
-While playing, position is the timeline frame following the latest frame handed
-to the output. Before any audio of a generation is handed over, it is that
-generation's start frame. While paused or stopped it is stored. A sequence
-counter protects generation/position publication; all these atomic operations
-are sequentially consistent. A reader cannot accept a mixed pair.
+A block carries its generation, timeline start, frame count, next position,
+channel count, output rate and rational position phase. For an interior cursor
+`k`, position is `start + floor((phase + k * fe) / fd)`. At the completed block
+it is `next`, which includes the loop-start side of a wrap. Arithmetic uses
+checked `u128` operations and saturates at `i64::MAX`. Bypass has phase 0 and
+`fe = fd = 1`, giving the old `start + k` position.
 
-Commands echo `seq` in `{seq, accepted, state}`. Every accepted answer precedes
-`transport.stateChanged` with the same sequence, epoch and position after the
-operation. A refused operation sends no notice.
+For conversion, the reduced project/output rates are scaled by 128 for block
+metadata. Rubato reads output frame `k`, discarded frames included, at
+`(k + 1) * projectRate / outputRate - L / 2 + 1 / 128` project frames. The trim
+discards the smallest `J >= 0` with `(J + 1) * fe >= (L / 2) * fd` for the
+unscaled reduced rates;
+the `1 / 128` term is retained exactly in the scaled phase. Source ranges tile
+playback order from the generation start, with at most 2048 source frames per
+block. Keeping an integer stream frame and a remainder, with coordinate
+rebasing for long generations, avoids a growing numerator overflow.
 
-- Play starts at the current position, with silence if no project is loaded.
-  It requires an open output with a running real-time thread. The Play that
-  starts the tap restarts that thread; if it cannot start, the Play is refused
-  with `AUDIO_OUTPUT_UNAVAILABLE`, nothing changes and no notice is sent. It
-  records the latest play start.
-- Pause preserves the current position.
-- Stop returns to the latest accepted Play's start, initially zero. A Seek does
-  not change that return point. This backward move is an explicit seek under
+While playing, position follows the latest frame handed to the output, rather
+than the last audible frame. Until a generation has handed any audio over, its
+start is the position. Paused, stopped and held positions are stored. A sequence
+counter protects the generation/position pair with sequentially consistent
+atomics, so readers cannot accept a mixed pair.
+
+Commands echo `seq` in `{seq, accepted, state}`. Accepted answers precede
+`transport.stateChanged` with that sequence, epoch and position; refusals send
+no notice.
+
+- Play starts at the current position, even without a project. A device output
+  that is closed or failed is opened once first. Opening failure uses
+  `AUDIO_OUTPUT_OPEN_FAILED {step, hresult}`; other unusable outputs, including
+  a failed tap relaunch, use `AUDIO_OUTPUT_UNAVAILABLE`. A successful Play
+  records its start for Stop and starts a new generation.
+- Pause preserves the current position and changes Held to Paused.
+- Stop returns to the latest accepted Play's start, initially zero. Seek does
+  not change that return point; the backward move is an explicit seek under
   ADR-0008 item 19.
-- Seek requires a nonnegative frame; while playing it continues from there.
-- SetLoop requires a loop. An enabled loop needs a nonnegative start before its
-  end; a disabled loop is stored unchanged. It preserves current position.
+- Seek requires a nonnegative frame. It moves a held position and keeps Held,
+  just as it keeps Paused; while playing it continues from the new position.
+- SetLoop requires a loop; an enabled one needs a nonnegative start before its
+  end. It preserves position and state, including Held.
 
-Missing/negative Seek and missing/invalid enabled SetLoop return
-`accepted: false`. Pause, Stop, Seek, playing SetLoop and output reopen change
-generation; Play also starts a fresh generation. The dispatcher publishes the
-playing bit and generation in one atomic value while holding the render
-snapshot lock, before rendering can observe the change and before replying.
-The render thread restarts from the generation start, never from a discarded
-render-ahead position. The real-time loop rechecks before every write of at most
-one block, discards older queued or partial blocks, and writes silence if no
-current block is ready. A popped newer block triggers another transport load
-and adopts that generation and playing bit; it is kept unless a still newer
-transport publication has already made it old. Old audio therefore ends within one engine block.
-`held` is unused.
+Invalid Seek or SetLoop answers `accepted: false`. Pause, Stop, Seek, playing
+SetLoop, output reopen, and a project rate change change generation. A loss
+while playing changes it too. The dispatcher publishes generation and playing
+bit in one atomic value under the render snapshot lock before replying.
+
+The render thread restarts at the generation start, rather than its discarded
+render-ahead position. Before each write of at most 512 output frames the
+device loop checks transport, drops stale queued or partial blocks and uses
+silence when no current block is ready. A newer block causes another transport
+load. Once queued audio is old, none of it is handed over beyond the chunk in
+progress. What the device buffer already holds still plays: at most `B` frames,
+about `B / rate`, the chunk in progress included. The Windows audio engine and
+device add their own unmeasured latency after that. There is no extra drain of
+old converter output: a new generation resets it and old ring blocks are dropped.
+
+Every dispatcher tick checks output failure for devices and the diagnostic null
+form. A playing transport holds at its last published position, logs the raw
+HRESULT with `AUDIO_OUTPUT_LOST`, and sends a Held notice using the last accepted
+command's sequence. The notice precedes the bounded tap finish. Held results,
+notices and `engine.describe` retain that same `hold.error` until Play, Pause,
+Stop or session end changes the state. A non-playing loss closes the output
+without a transport notice. The event timeout detector takes at most 750 ms,
+plus a dispatcher tick; the coded notice is intended to arrive within one second.
 
 ## Output and real-time rules
 
-`utai-audio-device::OutputControl` opens a requested format and returns the actual
-rate, channels, period and a `Send` real-time half. Start, stop and close belong
-to the control thread. `rt::RealtimeOutput` provides enter/leave, wait, and
-interleaved-float writes. Wait returns any requested frame count, stopped, or a
-numeric failure. The null backend uses QPC rational absolute deadlines and a
-high-resolution waitable timer, waiting alongside a stop event. Late waits
-return one period at a time until caught up; Stop signals the event promptly.
+`utai-audio-device::OutputControl` returns the actual format, channel mask,
+device buffer size, probe details and a Send real-time half. Open and Start
+return a named step and HRESULT. Stop signals an event; control joins the device
+thread and drops its half before Close releases the final COM references.
+Creation, probing, Start, Stop/Reset during relaunch, and final release all
+belong to one control thread. Device control joins the MTA through `MtaGuard`,
+which also balances S_FALSE on that same thread. The output object itself need
+not be Send and is constructed on control after its apartment guard.
 
-All real-time implementation code lives under `src/rt/`. It never allocates,
-frees, locks, logs or touches files or pipes. Ring construction occurs once in
-`render::ring`, with eight candidate preallocated blocks. The output loop keeps
-a partial-block cursor, handles arbitrary periods, and fills any remainder with
-silence. Before rendering begins the output gets silence. There is one marked
-insertion point for a later preallocated live mix. Every chunk, including
-stopped/empty-ring silence, is copied to one fixed 512-frame stereo scratch
-buffer before that hook and written from it.
+WASAPI opens lazily at the endpoint mix rate. A float mix with 32 container and
+valid bits and 1-8 channels is passed unchanged without AUTOCONVERTPCM. Otherwise,
+or after a failed Initialize, a logged fallback uses stereo float at the mix
+rate with AUTOCONVERTPCM and SRC_DEFAULT_QUALITY. A failed Initialize gets a
+fresh client, with the Media category applied again before its Initialize.
+Category failure is a probe result, not an open failure. Start stops and resets
+the client, resets both events, prefills all `B` frames with silence and starts
+the stream. Close stops and resets it after the join. Only one stream is open.
 
-The loop counts completed blocks, stale drops, underruns and periods in atomics.
-Empty-ring silence counts as an underrun only after current-generation audio
-has been written; startup and seek prefill silence does not. The dispatcher
-logs changed `rt.counters` at most once per ten seconds. Only underruns fit the
-current `Counters` fields; the other new diagnostics remain in logs and public
-library atomics. A failure stores its numeric code and returns the output half,
-ring consumer and optional tap producer. Control polls for completion, joins,
-and releases them on its own thread. The process stays alive. A real-time
-thread start failure recovers the output half and ring consumer on control
-without waiting (a failed spawn has dropped its closure when it returns), stores
-the numeric OS failure and logs `stream.failed`; Play is refused until a later
-start succeeds. Every start clears the stored failure first, so it always
-matches whether a real-time thread runs. If the half cannot be recovered,
-`stream.failed` reports `resourcesLost` and the output stays unavailable for the
-rest of the process. Tap-writer start failure marks the tap broken and
-logs `tap.failed`. Neither thread-start error panics the process.
+The endpoint half joins the MTA and MMCSS, trying the compile-time task name
+"Pro Audio" then "Audio". Refusals are counted and logged by control, without
+failing playback, once per launch only when both attempts fail. A successful
+fallback joins Audio without a refusal count or log. Leave reverts MMCSS and
+balances COM. Each wake waits on stop
+first and the device event second. A 250 ms timeout probes padding; three
+consecutive empty slices fail with `0x800705B4`. Events reset that count. An
+event with padding zero adds one suspected starvation, and a full buffer waits
+again. Available frames are the saturating difference `B - padding`.
 
-The later WASAPI backend implements these traits: objects stay on control for
-creation and release, while its Send wrapper joins MTA and MMCSS in real-time
-enter/leave. The engine-to-device resampler belongs between the engine ring and
-device writes, with preallocated state; neither export nor source decoding uses
-it. WASAPI and rubato are pinned but unused in this implementation.
+Per wake, the only calls into the windows/wasapi crates are raw COM vtable calls
+to GetCurrentPadding, GetBuffer and ReleaseBuffer. They retain the plain HRESULT;
+the windows wrappers would build an error through GetErrorInfo on failure.
+The sample copy is a byte copy, imposing no f32 alignment on the device pointer.
+DeviceCalls is unsafe to implement: an acquired buffer must supply writable
+memory for the requested frames at the stream's channel count until release.
+Waits and MMCSS use windows-sys directly. The null backend retains QPC rational
+absolute deadlines and its high-resolution waitable timer plus stop event.
+
+All device-loop code lives under `src/rt/`. It never allocates, frees, locks,
+logs or touches files or pipes. The ring is allocated once with 40 blocks and
+contains finished output-rate audio. The render fill target in output frames is
+`max(2 * B + 512, ceil(rate * 853 / 10000))`, capped at 19968, with the clamp
+reported. Pushed minus released frames measures queued data. The device loop
+peeks at a head block and commits it only when completed or discarded, avoiding
+a full-block pop copy. A retained partial block is also committed on exit.
+
+Malformed blocks count as stale: zero or more than 512 frames, mismatched
+channels or output rate, more than eight channels, zero denominator, or more
+than 2048 raw source frames. The fixed scratch buffer holds up to 512 frames at
+the stream's channel count, up to eight channels. Each chunk is copied or
+zero-filled there before writing, including idle and empty-ring silence. The
+marked later live-mix insertion point remains a comment only.
+
+The one rubato converter runs on the render thread before the ring; the device
+thread only copies its finished blocks. Equal rates bypass it bit for bit for
+finite samples within the sanitising range. Other rates use fixed 512-frame
+stereo input chunks, preallocated staging and an output FIFO. The sinc length
+is 256 when upsampling and scales by the project/output ratio when downsampling,
+rounded up to eight taps. Oversampling is 128, interpolation Cubic, and the
+window BlackmanHarris2. Cutoff is explicitly calculated from the base length.
+Raw history has `2048 + L + 4096` stereo frames, and a block ends before a loop
+wrap or before exceeding its source limit. Reset allocates nothing.
+
+Sanitising replaces non-finite values with positive zero and clamps finite
+values to +/-65536, retaining all in-range bits, including negative zero.
+Mapping gives mono `(L + R) * 0.5`; endpoints with two or more channels get L/R
+on channels 0/1 and silence everywhere else, including centre and LFE. Mask bits
+normally make those front-left/front-right; a missing or unusual mask keeps the
+same placement and is logged. There is no upmix. The raw tap precedes sanitising
+and conversion, while export never meets this converter.
+
+The render thread opts out of power throttling once and publishes the result
+for `render.ecoQos`. It builds converters outside the render lock when the source
+rate, output rate, channels or mask changes, then relocks and rechecks generation.
+A build failure renders nothing until that key changes. Filling and pushing
+one block happen under the snapshot lock, with a final generation check.
+
+The loop counts completed blocks, stale drops, underruns, written and released
+frames, and periods. Empty-ring silence counts as an underrun only after some
+current-generation audio was handed over. Starvation comes from endpoint wakes
+with padding zero. The dispatcher logs changed `rt.counters` at most every ten
+seconds, adding starvation, framesWritten, paddingFrames and mmcssRefusals. Underruns and
+starvation fill the contract counters; other diagnostics remain public atomics
+and logs. Device failure stores an HRESULT and returns every owned half to
+control, which checks completion every 10 ms, joins and closes on that thread.
+
+Every control request waits at most three seconds. A late successful open is
+halted and closed, so a later Play can try again; a late tap start ends the tap.
+Startup and Open drop their answer receiver before logging a timeout, so an
+answer arriving during that log write is also recognized as late.
+Open timeouts use step `timeout`, HRESULT `0x800705B4` and their request serial.
+An initial timeout logs serial 0 and starts with no output spec. Failed device
+relaunches close the output and retain their HRESULT for the loss rule.
+Tap start and finish check for an ended device thread first. A failure
+observed while joining is logged as stream.failed, and a stored failure
+prevents tap resume from starting the output again or clearing the error. Plain
+null retains its failed-thread-start recovery path: a failed spawn returns its
+closure's half and consumer to control where possible, reports resourcesLost
+otherwise, and never waits for an absent recovery message. Tap-writer spawn
+failure marks the tap broken and logs `tap.failed`. No thread-start error is
+turned into an intentional process panic.
 
 `tools/ci/check_realtime.py` scans only root `crates/utai-audio-*/src/rt/**/*.rs`.
 It lexes nested comments, ordinary/raw/byte strings, chars, lifetimes and `!=`;
@@ -290,8 +411,11 @@ proof of real-time safety. The sixty-second allocation/free test is the
 backstop for allocations and frees. Tests belong outside the real-time modules.
 
 The allocation integration binary counts allocation and free operations on the
-null real-time thread for sixty seconds, with a positive control on the same
-flagged thread. Its Trace-level logger observes nothing in this build: the
+null device thread for sixty seconds on the 44100-to-48000 resampled path,
+with the tap active and an unflagged drain, plus a positive control on the same
+flagged thread. It also checks tap progress, written frames and released-frame
+bookkeeping. The ignored endpoint allocation test uses the same counting
+allocator and tests consumption against QPC for sixty seconds. Its Trace-level logger observes nothing in this build: the
 `utai-audio-device` log edge enables `max_level_off`, compiling every log macro
 out. The lint and static level keep logging off the real-time thread; that
 logger guards against the static level being dropped later.
@@ -299,19 +423,22 @@ logger guards against the static level being dropped later.
 ## Tap and exports
 
 The diagnostic tap starts with the first Play and ends with the following Stop
-or Pause, or process end. Shutdown and guardian-loss cleanup finish an active
-tap before cancelling exports, waiting at most 500 ms; control's own shutdown
-finishes it otherwise. If the tap's Play cannot restart the real-time thread,
-that Play is refused and the recording ends at once. It records exactly the
-current-generation samples handed to output, excluding inserted silence, in
-float32 stereo at the project rate. Its sample-counted ring holds ten seconds even for short loop spans.
-A writer thread drains it into a streaming WAV. Stop/Pause join and finish that
-writer, including flush and sync, before their response. Later plays do not tap.
-Overflow sets a flag; the writer logs `tap.overflow` once, drains what it has and
-finishes. Tap open/write failures log `tap.failed`. A rate change finishes an
-active tap at its original rate; that diagnostic recording does not resume.
-The tap must move before the device resampler when that is added (ADR-0008
-item 20).
+or Pause, or process end. Shutdown and guardian-loss cleanup finish it before
+cancelling exports, waiting at most 500 ms; control's shutdown finishes it as a
+fallback. A device loss sends its Held notice before this bounded finish. If
+the tap's Play cannot relaunch the device thread, Play is refused and the
+recording ends at once.
+
+When a current-generation block is completely handed over, the device loop
+pushes that block's raw project-rate source frames to the tap. Dropped or partly
+handed blocks never tap, nor does inserted underrun/idle silence. Source ranges
+tile playback from the generation start even when output is resampled, so the
+tap is before the converter (ADR-0008 item 20). It is float32 stereo at the
+project rate, with ten seconds of sample-counted capacity even for short loops.
+A writer thread drains it to streaming WAV; Stop/Pause finish, flush and sync
+it before replying. Later plays do not tap. Overflow sets a flag and logs once;
+the writer drains and finishes. Open/write failures log `tap.failed`. A rate
+change finishes an active recording at its old rate, without resuming it.
 
 Exports accept WAV integer 16, 24 and 32 bits or float32. An existing task id or
 four running exports returns `accepted: false`. No successful or pending load
@@ -365,7 +492,9 @@ device or resampler.
 | `DECODE_RATE_MISMATCH` | Source rate differs; `path`, `file_rate_hz`, `project_rate_hz`. |
 | `AUDIO_CLIP_BEYOND_SOURCE` | Negative/overflowing source bounds or end beyond source; `path`, `source_frames`. |
 | `AUDIO_PEER_REFUSED` | Role, PID or occupied admission place; `role`, `pid`. |
-| `AUDIO_OUTPUT_UNAVAILABLE` | Play without a usable stream; no parameters. |
+| `AUDIO_OUTPUT_UNAVAILABLE` | Other refused Play cases, including a closed null output or failed tap relaunch; no parameters. |
+| `AUDIO_OUTPUT_OPEN_FAILED` | Device opening or Start failed, or control timed out; `step`, `hresult`. |
+| `AUDIO_OUTPUT_LOST` | An open stream failed; a playing transport holds; `hresult`. |
 | `AUDIO_NO_PROJECT` | Export without successful/pending load, or its failed snapshot; no parameters. |
 | `EXPORT_FORMAT_UNSUPPORTED` | Unsupported container or integer/float width; `format`, `bit_depth`, `sample_format`. |
 | `EXPORT_RANGE_EMPTY` | Negative start or start at/past end; no parameters. |
@@ -381,7 +510,9 @@ No contract fields or methods were added.
 
 Log files are `<instance>.<run8>.<n>.jsonl`. The first line is `audio.started`;
 normal termination ends with `audio.exiting {exitCode}`. Events include
-`stream.open`, `stream.unavailable`, `stream.failed`, `audio.loaded` (debug,
+`stream.deferred`, `stream.open`, `stream.openFailed`, `stream.closed`,
+`stream.unavailable`, `stream.failed`, `stream.lost`, `stream.mmcssRefused`,
+`render.converter`, `render.ecoQos`, `audio.loaded` (debug,
 revision, clip count and decodedFiles), `audio.loadRefused` with its code,
 `audio.sessionAccepted`, `audio.sessionRefused`, `audio.sessionEnded`,
 `export.started`, `export.ended`, `audio.shutdown`, `audio.guardianEnded`,
@@ -392,6 +523,48 @@ start, or a message refused by a link that can still send), `audio.sendDropped`
 error), `export.commitUnfinished` (task id), and `audio.failed` for startup/link
 failures. Program text and keys are ASCII English; values remain unchanged.
 The real-time thread never logs.
+
+Output HRESULTs are formatted as `0x` plus eight upper-case hex digits, always
+as a string in a field named `hresult`. Win32 errors 1-65535 are converted with
+`0x80070000 | code`; zero stays zero and existing HRESULTs pass through.
+Wasapi errors other than its Windows variant use the candidate `0x80004005`.
+
+Each device `stream.open` includes every probe, even when it failed: kind,
+endpoint choice and serial; endpointId, friendlyName, formFactor, bus and
+bluetooth; driverProvider and driverVersion; mixFormat, streamFormat,
+streamFlags, fallback and category; defaultPeriodHns, minimumPeriodHns,
+streamLatencyHns; sampleRateHz, channels, channelMask, bufferFrames and
+periodFrames; mmcssTask and mmcssResult; rawSupported, effects and
+spatialMaxDynamicObjects; backend and windowsBuild; fillTargetFrames,
+fillTargetClamped and openMs. The backend value identifies wasapi 0.28.0 and
+windows 0.62.2. Unknown probes say `unknown (HRESULT 0xXXXXXXXX)`; absent
+properties say `unknown (absent)`, and unexpected types `unknown (type <vt>)`.
+MMCSS still pending after 200 ms says `unknown (pending)`. The engine adds its
+MMCSS, fill-target and elapsed-time fields to control-side device probes.
+Friendly names and other values in `f` retain Unicode; event, message and code
+remain fixed ASCII English. Logger sorts the field keys.
+
+Null `stream.open` retains kind, sampleRateHz, channels and periodFrames, adding
+bufferFrames, channelMask and fillTargetFrames; the diagnostic form adds fixed.
+`stream.openFailed` carries serial, endpoint, step and hresult, with
+`AUDIO_OUTPUT_OPEN_FAILED`. A failed spawn first logs `stream.failed` with
+`AUDIO_OUTPUT_UNAVAILABLE`, reason and resourcesLost; a lazy Open then logs its
+`stream.openFailed` at step `thread`. Under the null policies, a failed
+spawn writes only `stream.failed`. A lost ring consumer writes
+`stream.unavailable {kind: "null", resourcesLost: true}` under the null
+policies; a lazy device Open writes `stream.openFailed` at step `resources`
+with its HRESULT. Under the null policies, a failed start of the output while
+opening writes `stream.unavailable {hresult}`.
+Other ended-thread `stream.failed` lines
+carry only hresult. `stream.lost` records hresult, state and frame with
+`AUDIO_OUTPUT_LOST`. `stream.closed` reports the late request's serial and reason.
+Converter lines record source/output rates, channels, mask, bypass/sinc kind,
+sinc length, trim and fill target; power-throttling results are off or unknown
+with an HRESULT. MMCSS refusal lines carry the last failed MMCSS call's
+HRESULT. Each launch increments mmcssRefusals once only when both task
+attempts fail (outcome refused); joining Audio after Pro Audio fails is
+reported as Audio with result ok and emits no refusal line. mmcss_error
+retains the last failed call's HRESULT even after a successful fallback.
 
 The panic hook logs `audio.panic {message, location}` without exiting.
 `unwind::caught` is the common helper around loading, decoding, export rendering
@@ -404,12 +577,12 @@ recoverable regions are not exercised by these tests.
 
 | Candidate implemented | What will settle it |
 | --- | --- |
-| Real-time module set `crates/utai-audio-*/src/rt/**/*.rs` | Device/resampler integration, review of cross-module calls and allocation measurements. |
-| Interleaved stereo `f32`; no dither | Golden render corpus and future channel/encoder requirements. |
+| Real-time module set `crates/utai-audio-*/src/rt/**/*.rs` | Review of future live-bus calls and continued allocation measurements. |
+| Project stereo and output interleaved `f32`; no dither | Golden render corpus and future channel/encoder requirements. |
 | PCM16, extensible PCM24/32, float32 with fact headers | Interoperability with supported WAV consumers. |
 | Header-based damage/unsupported classification | Malformed WAV corpus and decoder upgrades. |
-| `--output default\|null`, diagnostic absolute `--tap` | Launch-plan and diagnostic-tool integration. |
-| Null initially 48000 Hz stereo, one-block periods | Device integration and headless timing measurements; this is not a project default. |
+| Default, null, endpoint-id and diagnostic fixed-null output forms; diagnostic absolute tap path | Launch-plan and diagnostic-tool integration. |
+| Null initially 48000 Hz stereo; period and device buffer both 512 frames | Headless timing measurements; this is not a project default. |
 | One system-random nonzero epoch per process | Restart and clock consumers. |
 | Core admission, diagnostic test admission, sole place | Core reconnection and supervision policy. |
 | Keep the project and current stopped position after core loss | Reconciliation with a restarted core. |
@@ -418,46 +591,108 @@ recoverable regions are not exercised by these tests.
 | Frame-derived fades, ordered buses, gain cap and balance pan | Listening tests and golden mixes. |
 | Position follows frames handed to output | Clock and latency integration. |
 | Stop returns to latest Play start | Transport UX and explicit-seek semantics. |
-| 512-frame blocks, eight ring blocks | Measured latency, underruns and later Hold policy. |
+| 512-output-frame blocks, 40 ring blocks | Measured latency, underruns and later Hold policy. |
 | Counter log interval ten seconds | Reporter and glitch-notification integration. |
 | Float32 stereo tap at project rate, ten-second capacity, one recording | Diagnostic capture and overflow measurements. |
 | Four concurrent exports | Resource accounting and cancellation measurements. |
 | Export barrier after all earlier loads | Core task ordering and reconciliation tests. |
 | Progress at most every 100 ms, plus final | Task/UI update costs and throughput. |
 | Unrecoverable outer panic exit 101 | Crash drill and guardian end classification. |
+| Other wasapi error variants map to `0x80004005`; inactive endpoint to `0x88890004` | Endpoint/error corpus and loss classification. |
+| Default masks for 1/2/4/6/8 channels are 0x4/0x3/0x33/0x3F/0x63F; other counts use zero | Endpoint-layout corpus. |
+| Accept 1-8 mix channels | Multichannel endpoint measurements. |
+| Wait slices 250 ms, three consecutive timeouts, with a padding probe on each timeout | Loss drills, false positives and detection latency. |
+| Sinc base length 256; downsampling length scales with ratio | Filter and release-throughput evidence. |
+| Sanitising clamp +/-65536, replacing non-finite samples with positive zero | Mix headroom and robustness corpus. |
+| Explicit cutoff from the base length rather than the scaled length | Passband, stopband and listening evidence. |
+| Fixed 512-frame converter feeds and FIFO of maximum output plus 512 stereo frames | Allocation, reset and source-tiling evidence versus resizing each chunk. |
+| At most 2048 raw source frames per block; history 2048 + sinc length + 4096 frames | Extreme-ratio and loop/history corpus. |
+| Control waits at most 3 s; initial timeout returns no spec and logs open failure at serial 0 | Startup and slow-output drills. |
+| Dispatcher logs Open timeout; late success is halted and closed with its serial | Timeout/race drills. |
+| Failed device-thread spawn logs failed then openFailed at step thread | Failure diagnostics and operator review. |
+| MMCSS outcome wait 200 ms, polling every 5 ms | Scheduler and refusal measurements. |
+| Bluetooth from case-insensitive BTHENUM, BTHHFENUM or BTHLEDEVICE bus; unknown bus remains unknown | Endpoint property-store corpus. |
+| Empty property values are unknown (absent); other types are unknown (type value) | Windows property-store corpus. |
+| Loss rule also covers the diagnostic fixed-null form | Headless loss drills. |
+| Loss notice uses the last accepted command sequence | Core and UI notice reconciliation. |
+| Loss notice precedes bounded tap finish | Slow-storage loss-report deadlines. |
+| Held results, notices and descriptions retain the loss hold error | Transport consumers and recovery UX. |
+| Endpoint id has 1-512 printable ASCII characters | Real endpoint-id corpus and launch integration. |
+| Invalid output syntax uses the common output-argument error; null-prefix values without diagnostics use the diagnostic-off error | Command-line tooling. |
+| Diagnostic failure wake count 1-100000, playing wakes only, once per process, HRESULT 0x88890004 | Loss-path tests and diagnostic tooling. |
+| Open-failure endpoint value null for all null forms | Log consumers. |
+| New debug converter tests are sized below 20 s per test | Slow debug-build timing. |
+| Phase maximum absolute error 1e-4; stopband attenuation at least 80 dB | Golden signal corpus and filter review. |
+| Device content tests use track gain -40 dB, except silence, constant-source allocation and the explicit tone test | Console listening safety and test audibility. |
+| Fifty open/start/stop cycles allow handle growth at most 16 | Repeated device runs. |
+| Loopback stop-tail tolerance (B + 512) / rate + 50 ms, threshold -60 dBFS | First local device measurement; the lead then sets the acceptance bound. |
+| Manual process loss-drill watchdog 240 s; Play every 2 s for at most 120 s on restoration | Owner-attended loss drills. |
+| Device consumption within 0.2% of stream rate over 60 s | QPC/device-clock measurements. |
+| Release converter throughput at least 5 times real time | Optimized throughput test; its result decides the sinc base length. |
 
 ## Known gaps
 
-- No device output, WASAPI, device recovery, MMCSS, suspend handling or device
-  selection yet; the null output is a timing sink.
-- No engine-to-device resampler or device channel mapping, and no source rate
-  conversion. Export remains at the project rate.
-- No Hold, two-second read-ahead, parameter ramps, apply-edits, live voices,
-  metronome, audition, preview, clock records or level meters.
+- No suspend handling or device picker: endpoint ids are command-line only,
+  with no `device.*` requests. Null remains a timing sink. There is no source
+  rate conversion, so export remains at the project rate.
+- No engine Hold for audio that is not ready, two-second read-ahead, parameter
+  ramps, apply-edits, live voices, metronome, audition, preview, clock records
+  or level meters. The live bus and that Hold are not designed: a live bus
+  cannot share the render thread's resampler, and a copy-only device thread
+  cannot fade on an empty ring.
 - Sources decode whole into memory without a deadline or cancellation path
-  (ADR-0008 item 32). Large loads can exceed core's ten-second request timeout
-  and whole-file allocation exhaustion is not recoverable. Exit does not wait
-  indefinitely for the loader; it leaves after its short join deadline.
-- Pause, Stop, playing SetLoop, core loss and reopen read position before the
-  real-time loop observes the new generation. The stored position can lag frames
-  handed to output by at most one chunk (512 frames); resumed Play may repeat
-  those frames. Device-clock integration in the later output work settles this.
+  (ADR-0008 item 32). Large loads can exceed core's ten-second request timeout;
+  whole-file allocation exhaustion is not recoverable. Exit uses a short loader
+  join deadline rather than waiting indefinitely.
+- Pause, Stop, playing SetLoop, core loss and reopen can read position before
+  the device loop sees the new generation. Stored position can lag by one chunk
+  of 512 output frames, about `512 * fe / fd` project frames, which may repeat
+  on resume. Clock integration remains later work.
 - Rendering examines every clip for every frame; selecting relevant clips once
-  per block is later work.
-- A load can be heard after the ring's length plus one block, rather than the
-  two blocks of ADR-0008 item 17. Unfaded clip edges remain hard cuts.
-- Counters are logged at most every ten seconds, rather than published at 10 Hz
-  as ADR-0008 item 8 asks; no glitch notification is sent. Blocks, stale drops
-  and the real-time heartbeat have no dedicated fields in protocol `Counters`.
-- Exports are WAV only and refused above the RIFF limit. RF64 and W64 of
-  ADR-0008 items 10 and 34 remain future work.
-- Integer32 sources lose precision in float32; float64 sources are cast down.
-- The tap must move before the device resampler in the later backend work. A
-  rate change ends an active recording; multi-rate diagnostic capture is open.
+  per block is later work. A load reaches the device after up to the fill target
+  plus one block and the converter's delay and queued output. It is heard after
+  the device buffer and the unmeasured latency of the Windows audio engine and
+  device, rather than the two blocks of ADR-0008 item 17. Clip edges without
+  fades remain hard cuts.
+- Counters are logged at most every ten seconds rather than published at 10 Hz
+  as ADR-0008 item 8 asks. No glitch notice is sent. Blocks, stale drops and
+  heartbeat have no dedicated contract counter fields; clock counters remain
+  zero and rebuild reasons remain empty.
+- Of ADR-0020 items 10-16, only items 11-13 have a minimal implementation.
+  Every loss is AUDIO_OUTPUT_LOST with the raw HRESULT and no classified reason.
+  There are no Windows notifications, automatic reopen, back-off, Retry action
+  or Use system default offer after a chosen endpoint is lost. Playback holds
+  after a format change or loss until the next Play.
+- For ADR-0020 item 10, each default-mode open resolves the default again. A
+  Play after loss can therefore open another endpoint without a notice naming
+  it. An already open stream does not follow a default-device change.
+- A playing loss, including exclusive takeover, holds at the frame after the
+  last frame handed over, rather than item 14's last audible frame. Audio handed
+  over but unheard is skipped on resume. Nothing retries once per second after
+  a takeover. Items 15 and 16 have no sleep handling or stall watchdog.
+- Item 12's 500 ms for a specific endpoint is not met: detection can take 750 ms
+  plus a dispatcher tick. Item 7's visible MMCSS degradation is only logged and
+  counted, without UI. Item 8 opts out of EcoQoS on render only, not exports.
+- Items 17 and 18 are partial: category Media, never Communications, and a
+  Bluetooth flag in the open line. There is no ducking opt-out, session display
+  name, session volume/mute/redirect watch, Bluetooth hint, latency offset or
+  hands-free detection.
+- Item 19 reads driver provider/version from the endpoint property store,
+  not the parent device node; they may be absent. Spatial sound is represented
+  only by maximum dynamic object count, not its enabled state.
+- The audible stop tail has not been measured on a device. The loopback
+  tolerance awaits that first measurement before its acceptance bound is set.
+  The stream keeps running while idle; its Modern Standby effect is unhandled.
+- Resampling is costly in unoptimized builds: the supplied measurements are
+  about 2.3 times real time at 44100-to-48000, but only about 2700 output frames
+  per second at 384000-to-8000. Optimized builds were about 100 times faster;
+  the ignored release test still needs to establish throughput for this build.
+- Exports are WAV only and refused above the RIFF limit; RF64 and W64 of
+  ADR-0008 items 10 and 34 remain future work. Integer32 loses precision in
+  float32, and float64 sources are cast down.
+- A rate change ends an active recording; multi-rate diagnostic capture is open.
 - Cleanup ownership for temporary files left by a dead audio process is undecided.
 - Heartbeats are sent, but nobody checks their deadlines yet.
-- Exit can come after the shutdown's `deadlineMs`: up to 1.2 s later for an
-  export that is committing, plus the 200 ms minimum drains of the session
-  links and of `session.done`, and the 100 ms loader and render joins at process
-  exit. The guardian's shutdown handling, not implemented yet, has to allow for
-  this.
+- Exit can exceed shutdown deadlineMs by up to 1.2 s for a committing export,
+  plus the 200 ms minimum drains of session links and session.done and 100 ms
+  loader/render joins. Guardian shutdown handling still has to allow for this.

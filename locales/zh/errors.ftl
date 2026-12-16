@@ -99,7 +99,7 @@ error-audio-peer-refused = 音频进程拒绝了来自 { $role } 进程（{ $pid
     .action = 只有这个 UtaiEditor 的核心进程才能连接音频进程。如果反复出现，请重新启动 UtaiEditor。详细信息在日志文件中。
 
 error-audio-output-unavailable = 无法开始播放：没有已打开的音频输出。
-    .action = 请确认输出设备已连接并在 Windows 中启用，然后重新启动 UtaiEditor。详细信息在日志文件中。
+    .action = 请确认输出设备已连接并在 Windows 中启用，然后再按一次播放。详细信息在日志文件中。
 
 error-audio-no-project = 音频引擎尚未载入工程，无法导出。
     .action = 请等待工程载入完成，或先解决工程报告的问题，然后再导出。
@@ -115,3 +115,9 @@ error-decode-unsupported-format = 无法播放 { $path }：当前版本不支持
 
 error-decode-rate-mismatch = { $path } 的采样率是 { $file_rate_hz } Hz，而工程使用 { $project_rate_hz } Hz。当前版本还不能转换。
     .action = 请把文件转换为 { $project_rate_hz } Hz，或使用与该文件采样率相同的工程。
+
+error-audio-output-open-failed = 无法打开音频输出（步骤 { $step }，错误 { $hresult }）。
+    .action = 请确认输出设备已连接并在 Windows 中启用，且没有其他程序独占使用它，然后再按一次播放。详细信息在日志文件中。
+
+error-audio-output-lost = 音频输出已丢失，播放已中断（错误 { $hresult }）。
+    .action = 请确认输出设备仍然连接并在 Windows 中启用，然后再按一次播放。详细信息在日志文件中。

@@ -65,11 +65,114 @@ impl Config {
     }
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputKind {
     Default,
     Null,
+    Id(String),
+    NullFixed {
+        rate: u32,
+        channels: u16,
+        mask: u32,
+        fail_after: Option<u32>,
+    },
+}
+const OUTPUT_ARGUMENT: &str = "--output requires default, null or id:<endpoint id>";
+impl OutputKind {
+    pub fn as_log(&self) -> String {
+        match self {
+            Self::Default => "default".into(),
+            Self::Null => "null".into(),
+            Self::Id(id) => format!("id:{id}"),
+            Self::NullFixed {
+                rate,
+                channels,
+                mask,
+                fail_after,
+            } => {
+                let mut text = format!("null:{rate}:{channels}:0x{mask:X}");
+                if let Some(count) = fail_after {
+                    let _ = write!(text, ":fail{count}");
+                }
+                text
+            }
+        }
+    }
+    pub fn is_device(&self) -> bool {
+        matches!(self, Self::Default | Self::Id(_))
+    }
+    pub fn follows_rate(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+    fn parse(value: Option<&str>, diag: bool) -> Result<Self, String> {
+        let Some(value) = value else {
+            return Err(OUTPUT_ARGUMENT.into());
+        };
+        if value.starts_with("null:") && !diag {
+            return Err(
+                "--output null:<rate>:<channels> is unavailable because diagnostics are off".into(),
+            );
+        }
+        match value {
+            "default" => return Ok(Self::Default),
+            "null" => return Ok(Self::Null),
+            _ => {}
+        }
+        if let Some(id) = value.strip_prefix("id:") {
+            return if (1..=512).contains(&id.len())
+                && id.bytes().all(|b| (0x20..=0x7e).contains(&b))
+            {
+                Ok(Self::Id(id.into()))
+            } else {
+                Err(OUTPUT_ARGUMENT.into())
+            };
+        }
+        let invalid = || OUTPUT_ARGUMENT.to_owned();
+        let parts: Vec<_> = value.split(':').collect();
+        if !diag || parts[0] != "null" || !(3..=5).contains(&parts.len()) {
+            return Err(invalid());
+        }
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(parts[1]) || !digits(parts[2]) {
+            return Err(invalid());
+        }
+        let rate = parts[1].parse::<u32>().map_err(|_| invalid())?;
+        let channels = parts[2].parse::<u16>().map_err(|_| invalid())?;
+        if !(8000..=384000).contains(&rate) || !(1..=8).contains(&channels) {
+            return Err(invalid());
+        }
+        let mask = if let Some(mask) = parts.get(3) {
+            let hex = mask
+                .strip_prefix("0x")
+                .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(invalid)?;
+            let mask = u32::from_str_radix(hex, 16).map_err(|_| invalid())?;
+            if mask != 0 && mask.count_ones() != u32::from(channels) {
+                return Err(invalid());
+            }
+            mask
+        } else {
+            utai_audio_device::default_mask(channels)
+        };
+        let fail_after = if let Some(fail) = parts.get(4) {
+            Some(
+                fail.strip_prefix("fail")
+                    .filter(|n| digits(n))
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .filter(|n| (1..=100000).contains(n))
+                    .ok_or_else(invalid)?,
+            )
+        } else {
+            None
+        };
+        Ok(Self::NullFixed {
+            rate,
+            channels,
+            mask,
+            fail_after,
+        })
+    }
 }
 impl Config {
     fn arguments(&mut self, args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
@@ -79,11 +182,10 @@ impl Config {
             match flag.to_str() {
                 Some("--output") if !output => {
                     output = true;
-                    self.output = match args.next().as_deref().and_then(|v| v.to_str()) {
-                        Some("default") => OutputKind::Default,
-                        Some("null") => OutputKind::Null,
-                        _ => return Err("--output requires default or null".into()),
-                    };
+                    self.output = OutputKind::parse(
+                        args.next().as_deref().and_then(|v| v.to_str()),
+                        self.diag,
+                    )?;
                 }
                 Some("--tap") if self.diag && self.tap.is_none() => {
                     let path = PathBuf::from(args.next().ok_or("--tap requires an absolute path")?);
@@ -133,6 +235,99 @@ fn as_given(argument: &std::ffi::OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn output_forms_and_errors() {
+        assert_eq!(
+            serde_json::to_value(OutputKind::Default).unwrap(),
+            "default"
+        );
+        assert_eq!(serde_json::to_value(OutputKind::Null).unwrap(), "null");
+        assert_eq!(
+            OutputKind::parse(Some("default"), false).unwrap(),
+            OutputKind::Default
+        );
+        assert_eq!(
+            OutputKind::parse(Some("null"), false).unwrap(),
+            OutputKind::Null
+        );
+        for id in ["a".to_owned(), "! ~".into(), "x".repeat(512)] {
+            let value = format!("id:{id}");
+            let kind = OutputKind::parse(Some(&value), false).unwrap();
+            assert_eq!(kind, OutputKind::Id(id));
+            assert_eq!(kind.as_log(), value);
+        }
+        for value in [
+            None,
+            Some("bad"),
+            Some("id:"),
+            Some("id:\n"),
+            Some("id:\u{e9}"),
+            Some("null:bad:2"),
+        ] {
+            assert_eq!(OutputKind::parse(value, true).unwrap_err(), OUTPUT_ARGUMENT);
+        }
+        assert!(OutputKind::parse(Some(&format!("id:{}", "x".repeat(513))), true).is_err());
+        for value in ["null:", "null:48000:2", "null:bad:2:bad:fail0"] {
+            assert_eq!(
+                OutputKind::parse(Some(value), false).unwrap_err(),
+                "--output null:<rate>:<channels> is unavailable because diagnostics are off"
+            );
+        }
+        for (value, rate, channels, mask, fail_after) in [
+            ("null:8000:1", 8000, 1, 4, None),
+            ("null:384000:8:0x63F", 384000, 8, 0x63f, None),
+            ("null:48000:6:0x0", 48000, 6, 0, None),
+            ("null:48000:2:0x3:fail200", 48000, 2, 3, Some(200)),
+            ("null:48000:2:0x3:fail100000", 48000, 2, 3, Some(100000)),
+        ] {
+            assert_eq!(
+                OutputKind::parse(Some(value), true).unwrap(),
+                OutputKind::NullFixed {
+                    rate,
+                    channels,
+                    mask,
+                    fail_after
+                }
+            );
+        }
+        for value in [
+            "null:7999:2",
+            "null:+48000:2",
+            "null:48000:+2",
+            "null:+48000:+2",
+            "null:48000:2:0x3:fail+200",
+            "null::2",
+            "null:48000:",
+            "null:48000:2:0x3:fail",
+            "null:384001:2",
+            "null:48000:0",
+            "null:48000:9",
+            "null:48000:2:",
+            "null:48000:2:0X3",
+            "null:48000:2:0x1",
+            "null:48000:2:0x100000000",
+            "null:48000:2:fail1",
+            "null:48000:2:0x3:fail0",
+            "null:48000:2:0x3:fail100001",
+            "null:48000:2:0x3:fail1:extra",
+        ] {
+            assert_eq!(
+                OutputKind::parse(Some(value), true).unwrap_err(),
+                OUTPUT_ARGUMENT,
+                "{value}"
+            );
+        }
+        assert_eq!(
+            OutputKind::NullFixed {
+                rate: 48000,
+                channels: 2,
+                mask: 3,
+                fail_after: Some(200)
+            }
+            .as_log(),
+            "null:48000:2:0x3:fail200"
+        );
+    }
     #[test]
     fn unknown_argument_keeps_printable_ascii_and_escapes_the_rest() {
         let run = "0123456789abcdef0123456789abcdef";

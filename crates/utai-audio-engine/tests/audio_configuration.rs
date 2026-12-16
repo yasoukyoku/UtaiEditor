@@ -26,6 +26,24 @@ fn invalid_environment_and_arguments_emit_one_stderr_line() {
         (
             "UTAI_ROLE",
             Some("audio"),
+            vec!["--output", "bad"],
+            "--output requires default, null or id:<endpoint id>",
+        ),
+        (
+            "UTAI_ROLE",
+            Some("audio"),
+            vec!["--output", "id:"],
+            "--output requires default, null or id:<endpoint id>",
+        ),
+        (
+            "UTAI_ROLE",
+            Some("audio"),
+            vec!["--output", "null:48000:2"],
+            "--output null:<rate>:<channels> is unavailable because diagnostics are off",
+        ),
+        (
+            "UTAI_ROLE",
+            Some("audio"),
             vec!["--tap", tap],
             "--tap is unavailable because diagnostics are off",
         ),

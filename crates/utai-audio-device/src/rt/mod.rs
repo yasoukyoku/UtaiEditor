@@ -3,8 +3,27 @@
 use crate::OutputFormat;
 use std::{
     os::windows::io::{AsRawHandle, OwnedHandle},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64},
+    },
 };
+pub mod endpoint;
+#[derive(Default)]
+pub struct DeviceStats {
+    pub padding: AtomicU32,
+    pub starvation: AtomicU64,
+    pub mmcss: AtomicU32,
+    pub mmcss_error: AtomicU32,
+    pub mmcss_refusals: AtomicU64,
+}
+pub fn hresult_from_win32(code: u32) -> u32 {
+    if code != 0 && code <= 0xffff {
+        0x80070000 | code
+    } else {
+        code
+    }
+}
 use windows_sys::Win32::{
     Foundation::{GetLastError, WAIT_OBJECT_0},
     System::{

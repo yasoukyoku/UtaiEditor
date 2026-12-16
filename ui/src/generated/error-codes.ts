@@ -236,6 +236,19 @@ export const errorCodes = {
       "project_rate_hz"
     ],
     "fluentId": "error-decode-rate-mismatch"
+  },
+  "AUDIO_OUTPUT_OPEN_FAILED": {
+    "params": [
+      "step",
+      "hresult"
+    ],
+    "fluentId": "error-audio-output-open-failed"
+  },
+  "AUDIO_OUTPUT_LOST": {
+    "params": [
+      "hresult"
+    ],
+    "fluentId": "error-audio-output-lost"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;

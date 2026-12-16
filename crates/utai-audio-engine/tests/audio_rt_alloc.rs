@@ -58,6 +58,7 @@ static LOGGER: TraceLogger = TraceLogger;
 #[test]
 fn sixty_seconds_have_no_realtime_allocations_or_frees() {
     let started = Instant::now();
+    let _watchdog = AllocationWatchdog::new();
     // The device log edge enables max_level_off, so this Trace logger observes
     // nothing in this build. The lint and static level keep real-time logging
     // out; this logger guards against the static level being dropped later.
@@ -66,14 +67,14 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
     let shared = Arc::new(Shared::default());
     shared.publish_transport(1, true);
     let source = Arc::new(utai_audio_decode::Decoded {
-        sample_rate: 48000,
+        sample_rate: 44100,
         channels: 2,
         frames: 2048,
         samples: vec![0.125; 4096],
     });
     let project = Arc::new(Project {
         revision: 1,
-        sample_rate: 48000,
+        sample_rate: 44100,
         tracks: vec![Track {
             id: "track".into(),
             gain: 1.0,
@@ -101,6 +102,14 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
             end_frame: 2048,
         }),
         project: Some(project),
+        source_rate: 44100,
+        output: Some(render::StreamSpec {
+            rate: 48000,
+            channels: 2,
+            mask: 3,
+            buffer_frames: 512,
+            period_frames: 512,
+        }),
     }));
     let stop = Arc::new(AtomicBool::new(false));
     let (mut producer, consumer) = render::ring();
@@ -115,6 +124,7 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
             .ok()
             .unwrap();
     }
+    shared.pushed_frames.fetch_add(3 * 512, Ordering::Relaxed);
     let renderer = render::spawn(producer, state.clone(), shared.clone(), stop.clone()).unwrap();
     let mut output = NullOutput::default();
     let opened = output
@@ -125,10 +135,35 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
         })
         .unwrap();
     output.start().unwrap();
+    let (tap, mut tap_receive) = rtrb::RingBuffer::new(44100 * 2 * 10);
+    shared.tap_active.store(true, Ordering::Release);
+    let tap_frames = Arc::new(AtomicU64::new(0));
+    let received = tap_frames.clone();
+    let tap_done = Arc::new(AtomicBool::new(false));
+    let drain_done = tap_done.clone();
+    let drain = thread::spawn(move || {
+        let mut samples = [0.0; 1024];
+        loop {
+            let (filled, _) = tap_receive.pop_partial_slice(&mut samples);
+            received.fetch_add((filled.len() / 2) as u64, Ordering::Relaxed);
+            if filled.is_empty() {
+                if drain_done.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
     let reading = shared.clone();
     let realtime = thread::spawn(move || {
         FLAG.set(true);
-        let returned = rt::run(opened.realtime, consumer, &reading, None);
+        let returned = rt::run(
+            opened.realtime,
+            consumer,
+            &reading,
+            Some(tap),
+            opened.format,
+        );
         let before = (
             ALLOCS.load(Ordering::Relaxed),
             FREES.load(Ordering::Relaxed),
@@ -147,41 +182,47 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
     let mut stale_before_seek = None;
     let mut stale_after_seek = None;
     let mut stale_before_pause = None;
-    let mut seek = false;
-    let mut pause = false;
+    let mut seek = None;
+    let mut pause = None;
     let mut play = false;
     let mut held = false;
     while start.elapsed() < Duration::from_secs(60) {
         let elapsed = start.elapsed();
-        if !seek && elapsed >= Duration::from_secs(5) {
-            let mut s = state.lock().unwrap();
+        if seek.is_none() && elapsed >= Duration::from_secs(5) {
+            let mut s = wait_for_block(&state, &shared);
             stale_before_seek = Some(shared.stale_dropped.load(Ordering::Relaxed));
             s.generation += 1;
             shared.publish_transport(s.generation, true);
+            seek = Some(Instant::now());
             s.start = 100;
-            seek = true;
         }
-        if seek && stale_after_seek.is_none() && elapsed >= Duration::from_secs(6) {
+        if stale_after_seek.is_none()
+            && seek.is_some_and(|published: Instant| published.elapsed() >= Duration::from_secs(1))
+        {
             let after = shared.stale_dropped.load(Ordering::Relaxed);
             assert!(
                 after > stale_before_seek.unwrap(),
-                "seek must drop newly stale blocks"
+                "seek must drop newly stale blocks; ring fill {} frames",
+                ring_fill(&shared)
             );
             stale_after_seek = Some(after);
         }
-        if !pause && elapsed >= Duration::from_secs(10) {
-            let mut s = state.lock().unwrap();
+        if pause.is_none() && stale_after_seek.is_some() && elapsed >= Duration::from_secs(10) {
+            let mut s = wait_for_block(&state, &shared);
             s.generation += 1;
             stale_before_pause = Some(shared.stale_dropped.load(Ordering::Relaxed));
             shared.publish_transport(s.generation, false);
+            pause = Some(Instant::now());
             s.playing = false;
             s.start = shared.position(s.generation - 1, 0);
-            pause = true;
         }
-        if !play && elapsed >= Duration::from_secs(11) {
+        if !play
+            && pause.is_some_and(|published: Instant| published.elapsed() >= Duration::from_secs(1))
+        {
             assert!(
                 shared.stale_dropped.load(Ordering::Relaxed) > stale_before_pause.unwrap(),
-                "pause must drop newly stale blocks"
+                "pause must drop newly stale blocks; ring fill {} frames",
+                ring_fill(&shared)
             );
             let mut s = state.lock().unwrap();
             s.generation += 1;
@@ -189,7 +230,7 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
             s.playing = true;
             play = true;
         }
-        if !held && elapsed >= Duration::from_secs(15) {
+        if !held && play && elapsed >= Duration::from_secs(15) {
             let _held = state.lock().unwrap();
             thread::sleep(Duration::from_millis(250));
             held = true;
@@ -202,6 +243,9 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
     stop.store(true, Ordering::Release);
     join_deadline(&renderer, "render");
     renderer.join().unwrap();
+    tap_done.store(true, Ordering::Release);
+    join_deadline(&drain, "tap drain");
+    drain.join().unwrap();
     drop(returned);
     output.close();
     assert_eq!(before, (0, 0));
@@ -210,10 +254,43 @@ fn sixty_seconds_have_no_realtime_allocations_or_frees() {
     assert!(shared.blocks_written.load(Ordering::Relaxed) > 0);
     assert!(shared.stale_dropped.load(Ordering::Relaxed) > 0);
     assert!(shared.underruns.load(Ordering::Relaxed) > 0);
+    assert!(tap_frames.load(Ordering::Relaxed) > 0);
+    assert!(!shared.tap_broken.load(Ordering::Acquire));
+    assert!(shared.frames_written.load(Ordering::Relaxed) > 0);
+    assert!(
+        shared.released_frames.load(Ordering::Relaxed)
+            <= shared.pushed_frames.load(Ordering::Relaxed)
+    );
     eprintln!(
         "allocation acceptance duration: {:.3} s",
         started.elapsed().as_secs_f64()
     );
+}
+
+fn ring_fill(shared: &Shared) -> u64 {
+    shared
+        .pushed_frames
+        .load(Ordering::Relaxed)
+        .saturating_sub(shared.released_frames.load(Ordering::Relaxed))
+}
+fn wait_for_block<'a>(
+    state: &'a Mutex<RenderState>,
+    shared: &Shared,
+) -> std::sync::MutexGuard<'a, RenderState> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = state.lock().unwrap();
+        if ring_fill(shared) >= rt::BLOCK_FRAMES as u64 {
+            return snapshot;
+        }
+        drop(snapshot);
+        assert!(
+            Instant::now() < until,
+            "ring fill deadline; ring fill {} frames",
+            ring_fill(shared)
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn join_deadline<T>(thread: &thread::JoinHandle<T>, name: &str) {
@@ -222,4 +299,33 @@ fn join_deadline<T>(thread: &thread::JoinHandle<T>, name: &str) {
         thread::sleep(Duration::from_millis(2));
     }
     assert!(thread.is_finished(), "{name} thread exceeded join deadline");
+}
+struct AllocationWatchdog {
+    done: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl AllocationWatchdog {
+    fn new() -> Self {
+        let (done, wait) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            if wait.recv_timeout(Duration::from_secs(90))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                eprintln!("allocation test exceeded its 90 s watchdog");
+                std::process::exit(1);
+            }
+        });
+        Self {
+            done: Some(done),
+            thread: Some(thread),
+        }
+    }
+}
+impl Drop for AllocationWatchdog {
+    fn drop(&mut self) {
+        self.done.take();
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
 }
