@@ -430,14 +430,18 @@ fn transport_sequence_positions_and_output_unavailable() {
         2,
     );
     f.shutdown();
-    let f = Fixture::new(false, "default", false);
+    let f = Fixture::new(
+        false,
+        "id:{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}",
+        false,
+    );
     let mut c = f.client();
     assert_eq!(
         c.call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
             .unwrap_err()
             .data
             .code,
-        "AUDIO_OUTPUT_UNAVAILABLE"
+        "AUDIO_OUTPUT_OPEN_FAILED"
     );
     c.assert_no_notice("transport.stateChanged");
     assert_eq!(

@@ -13,4 +13,10 @@ log = { version = "=0.4.35", features = ["max_level_off", "release_max_level_off
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "=0.28.0"
+# Raw COM calls of the device thread and the open-stream probes (ADR-0020 items 4, 9 and 19).
+windows = { version = "=0.62.2", features = ["Win32_Devices_Properties", "Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Registry", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Performance", "Win32_System_Threading"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The ignored device tests refuse to run in a remote session (GetSystemMetrics(SM_REMOTESESSION)).
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -1,6 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 #[test]
+fn loss_decision_holds_only_playing_at_the_last_published_frame() {
+    let loss = loss_decision(&TransportState::Playing, 12345, 0x88890004, true).unwrap();
+    assert_eq!(loss.frame, 12345);
+    let hold = loss.hold.unwrap();
+    assert_eq!(hold.error.code, "AUDIO_OUTPUT_LOST");
+    assert_eq!(hold.error.params["hresult"], "0x88890004");
+    assert_eq!(
+        hold.error.english_detail,
+        "The output stream failed while it was in use."
+    );
+    assert!(hold.progress.is_none());
+    for state in [
+        TransportState::Paused,
+        TransportState::Stopped,
+        TransportState::Held,
+    ] {
+        assert!(
+            loss_decision(&state, 17, 0x88890004, true)
+                .unwrap()
+                .hold
+                .is_none()
+        );
+    }
+    assert!(loss_decision(&TransportState::Playing, 17, 0x88890004, false).is_none());
+    assert!(loss_decision(&TransportState::Playing, 17, 0, true).is_none());
+}
+#[test]
 fn caught_panics_map_to_load_and_export_errors() {
     let load =
         loader::decode_caught::<()>("source.wav", "distinctive", || panic!("decode test panic"));

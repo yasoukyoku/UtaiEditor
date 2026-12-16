@@ -38,4 +38,4 @@ utai-ipc = { path = "../utai-ipc" }
 utai-protocol = { path = "../utai-protocol" }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

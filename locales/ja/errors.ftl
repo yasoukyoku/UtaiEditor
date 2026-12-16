@@ -99,7 +99,7 @@ error-audio-peer-refused = オーディオプロセスが { $role } プロセス
     .action = オーディオプロセスに接続できるのは、この UtaiEditor のコアプロセスだけです。繰り返し起きる場合は UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
 
 error-audio-output-unavailable = 再生を開始できません：開いているオーディオ出力がありません。
-    .action = 出力デバイスが接続され、Windows で有効になっているか確認してから、UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
+    .action = 出力デバイスが接続され、Windows で有効になっているか確認してから、もう一度再生してください。詳しい情報はログファイルにあります。
 
 error-audio-no-project = オーディオエンジンにプロジェクトが読み込まれていないため、書き出せません。
     .action = プロジェクトの読み込みが終わるまで待つか、プロジェクトが報告した問題を直してから、もう一度書き出してください。
@@ -115,3 +115,9 @@ error-decode-unsupported-format = { $path } を再生できません：このバ
 
 error-decode-rate-mismatch = { $path } のサンプルレートは { $file_rate_hz } Hz ですが、プロジェクトは { $project_rate_hz } Hz です。このバージョンはまだ変換できません。
     .action = ファイルを { $project_rate_hz } Hz に変換するか、ファイルと同じサンプルレートのプロジェクトを使ってください。
+
+error-audio-output-open-failed = オーディオ出力を開けませんでした（ステップ { $step }、エラー { $hresult }）。
+    .action = 出力デバイスが接続され、Windows で有効になっていて、他のプログラムが排他的に使用していないか確認してから、もう一度再生してください。詳しい情報はログファイルにあります。
+
+error-audio-output-lost = オーディオ出力が失われたため、再生を中断しました（エラー { $hresult }）。
+    .action = 出力デバイスが接続されたまま Windows で有効になっているか確認してから、もう一度再生してください。詳しい情報はログファイルにあります。

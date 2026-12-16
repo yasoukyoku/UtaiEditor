@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dispatcher: session lifecycle, ordered requests and asynchronous load/export completions.
 use crate::{
-    config::Config,
-    control, export,
+    config::{Config, OutputKind},
+    control, convert, export,
     links::{self, Control},
     loader, platform,
     project::Project,
@@ -96,6 +96,14 @@ pub(crate) fn write_log(
     let message = match event {
         "audio.started" => "Audio started with the guardian environment.",
         "stream.open" => "An output stream opened.",
+        "stream.deferred" => "The output opens at the first Play.",
+        "stream.openFailed" => "An output stream could not be opened.",
+        "stream.failed" => "The real-time output thread ended with a failure.",
+        "stream.closed" => "An output stream was closed.",
+        "stream.lost" => "The output failed; the transport holds if it was playing.",
+        "stream.mmcssRefused" => "The device thread could not join an MMCSS task.",
+        "render.converter" => "The render converter changed.",
+        "render.ecoQos" => "The render thread's power throttling setting was applied.",
         "stream.unavailable" => "No output stream is available.",
         "audio.loaded" => "A project loaded.",
         "audio.loadRefused" => "A project load was refused.",
@@ -141,7 +149,8 @@ struct Audio {
     generation: u64,
     rate: u32,
     output_open: bool,
-    null_output: bool,
+    output_kind: OutputKind,
+    hold: Option<Hold>,
     shared: Arc<rt::Shared>,
     render: Arc<Mutex<render::RenderState>>,
     output: control::Control,
@@ -172,7 +181,7 @@ pub fn run(config: Config) -> i32 {
         &log,
         Level::Info,
         "audio.started",
-        json!({"run":config.run.as_str(),"instance":config.instance,"guardianPipe":config.guardian_pipe,"corePipe":config.core_pipe,"audioPipe":config.audio_pipe,"diag":config.diag,"output":config.output}),
+        json!({"run":config.run.as_str(),"instance":config.instance,"guardianPipe":config.guardian_pipe,"corePipe":config.core_pipe,"audioPipe":config.audio_pipe,"diag":config.diag,"output":config.output.as_log()}),
         None,
     );
     unwind::install_exit_log(log.clone());
@@ -218,13 +227,21 @@ fn start(config: Config, log: Arc<Logger>) -> i32 {
         let epoch = platform::epoch().map_err(Box::new)?;
         let (producer, consumer) = render::ring();
         let (output, open) = control::Control::start(
-            config.output,
+            config.output.clone(),
             consumer,
             shared.clone(),
             log.clone(),
             config.tap.clone(),
         )
         .map_err(thread_error)?;
+        {
+            let mut state = render.lock().unwrap();
+            state.source_rate = control::NULL_INITIAL_RATE;
+            state.output = open;
+        }
+        if let Some(spec) = open {
+            log_converter(&log, control::NULL_INITIAL_RATE, spec);
+        }
         let renderer = render::spawn(producer, render.clone(), shared.clone(), stop.clone())
             .map_err(thread_error)?;
         let loader = loader::spawn(load_receive, send.clone()).map_err(thread_error)?;
@@ -294,8 +311,9 @@ fn start(config: Config, log: Arc<Logger>) -> i32 {
         play_start: 0,
         generation: 1,
         rate: control::NULL_INITIAL_RATE,
-        output_open: open,
-        null_output: matches!(config.output, crate::config::OutputKind::Null),
+        output_open: open.is_some(),
+        output_kind: config.output,
+        hold: None,
         shared,
         render,
         output,
@@ -331,6 +349,32 @@ fn thread_error(e: std::io::Error) -> Box<ErrorObject> {
     ))
 }
 impl Audio {
+    fn apply_loss(&mut self) {
+        if self.output_kind.follows_rate() {
+            return;
+        }
+        let failure =
+            utai_audio_device::rt::hresult_from_win32(self.shared.failure.load(Ordering::Acquire));
+        let Some(decision) = loss_decision(
+            &self.state,
+            self.current_position(),
+            failure,
+            self.output_open,
+        ) else {
+            return;
+        };
+        self.output_open = false;
+        self.log(Level::Warn,"stream.lost",json!({"hresult":utai_audio_device::hresult_text(failure),"state":self.state,"frame":decision.frame}),Some("AUDIO_OUTPUT_LOST"));
+        if let Some(hold) = decision.hold {
+            self.position = decision.frame;
+            self.state = TransportState::Held;
+            self.hold = Some(hold);
+            self.bump();
+            self.notice::<TransportStateChangedMethod>(&self.changed());
+            // The notice precedes the bounded tap finish, so it cannot delay the loss report.
+            self.output.finish_tap_within(TAP_FINISH_LIMIT);
+        }
+    }
     fn log(&self, level: Level, event: &str, fields: Value, code: Option<&str>) {
         write_log(&self.log, level, event, fields, code);
     }
@@ -347,7 +391,11 @@ impl Audio {
             state: self.state.clone(),
             frame: self.current_position(),
             epoch: self.epoch,
-            hold: None,
+            hold: if self.state == TransportState::Held {
+                self.hold.clone()
+            } else {
+                None
+            },
         }
     }
     fn bump(&mut self) {
@@ -455,8 +503,15 @@ impl Audio {
         let mut heartbeat = Instant::now();
         let mut heartbeat_seq = 0;
         let mut counters_at = Instant::now();
-        let mut counters = (0, 0, 0, 0);
+        let mut counters = (0, 0, 0, 0, 0, 0, 0, 0);
+        let mut eco_logged = false;
         loop {
+            self.apply_loss();
+            let eco = self.shared.render_ecoqos.load(Ordering::Acquire);
+            if !eco_logged && eco != 0 {
+                self.log(Level::Info,"render.ecoQos",json!({"result":if eco==1 { "off".into() } else { format!("unknown (HRESULT {})",utai_audio_device::hresult_text(eco)) }}),None);
+                eco_logged = true;
+            }
             let now = Instant::now();
             if now >= heartbeat {
                 heartbeat_seq += 1;
@@ -489,9 +544,13 @@ impl Audio {
                 self.shared.stale_dropped.load(Ordering::Relaxed),
                 self.shared.underruns.load(Ordering::Relaxed),
                 self.shared.heartbeat.load(Ordering::Relaxed),
+                self.shared.device.starvation.load(Ordering::Relaxed),
+                self.shared.frames_written.load(Ordering::Relaxed),
+                self.shared.device.padding.load(Ordering::Relaxed),
+                self.shared.device.mmcss_refusals.load(Ordering::Relaxed),
             );
             if latest != counters && now.duration_since(counters_at) >= COUNTER_LOG_INTERVAL {
-                self.log(Level::Info,"rt.counters",json!({"blocksWritten":latest.0,"staleBlocksDropped":latest.1,"underruns":latest.2,"heartbeat":latest.3}),None);
+                self.log(Level::Info,"rt.counters",json!({"blocksWritten":latest.0,"staleBlocksDropped":latest.1,"underruns":latest.2,"heartbeat":latest.3,"starvation":latest.4,"framesWritten":latest.5,"paddingFrames":latest.6,"mmcssRefusals":latest.7}),None);
                 counters = latest;
                 counters_at = now;
             }
@@ -520,9 +579,12 @@ impl Audio {
                         Ok(loaded) => {
                             let project = loaded.project;
                             if self.rate != project.sample_rate {
-                                if self.null_output {
-                                    self.position = self.current_position();
+                                if !self.output_kind.follows_rate() {
+                                    self.output.finish_tap_within(TAP_FINISH_LIMIT);
+                                }
+                                let spec = {
                                     let mut render = self.render.lock().unwrap();
+                                    self.position = self.current_position();
                                     self.generation = next_generation(self.generation);
                                     self.shared.publish_transport(
                                         self.generation,
@@ -532,13 +594,22 @@ impl Audio {
                                     render.start = self.position;
                                     render.playing = self.state == TransportState::Playing;
                                     render.project = Some(project.clone());
-                                    // Keep the render snapshot locked until the old half has returned.
-                                    self.output_open = self.output.rate(project.sample_rate);
-                                }
+                                    render.source_rate = project.sample_rate;
+                                    if self.output_kind.follows_rate() {
+                                        // Keep the snapshot locked until the old half has returned.
+                                        render.output = self.output.rate(project.sample_rate);
+                                        self.output_open = render.output.is_some();
+                                    }
+                                    render.output
+                                };
                                 self.rate = project.sample_rate;
+                                if let Some(spec) = spec {
+                                    log_converter(&self.log, self.rate, spec);
+                                }
+                            } else {
+                                self.render.lock().unwrap().project = Some(project.clone());
                             }
                             self.log(Level::Debug,"audio.loaded",json!({"revision":project.revision,"clipCount":project.tracks.iter().map(|t|t.clips.len()).sum::<usize>(),"decodedFiles":loaded.decoded_files}),None);
-                            self.render.lock().unwrap().project = Some(project.clone());
                             self.project = Some(project);
                             self.reply::<EngineLoadProjectMethod>(
                                 session,
@@ -825,6 +896,35 @@ impl Audio {
         }
     }
     fn transport(&mut self, session: u64, id: Id, command: TransportCommand) {
+        if command.op == TransportOp::Play && self.output_kind.is_device() {
+            self.apply_loss();
+            if !self.output_open || self.shared.failure.load(Ordering::Acquire) != 0 {
+                match self.output.open() {
+                    control::Opening::Failed { step, hresult } => {
+                        self.error(session,id,app_error(ErrorCode::AudioOutputOpenFailed,json!({"step":step,"hresult":utai_audio_device::hresult_text(hresult)}),"An output stream could not be opened."));
+                        return;
+                    }
+                    control::Opening::Opened(spec) => {
+                        self.position = self.current_position();
+                        {
+                            let mut render = self.render.lock().unwrap();
+                            self.generation = next_generation(self.generation);
+                            self.shared.publish_transport(
+                                self.generation,
+                                self.state == TransportState::Playing,
+                            );
+                            render.generation = self.generation;
+                            render.start = self.position;
+                            render.playing = self.state == TransportState::Playing;
+                            render.output = Some(spec);
+                            render.source_rate = self.rate;
+                        }
+                        self.output_open = true;
+                        log_converter(&self.log, self.rate, spec);
+                    }
+                }
+            }
+        }
         let accepted = match command.op {
             TransportOp::Seek => command.frame.is_some_and(|f| f >= 0),
             TransportOp::SetLoop => command
@@ -967,7 +1067,7 @@ impl Audio {
     fn counters(&self) -> Counters {
         Counters {
             underruns: self.shared.underruns.load(Ordering::Relaxed),
-            starvation: 0,
+            starvation: self.shared.device.starvation.load(Ordering::Relaxed),
             clock_discontinuities: 0,
             rebuilds_by_reason: BTreeMap::new(),
             pool_bytes: 0,
@@ -1096,6 +1196,49 @@ impl Audio {
                 }),
         );
     }
+}
+struct LossDecision {
+    frame: i64,
+    hold: Option<Hold>,
+}
+fn loss_decision(
+    state: &TransportState,
+    published: i64,
+    failure: u32,
+    output_open: bool,
+) -> Option<LossDecision> {
+    if failure == 0 || !output_open {
+        return None;
+    }
+    Some(LossDecision {
+        frame: published,
+        hold: (*state == TransportState::Playing).then(|| Hold {
+            error: app_error(
+                ErrorCode::AudioOutputLost,
+                json!({"hresult":utai_audio_device::hresult_text(failure)}),
+                "The output stream failed while it was in use.",
+            ),
+            progress: None,
+        }),
+    })
+}
+fn log_converter(log: &Logger, source_rate: u32, output: render::StreamSpec) {
+    let (fe, fd) = convert::ratio(source_rate, output.rate);
+    let bypass = fe == fd;
+    let length = if bypass { 0 } else { convert::sinc_len(fe, fd) };
+    let trim = if bypass {
+        0
+    } else {
+        convert::trim(fe, fd, length)
+    };
+    let (fill, clamped) = convert::fill_target(output.buffer_frames, output.rate);
+    write_log(
+        log,
+        Level::Info,
+        "render.converter",
+        json!({"sourceRateHz":source_rate,"outputRateHz":output.rate,"channels":output.channels,"channelMask":format!("0x{:08X}",output.mask),"kind":if bypass { "bypass" } else { "sinc" },"sincLength":length,"trimFrames":trim,"fillTargetFrames":fill,"fillTargetClamped":clamped}),
+        None,
+    );
 }
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("connection-validated parameters")

@@ -3612,6 +3612,7 @@ version = "0.0.0"
 dependencies = [
  "log",
  "wasapi",
+ "windows",
  "windows-sys 0.101.0",
 ]
 

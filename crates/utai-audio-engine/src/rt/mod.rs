@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Copy-only output loop. All owned handles and rings return to the caller.
 use rtrb::{Consumer, Producer};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
+};
+use utai_audio_device::OutputFormat;
 use utai_audio_device::rt::{RealtimeOutput, WaitResult};
 pub const BLOCK_FRAMES: usize = 512;
 pub const CHANNELS: usize = 2;
+pub const MAX_CHANNELS: usize = 8;
+pub const SOURCE_FRAMES: usize = 2048;
+#[cfg(feature = "diag")]
+pub mod diagnostic;
 /// A producer may publish a newer block after the consumer's transport load.
 pub fn transport_for_block(
     held: u64,
@@ -24,7 +32,14 @@ pub struct Block {
     pub start: i64,
     pub frames: usize,
     pub next: Option<i64>,
-    pub samples: [f32; BLOCK_FRAMES * CHANNELS],
+    pub channels: u16,
+    pub out_rate: u32,
+    pub phase: u64,
+    pub fe: u64,
+    pub fd: u64,
+    pub samples: [f32; BLOCK_FRAMES * MAX_CHANNELS],
+    pub src_frames: usize,
+    pub source: [f32; SOURCE_FRAMES * CHANNELS],
 }
 impl Default for Block {
     fn default() -> Self {
@@ -33,9 +48,31 @@ impl Default for Block {
             start: 0,
             frames: 0,
             next: None,
-            samples: [0.0; BLOCK_FRAMES * CHANNELS],
+            channels: 2,
+            out_rate: 0,
+            phase: 0,
+            fe: 1,
+            fd: 1,
+            samples: [0.0; BLOCK_FRAMES * MAX_CHANNELS],
+            src_frames: 0,
+            source: [0.0; SOURCE_FRAMES * CHANNELS],
         }
     }
+}
+pub fn block_position(block: &Block, k: usize) -> i64 {
+    if k == block.frames
+        && let Some(next) = block.next
+    {
+        return next;
+    }
+    (k as u128)
+        .checked_mul(u128::from(block.fe))
+        .and_then(|n| n.checked_add(u128::from(block.phase)))
+        .and_then(|n| n.checked_div(u128::from(block.fd)))
+        .and_then(|n| i128::try_from(n).ok())
+        .and_then(|n| n.checked_add(i128::from(block.start)))
+        .and_then(|n| i64::try_from(n).ok())
+        .unwrap_or(i64::MAX)
 }
 #[derive(Default)]
 pub struct Shared {
@@ -51,6 +88,15 @@ pub struct Shared {
     pub failure: AtomicU32,
     pub tap_active: AtomicBool,
     pub tap_broken: AtomicBool,
+    pub pushed_frames: AtomicU64,
+    pub released_frames: AtomicU64,
+    pub frames_written: AtomicU64,
+    pub buffer_frames: AtomicU32,
+    pub period_frames: AtomicU32,
+    pub resampler_delay: AtomicU32,
+    pub trim_frames: AtomicU32,
+    pub render_ecoqos: AtomicU32,
+    pub device: Arc<utai_audio_device::rt::DeviceStats>,
 }
 impl Shared {
     pub fn publish_transport(&self, generation: u64, playing: bool) {
@@ -90,13 +136,18 @@ pub fn run<R: RealtimeOutput>(
     mut consumer: Consumer<Block>,
     shared: &Shared,
     mut tap: Option<Producer<f32>>,
+    format: OutputFormat,
 ) -> Returned<R> {
-    let mut current: Option<Block> = None;
+    let mut current = false;
     let mut cursor = 0;
     let mut observed = 0;
     let mut wrote_generation = false;
-    let mut scratch = [0.0; BLOCK_FRAMES * CHANNELS];
+    let mut scratch = [0.0; BLOCK_FRAMES * MAX_CHANNELS];
     let mut failure = output.enter_thread().err();
+    if !(1..=MAX_CHANNELS as u16).contains(&format.channels) {
+        failure = Some(0x80070057);
+    }
+    let channels = usize::from(format.channels);
     'periods: while failure.is_none() {
         let requested = match output.wait() {
             WaitResult::Frames(n) => n,
@@ -117,14 +168,23 @@ pub fn run<R: RealtimeOutput>(
                 observed = generation;
                 wrote_generation = false;
             }
-            if current.as_ref().is_some_and(|b| b.generation != generation) {
-                current = None;
+            if current && consumer.peek().is_ok_and(|b| b.generation != generation) {
+                commit(&mut consumer, shared);
+                current = false;
                 cursor = 0;
                 shared.stale_dropped.fetch_add(1, Ordering::Relaxed);
             }
-            while current.is_none() {
-                match consumer.pop() {
-                    Ok(block) if block.frames > 0 && block.frames <= BLOCK_FRAMES => {
+            while !current {
+                match consumer.peek() {
+                    Ok(block)
+                        if block.frames > 0
+                            && block.frames <= BLOCK_FRAMES
+                            && block.channels == format.channels
+                            && usize::from(block.channels) <= MAX_CHANNELS
+                            && block.out_rate == format.sample_rate
+                            && block.fd != 0
+                            && block.src_frames <= SOURCE_FRAMES =>
+                    {
                         let (state, keep) = transport_for_block(
                             (generation << 1) | u64::from(playing),
                             block.generation,
@@ -137,67 +197,66 @@ pub fn run<R: RealtimeOutput>(
                             wrote_generation = false;
                         }
                         if !keep {
+                            commit(&mut consumer, shared);
                             shared.stale_dropped.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
-                        current = Some(block);
+                        current = true;
                         cursor = 0;
                     }
                     Ok(_) => {
+                        commit(&mut consumer, shared);
                         shared.stale_dropped.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(_) => break,
                 }
             }
             let mut count = remaining.min(BLOCK_FRAMES);
-            let block_audio = playing && current.is_some();
-            if playing && let Some(block) = current.as_ref() {
+            let block_audio = playing && current;
+            if block_audio && let Ok(block) = consumer.peek() {
                 count = count.min(block.frames.saturating_sub(cursor));
                 // Defensive zero-frame handling does not panic even for a malformed producer.
                 if count == 0 {
-                    current = None;
+                    commit(&mut consumer, shared);
+                    current = false;
                     cursor = 0;
                     continue;
                 }
-                let samples = &block.samples[cursor * CHANNELS..(cursor + count) * CHANNELS];
-                scratch[..count * CHANNELS].copy_from_slice(samples);
+                let samples = &block.samples[cursor * channels..(cursor + count) * channels];
+                scratch[..count * channels].copy_from_slice(samples);
             } else {
-                scratch[..count * CHANNELS].fill(0.0);
+                scratch[..count * channels].fill(0.0);
                 if playing && wrote_generation {
                     underrun = true;
                 }
             }
             // A later live mix is inserted here, including while transport is stopped.
-            if let Err(code) = output.write(&scratch[..count * CHANNELS]) {
+            if let Err(code) = output.write(&scratch[..count * channels]) {
                 failure = Some(code);
                 break 'periods;
             }
+            shared
+                .frames_written
+                .fetch_add(count as u64, Ordering::Relaxed);
             remaining -= count;
-            if block_audio && let Some(block) = current.as_ref() {
-                let samples = &block.samples[cursor * CHANNELS..(cursor + count) * CHANNELS];
-                if shared.transport.load(Ordering::SeqCst) >> 1 == generation
-                    && shared.tap_active.load(Ordering::Acquire)
-                    && !shared.tap_broken.load(Ordering::Relaxed)
-                    && let Some(tap) = tap.as_mut()
-                    && tap.push_entire_slice(samples).is_err()
-                {
-                    shared.tap_broken.store(true, Ordering::Release);
-                }
+            if block_audio && let Ok(block) = consumer.peek() {
                 cursor += count;
                 wrote_generation = true;
-                shared.publish_position(
-                    generation,
-                    if cursor == block.frames {
-                        block
-                            .next
-                            .unwrap_or(block.start.saturating_add(cursor as i64))
-                    } else {
-                        block.start.saturating_add(cursor as i64)
-                    },
-                );
+                shared.publish_position(generation, block_position(block, cursor));
                 if cursor == block.frames {
+                    if shared.transport.load(Ordering::SeqCst) >> 1 == generation
+                        && shared.tap_active.load(Ordering::Acquire)
+                        && !shared.tap_broken.load(Ordering::Relaxed)
+                        && let Some(tap) = tap.as_mut()
+                        && tap
+                            .push_entire_slice(&block.source[..block.src_frames * CHANNELS])
+                            .is_err()
+                    {
+                        shared.tap_broken.store(true, Ordering::Release);
+                    }
                     shared.blocks_written.fetch_add(1, Ordering::Relaxed);
-                    current = None;
+                    commit(&mut consumer, shared);
+                    current = false;
                     cursor = 0;
                 }
             }
@@ -205,6 +264,9 @@ pub fn run<R: RealtimeOutput>(
         if underrun {
             shared.underruns.fetch_add(1, Ordering::Relaxed);
         }
+    }
+    if current {
+        commit(&mut consumer, shared);
     }
     if let Some(code) = failure {
         shared.failure.store(code, Ordering::Release);
@@ -214,5 +276,14 @@ pub fn run<R: RealtimeOutput>(
         output,
         consumer,
         tap,
+    }
+}
+fn commit(consumer: &mut Consumer<Block>, shared: &Shared) {
+    let frames = consumer.peek().map_or(0, |b| b.frames);
+    if let Ok(chunk) = consumer.read_chunk(1) {
+        chunk.commit_all();
+        shared
+            .released_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
     }
 }
