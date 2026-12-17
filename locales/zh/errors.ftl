@@ -38,6 +38,9 @@ error-shell-pin-check-failed = 网页引擎的设置与 UtaiEditor 自带的不�
 error-shell-runtime-missing = UtaiEditor 自带的网页引擎缺失或不完整，因此没有启动窗口：{ $path }
     .action = 请重新安装或重新解压 UtaiEditor。您的工程和设置不受影响。
 
+error-shell-runtime-acl-failed = UtaiEditor 无法让自带的网页引擎访问 { $path }（系统错误 { $os_error }）。Windows 可能因此不让窗口打开。
+    .action = 如果窗口没有打开，请关闭 UtaiEditor，把它的整个文件夹复制到属于您自己的文件夹里，再从复制出来的那份启动。您的设置和声库都在这个文件夹里，请完整复制。
+
 error-shell-window-failed = 无法打开窗口。
     .action = 请再试一次。如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
 

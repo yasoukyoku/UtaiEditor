@@ -78,6 +78,13 @@ export const errorCodes = {
     ],
     "fluentId": "error-shell-runtime-missing"
   },
+  "SHELL_RUNTIME_ACL_FAILED": {
+    "params": [
+      "path",
+      "os_error"
+    ],
+    "fluentId": "error-shell-runtime-acl-failed"
+  },
   "SHELL_WINDOW_FAILED": {
     "params": [],
     "fluentId": "error-shell-window-failed"

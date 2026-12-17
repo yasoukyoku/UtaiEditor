@@ -139,7 +139,8 @@ python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNT
 and opens windows. Then start everything with `ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to
 `ROOT/logs/`. Closing the window ends only the shell so far: the guardian, core and audio stay until the guardian is
 ended, which ends them too. The shell can also be started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables
-above. `shell/tauri/icons/icon.ico` is a placeholder until the application icon is drawn.
+above. Start the root once through the guardian first: it gives the engine's helper processes the access to `webview2/` that
+Windows 10 asks for (docs/dev/guardian.md). `shell/tauri/icons/icon.ico` is a placeholder until the application icon is drawn.
 
 The real core (`crates/utai-core`, docs/dev/core.md) answers play and stop only while an audio process is connected (the
 audio process of `crates/utai-audio-engine`, docs/dev/audio.md, or the test-only `workers/stand-in-audio`), and export

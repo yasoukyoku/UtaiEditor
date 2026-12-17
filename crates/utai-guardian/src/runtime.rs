@@ -2,6 +2,7 @@
 use crate::{
     Options,
     plan::{Entry, Plan},
+    runtime_access,
     server::Server,
 };
 use serde_json::{Value, json};
@@ -198,6 +199,27 @@ fn child_environment(
         .extend(entry.env.iter().map(|(n, v)| (n.into(), v.into())));
     env
 }
+/// Windows lets the sandboxed processes of the web engine read its folder only with a grant (ADR-0015 item 10). Without one
+/// the engine may still run, depending on its version and on Windows, so the shell is started in any case.
+fn check_runtime_access(shared: &Shared, folder: &std::path::Path) {
+    let begun = Instant::now();
+    let access = runtime_access::ensure(folder);
+    shared.log(
+        Level::Info,
+        "shell.runtimeAccess",
+        "The access to the folder of the web engine was checked.",
+        json!({"folder":folder,"entries":access.entries,"granted":access.granted,"failed":access.failures.len(),"elapsedMs":begun.elapsed().as_millis() as u64}),
+        None,
+    );
+    if let Some(first) = access.failures.first() {
+        let os_error = first.error.raw_os_error().unwrap_or(0);
+        shared.failed_call(error(
+            ErrorCode::ShellRuntimeAclFailed,
+            json!({"path":first.path,"os_error":os_error}),
+            format!("{} failed with OS error {os_error}.", first.call),
+        ));
+    }
+}
 pub fn run(options: Options) -> Result<(), ()> {
     let logs = options.app_root.join("logs");
     let data = options.app_root.join("data");
@@ -253,6 +275,12 @@ pub fn run(options: Options) -> Result<(), ()> {
         .map_err(|e| shared.failed_call(e))?;
     let mut waiters = Vec::new();
     for (entry, exe, environment) in resolved {
+        if entry.role.0 == "shell"
+            && let Some(folder) = exe.parent().map(|p| p.join("webview2"))
+            && folder.is_dir()
+        {
+            check_runtime_access(&shared, &folder);
+        }
         let mut registered = None;
         let mut started = Instant::now();
         let child = match job.spawn_registered(

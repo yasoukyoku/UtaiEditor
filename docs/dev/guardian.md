@@ -55,6 +55,27 @@ beside their executable (ADR-0015 item 8). Plan environment entries are applied
 last and cannot name any of these variables or removed prefixes.
 `UTAI_CRASH_SOCKET` is not set.
 
+Right before a shell child is started, the guardian checks the `webview2` folder
+beside its executable, if there is one (ADR-0015 item 10): `S-1-15-2-1` and
+`S-1-15-2-2`, all application packages and all restricted ones, must have read
+and execute access to the folder and to every entry in it. What is missing is
+added to the entry's own access list, and links are not followed. The entries of
+that list stay, while what it inherits is renewed from the folder it is in now.
+Every entry is read, because a file that was moved in from another folder of the
+volume keeps its old access list and no grant on the folder reaches it. An entry
+that lacks the access is not changed if it denies any of it to these two, or if
+it has no access list at all. An ordinary app container could still open a file
+that has the grant and such a denial (measured on Windows 11), so a report does
+not prove that the engine is blocked. Nothing is checked on a volume without
+access lists, such as FAT and exFAT; the number of entries is then 0.
+`shell.runtimeAccess` logs the folder, the number of entries, how many access
+lists were changed (usually only that of the folder, because the rest inherits
+from it), how many entries failed, and the time. If any failed because they deny the access or could not be
+read or changed, `guardian.failed` has `SHELL_RUNTIME_ACL_FAILED` with the path
+and the OS error of the first; the others are checked all the same. The shell is
+started in any case: whether the engine needs the grant depends on its version
+and on Windows.
+
 One unnamed, non-inheritable job has only `KILL_ON_JOB_CLOSE`; the guardian never
 duplicates its handle. `CreateProcessW` creates each child suspended and inside
 the job, with no console window, a Unicode environment and extended startup
@@ -143,8 +164,9 @@ clients are refused. RPC application errors include the English detail and an
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `proc.started`, `proc.ready`, `proc.readyTimeout`, `proc.startFailed`,
 `proc.ended`, `listener.acceptFailed`, `session.refused`, `session.ended`,
-`session.replyFailed` and `job.memberSkipped`. Process events contain role, instance, PID and `processStartTime`;
-start failures instead contain role, instance, call and OS error. End events add
+`session.replyFailed`, `job.memberSkipped` and `shell.runtimeAccess`. Process
+events contain role, instance, PID and `processStartTime`; start failures
+instead contain role, instance, call and OS error. End events add
 `exitCode`, `exitCodeName`, optional `endClass`, `stdioLogPath` and `lastLogLines`.
 Start failures use `PROC_START_FAILED`; other supervision calls use
 `PROC_CALL_FAILED`. A process waiter reads the actual handle's exit code, then
