@@ -170,6 +170,8 @@ fn commands_snapshots_fanout_graph_and_rejections() {
     let mut client = test.client("shell");
     let mut observer = test.client("shell");
     test.running(&mut client);
+    // Core registers a session only after its handshake; the first status shows that it has.
+    test.running(&mut observer);
     let (track, clip) = test.project(&mut client);
     for revision in 1..=3 {
         let changed = observer.notice::<DocChangedMethod>(5);
