@@ -38,6 +38,9 @@ error-shell-pin-check-failed = UtaiEditor did not start its window because the w
 error-shell-runtime-missing = UtaiEditor did not start its window because the web engine that belongs to it is missing or incomplete: { $path }
     .action = Install or unpack UtaiEditor again. Your projects and settings are not affected.
 
+error-shell-runtime-acl-failed = UtaiEditor could not give its web engine access to { $path } (system error { $os_error }). Windows may not let the window open.
+    .action = If no window opens, close UtaiEditor, copy its whole folder into a folder that belongs to you and start the copy. Your settings and voicebanks are inside that folder, so copy all of it.
+
 error-shell-window-failed = UtaiEditor could not open a window.
     .action = Try again. If it keeps happening, save your work, restart UtaiEditor and report the problem with the log files.
 

@@ -402,6 +402,71 @@ fn start_failure_does_not_prevent_the_next_child() {
     app.cleanup();
 }
 
+/// Only a shell with the engine's folder beside it has that folder checked, each time before it starts.
+#[test]
+fn the_folder_of_the_web_engine_is_checked_before_the_shell_starts() {
+    let test = Test::new(60);
+    let run = utai_ipc::RunId::generate().unwrap();
+    let root = std::env::temp_dir().join(format!("guardian-engine-test-{run}"));
+    fs::create_dir_all(root.join("webview2").join("locales")).unwrap();
+    fs::write(root.join("webview2").join("engine.dll"), "engine").unwrap();
+    let program = root.join("test-child.exe");
+    fs::copy(test_child(), &program).unwrap();
+    for start in 0..3 {
+        if start == 2 {
+            let denied = std::process::Command::new("icacls")
+                .arg(root.join("webview2").join("engine.dll"))
+                .args(["/deny", "*S-1-15-2-1:(RX)"])
+                .output()
+                .unwrap();
+            assert!(denied.status.success(), "{denied:?}");
+        }
+        let mut other = entry("other", &["exitCode", "0"], false);
+        let mut shell = entry("shell", &["exitCode", "0"], false);
+        let mut plain = entry("plain", &["exitCode", "0"], false);
+        other["exe"] = json!(program);
+        shell["exe"] = json!(program);
+        for shell in [&mut shell, &mut plain] {
+            shell["role"] = "shell".into();
+        }
+        let app = App::start(&test, vec![other, shell, plain], false);
+        assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+        let lines = app.logs();
+        let checks: Vec<_> = (0..lines.len())
+            .filter(|&i| lines[i]["evt"] == "shell.runtimeAccess")
+            .collect();
+        assert_eq!(checks.len(), 1, "start {start}");
+        let check = &lines[checks[0]]["f"];
+        assert_eq!(check["folder"], json!(root.join("webview2")));
+        assert_eq!(check["entries"], 3);
+        assert_eq!(check["failed"], u32::from(start == 2));
+        if start > 0 {
+            assert_eq!(check["granted"], 0);
+        }
+        let started = lines
+            .iter()
+            .position(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "shell")
+            .unwrap();
+        assert!(checks[0] < started);
+        let failed: Vec<_> = lines
+            .iter()
+            .filter(|v| v["evt"] == "guardian.failed")
+            .collect();
+        assert_eq!(failed.len(), usize::from(start == 2));
+        if let Some(failed) = failed.first() {
+            assert_eq!(failed["code"], "SHELL_RUNTIME_ACL_FAILED");
+            let params = &failed["f"]["error"]["params"];
+            assert_eq!(
+                params["path"],
+                json!(root.join("webview2").join("engine.dll"))
+            );
+            assert_eq!(params["os_error"], 5);
+        }
+        app.cleanup();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn executable_without_a_parent_is_storage_corrupt() {
     let test = Test::new(60);

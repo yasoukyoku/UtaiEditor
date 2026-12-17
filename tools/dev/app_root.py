@@ -4,7 +4,8 @@
 OUT gets UtaiEditor.exe, the guardian, and app/<version>/ with utai-core.exe, audio.exe, utai-ui.exe, webview2/, ui/ and
 plan.json, the launch plan that starts the three in this order. The runtime is hard-linked when OUT is on its volume and
 copied otherwise; the programs and the pages are copied. Everything under OUT/app/<version> is replaced, the rest of OUT
-(logs and the user data of the runtime among it) is kept.
+(logs and the user data of the runtime among it) is kept. Hard-linked files share one access list with the unpacked
+runtime and with every other root linked to it, so to see the guardian give a new runtime access, use another volume.
 """
 import argparse
 import json

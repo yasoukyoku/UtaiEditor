@@ -38,6 +38,9 @@ error-shell-pin-check-failed = Web エンジンの設定が UtaiEditor に付属
 error-shell-runtime-missing = UtaiEditor に付属する Web エンジンが見つからないか、不完全なため、ウィンドウを起動しませんでした：{ $path }
     .action = UtaiEditor をインストールし直すか、展開し直してください。プロジェクトと設定には影響ありません。
 
+error-shell-runtime-acl-failed = UtaiEditor は付属の Web エンジンに { $path } へのアクセスを許可できませんでした（システムエラー { $os_error }）。このため、Windows がウィンドウを開かせない可能性があります。
+    .action = ウィンドウが開かない場合は、UtaiEditor を終了し、そのフォルダー全体をご自身のフォルダーにコピーして、コピーした方を起動してください。設定と音源もそのフォルダーに入っているため、必ず全体をコピーしてください。
+
 error-shell-window-failed = ウィンドウを開けませんでした。
     .action = もう一度試してください。繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。
 

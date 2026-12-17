@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 mod plan;
 mod runtime;
+mod runtime_access;
 mod server;
 use std::{ffi::OsString, path::PathBuf};
 use utai_ipc::RunId;
