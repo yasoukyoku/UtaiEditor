@@ -21,8 +21,11 @@ use windows::core::{Error, HSTRING, Interface, PWSTR, Result};
 /// no proxy is asked. Without them a navigation that the shell blocks still sends its request, and the request that
 /// follows a blocked popup goes past the shell to port 80 of this machine (both measured on 158). Files of the UI are
 /// not affected, because the shell answers for its origin before any name is looked up.
+///
+/// The name must be `^NOTFOUND`. Chromium has no other name that fails on the spot: the older `~NOTFOUND` is taken for a
+/// host and asked from the resolver of the machine, and the request goes wherever that answer points.
 const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
-    --host-resolver-rules=\"MAP * ~NOTFOUND\" --no-proxy-server";
+    --host-resolver-rules=\"MAP * ^NOTFOUND\" --no-proxy-server";
 
 /// Must run on the main thread with COM initialised, outside every WebView2 event handler.
 pub fn create(runtime: &Path, user_data: &Path) -> Result<ICoreWebView2Environment> {
