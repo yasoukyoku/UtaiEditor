@@ -19,6 +19,7 @@ diag = []
 serde_json.workspace = true
 tauri = { version = "=2.13.0", default-features = false, features = ["wry"] }
 utai-ipc = { path = "../../crates/utai-ipc" }
+utai-log = { path = "../../crates/utai-log" }
 utai-protocol = { path = "../../crates/utai-protocol" }
 webview2-com = "=0.39.1"
 windows = { version = "=0.62.2", features = [

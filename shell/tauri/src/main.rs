@@ -59,8 +59,15 @@ fn main() {
 }
 
 fn run() -> Result<(), Refusal> {
-    let program = std::env::current_exe()
-        .map_err(|e| Refusal::pin("environment", format!("the program folder is unknown: {e}")))?;
+    let var = |name: &str| std::env::var(name).ok();
+    log::open(var);
+    log::report_panics();
+    let program = std::env::current_exe().map_err(|e| {
+        Refusal::pin(
+            "environment",
+            format!("the program folder is unknown: {}", log::english(&e)),
+        )
+    })?;
     let folder = program.parent().map(PathBuf::from).unwrap_or_default();
     let name = program.file_name().unwrap_or_default().to_string_lossy();
     let runtime = folder.join("webview2");
@@ -84,7 +91,6 @@ fn run() -> Result<(), Refusal> {
         runtime: runtime.clone(),
     };
     // Without a run id the shell still shows its windows; requests for core are answered at once (docs/dev/shell.md).
-    let var = |name: &str| std::env::var(name).ok();
     relay::init(relay::config(var), var("UTAI_DIAG").as_deref() == Some("1"));
 
     let mut context = tauri::generate_context!();
@@ -122,7 +128,7 @@ fn run() -> Result<(), Refusal> {
             Ok(())
         })
         .build(context)
-        .map_err(|e| Refusal::window(format!("Tauri: {e}")))?;
+        .map_err(|e| Refusal::window(format!("Tauri: {}", log::english(&e))))?;
     app.run(|_, _| {});
     Ok(())
 }

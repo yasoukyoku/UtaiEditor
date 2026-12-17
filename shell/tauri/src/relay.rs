@@ -419,7 +419,7 @@ fn answer(label: &str, page: &str, message: &Envelope) {
 pub fn post(label: &str, webview: &ICoreWebView2, text: String) {
     // SAFETY: a live webview of this thread and a null-terminated string; the call only queues the message.
     if let Err(error) = unsafe { webview.PostWebMessageAsString(&HSTRING::from(text)) } {
-        let error = error.to_string();
+        let error = log::english(&error);
         log::event("page.notReached", json!({"view": label, "error": error}));
     }
 }
