@@ -50,7 +50,6 @@ pub enum LinkEvent<S> {
         generation: u64,
         reason: String,
         error: Option<ErrorObject>,
-        report: Value,
     },
     /// An attempt to connect failed. A permanent cause is one that the next attempt will meet again.
     Unreachable {
@@ -415,7 +414,6 @@ impl<S: CoreSender> Relay<S> {
                 generation,
                 reason,
                 error,
-                report,
             } if current == Some(generation) => {
                 let ended: Vec<_> = self
                     .pending
@@ -428,7 +426,6 @@ impl<S: CoreSender> Relay<S> {
                         "generation": generation,
                         "reason": reason,
                         "error": error,
-                        "report": report,
                         "failedRequests": ended.len(),
                         "orphanReplies": std::mem::take(&mut self.orphan_replies),
                         "protocolErrors": std::mem::take(&mut self.protocol_errors),
@@ -679,7 +676,6 @@ mod tests {
             generation,
             reason: "peerClosed".into(),
             error: None,
-            report: json!({}),
         }
     }
     /// The answers as "label page id code-or-ok".

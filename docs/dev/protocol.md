@@ -358,8 +358,8 @@ Its other fields are `stats`, `unsentFrames`, `inboundWaits`, `discardedEvents`
 and `panickedThreads`. Outbound stats include queued frames that never fully
 left, identified by `unsentFrames`. When `panickedThreads` is not 0, received
 frames may be missing from every count. These counts are final only after the link
-has ended and `close` returned. Guardian, core and audio log each admitted Ready
-link's final report as `link.stats` (see their process documents).
+has ended and `close` returned. Guardian, core, audio and the shell log each
+admitted Ready link's final report as `link.stats` (see their documents).
 Shell relays must count both their renderer hop and pipe hop. On the renderer
 hop, messages are whole strings without framing. The window's client
 (`ui/src/bridge/rpcClient.ts`) checks the UTF-8 size and the types of what it

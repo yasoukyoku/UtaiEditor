@@ -10,6 +10,7 @@ use crate::views::{self, with_view};
 use crate::{PAGE, SHELL};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri::http::StatusCode;
@@ -109,9 +110,10 @@ fn process_start_time() -> String {
 
 thread_local! {
     static RELAY: RefCell<Option<Relay<Sender>>> = const { RefCell::new(None) };
-    static LINK: RefCell<Option<Handle>> = const { RefCell::new(None) };
     static STARTING: RefCell<Option<(RunId, Hello)>> = const { RefCell::new(None) };
 }
+/// Not bound to the main thread: the thread that watches its steps ends the shell when one hangs.
+static LINK: Mutex<Option<Arc<Handle>>> = Mutex::new(None);
 
 /// Makes the relay; the link itself starts with start_link, once the main window stands.
 pub fn init(config: CoreConfig, diag: bool) {
@@ -139,9 +141,13 @@ pub fn start_link(app: &AppHandle) {
         name: PipeName::new(&run, PipeSuffix::Core),
         wait: timing.tick,
     };
-    match link::start(pipe, MainThread(app.clone()), hello, run, timing) {
-        Ok(handle) => LINK.set(Some(handle)),
+    let report = |report| log::event("link.stats", report);
+    // Held until the handle is stored, so that a thread that ends the shell meanwhile finds the link.
+    let mut stored = LINK.lock().unwrap_or_else(|e| e.into_inner());
+    match link::start(pipe, MainThread(app.clone()), report, hello, run, timing) {
+        Ok(handle) => *stored = Some(Arc::new(handle)),
         Err(error) => {
+            drop(stored);
             // The system's text of the error may be in another language; the log and the pages get its kind and number.
             let kind = format!("{:?}", error.kind());
             let fields = json!({"kind": kind, "osError": error.raw_os_error()});
@@ -155,13 +161,13 @@ pub fn start_link(app: &AppHandle) {
 /// Stops the link before the shell ends: nothing core sends counts any more, and the connection is closed at once.
 pub fn stop() {
     let generation = with_relay(|relay| relay.stop());
-    let closed = LINK.take().and_then(|handle| handle.stop());
-    if let Some((unsent, stats)) = closed {
-        log::event(
-            "core.closed",
-            json!({"generation": generation, "unsent": unsent, "stats": stats}),
-        );
+    if end_link() {
+        log::event("core.closed", json!({"generation": generation}));
     }
+}
+/// Closes the connection to core, if there is one, and writes its counts. Any thread may call this before the process ends.
+pub fn end_link() -> bool {
+    link::stop_stored(&LINK)
 }
 
 struct MainThread(AppHandle);
