@@ -680,13 +680,18 @@ recoverable regions are not exercised by these tests.
 - Item 19 reads driver provider/version from the endpoint property store,
   not the parent device node; they may be absent. Spatial sound is represented
   only by maximum dynamic object count, not its enabled state.
-- The audible stop tail has not been measured on a device. The loopback
-  tolerance awaits that first measurement before its acceptance bound is set.
-  The stream keeps running while idle; its Modern Standby effect is unhandled.
+- The audible stop tail has been measured once, on one desktop output (48000 Hz,
+  B 1056, P 480): 41.5 ms by packet timestamps, against a tolerance of 82.7 ms.
+  The acceptance bound is set after more runs and devices.
+- Removing or disabling an output in use has not been tried on a real device:
+  the two loss drills are written but not run. Loss handling is tested only
+  with fakes and the diagnostic null form.
+- The stream keeps running while idle; its Modern Standby effect is unhandled.
 - Resampling is costly in unoptimized builds: the supplied measurements are
   about 2.3 times real time at 44100-to-48000, but only about 2700 output frames
-  per second at 384000-to-8000. Optimized builds were about 100 times faster;
-  the ignored release test still needs to establish throughput for this build.
+  per second at 384000-to-8000. The ignored release test measured 298 times
+  real time at 44100-to-48000 and 45 times at 384000-to-44100, its slowest
+  pair, on one desktop.
 - Exports are WAV only and refused above the RIFF limit; RF64 and W64 of
   ADR-0008 items 10 and 34 remain future work. Integer32 loses precision in
   float32, and float64 sources are cast down.
