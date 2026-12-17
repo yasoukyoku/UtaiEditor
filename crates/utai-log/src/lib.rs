@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Unbuffered, thread-safe rolling logs. Retention belongs to the caller.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    borrow::Cow,
     fs::{File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -65,6 +66,10 @@ impl TextLog {
     pub fn new(folder: &Path, name: &str, run: &str, limit: u64) -> io::Result<Self> {
         Self::create(folder, name, run, limit, true)
     }
+    /// The JSON log of a process that hands over finished lines, under the name that it would give its own file.
+    pub fn events(folder: &Path, name: &str, run: &str, limit: u64) -> io::Result<Self> {
+        Self::create(folder, name, run, limit, false)
+    }
     fn create(folder: &Path, name: &str, run: &str, limit: u64, stdio: bool) -> io::Result<Self> {
         if !component(name)
             || run.len() != 32
@@ -122,6 +127,27 @@ impl TextLog {
             .path
             .clone())
     }
+}
+
+/// What makes a line an event. Every other field is skipped unread, so that it may hold what a script writes, such as
+/// half of a surrogate pair, and be nested at any depth.
+#[derive(Deserialize)]
+#[expect(dead_code, reason = "only that they are texts matters")]
+struct Event<'a> {
+    #[serde(borrow)]
+    t: Cow<'a, str>,
+    #[serde(borrow)]
+    lvl: Cow<'a, str>,
+    #[serde(borrow)]
+    evt: Cow<'a, str>,
+}
+
+/// Whether a text is one line of a JSON log: an object with a time, a level and an event.
+pub fn is_event(line: &str) -> bool {
+    // The struct alone would also take an array of three texts.
+    line.trim_start().starts_with('{')
+        && !line.contains(['\r', '\n'])
+        && serde_json::from_str::<Event>(line).is_ok()
 }
 
 pub struct Logger {
@@ -289,6 +315,34 @@ mod tests {
                 format_timestamp(&local, 600_000_000 * 1000, 600_000_000 * (1000 + minutes)),
                 format!("2026-01-31T20:05:01.123{suffix}")
             );
+        }
+    }
+    #[test]
+    fn an_event_is_an_object_with_a_time_a_level_and_an_event() {
+        let whole =
+            r#"{"t":"2026-01-31T20:05:01.123+09:00","lvl":"info","evt":"a.b","f":{"x":[1]}}"#;
+        assert!(is_event(whole));
+        let deep = format!("{}{}", "[".repeat(300), "]".repeat(300));
+        for odd in [
+            r#"{"t":"now","lvl":"info","evt":"a.b","msg":"cut \ud83d"}"#.to_string(),
+            r#"{"t":"now","lvl":"info","evt":"a.b","f":{"name":"\udc00x"}}"#.to_string(),
+            format!(r#"{{"t":"now","lvl":"info","evt":"a.b","f":{deep}}}"#),
+        ] {
+            assert!(is_event(&odd), "{odd}");
+        }
+        for other in [
+            "",
+            "text",
+            r#"["t","info","a.b"]"#,
+            r#"{"lvl":"info","evt":"a.b"}"#,
+            r#"{"t":"now","evt":"a.b"}"#,
+            r#"{"t":"now","lvl":"info"}"#,
+            r#"{"t":1,"lvl":"info","evt":"a.b"}"#,
+            r#"{"t":"now","lvl":"info","evt":"a.b""#,
+            r#"{"t":"now","lvl":"info","evt":"a.b"} more"#,
+            "{\"t\":\"now\",\r\"lvl\":\"info\",\"evt\":\"a.b\"}",
+        ] {
+            assert!(!is_event(other), "{other:?}");
         }
     }
     #[test]

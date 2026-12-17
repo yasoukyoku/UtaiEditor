@@ -13,6 +13,8 @@ use std::{
 use utai_log::TextLog;
 pub const LAST_LINES: usize = 20;
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
+/// For stdout that carries the child's own log: an event with many fields is longer than a line of text.
+pub const MAX_EVENT_BYTES: usize = 256 * 1024;
 pub const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const CUT: &str = " [cut]";
 const INVALID_UTF8: &str = " [invalid utf-8]";
@@ -23,13 +25,16 @@ struct State {
 }
 pub(crate) struct Output {
     file: TextLog,
+    /// The child's own log, if it writes finished lines of it to stdout.
+    events: Option<TextLog>,
     state: Mutex<State>,
     changed: Condvar,
 }
 impl Output {
-    pub fn new(file: TextLog) -> Arc<Self> {
+    pub fn new(file: TextLog, events: Option<TextLog>) -> Arc<Self> {
         Arc::new(Self {
             file,
+            events,
             state: Mutex::new(State {
                 tail: VecDeque::new(),
                 ended: [false; 2],
@@ -38,7 +43,28 @@ impl Output {
             changed: Condvar::new(),
         })
     }
+    fn failed(&self, error: Error) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.error.get_or_insert(error);
+    }
     fn line(&self, stream: usize, bytes: &[u8], cut: bool, invalid: bool) {
+        if stream == 0
+            && !cut
+            && let Some(events) = &self.events
+            && let Ok(event) = std::str::from_utf8(bytes)
+            && utai_log::is_event(event)
+        {
+            match events.write_line(event) {
+                Ok(()) => return,
+                // It goes on as text, so that it is not lost.
+                Err(error) => self.failed(Error::io("write child event", error)),
+            }
+        }
+        let (bytes, cut) = if bytes.len() > MAX_LINE_BYTES {
+            (whole_scalars(&bytes[..MAX_LINE_BYTES]), true)
+        } else {
+            (bytes, cut)
+        };
         let decoded = String::from_utf8_lossy(bytes);
         // CR inside a line cannot become a physical line break in TextLog.
         let mut text = format!(
@@ -69,21 +95,25 @@ impl Output {
         let output = self.clone();
         thread::Builder::new()
             .name(format!("child stream {stream}"))
-            .spawn(move || {
-                let result = drain(PipeRead(file), |bytes, cut, invalid| {
-                    output.line(stream, bytes, cut, invalid)
-                });
-                let mut state = output.state.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Err(error) = result {
-                    state
-                        .error
-                        .get_or_insert_with(|| Error::io("read child output", error));
-                }
-                state.ended[stream] = true;
-                output.changed.notify_all();
-            })
+            .spawn(move || output.read(PipeRead(file), stream))
             .map_err(|e| Error::io("start output thread", e))?;
         Ok(())
+    }
+    fn read(&self, source: impl Read, stream: usize) {
+        let limit = if stream == 0 && self.events.is_some() {
+            MAX_EVENT_BYTES
+        } else {
+            MAX_LINE_BYTES
+        };
+        let result = drain(source, limit, |bytes, cut, invalid| {
+            self.line(stream, bytes, cut, invalid)
+        });
+        if let Err(error) = result {
+            self.failed(Error::io("read child output", error));
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.ended[stream] = true;
+        self.changed.notify_all();
     }
     pub fn wait(&self, deadline: Instant) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -193,7 +223,7 @@ impl Read for PipeRead {
         }
     }
 }
-fn drain(file: impl std::io::Read, mut line: impl FnMut(&[u8], bool, bool)) -> std::io::Result<()> {
+fn drain(file: impl Read, limit: usize, mut line: impl FnMut(&[u8], bool, bool)) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut kept = Vec::with_capacity(MAX_LINE_BYTES);
     let (mut total, mut last, mut any) = (0usize, None, false);
@@ -213,12 +243,12 @@ fn drain(file: impl std::io::Read, mut line: impl FnMut(&[u8], bool, bool)) -> s
             utf8.feed(part);
             total = total.saturating_add(part.len());
             last = part.last().copied().or(last);
-            let take = part.len().min(MAX_LINE_BYTES + 1 - kept.len());
+            let take = part.len().min(limit + 1 - kept.len());
             kept.extend_from_slice(&part[..take]);
             if ended {
                 let content_len = total - usize::from(last == Some(b'\r'));
-                let cut = content_len > MAX_LINE_BYTES;
-                kept.truncate(content_len.min(MAX_LINE_BYTES));
+                let cut = content_len > limit;
+                kept.truncate(content_len.min(limit));
                 emit(&kept, cut, &utf8, &mut line);
                 kept.clear();
                 total = 0;
@@ -230,22 +260,21 @@ fn drain(file: impl std::io::Read, mut line: impl FnMut(&[u8], bool, bool)) -> s
         reader.consume(consumed);
     }
     if any {
-        kept.truncate(MAX_LINE_BYTES);
-        emit(&kept, total > MAX_LINE_BYTES, &utf8, &mut line);
+        kept.truncate(limit);
+        emit(&kept, total > limit, &utf8, &mut line);
     }
     Ok(())
 }
 fn emit(kept: &[u8], cut: bool, utf8: &Utf8, line: &mut impl FnMut(&[u8], bool, bool)) {
-    // A cut through a valid multibyte scalar should not invent invalid UTF-8.
-    let kept = if cut {
-        match std::str::from_utf8(kept) {
-            Err(e) if e.error_len().is_none() => &kept[..e.valid_up_to()],
-            _ => kept,
-        }
-    } else {
-        kept
-    };
+    let kept = if cut { whole_scalars(kept) } else { kept };
     line(kept, cut, utf8.invalid());
+}
+/// A cut through a valid multibyte scalar should not invent invalid UTF-8.
+fn whole_scalars(bytes: &[u8]) -> &[u8] {
+    match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
+        _ => bytes,
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -267,7 +296,7 @@ mod tests {
             for chunk_size in [1, MAX_LINE_BYTES + 1] {
                 let mut lines = vec![];
                 // Include a CR and LF delivered in different read buffers.
-                drain(Chunks(&input, chunk_size), |b, c, i| {
+                drain(Chunks(&input, chunk_size), MAX_LINE_BYTES, |b, c, i| {
                     lines.push((b.to_vec(), c, i))
                 })
                 .unwrap();
@@ -291,11 +320,128 @@ mod tests {
         ]
         .concat();
         let mut lines = Vec::new();
-        drain(input.as_slice(), |b, c, i| lines.push((b.to_vec(), c, i))).unwrap();
+        drain(input.as_slice(), MAX_LINE_BYTES, |b, c, i| {
+            lines.push((b.to_vec(), c, i))
+        })
+        .unwrap();
         assert_eq!(lines[0], (b"first".to_vec(), false, false));
         assert_eq!(lines[1].0.len(), MAX_LINE_BYTES);
         assert!(lines[1].1 && !lines[1].2);
         assert!(lines[2].2);
         assert_eq!(lines.len(), 3);
+    }
+
+    /// An empty folder of the test and a run id.
+    fn folder() -> (PathBuf, String) {
+        let run = format!("{:032x}", std::process::id());
+        let folder = std::env::temp_dir().join(format!(
+            "supervise-output-test-{run}-{:?}",
+            thread::current().id()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        (folder, run)
+    }
+
+    /// Lets an output read a stream and returns the child's own log and the text log.
+    fn written(input: &[u8], stream: usize, events: bool) -> (String, String, Vec<String>) {
+        let (folder, run) = folder();
+        let text = TextLog::new(&folder, "child", &run, u64::MAX).unwrap();
+        let events = events.then(|| TextLog::events(&folder, "child", &run, u64::MAX).unwrap());
+        let output = Output::new(text, events);
+        output.read(Chunks(input, 4096), stream);
+        let (path, tail, error) = output.snapshot().unwrap();
+        assert!(error.is_none(), "{error:?}");
+        let stem = format!("child.{}.0.jsonl", &run[..8]);
+        let own = std::fs::read_to_string(folder.join(stem)).unwrap_or_default();
+        let other = std::fs::read_to_string(path).unwrap();
+        drop(output);
+        std::fs::remove_dir_all(folder).unwrap();
+        (own, other, tail)
+    }
+    fn event(size: usize) -> String {
+        let head = r#"{"t":"now","lvl":"info","evt":"a.b","msg":""#;
+        format!("{head}{}\"}}", "x".repeat(size - head.len() - 2))
+    }
+    #[test]
+    fn events_on_stdout_go_to_the_log_of_the_child_unchanged() {
+        let (small, largest, over) = (
+            event(60),
+            event(MAX_EVENT_BYTES),
+            event(MAX_EVENT_BYTES + 1),
+        );
+        let long = "\u{e9}".repeat(MAX_LINE_BYTES);
+        let input =
+            format!("{small}\r\n\nplain\n{largest}\n{over}\n{long}\n{{\"t\":\"now\"}}\n{small}");
+        let (own, other, tail) = written(input.as_bytes(), 0, true);
+        assert_eq!(own, format!("{small}\n{largest}\n{small}\n"));
+        let other: Vec<_> = other.lines().collect();
+        assert_eq!(other.len(), 5);
+        assert_eq!(other[..2], ["out ", "out plain"]);
+        assert_eq!(other[2], format!("out {}{CUT}", &over[..MAX_LINE_BYTES]));
+        assert_eq!(
+            other[3],
+            format!("out {}{CUT}", "\u{e9}".repeat(MAX_LINE_BYTES / 2))
+        );
+        assert_eq!(other[4], "out {\"t\":\"now\"}");
+        assert_eq!(tail, other);
+    }
+    #[test]
+    fn events_are_text_on_stderr_and_for_a_child_that_writes_its_own_log() {
+        let input = format!("{}\n", event(60));
+        for (stream, events, name) in [(1, true, "err"), (0, false, "out")] {
+            let (own, other, _) = written(input.as_bytes(), stream, events);
+            assert_eq!((own.as_str(), other), ("", format!("{name} {input}")));
+        }
+    }
+    #[test]
+    fn an_event_with_a_broken_byte_is_text() {
+        let whole = event(60);
+        let input = [
+            &whole.as_bytes()[..50],
+            b"\xff",
+            &whole.as_bytes()[50..],
+            b"\n",
+        ]
+        .concat();
+        let (own, other, _) = written(&input, 0, true);
+        let text = format!(
+            "out {}\u{fffd}{}{INVALID_UTF8}\n",
+            &whole[..50],
+            &whole[50..]
+        );
+        assert_eq!((own.as_str(), other), ("", text));
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_written_is_text() {
+        let (folder, run) = folder();
+        let text = TextLog::new(&folder, "child", &run, u64::MAX).unwrap();
+        let events = TextLog::events(&folder, "child", &run, 1).unwrap();
+        // The name of the next file is taken.
+        std::fs::write(folder.join(format!("child.{}.1.jsonl", &run[..8])), "").unwrap();
+        let output = Output::new(text, Some(events));
+        let (first, second) = (event(60), event(61));
+        output.read(Chunks(format!("{first}\n{second}\n").as_bytes(), 4096), 0);
+        let (path, tail, error) = output.snapshot().unwrap();
+        assert_eq!(error.map(|error| error.call), Some("write child event"));
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            format!("out {second}\n")
+        );
+        assert_eq!(tail, [format!("out {second}")]);
+        let own = folder.join(format!("child.{}.0.jsonl", &run[..8]));
+        assert_eq!(std::fs::read_to_string(own).unwrap(), format!("{first}\n"));
+        drop(output);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_ended_with_the_child_is_text() {
+        let whole = event(60);
+        let (own, other, _) = written(&whole.as_bytes()[..50], 0, true);
+        assert_eq!(
+            (own.as_str(), other),
+            ("", format!("out {}\n", &whole[..50]))
+        );
     }
 }

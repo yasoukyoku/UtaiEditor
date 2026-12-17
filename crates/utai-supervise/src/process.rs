@@ -9,12 +9,12 @@ use crate::{
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    mem,
+    io, mem,
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
     sync::Arc,
     time::Instant,
@@ -239,10 +239,15 @@ impl Job {
         }
         let current_dir = wide(spec.current_dir.as_os_str())?;
         let environment = spec.environment.build()?;
-        let output = Output::new(
-            TextLog::new(&spec.log_dir, &spec.instance, &spec.run, LOG_ROTATION_BYTES)
-                .map_err(|e| Error::io("open child output", e))?,
-        );
+        let log = |create: fn(&Path, &str, &str, u64) -> io::Result<TextLog>| {
+            create(&spec.log_dir, &spec.instance, &spec.run, LOG_ROTATION_BYTES)
+                .map_err(|e| Error::io("open child output", e))
+        };
+        let events = spec
+            .events_on_stdout
+            .then(|| log(TextLog::events))
+            .transpose()?;
+        let output = Output::new(log(TextLog::new)?, events);
         let (out_read, out_write) = pipe()?;
         let (err_read, err_write) = pipe()?;
         let attributes = inheritable();
@@ -522,6 +527,8 @@ pub struct Spawn {
     pub current_dir: PathBuf,
     pub environment: Environment,
     pub log_dir: PathBuf,
+    /// The child hands over finished lines of its own log on stdout.
+    pub events_on_stdout: bool,
     pub role: String,
     pub instance: String,
     pub run: String,
@@ -747,6 +754,7 @@ mod tests {
             role: "test".into(),
             instance: "refused".into(),
             run: "0123456789abcdef0123456789abcdef".into(),
+            events_on_stdout: false,
         });
         let _ = std::fs::remove_dir_all(&folder);
         let error = started.err().expect("a child was created outside its job");
