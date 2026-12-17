@@ -4,6 +4,7 @@
 //! main thread is the only sender on the connection (docs/dev/protocol.md, "Relays").
 use crate::SHELL;
 use crate::core_relay::{CORE, LinkEvent};
+use crate::log::without_system_text;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -124,36 +125,110 @@ impl Drop for Release {
     }
 }
 
-/// What the main thread keeps of the link: enough to stop it.
-pub struct Handle {
-    gate: Arc<Gate>,
-    current: Arc<Mutex<Option<Arc<Connection>>>>,
+/// The connection to core and who ends it. Whoever takes it out of the slot closes it and writes its counts, so that a
+/// connection that reached Ready leaves exactly one line, also when the shell ends while the link thread ends it.
+struct Current {
+    slot: Mutex<Slot>,
+    changed: Condvar,
+    report: Box<dyn Fn(Value) + Send + Sync>,
 }
-impl Handle {
-    /// Stops the link and closes its connection at once. Returns the frames that did not reach core and the counts of
-    /// the connection, if one was open. The thread itself is not waited for: it ends with the process.
-    pub fn stop(&self) -> Option<(u64, Value)> {
-        self.gate.stop();
-        let connection = self
-            .current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()?;
-        let unsent = connection.close(Duration::ZERO);
-        Some((unsent, json!(connection.stats())))
+enum Slot {
+    Empty,
+    Open(Arc<Connection>, u64),
+    Ending,
+}
+impl Current {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Closes the connection that is open and reports it; true if there was one. If another thread is at it, waits
+    /// until that has reported, but not longer than it can take.
+    fn end(&self, drain: Duration) -> bool {
+        self.end_locked(self.lock(), drain)
+    }
+    fn end_locked(&self, mut slot: MutexGuard<'_, Slot>, drain: Duration) -> bool {
+        match std::mem::replace(&mut *slot, Slot::Ending) {
+            Slot::Open(connection, generation) => {
+                drop(slot);
+                self.close(&connection, generation, drain);
+                *self.lock() = Slot::Empty;
+                self.changed.notify_all();
+                true
+            }
+            Slot::Empty => {
+                *slot = Slot::Empty;
+                false
+            }
+            Slot::Ending => {
+                let until = Instant::now() + 2 * DRAIN;
+                while matches!(*slot, Slot::Ending) && Instant::now() < until {
+                    let left = until.saturating_duration_since(Instant::now());
+                    slot = self
+                        .changed
+                        .wait_timeout(slot, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                false
+            }
+        }
+    }
+    fn close(&self, connection: &Connection, generation: u64, drain: Duration) {
+        connection.close(drain);
+        // A handshake that did not finish has no line, as in the other processes.
+        if let Ok(ready) = connection.wait_ready(Some(Instant::now())) {
+            let (role, pid) = match &ready.peer {
+                PeerHello::Server(r) => (&r.role.0, r.pid),
+                PeerHello::Client(h) => (&h.role.0, h.pid),
+            };
+            let mut report = connection.link_report();
+            report["peer"] = json!(role);
+            report["peerPid"] = json!(pid);
+            report["generation"] = json!(generation);
+            (self.report)(report);
+        }
     }
 }
 
-/// Starts the link thread.
+/// What the shell keeps of the link: enough to stop it.
+pub struct Handle {
+    gate: Arc<Gate>,
+    current: Arc<Current>,
+}
+impl Handle {
+    /// Stops the link, closes its connection at once and reports it; true if one was open. The thread itself is not
+    /// waited for: it ends with the process.
+    pub fn stop(&self) -> bool {
+        // The slot is held while the gate is stopped: the link thread, which that wakes, must not take the connection
+        // first, or the stop would not know that one was open.
+        let slot = self.current.lock();
+        self.gate.stop();
+        self.current.end_locked(slot, Duration::ZERO)
+    }
+}
+/// Stops the link whose handle is stored there. The handle stays in its place, so that a second caller on another thread
+/// waits until the first has closed and reported the connection.
+pub fn stop_stored(link: &Mutex<Option<Arc<Handle>>>) -> bool {
+    let handle = link.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handle.is_some_and(|handle| handle.stop())
+}
+
+/// Starts the link thread. `report` gets the counts of each connection that reached Ready, once, after it was closed; it
+/// may be called on any thread.
 pub fn start(
     connect: impl Connect,
     post: impl Post,
+    report: impl Fn(Value) + Send + Sync + 'static,
     hello: Hello,
     run: RunId,
     timing: Timing,
 ) -> std::io::Result<Handle> {
     let gate = Arc::new(Gate::default());
-    let current = Arc::new(Mutex::new(None));
+    let current = Arc::new(Current {
+        slot: Mutex::new(Slot::Empty),
+        changed: Condvar::new(),
+        report: Box::new(report),
+    });
     let link = Link {
         connect,
         post,
@@ -176,7 +251,7 @@ struct Link<C, P> {
     run: RunId,
     timing: Timing,
     gate: Arc<Gate>,
-    current: Arc<Mutex<Option<Arc<Connection>>>>,
+    current: Arc<Current>,
 }
 
 /// A cause that the next attempt will meet again: another protocol version or a missing capability, a peer that says it
@@ -232,11 +307,11 @@ impl<C: Connect, P: Post> Link<C, P> {
                 .map(|s| s.to_string())
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a panic without a message".into());
+            // The message reaches the log and the pages.
+            let message = without_system_text(&message);
             self.send(vec![LinkEvent::Failed { message }]);
         }
-        if let Some(connection) = self.take_current() {
-            connection.close(Duration::ZERO);
-        }
+        self.current.end(Duration::ZERO);
     }
 
     /// Hands a batch over when the last one has been handled; false when the link is stopped or the main thread gone.
@@ -252,23 +327,6 @@ impl<C: Connect, P: Post> Link<C, P> {
             return false;
         }
         self.post.post(batch, release)
-    }
-
-    fn take_current(&self) -> Option<Arc<Connection>> {
-        self.current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-    }
-
-    /// Keeps the connection where `Handle::stop` finds it; false when the link was stopped meanwhile.
-    fn keep(&self, connection: &Arc<Connection>) -> bool {
-        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if self.gate.stopped() {
-            return false;
-        }
-        *current = Some(connection.clone());
-        true
     }
 
     /// Waits, telling the main thread at every tick; false when the link is stopped.
@@ -289,7 +347,7 @@ impl<C: Connect, P: Post> Link<C, P> {
         let (mut generation, mut failures, mut attempts) = (0, 0, 0);
         while !self.gate.stopped() {
             attempts += 1;
-            let (connection, peer) = match self.attempt() {
+            let (connection, peer) = match self.attempt(generation + 1) {
                 Ok(up) => up,
                 Err((error, permanent)) => {
                     let pause;
@@ -331,29 +389,38 @@ impl<C: Connect, P: Post> Link<C, P> {
         }
     }
 
-    /// One attempt: a stream, a hello, and a peer that says it is core.
-    fn attempt(&mut self) -> Result<(Arc<Connection>, Value), (ErrorObject, bool)> {
+    /// One attempt: a stream, a hello, and a peer that says it is core. `generation` is the number the connection gets
+    /// if it comes up.
+    fn attempt(
+        &mut self,
+        generation: u64,
+    ) -> Result<(Arc<Connection>, Value), (ErrorObject, bool)> {
         let fail = |error: ErrorObject| {
             let permanent = permanent(&error);
             (error, permanent)
         };
         let stream = self.connect.connect().map_err(fail)?;
-        let required: [String; 0] = [];
-        let connection = Connection::client(
-            stream,
-            self.hello.clone(),
-            required,
-            Some(CORE),
-            Some(self.run.clone()),
-            self.timing.options.clone(),
-        )
-        // The hello of this process is refused by its own checks, so it would be at every attempt.
-        .map_err(|e| (e, true))?;
-        let connection = Arc::new(connection);
-        if !self.keep(&connection) {
-            connection.close(Duration::ZERO);
-            return Err((peer_gone(CORE, "the shell is closing"), false));
-        }
+        let connection = {
+            // Made while the slot is held, so that a stop either finds the connection or prevents it.
+            let mut slot = self.current.lock();
+            if self.gate.stopped() {
+                return Err((peer_gone(CORE, "the shell is closing"), false));
+            }
+            let required: [String; 0] = [];
+            let connection = Connection::client(
+                stream,
+                self.hello.clone(),
+                required,
+                Some(CORE),
+                Some(self.run.clone()),
+                self.timing.options.clone(),
+            )
+            // The hello of this process is refused by its own checks, so it would be at every attempt.
+            .map_err(|e| (e, true))?;
+            let connection = Arc::new(connection);
+            *slot = Slot::Open(connection.clone(), generation);
+            connection
+        };
         let mut cause = None;
         loop {
             match connection.next_event(Some(Instant::now() + self.timing.tick)) {
@@ -365,8 +432,7 @@ impl<C: Connect, P: Post> Link<C, P> {
                     if role != CORE {
                         let detail = format!("the peer of the core pipe says that it is {role}");
                         let error = malformed(role, detail);
-                        self.take_current();
-                        connection.close(Duration::ZERO);
+                        self.current.end(Duration::ZERO);
                         return Err((error, true));
                     }
                     let peer = json!({
@@ -379,8 +445,7 @@ impl<C: Connect, P: Post> Link<C, P> {
                     return Ok((connection, peer));
                 }
                 Some(ConnectionEvent::Ended(reason)) => {
-                    self.take_current();
-                    connection.close(DRAIN);
+                    self.current.end(DRAIN);
                     let error = reason.error().cloned().or(cause).unwrap_or_else(|| {
                         peer_gone(CORE, "the connection ended during the handshake")
                     });
@@ -390,8 +455,7 @@ impl<C: Connect, P: Post> Link<C, P> {
                 Some(ConnectionEvent::Event(_)) => {}
                 None => {
                     if !self.send(vec![LinkEvent::Tick]) {
-                        self.take_current();
-                        connection.close(Duration::ZERO);
+                        self.current.end(Duration::ZERO);
                         return Err((peer_gone(CORE, "the shell is closing"), false));
                     }
                 }
@@ -422,21 +486,11 @@ impl<C: Connect, P: Post> Link<C, P> {
                 }
             }
             if let Some(reason) = end {
-                self.take_current();
-                let unsent = connection.close(DRAIN);
-                let counters = connection.counters();
-                let report = json!({
-                    "stats": connection.stats(),
-                    "unsentFrames": unsent,
-                    "inboundWaits": counters.inbound_waits,
-                    "discardedEvents": counters.discarded_events,
-                    "panickedThreads": counters.panicked_threads,
-                });
+                self.current.end(DRAIN);
                 batch.push(LinkEvent::Down {
                     generation,
                     reason: reason_name(&reason).into(),
                     error: reason.error().cloned(),
-                    report,
                 });
                 return self.send_after(batch, pause).then_some(reason);
             }
@@ -543,26 +597,42 @@ mod tests {
     struct Test {
         streams: mpsc::Sender<MemoryTransport>,
         batches: mpsc::Receiver<Batch>,
-        handle: Handle,
+        reports: mpsc::Receiver<Value>,
+        handle: Arc<Handle>,
         run: RunId,
         _watchdog: Watchdog,
     }
     fn start_test(name: &'static str) -> Test {
+        start_with(name, Channel, || {})
+    }
+    /// `post` makes the way to the main thread; `before` runs before a report is taken.
+    fn start_with<P: Post>(
+        name: &'static str,
+        post: impl FnOnce(mpsc::Sender<Batch>) -> P,
+        before: impl Fn() + Send + Sync + 'static,
+    ) -> Test {
         let watchdog = Watchdog::new(name);
         let (streams, given) = mpsc::channel();
         let (posts, batches) = mpsc::channel();
+        let (reporter, reports) = mpsc::channel();
         let run = RunId::generate().unwrap();
         let handle = start(
             Streams(given),
-            Channel(posts),
+            post(posts),
+            move |report| {
+                before();
+                let _ = reporter.send(report);
+            },
             hello("shell"),
             run.clone(),
             timing(),
         )
+        .map(Arc::new)
         .unwrap();
         Test {
             streams,
             batches,
+            reports,
             handle,
             run,
             _watchdog: watchdog,
@@ -588,6 +658,41 @@ mod tests {
             .unwrap();
             self.streams.send(client).unwrap();
             peer
+        }
+        /// The counts of the next connection that was closed: generation, peer and messages of core, after a check of
+        /// the rest.
+        fn report(&self) -> (u64, String, u64) {
+            let report = self.reports.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(report["peerPid"], std::process::id(), "{report}");
+            assert_eq!(report["uncountedFrames"], 0, "{report}");
+            let rows = &report["stats"]["byMethod"];
+            assert!(
+                rows["session.hello"]["bytesOut"].as_u64() > Some(0),
+                "{report}"
+            );
+            (
+                report["generation"].as_u64().unwrap(),
+                report["peer"].as_str().unwrap().into(),
+                rows["log.appended"]["msgsIn"].as_u64().unwrap_or(0),
+            )
+        }
+        /// Waits until the link thread has ended; then nothing can report any more.
+        fn finish(self) {
+            let Self {
+                batches,
+                reports,
+                handle,
+                ..
+            } = self;
+            loop {
+                match batches.recv_timeout(Duration::from_secs(20)) {
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => panic!("the link thread did not end"),
+                }
+            }
+            drop(handle);
+            assert_eq!(reports.recv().ok(), None, "a connection was reported twice");
         }
         /// The next event that is not a tick or an unreachable attempt, with the batches before it released.
         fn next(&self) -> LinkEvent<Sender> {
@@ -640,10 +745,167 @@ mod tests {
         assert_eq!(name(&test.next()), "core 1 log.appended");
         peer.close(Duration::ZERO);
         assert!(name(&test.next()).starts_with("down 1"));
+        assert_eq!(test.report(), (1, CORE.into(), 1));
         let again = test.serve(CORE);
         assert_eq!(name(&test.next()), "up 2");
         notify(&again, 2);
         assert_eq!(name(&test.next()), "core 2 log.appended");
+        notify(&again, 3);
+        assert_eq!(name(&test.next()), "core 2 log.appended");
+        assert!(test.handle.stop());
+        assert_eq!(test.report(), (2, CORE.into(), 2));
+        test.finish();
+    }
+
+    #[test]
+    fn a_stop_after_core_is_gone_still_leaves_one_report() {
+        let test = start_test("link: stop after loss");
+        let peer = test.serve(CORE);
+        assert_eq!(name(&test.next()), "up 1");
+        notify(&peer, 1);
+        // The main thread is busy with this batch, so it never hears that the connection ended.
+        let held = test.batches.recv_timeout(Duration::from_secs(20)).unwrap();
+        peer.close(Duration::ZERO);
+        assert_eq!(test.report(), (1, CORE.into(), 1));
+        assert!(!test.handle.stop(), "the link thread has closed it");
+        drop(held);
+        test.finish();
+    }
+
+    #[test]
+    fn a_stop_while_the_link_waits_for_the_main_thread_leaves_one_report() {
+        for _ in 0..50 {
+            let test = start_test("link: stop at the gate");
+            let peer = test.serve(CORE);
+            assert_eq!(name(&test.next()), "up 1");
+            notify(&peer, 1);
+            let held = test.batches.recv_timeout(Duration::from_secs(20)).unwrap();
+            // Both threads may now end the connection.
+            peer.close(Duration::ZERO);
+            test.handle.stop();
+            // Nothing is waited for: the shell ends right after the stop.
+            assert_eq!(test.reports.try_iter().count(), 1);
+            drop(held);
+            test.finish();
+        }
+    }
+
+    #[test]
+    fn a_stop_holds_the_connection_before_it_wakes_the_link_thread() {
+        let test = start_test("link: order of a stop");
+        let _peer = test.serve(CORE);
+        assert_eq!(name(&test.next()), "up 1");
+        let handle = &test.handle;
+        std::thread::scope(|scope| {
+            // Taken in here: a failed assertion then frees it before the scope waits for the thread.
+            let slot = handle.current.lock();
+            let (begin, begun) = mpsc::channel();
+            let stop = scope.spawn(move || {
+                begin.send(()).unwrap();
+                handle.stop()
+            });
+            begun.recv_timeout(Duration::from_secs(20)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!handle.gate.stopped(), "the link thread could end it first");
+            drop(slot);
+            assert!(stop.join().unwrap());
+        });
+        assert_eq!(test.reports.try_iter().count(), 1);
+        test.finish();
+    }
+
+    #[test]
+    fn a_second_stop_waits_for_the_report_of_the_first() {
+        let (entered, at_report) = mpsc::channel();
+        let slow = move || {
+            let _ = entered.send(());
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let test = start_with("link: two stops", Channel, slow);
+        let _peer = test.serve(CORE);
+        assert_eq!(name(&test.next()), "up 1");
+        let stored = Mutex::new(Some(test.handle.clone()));
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| stop_stored(&stored));
+            at_report.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(!stop_stored(&stored), "the first has ended it");
+            // Nothing is waited for: the process may end now.
+            assert_eq!(test.reports.try_iter().count(), 1);
+            assert!(first.join().unwrap());
+        });
+        drop(stored);
+        test.finish();
+    }
+
+    #[test]
+    fn a_stop_while_the_pipe_opens_prevents_the_connection() {
+        struct Slow(mpsc::Sender<()>, mpsc::Receiver<MemoryTransport>);
+        impl Connect for Slow {
+            type Stream = MemoryTransport;
+            fn connect(&mut self) -> Result<MemoryTransport, ErrorObject> {
+                self.0.send(()).unwrap();
+                Ok(self.1.recv_timeout(Duration::from_secs(20)).unwrap())
+            }
+        }
+        let _watchdog = Watchdog::new("link: stop while the pipe opens");
+        let (opening, opens) = mpsc::channel();
+        let (stream, given) = mpsc::channel();
+        let (posts, batches) = mpsc::channel();
+        let run = RunId::generate().unwrap();
+        let none = |report| panic!("{report}");
+        let connect = Slow(opening, given);
+        let handle = start(connect, Channel(posts), none, hello("shell"), run, timing()).unwrap();
+        opens.recv_timeout(Duration::from_secs(20)).unwrap();
+        // While the slot is held nothing may be made of the stream: no hello comes.
+        let slot = handle.current.lock();
+        let (client, server) = MemoryTransport::pair();
+        let mut reader = server.into_parts().reader;
+        stream.send(client).unwrap();
+        let until = Some(Instant::now() + Duration::from_millis(300));
+        let early = reader.read(&mut [0; 16], until);
+        assert_eq!(early.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        handle.gate.stop();
+        drop(slot);
+        // The link thread finds the gate stopped, drops the stream and ends.
+        while !matches!(
+            batches.recv_timeout(Duration::from_secs(20)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ) {}
+        assert!(!handle.stop(), "there was no connection");
+        let until = Some(Instant::now() + Duration::from_secs(20));
+        assert_eq!(reader.read(&mut [0; 16], until).unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn a_stop_waits_until_the_link_thread_has_reported() {
+        let (entered, at_report) = mpsc::channel();
+        let slow = move || {
+            let _ = entered.send(());
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        let test = start_with("link: stop during a report", Channel, slow);
+        let peer = test.serve(CORE);
+        assert_eq!(name(&test.next()), "up 1");
+        peer.close(Duration::ZERO);
+        at_report.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!test.handle.stop(), "the link thread is closing it");
+        assert_eq!(test.reports.try_iter().count(), 1);
+        test.finish();
+    }
+
+    #[test]
+    fn an_unfinished_handshake_is_not_reported() {
+        let test = start_test("link: no handshake");
+        let (client, _silent) = MemoryTransport::pair();
+        test.streams.send(client).unwrap();
+        // The link waits until each batch has been handled, so take them until the attempt is open.
+        let until = Instant::now() + Duration::from_secs(20);
+        while !matches!(*test.handle.current.lock(), Slot::Open(..)) {
+            assert!(Instant::now() < until, "no attempt");
+            drop(test.batches.recv_timeout(Duration::from_millis(20)));
+        }
+        assert!(test.handle.stop());
+        test.finish();
     }
 
     #[test]
@@ -841,7 +1103,8 @@ mod tests {
         let test = start_test("link: stop");
         let peer = test.serve(CORE);
         assert_eq!(name(&test.next()), "up 1");
-        assert!(test.handle.stop().is_some(), "an open connection is closed");
+        assert!(test.handle.stop(), "an open connection is closed");
+        assert_eq!(test.report(), (1, CORE.into(), 0));
         // The thread ends and drops its end of the channel; what it still had is not handed over.
         loop {
             match test.batches.recv_timeout(Duration::from_secs(20)) {
@@ -857,22 +1120,68 @@ mod tests {
     }
 
     #[test]
+    fn the_report_of_a_stop_has_the_frames_that_never_left() {
+        let test = start_test("link: unsent");
+        // The peer's events are not taken, so its queue, the stream and then the shell's queue fill up.
+        let _peer = test.serve(CORE);
+        let LinkEvent::Up { sender, .. } = test.next() else {
+            panic!("not up");
+        };
+        let params = LogAppended {
+            source: "x".repeat(100_000),
+            next_offset: 1,
+        };
+        let wait = || SendWait::Until(Instant::now() + Duration::from_millis(300));
+        while sender
+            .send_notification::<LogAppendedMethod>(&params, wait())
+            .is_ok()
+        {}
+        assert!(test.handle.stop());
+        let report = test.reports.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(report["unsentFrames"].as_u64() > Some(0), "{report}");
+        test.finish();
+    }
+
+    #[test]
     fn a_fault_of_the_link_is_reported() {
         struct Broken;
         impl Connect for Broken {
             type Stream = MemoryTransport;
             fn connect(&mut self) -> Result<MemoryTransport, ErrorObject> {
-                panic!("broken on purpose")
+                panic!(
+                    "broken: {}",
+                    r#"Os { code: 5, kind: Other, message: "the system's text" }"#
+                )
             }
         }
         let _watchdog = Watchdog::new("link: fault");
         let (posts, batches) = mpsc::channel();
         let run = RunId::generate().unwrap();
-        let _handle = start(Broken, Channel(posts), hello("shell"), run, timing()).unwrap();
+        let none = |report| panic!("{report}");
+        let _handle = start(Broken, Channel(posts), none, hello("shell"), run, timing()).unwrap();
         let (batch, _release) = batches.recv_timeout(Duration::from_secs(20)).unwrap();
         assert_eq!(
             batch.iter().map(name).collect::<Vec<_>>(),
-            ["failed broken on purpose"]
+            ["failed broken: Os { code: 5, kind: Other }"]
         );
+    }
+
+    #[test]
+    fn a_fault_while_the_connection_is_up_still_leaves_its_report() {
+        struct Faulty(mpsc::Sender<Batch>);
+        impl Post for Faulty {
+            fn post(&self, batch: Vec<LinkEvent<Sender>>, release: Release) -> bool {
+                let fault = matches!(batch[0], LinkEvent::Core { .. });
+                assert!(!fault, "broken on purpose");
+                self.0.send((batch, release)).is_ok()
+            }
+        }
+        let test = start_with("link: fault while up", Faulty, || {});
+        let peer = test.serve(CORE);
+        assert_eq!(name(&test.next()), "up 1");
+        notify(&peer, 1);
+        assert_eq!(name(&test.next()), "failed broken on purpose");
+        assert_eq!(test.report(), (1, CORE.into(), 1));
+        test.finish();
     }
 }

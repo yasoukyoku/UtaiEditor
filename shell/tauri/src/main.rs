@@ -48,6 +48,7 @@ impl Refusal {
             name,
             json!({"error": self.error, "exitCode": format!("{:#010X}", self.exit_code)}),
         );
+        relay::end_link();
         std::process::exit(self.exit_code)
     }
 }

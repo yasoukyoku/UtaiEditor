@@ -128,6 +128,7 @@ fn describe(name: &str) -> (Level, &'static str) {
         "core.unreachable" => (Warn, "An attempt to connect to core failed."),
         "core.lost" => (Warn, "The connection to core ended."),
         "core.closed" => (Info, "The shell closed its connection to core."),
+        "link.stats" => (Info, "The link ended with its final traffic counts."),
         "core.protocolError" => (Warn, "A message of core broke the protocol."),
         "core.notificationDropped" => (Warn, "A notification of core is not passed on."),
         "core.requestRefused" => (Warn, "A request of core was refused."),
@@ -149,7 +150,7 @@ pub fn english(error: &impl Debug) -> String {
 
 /// `windows::core::Error` and `std::io::Error` print the system's text as a field `message` behind the error number, at
 /// whatever depth they lie in another error. The number, the kind and the names of the types stay.
-fn without_system_text(text: &str) -> String {
+pub fn without_system_text(text: &str) -> String {
     const FIELD: &str = ", message: \"";
     let (mut kept, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(FIELD) {

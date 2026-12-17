@@ -81,7 +81,8 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
   next batch only when the last one has been handled, 1 ms later after a full one, so that the windows get their input.
 - So when the main thread is away for long (a window is being opened or remade, which may take up to 30 s), core's
   messages wait in the connection's queue, then in the pipe, and core's own write limit (10 s) may end the connection.
-  `core.lost` then shows `report.inboundWaits` above zero, which tells such a loss apart from a core that ended.
+  The connection's `link.stats` then shows `inboundWaits` above zero, which tells such a loss apart from a core that
+  ended.
 - After a loss the shell connects again, with pauses of 100, 250, 500 and then 1000 ms, or 5000 ms when the last attempt
   met a cause that the next one would meet too (another protocol version, a missing capability, a peer that is not core
   or is of another run, a pipe of another owner). The pauses start over after a connection that stayed up for 5 s.
@@ -90,7 +91,8 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
   of reaching the next page, what it left waiting for the link is given up (`page.heldDropped`), and notifications are
   counted as missed until the next page sends its first message, also across a remade window (`page.notificationsMissed`,
   and `window.closed`).
-- When the main window is closed, the connection is closed at once (`core.closed`). The link thread is not waited for.
+- When the main window is closed, or the shell ends itself because of a failure, the connection is closed at once. The
+  link thread is not waited for, unless it is just closing the connection itself.
   A connection that ended by itself gets up to 1 s to write its last notice to core (a protocol error, say) before it
   is closed.
 - The shell does not send `audition.keepAlive` yet, so an audition that a page starts ends after its keep-alive time.
@@ -102,8 +104,9 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
 | `core.linkNotStarted` | The link thread could not be started: the kind of error and its system number |
 | `core.connected` | A connection is up: its generation, the attempts it took, and the peer's hello (role, instance, build, protocol, process id) |
 | `core.unreachable` | An attempt failed: at the first failure, when the cause changes (its code, its parameters, or whether the next attempt would meet it too), and otherwise at most every 10 s |
-| `core.lost` | A connection ended: the reason, the requests that ended with it, answers that found no request, protocol errors, and the connection's statistics (the pipe hop's counts) |
-| `core.closed` | The shell closed the connection at its end: the connection's generation, the messages still unsent, and its statistics |
+| `core.lost` | A connection ended: the reason, the requests that ended with it, answers that found no request, and protocol errors |
+| `core.closed` | The shell closed the connection because its main window was closed: the connection's generation, or null if the shell had not yet taken the connection into use |
+| `link.stats` | Once for each connection that reached Ready, after it was closed, however it ended, with the same fields as in guardian, core and audio (docs/dev/core.md): the peer's role and process id and what `Connection::link_report` says (the pipe hop's counts); and the connection's generation. A handshake that did not finish has none; nor has a connection that is open when a panic of the main thread ends the shell (`shell.panic`), which then has its line in core's log only. The line stands before the connection's `core.lost` or `core.closed`, and may stand before its `core.connected`. Neither `core.lost` nor `core.closed` follows when the shell ends itself because of a failure, or when the main window closes just as the connection ends. A peer that says it is not core has a line too, with its own role as `peer` and the generation that the next connection gets, so select the lines by `peer` as well as by generation |
 | `core.linkFailed` | The link thread ended by a fault of its own; messages for core end at once from then on |
 | `core.protocolError`, `core.notificationDropped`, `core.requestRefused` | A message of core that is not passed on |
 | `core.clockDropped` | A clock record from core, which the shell does not take: logged once a run |
