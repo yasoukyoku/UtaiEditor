@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     Options,
-    plan::{Entry, Plan},
+    plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     runtime_access,
     server::Server,
 };
@@ -153,10 +153,8 @@ fn child_environment(
 ) -> Environment {
     let data = options.app_root.join("data");
     let mut env = Environment {
-        remove_prefixes: ["UTAI_", "WEBVIEW2_", "COREWEBVIEW2_"]
-            .into_iter()
-            .map(Into::into)
-            .collect(),
+        remove_names: REMOVED_NAMES.map(Into::into).into(),
+        remove_prefixes: REMOVED_PREFIXES.map(Into::into).into(),
         ..Environment::default()
     };
     for (name, value) in [
@@ -290,6 +288,7 @@ pub fn run(options: Options) -> Result<(), ()> {
                 current_dir: options.app_root.clone(),
                 environment,
                 log_dir: logs.clone(),
+                events_on_stdout: entry.stdout == Stdout::JsonLines,
                 role: entry.role.0.clone(),
                 instance: entry.instance.clone(),
                 run: options.run.to_string(),

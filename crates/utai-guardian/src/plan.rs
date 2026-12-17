@@ -24,7 +24,41 @@ pub struct Entry {
     pub connects: bool,
     #[serde(default = "timeout")]
     pub ready_timeout_ms: u64,
+    #[serde(default)]
+    pub stdout: Stdout,
 }
+/// What a child writes to stdout.
+#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum Stdout {
+    #[default]
+    Text,
+    /// Finished lines of its own log, for a child that has no access to files.
+    JsonLines,
+}
+/// Variables that no child inherits and no plan may set: our own, and those that change how a web engine, its graphics
+/// layer or its script host starts (ADR-0015 item 8 names those of WebView2). The Tauri shell refuses the WebView2 ones
+/// itself as well, for a start without the guardian.
+pub const REMOVED_PREFIXES: [&str; 8] = [
+    "UTAI_",
+    "WEBVIEW2_",
+    "COREWEBVIEW2_",
+    "ELECTRON_",
+    "NODE_",
+    "CHROME_",
+    "GOOGLE_",
+    "ANGLE_",
+];
+/// TZ would give the local times in the log of one child another zone.
+pub const REMOVED_NAMES: [&str; 7] = [
+    "BREAKPAD_DUMP_LOCATION",
+    "OPENSSL_CONF",
+    "SSLKEYLOGFILE",
+    "SSL_CERT_DIR",
+    "SSL_CERT_FILE",
+    "TZ",
+    "UV_THREADPOOL_SIZE",
+];
 fn yes() -> bool {
     true
 }
@@ -36,8 +70,9 @@ pub fn reserved_env(name: &str) -> bool {
     let name = std::ffi::OsStr::new(name);
     ["TEMP", "TMP"]
         .iter()
+        .chain(&REMOVED_NAMES)
         .any(|n| names_equal(name, std::ffi::OsStr::new(n)))
-        || ["UTAI_", "WEBVIEW2_", "COREWEBVIEW2_"]
+        || REMOVED_PREFIXES
             .iter()
             .any(|p| name_starts_with(name, std::ffi::OsStr::new(p)))
 }
@@ -110,6 +145,15 @@ mod tests {
         let plan = parse(vec![entry.clone()]).unwrap();
         assert!(plan.children[0].connects);
         assert_eq!(plan.children[0].ready_timeout_ms, READINESS_TIMEOUT_MS);
+        assert_eq!(plan.children[0].stdout, Stdout::Text);
+        for (value, stdout) in [("text", Stdout::Text), ("jsonLines", Stdout::JsonLines)] {
+            let mut e = entry.clone();
+            e["stdout"] = value.into();
+            assert_eq!(parse(vec![e]).unwrap().children[0].stdout, stdout);
+        }
+        let mut other = entry.clone();
+        other["stdout"] = "jsonlines".into();
+        assert!(parse(vec![other]).is_err());
         let mut future = entry.clone();
         future["role"] = "futureRole".into();
         assert_eq!(
@@ -122,7 +166,26 @@ mod tests {
             e["instance"] = value.into();
             assert!(parse(vec![e]).is_err());
         }
-        for name in ["utai_x", "WebView2_x", "corewebview2_x", "temp", "TMP"] {
+        for name in [
+            "temp",
+            "TMP",
+            "electron_x",
+            "Node_x",
+            "chrome_x",
+            "google_x",
+            "tz",
+            "angle_x",
+            "utai_x",
+            "WebView2_x",
+            "corewebview2_x",
+            // Written out, so that a name lost from the list shows here.
+            "BREAKPAD_DUMP_LOCATION",
+            "OPENSSL_CONF",
+            "SSLKEYLOGFILE",
+            "ssl_cert_dir",
+            "SSL_CERT_FILE",
+            "UV_THREADPOOL_SIZE",
+        ] {
             let mut e = entry.clone();
             e["env"] = json!({name:"x"});
             assert!(parse(vec![e]).is_err());

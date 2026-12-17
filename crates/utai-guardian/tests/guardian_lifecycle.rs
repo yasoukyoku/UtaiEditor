@@ -147,6 +147,13 @@ fn environment_case(diag: bool) {
             ("UTAI_TEST_LEAK", "leak"),
             ("utai_lower_leak", "leak"),
             ("webview2_lower", "leak"),
+            ("ELECTRON_RUN_AS_NODE", "1"),
+            ("node_options", "leak"),
+            ("CHROME_CRASHPAD_PIPE_NAME", "leak"),
+            ("GOOGLE_API_KEY", "leak"),
+            ("SSLKEYLOGFILE", "leak"),
+            ("Tz", "leak"),
+            ("TZDIR", "inherited"),
             ("TEMP", "inherited-temp"),
             ("TMP", "inherited-tmp"),
             ("PASSTHROUGH_VALUE", "inherited"),
@@ -189,11 +196,18 @@ fn environment_case(diag: bool) {
             "UTAI_TEST_LEAK",
             "utai_lower_leak",
             "webview2_lower",
+            "ELECTRON_RUN_AS_NODE",
+            "node_options",
+            "CHROME_CRASHPAD_PIPE_NAME",
+            "GOOGLE_API_KEY",
+            "SSLKEYLOGFILE",
+            "Tz",
             "UTAI_CRASH_SOCKET",
         ] {
             assert!(!vars.contains_key(name));
         }
         assert_eq!(vars["PASSTHROUGH_VALUE"], "inherited");
+        assert_eq!(vars["TZDIR"], "inherited");
         assert_eq!(vars["PLAN_VALUE"], "planned");
         if role == "shell" {
             assert_eq!(
@@ -399,6 +413,34 @@ fn start_failure_does_not_prevent_the_next_child() {
     assert_eq!(failed["code"], "PROC_START_FAILED");
     assert_eq!(failed["f"]["call"], "CreateProcessW");
     assert_eq!(ended_fields(&app, "good")["exitCode"], "0x00000000");
+    app.cleanup();
+}
+
+#[test]
+fn a_child_can_hand_over_its_log_on_stdout() {
+    let event =
+        r#"{"t":"now","lvl":"info","evt":"a.b","msg":"\u00e9 caf_"}"#.replace('_', "\u{e9}");
+    let test = Test::new(60);
+    let mut children = vec![];
+    for (instance, stdout) in [("own", "jsonLines"), ("plain", "text")] {
+        let mut child = entry(instance, &["printLines", &event, "text"], false);
+        child["stdout"] = stdout.into();
+        children.push(child);
+    }
+    let app = App::start(&test, children, false);
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let own = app
+        .root
+        .join("logs")
+        .join(format!("own.{}.0.jsonl", &app.run.as_str()[..8]));
+    assert_eq!(fs::read_to_string(own).unwrap(), format!("{event}\n"));
+    assert_eq!(app.output("own"), "out text\n");
+    let plain = app
+        .root
+        .join("logs")
+        .join(format!("plain.{}.0.jsonl", &app.run.as_str()[..8]));
+    assert!(!plain.exists());
+    assert_eq!(app.output("plain"), format!("out {event}\nout text\n"));
     app.cleanup();
 }
 

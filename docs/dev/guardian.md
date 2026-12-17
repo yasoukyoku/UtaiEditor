@@ -22,8 +22,16 @@ string values. Instance names are case-insensitively unique, 1-32 ASCII
 letters, digits, underscores or hyphens, excluding Windows device names.
 Unknown fields, reserved environment names and invalid values make a plan
 corrupt (`STORAGE_CORRUPT`); unreadable plans use `STORAGE_CANNOT_READ`.
-`args` and `env` default to empty, `connects` to true and `readyTimeoutMs` to
-`READINESS_TIMEOUT_MS`. An empty plan exits successfully.
+`args` and `env` default to empty, `connects` to true, `readyTimeoutMs` to
+`READINESS_TIMEOUT_MS` and `stdout` to `text`. An empty plan exits successfully.
+
+With `stdout` set to `jsonLines`, a child that has no access to files hands over
+its log: each line of its stdout that is whole, valid UTF-8 and a JSON object
+with the texts `t`, `lvl` and `evt` goes unchanged into
+`logs/<instance>.<run8>.<n>.jsonl`, the file that the child would write itself.
+Such a line may have 256 KiB. Every other line goes into the stdio file as with
+`text`, and only those appear in `lastLogLines`; so does an event that cannot be
+written to its file, which is then reported once the child has ended.
 
 The guardian creates `logs/` and `data/temp/` under the app root. Each child runs
 with the app root as its current directory. JSON logs are
@@ -44,7 +52,11 @@ capture order within each file. This promises immediate visibility, not survival
 
 The child environment starts with the parent's, preserving hidden drive entries.
 Names and removed prefixes use Windows ordinal case-insensitive comparison.
-All inherited `UTAI_*`, `WEBVIEW2_*` and `COREWEBVIEW2_*` entries are removed.
+All inherited `UTAI_*`, `WEBVIEW2_*`, `COREWEBVIEW2_*`, `ELECTRON_*`, `NODE_*`,
+`CHROME_*`, `GOOGLE_*` and `ANGLE_*` entries are removed, and so are the
+variables in `REMOVED_NAMES` (`src/plan.rs`): all of them change how a web
+engine, its graphics layer or its script host starts, or the time zone of one
+child's log.
 The guardian then sets `UTAI_RUN_ID`, `UTAI_ROLE`, `UTAI_INSTANCE`,
 `UTAI_PARENT_PID`, `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO`,
 `UTAI_APP_ROOT`, `UTAI_DATA_ROOT`, and `UTAI_LOG_DIR`. The three pipe values use
@@ -222,6 +234,7 @@ These additional modes are test-only and are not added to the contract:
 | `spawnNestedGrandchild` | Like `spawnGrandchild`, but assign the grandchild to the parent's own non-inheritable kill-on-close job, nested inside the guardian job. Check membership before printing the same identity line. A job-call failure prints its call and error number on stderr and exits 1. |
 | `breakaway` | Query its innermost job and print `job-limits 0x<8 uppercase hex digits>`, attempt breakaway, print refusal or success, then end a successfully started child through its handle. |
 | `printEnv` | Print sorted environment entries and exit. Tests supply an environment without account or machine data. |
+| `printLines <text>...` | Print each argument as a line on stdout and exit. |
 | `zeroWrite` | Call `WriteFile` directly on stdout with zero bytes, write at least 70000 bytes in lines, print `zeroWrite done` last, and exit zero. |
 
 Every unknown or unimplemented mode, missing mode and bad argument exits 2;

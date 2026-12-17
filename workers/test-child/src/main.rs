@@ -23,7 +23,7 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, fastFail, heapCorruption, stackOverflow, floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: connect [--ask-job-members] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, zeroWrite, spawnNestedGrandchild.\nOther contract modes are not implemented.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, fastFail, heapCorruption, stackOverflow, floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: connect [--ask-job-members] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nOther contract modes are not implemented.";
 
 enum Mode {
     Connect(connect::Options),
@@ -38,6 +38,7 @@ enum Mode {
     NestedGrandchild,
     Breakaway,
     PrintEnv,
+    PrintLines(Vec<String>),
     ZeroWrite,
     Clock {
         sequence: bool,
@@ -80,6 +81,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
         "spawnNestedGrandchild" => Mode::NestedGrandchild,
         "breakaway" => Mode::Breakaway,
         "printEnv" => Mode::PrintEnv,
+        "printLines" => return Ok(Mode::PrintLines(args.collect())),
         "zeroWrite" => Mode::ZeroWrite,
         "clockWriter" => {
             let (mut kind, mut section) = (None, None);
@@ -167,6 +169,12 @@ fn main() {
             vars.sort_by(|(a, _), (b, _)| a.cmp(b));
             for (name, value) in vars {
                 println!("{}={}", name.to_string_lossy(), value.to_string_lossy());
+            }
+            Ok(())
+        }
+        Mode::PrintLines(lines) => {
+            for line in lines {
+                println!("{line}");
             }
             Ok(())
         }
