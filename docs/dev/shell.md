@@ -155,7 +155,9 @@ make it slow, drop the connection, or announce a peer that the shell refuses.
 
 No automated test drives the windows yet. The unit tests cover the decisions (which engine, address, message or policy is
 accepted); that the engine's events reach them was checked by hand on runtime 158, and the end-to-end tests of the first
-slice will check it from then on.
+slice will check it from then on. Until they do, check by hand on each new runtime that a navigation to a foreign host fails
+as a name that does not resolve and that no query reaches the resolver of the machine: the engine's arguments map every
+name to `^NOTFOUND`, and Chromium has already renamed that marker once (it was `~NOTFOUND`).
 
 Those tests will find and read controls with Windows UI Automation. WebView2 158 answers it without any switch, and an
 element's `id` is its automation id. No second program of the runtime's version is needed, and the shell has no test-only
