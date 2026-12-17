@@ -3746,6 +3746,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "utai-ipc",
+ "utai-log",
  "utai-protocol",
  "webview2-com",
  "windows",

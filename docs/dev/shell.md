@@ -18,7 +18,7 @@ keeps no document state. It is a client of core's pipe (see "Core" below).
 | `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
 | `link.rs` | The connection to core, on a thread of its own: connects, says hello, checks the peer, hands core's messages to the main thread and connects again after a loss |
-| `log.rs` | Writes one JSON object per line to stderr; the engine adds lines of its own that are not JSON |
+| `log.rs` | Writes the shell's log file; describes every event and keeps the system's error texts out of it |
 
 `docs/dev/protocol.md` describes the messages between a page and the shell.
 
@@ -30,12 +30,20 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
 - `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` is that `webview2` folder. No other `WEBVIEW2_*` or `COREWEBVIEW2_*` variable may
   be set, because they win over the arguments of the program.
 - `UTAI_APP_ROOT` is the app root. The engine's data goes to `webview/<major version>/` in it.
-- `UTAI_RUN_ID` is the run's id, 32 lowercase hexadecimal digits; the pipe to core is named after it. Without it, or with
-  an invalid one, the shell still opens its windows, logs `core.disabled` with the reason, and every request for core
-  ends at once with `IPC_PEER_GONE`.
+- `UTAI_RUN_ID` is the run's id, 32 lowercase hexadecimal digits; the pipe to core is named after it. Without it, or
+  with an invalid one, the shell still opens its windows, logs `core.disabled` with the reason, and every request for
+  core ends at once with `IPC_PEER_GONE`.
 - `UTAI_PIPE_CORE`, if it is set, must be the name made from `UTAI_RUN_ID`; otherwise the link is off in the same way.
-- `UTAI_INSTANCE` names the shell in its hello (`shell` if it is not set). `UTAI_DIAG=1` passes the diagnostic methods on,
-  in a build with the `diag` feature only.
+- `UTAI_LOG_DIR` is the folder of the log files, an absolute path.
+- `UTAI_INSTANCE` names the shell in its hello and its log file (`shell` if it is not set). `UTAI_DIAG=1` passes the
+  diagnostic methods on, in a build with the `diag` feature only.
+
+The shell writes its own log, `<instance>.<run8>.<n>.jsonl`, in the line format of the other processes
+(`crates/utai-log`), with an error's code in `code`. Without a log folder or a valid run id, or when the file cannot be
+opened, it says so as `shell.logNotOpened` and writes its lines to stderr instead, as it does with a single line that
+the file does not take (`logError`). The engine and the report of a panic write to stderr as well, and not in JSON; the
+guardian keeps that stream in `<instance>.<run8>.stdio.<n>.log`. An error of the system is logged with its number and
+its kind, never with its text, which is in the language of Windows.
 
 The values of the WebView2 policies are logged first, as `shell.policies`, whether or not they are refused. A start that is
 refused before the engine runs (a policy, a variable, missing files) logs only `shell.refused` after that. Once the engine

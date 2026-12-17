@@ -108,7 +108,7 @@ pub fn later(f: impl FnOnce() + 'static) {
     // On the main thread itself run_on_main_thread would run its closure at once.
     let posted = std::thread::Builder::new().spawn(move || app.run_on_main_thread(run_next));
     if let Err(error) = posted {
-        log::event("shell.notPosted", json!({"error": error.to_string()}));
+        log::event("shell.notPosted", json!({"error": log::english(&error)}));
     }
 }
 
@@ -136,8 +136,11 @@ pub fn within_budget(failures: &mut VecDeque<Instant>, now: Instant) -> bool {
     true
 }
 
-fn failed(step: &str, error: impl std::fmt::Display) -> Refusal {
-    Refusal::window(format!("{step}: {error}"))
+fn failed(step: &str, error: impl std::fmt::Debug) -> Refusal {
+    Refusal::window(format!("{step}: {}", log::english(&error)))
+}
+fn busy() -> Refusal {
+    Refusal::window("window: the shell is busy")
 }
 
 /// Makes the engine, opens the main window and checks that the engine is the bundled one before it loads any page.
@@ -216,7 +219,7 @@ pub fn open_new(
         shell.opened += 1;
         shell.opened
     })
-    .ok_or_else(|| failed("window", "the shell is busy").error)?;
+    .ok_or_else(|| busy().error)?;
     let spec = Spec {
         number,
         kind,
@@ -265,7 +268,7 @@ fn open(spec: Spec, place: Option<Place>) -> Result<(), Refusal> {
             format!("{}:{}", spec.id(), shell.engines),
         )
     })
-    .ok_or_else(|| failed("window", "the shell is busy"))?;
+    .ok_or_else(busy)?;
     let window = build(&app, environment, user_data, &label).map_err(|e| failed("window", e));
     let result = window.and_then(|window| {
         let connected = connect(&window, &label, spec, place);
@@ -311,7 +314,7 @@ fn build(
                 && load.url().scheme() != "about"
                 && let Err(error) = window.show()
             {
-                log::event("window.notShown", json!({"error": error.to_string()}));
+                log::event("window.notShown", json!({"error": log::english(&error)}));
             }
         })
         .build()?;
@@ -388,7 +391,7 @@ fn check_engine(webview: &ICoreWebView2) -> Result<(), Refusal> {
         return Ok(());
     };
     let facts = engine::describe(&environment, webview)
-        .map_err(|e| Refusal::pin("engine", format!("unreadable: {e}")))?;
+        .map_err(|e| Refusal::pin("engine", format!("unreadable: {}", log::english(&e))))?;
     let (report, refusal) = pins::judge(&facts, &folders.runtime, &folders.user_data, policies);
     log::event(SHELL_PIN_CHECK, json!(report));
     refusal.map_or(Ok(()), Err)
@@ -464,7 +467,7 @@ fn recreate() -> Result<(), Refusal> {
 pub fn close(label: &str) {
     let window = with_shell(|shell| shell.app.get_webview_window(label)).flatten();
     if let Some(Err(error)) = window.map(|window| window.close()) {
-        log::event("window.notClosed", json!({"error": error.to_string()}));
+        log::event("window.notClosed", json!({"error": log::english(&error)}));
     }
 }
 
