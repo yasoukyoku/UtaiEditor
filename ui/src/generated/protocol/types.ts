@@ -189,10 +189,18 @@ export interface JobMember {
   processStartTime: string;
   inOurJob: boolean;
   inAnyJob: boolean;
+  imageName?: string;
+  privateBytes?: number;
+  errors: Array<ErrorObject>;
 }
-// Candidate: Settled by process supervision and restart measurements.
+export interface JobMemberSkip {
+  pid: number;
+  error: ErrorObject;
+}
+// Candidate: Includes per-member query errors and skipped identities; settled by process supervision and sampling measurements.
 export interface JobMembers {
   members: Array<JobMember>;
+  skipped: Array<JobMemberSkip>;
 }
 // Candidate: No default exit code until termination measurements establish it; callers must supply it.
 export interface DiagKill {

@@ -7,6 +7,36 @@ A render thread fills a preallocated ring; a real-time thread copies its blocks
 to the output. A separate control thread creates, starts, stops and releases
 output resources. Export workers use the same deterministic render function.
 
+Each admitted connection that reached Ready writes one info `link.stats` after
+it has ended and `Connection::close` has returned. Its fixed English message
+accompanies `peer` (the role in the peer hello), `peerPid`, `stats`,
+`unsentFrames`, `inboundWaits`, `discardedEvents`, `panickedThreads`,
+`uncountedFrames` and `uncountedBytes`. `stats` is the unchanged
+`SessionStatsResult`; outbound rows include frames queued but never fully sent,
+which `unsentFrames` counts. The uncounted fields cover received frames without
+an incoming stats row, including clock records, invalid notifications or
+answers, answers without an open request, framing errors and unfinished frames
+when the reader ends. Bytes count bodies; an unfinished frame uses the body
+bytes received so far, or zero for a partial header. An empty header adds
+nothing. Oversized frames use the announced length once, even if cut off;
+broken headers use zero.
+Only the main thread writes these reports, including during shutdown. If a
+session close has not returned within the existing shutdown wait, the main
+thread checks once more without waiting just before `audio.exiting`; if the
+close is still incomplete, that link has no report. No shutdown wait is extended.
+
+Counts are final only after the connection ended and was closed. Refused peers
+and handshakes that never reached Ready have no line. A strong registry keeps
+links until their reports are written, including links not yet dispatched.
+
+`link.stats` is the only sign that a link's counts were written.
+`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded`, `proc.ended` and
+`guardian.exiting` can precede it. When ending processes in order, wait in the
+surviving process's log for the `link.stats` with the ended peer's `peerPid`
+before ending that process. Read the guardian log to its end only after the
+guardian process has exited. A process terminated from outside writes nothing;
+the surviving end reports that link.
+
 ## Environment and startup
 
 | Variable | Check |
@@ -437,7 +467,11 @@ tap is before the converter (ADR-0008 item 20). It is float32 stereo at the
 project rate, with ten seconds of sample-counted capacity even for short loops.
 A writer thread drains it to streaming WAV; Stop/Pause finish, flush and sync
 it before replying. Later plays do not tap. Overflow sets a flag and logs once;
-the writer drains and finishes. Open/write failures log `tap.failed`. A rate
+the writer drains and finishes. A failed create, writer-thread start, write or
+finish logs one `tap.failed` with `step` (`create`, `thread`, `write` or `finish`)
+and numeric `osError` when the error has one. It marks the tap broken; later
+steps do not log the same failure again. OS-supplied message text is never logged.
+A create failure leaves playback running. A rate
 change finishes an active recording at its old rate, without resuming it.
 
 Exports accept WAV integer 16, 24 and 32 bits or float32. An existing task id or
@@ -509,7 +543,7 @@ export bit depth of 8 before dispatch, and permit only the declared containers.
 No contract fields or methods were added.
 
 Log files are `<instance>.<run8>.<n>.jsonl`. The first line is `audio.started`;
-normal termination ends with `audio.exiting {exitCode}`. Events include
+normal termination ends with `audio.exiting {exitCode}`. Events include `link.stats`,
 `stream.deferred`, `stream.open`, `stream.openFailed`, `stream.closed`,
 `stream.unavailable`, `stream.failed`, `stream.lost`, `stream.mmcssRefused`,
 `render.converter`, `render.ecoQos`, `audio.loaded` (debug,
@@ -548,7 +582,8 @@ Null `stream.open` retains kind, sampleRateHz, channels and periodFrames, adding
 bufferFrames, channelMask and fillTargetFrames; the diagnostic form adds fixed.
 `stream.openFailed` carries serial, endpoint, step and hresult, with
 `AUDIO_OUTPUT_OPEN_FAILED`. A failed spawn first logs `stream.failed` with
-`AUDIO_OUTPUT_UNAVAILABLE`, reason and resourcesLost; a lazy Open then logs its
+`AUDIO_OUTPUT_UNAVAILABLE`, fixed English reason, numeric `os_error` and
+resourcesLost; a lazy Open then logs its
 `stream.openFailed` at step `thread`. Under the null policies, a failed
 spawn writes only `stream.failed`. A lost ring consumer writes
 `stream.unavailable {kind: "null", resourcesLost: true}` under the null

@@ -3,7 +3,10 @@
 mod connect;
 use std::{
     io::{self, Write},
-    os::windows::process::CommandExt,
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -12,14 +15,15 @@ use windows_sys::Win32::System::{
     Console::{GetConsoleWindow, GetStdHandle, STD_OUTPUT_HANDLE},
     Diagnostics::Debug::{GetErrorMode, SEM_NOGPFAULTERRORBOX, SetErrorMode},
     JobObjects::{
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        QueryInformationJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     },
     Memory::{GetProcessHeap, HeapAlloc, HeapFree},
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, fastFail, heapCorruption, stackOverflow, floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: connect [--ask-job-members] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, zeroWrite.\nOther contract modes are not implemented.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, fastFail, heapCorruption, stackOverflow, floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: connect [--ask-job-members] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, zeroWrite, spawnNestedGrandchild.\nOther contract modes are not implemented.";
 
 enum Mode {
     Connect(connect::Options),
@@ -31,6 +35,7 @@ enum Mode {
     StackOverflow,
     Flood(u64),
     Grandchild,
+    NestedGrandchild,
     Breakaway,
     PrintEnv,
     ZeroWrite,
@@ -72,6 +77,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                 .map_err(|_| "invalid byte count")?,
         ),
         "spawnGrandchild" => Mode::Grandchild,
+        "spawnNestedGrandchild" => Mode::NestedGrandchild,
         "breakaway" => Mode::Breakaway,
         "printEnv" => Mode::PrintEnv,
         "zeroWrite" => Mode::ZeroWrite,
@@ -153,7 +159,8 @@ fn main() {
         }
         Mode::Flood(bytes) => flood(bytes),
         Mode::ZeroWrite => zero_write(),
-        Mode::Grandchild => grandchild(),
+        Mode::Grandchild => grandchild(false),
+        Mode::NestedGrandchild => grandchild(true),
         Mode::Breakaway => breakaway(),
         Mode::PrintEnv => {
             let mut vars: Vec<_> = std::env::vars_os().collect();
@@ -261,14 +268,63 @@ fn command() -> io::Result<Command> {
         .stderr(Stdio::inherit());
     Ok(command)
 }
-fn grandchild() -> io::Result<()> {
+fn job_error(call: &str) -> io::Error {
+    let error = io::Error::last_os_error();
+    eprintln!("{call}: Win32 {}", error.raw_os_error().unwrap_or(0));
+    error
+}
+fn nested_job() -> io::Result<OwnedHandle> {
+    // SAFETY: Null attributes create an unnamed, non-inheritable job.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(job_error("CreateJobObjectW"));
+    }
+    // SAFETY: Creation transferred a new handle to this function.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: Zero initialization is valid for this input structure.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: The owned job and correctly sized limit structure are live.
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    } == 0
+    {
+        return Err(job_error("SetInformationJobObject"));
+    }
+    Ok(job)
+}
+fn grandchild(nested: bool) -> io::Result<()> {
     console();
+    let job = if nested { Some(nested_job()?) } else { None };
     let child = ChildGuard(
         command()?
             .arg("idle")
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()?,
     );
+    if let Some(job) = job.as_ref() {
+        // SAFETY: Both held handles remain live; the grandchild already belongs to the outer job.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.0.as_raw_handle()) } == 0 {
+            return Err(job_error("AssignProcessToJobObject"));
+        }
+        let mut inside = 0;
+        // SAFETY: Both handles and the membership output remain live.
+        if unsafe { IsProcessInJob(child.0.as_raw_handle(), job.as_raw_handle(), &mut inside) } == 0
+        {
+            return Err(job_error("IsProcessInJob"));
+        }
+        if inside == 0 {
+            eprintln!("IsProcessInJob: Win32 0; grandchild is outside the nested job");
+            return Err(io::Error::other(
+                "The grandchild is outside the nested job.",
+            ));
+        }
+    }
     let time = connect::creation_time(&child.0)?;
     println!("grandchild {} {time}", child.0.id());
     idle()

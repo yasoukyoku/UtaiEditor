@@ -218,6 +218,7 @@ pub const UNKNOWN_ROW: &str = "<unknown>";
 /// is counted in the collective rows PROTOCOL_ROW and UNKNOWN_ROW, so a peer cannot make the table grow without bound.
 pub struct Stats {
     since_qpc: i64,
+    incoming_messages: u64,
     by_method: BTreeMap<String, MethodStats>,
     unknown_rows: usize,
 }
@@ -225,6 +226,7 @@ impl Stats {
     pub fn new(since_qpc: i64) -> Self {
         Self {
             since_qpc,
+            incoming_messages: 0,
             by_method: BTreeMap::new(),
             unknown_rows: 0,
         }
@@ -260,6 +262,7 @@ impl Stats {
         let s = self.by_method.get_mut(row).expect("row inserted above");
         let bytes = bytes as u64;
         if incoming {
+            self.incoming_messages += 1;
             s.msgs_in += 1;
             s.bytes_in += bytes;
         } else {
@@ -314,6 +317,8 @@ pub struct Endpoint {
     unknown_overflow: bool,
     pub unknown_fields: u64,
     pub stats: Stats,
+    pub uncounted_frames: u64,
+    pub uncounted_bytes: u64,
 }
 impl Endpoint {
     pub fn new(max: usize, since_qpc: i64, local_role: &str, expected_peer: Option<&str>) -> Self {
@@ -329,6 +334,8 @@ impl Endpoint {
             unknown_overflow: false,
             unknown_fields: 0,
             stats: Stats::new(since_qpc),
+            uncounted_frames: 0,
+            uncounted_bytes: 0,
         }
     }
     /// Fails with IPC_FRAME_MALFORMED naming the local role for an id that is outstanding already or a string id of
@@ -426,6 +433,11 @@ impl Endpoint {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
         let mut out = Vec::new();
         for frame in self.decoder.feed(bytes) {
+            let counted_before = self.stats.incoming_messages;
+            let body_len = match &frame {
+                Ok(frame) => frame.body_len(),
+                Err(error) => error.body_len,
+            };
             match frame {
                 Err(e) => {
                     let mut e = e.error;
@@ -447,6 +459,10 @@ impl Endpoint {
                 }
                 Ok(Frame::Clock(b)) => out.push(Event::Clock(b)),
                 Ok(Frame::Json(body)) => self.receive(body, &mut out),
+            }
+            if self.stats.incoming_messages == counted_before {
+                self.uncounted_frames += 1;
+                self.uncounted_bytes += body_len as u64;
             }
             self.first_frame_done = true;
         }
@@ -717,6 +733,13 @@ impl Endpoint {
     }
     pub fn forget_request(&mut self, id: &Id) -> bool {
         self.incoming.remove(id).is_some()
+    }
+    /// Finalizes incoming counts once when the reader ends, with or without an EOF.
+    pub fn finish_reader(&mut self) {
+        if let Some(bytes) = self.decoder.take_unfinished_frame() {
+            self.uncounted_frames += 1;
+            self.uncounted_bytes += bytes as u64;
+        }
     }
     pub fn eof(&mut self) -> Result<(), ErrorObject> {
         self.decoder.eof().map_err(|mut error| {

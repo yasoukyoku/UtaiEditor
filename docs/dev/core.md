@@ -5,6 +5,32 @@ table and pending audio requests on one dispatcher thread. Connection threads
 deliver ordered events through a bounded channel; every dispatcher send uses
 `SendWait::NoWait`. Core loads no decoder, audio device or ML runtime.
 
+Each admitted connection that reached Ready writes one info `link.stats` after
+it has ended and `Connection::close` has returned. Its fixed English message
+accompanies `peer` (the role in the peer hello), `peerPid`, `stats`,
+`unsentFrames`, `inboundWaits`, `discardedEvents`, `panickedThreads`,
+`uncountedFrames` and `uncountedBytes`. `stats` is the unchanged
+`SessionStatsResult`; outbound rows include frames queued but never fully sent,
+which `unsentFrames` counts. The uncounted fields cover received frames without
+an incoming stats row, including clock records, invalid notifications or
+answers, answers without an open request, framing errors and unfinished frames
+when the reader ends. Bytes count bodies; an unfinished frame uses the body
+bytes received so far, or zero for a partial header. An empty header adds
+nothing. Oversized frames use the announced length once, even if cut off;
+broken headers use zero.
+Counts are final only after the connection ended and was closed. Refused peers
+and handshakes that never reached Ready have no line. A strong registry keeps
+links until their reports are written, including links not yet dispatched.
+
+`link.stats` is the only sign that a link's counts were written.
+`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded`, `proc.ended` and
+`guardian.exiting` can precede it. When ending processes in order, wait in the
+surviving process's log for the `link.stats` with the ended peer's `peerPid`
+before ending that process. Read the guardian log to its end only after the
+guardian process has exited. A process terminated from outside writes nothing,
+nor does core when a panic ends it (`core.panic`); the surviving end reports
+that link.
+
 ## Environment and lifetime
 
 Core reads only its environment, with no command-line options:
@@ -59,9 +85,9 @@ membership checks and heartbeat deadlines for sessions come later.
 Ready shell and test sessions receive `doc.changed`, `task.updated`,
 `transport.stateChanged` and `engine.status` in production order. Probe sessions
 receive none. The session that connects first and every session that connects
-after it receive current engine status before the last transport state, when
-one exists. A send with no queue room is dropped and counted, with at most one
-`core.fanoutDropped` line per session per minute. A reply refused by the sender
+after it receive current engine status before the last transport state from the
+current audio link, when one exists. A send with no queue room is dropped and
+counted, with at most one `core.fanoutDropped` line per session per minute. A reply refused by the sender
 logs `core.forwardFailed` with its method and error, then attempts the same id
 once with JSON-RPC -32603 carrying that error object. A reply that fails because
 the session can no longer send is dropped without a line or a second attempt;
@@ -194,7 +220,10 @@ reconnections. A client's own `seq` has no meaning outside that client. Commands
 without audio or above the forwarding cap consume no sequence; a send that then
 finds no room consumes one. Results and errors return to the requesting session
 unchanged; answers for departed sessions are dropped. Audio's transport notices
-are retained and broadcast unchanged; the stand-in never advances time itself.
+are retained and broadcast unchanged while that audio link lives; the stand-in
+never advances time itself. Audio loss clears the retained state, so new sessions
+receive engine status alone until the current audio process sends a new transport
+notice. Restoring transport position after an audio restart remains later work.
 
 Audio requests time out after 10000 ms. Late answers are dropped. At most 1024
 transport and session cancellation requests wait; load-project and export-run
@@ -232,7 +261,7 @@ finished notification determines the outcome.
 
 ## Logs and the stand-in
 
-Core logs to `<instance>.<run8>.<n>.jsonl`. Event names are `core.started`,
+Core logs to `<instance>.<run8>.<n>.jsonl`. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docCommitted`
 (debug), `task.started`, `task.ended`, `core.forwardFailed`,
@@ -242,6 +271,11 @@ ASCII English. Values in `f` remain UTF-8. The first event is `core.started`,
 including run, instance, pipe names and diagnostic mode. `core.sessionEnded`
 is logged only for admitted connections; refused peers have only their
 `core.sessionRefused` admission line.
+
+One process-wide registry covers the guardian link, every session and every
+audio connection attempt. The main thread reports completed closes during
+dispatch. At exit it seals connection creation, closes every retained link and
+writes missing reports itself. It never joins detached pumps after dispatch stops.
 
 `stand-in-audio.exe` is a test-only, windowless process, never a release
 component. It reads `UTAI_RUN_ID` and matching `UTAI_PIPE_AUDIO`, and accepts

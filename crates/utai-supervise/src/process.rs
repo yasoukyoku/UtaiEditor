@@ -25,7 +25,7 @@ use windows_sys::Win32::{
     Foundation::*,
     Security::SECURITY_ATTRIBUTES,
     Storage::FileSystem::*,
-    System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
+    System::{JobObjects::*, Pipes::CreatePipe, ProcessStatus::*, Threading::*},
 };
 
 fn owned(raw: HANDLE, call: &'static str) -> Result<OwnedHandle> {
@@ -52,6 +52,9 @@ pub struct Member {
     pub process_start_time: String,
     pub in_our_job: bool,
     pub in_any_job: bool,
+    pub image_name: Option<String>,
+    pub private_bytes: Option<u64>,
+    pub errors: Vec<Error>,
 }
 #[derive(Debug)]
 pub struct MemberSkip {
@@ -148,27 +151,20 @@ impl Job {
                     pid as u32,
                 )
             };
-            let handle = match owned(raw, "OpenProcess job member") {
-                Ok(handle) => handle,
-                Err(e) if e.os_error == ERROR_INVALID_PARAMETER => continue,
-                Err(error) => {
-                    skipped.push(MemberSkip {
-                        pid: pid as u32,
-                        error,
-                    });
-                    continue;
-                }
+            let opened = owned(raw, "OpenProcess job member");
+            if matches!(&opened, Err(e) if e.os_error == ERROR_INVALID_PARAMETER) {
+                continue;
+            }
+            let Some(handle) = kept(pid as u32, opened, &mut skipped) else {
+                continue;
             };
-            let process_start_time = match creation_time(&handle) {
-                Ok(time) => time.to_string(),
-                Err(error) => {
-                    skipped.push(MemberSkip {
-                        pid: pid as u32,
-                        error,
-                    });
-                    continue;
-                }
+            let Some(created) = kept(pid as u32, creation_time(&handle), &mut skipped) else {
+                continue;
             };
+            let process_start_time = created.to_string();
+            let mut errors = Vec::new();
+            let image_name = query_value(image_name(&handle), &mut errors);
+            let private_bytes = query_value(private_bytes(&handle), &mut errors);
             // SAFETY: The same handle also grants synchronization. A dead
             // process may still be openable while its original handle is held.
             match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
@@ -184,6 +180,9 @@ impl Job {
                 process_start_time,
                 in_our_job: true,
                 in_any_job: in_job(&handle, ptr::null_mut())?,
+                image_name,
+                private_bytes,
+                errors,
             });
         }
         Ok(MemberSnapshot { members, skipped })
@@ -383,6 +382,57 @@ impl Job {
             instance: spec.instance.clone(),
         })
     }
+}
+/// A value without which a member cannot be listed; without it, the member is recorded as skipped.
+fn kept<T>(pid: u32, result: Result<T>, skipped: &mut Vec<MemberSkip>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            skipped.push(MemberSkip { pid, error });
+            None
+        }
+    }
+}
+fn query_value<T>(result: Result<T>, errors: &mut Vec<Error>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            errors.push(error);
+            None
+        }
+    }
+}
+fn image_name(handle: &OwnedHandle) -> Result<String> {
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    // SAFETY: The held limited-query handle and writable UTF-16 buffer remain live.
+    if unsafe {
+        QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut size)
+    } == 0
+    {
+        return Err(Error::last("QueryFullProcessImageNameW"));
+    }
+    let path = &buffer[..size as usize];
+    let begin = path
+        .iter()
+        .rposition(|unit| *unit == u16::from(b'\\') || *unit == u16::from(b'/'))
+        .map_or(0, |i| i + 1);
+    // Only the final component leaves this function; no error contains the folder.
+    Ok(String::from_utf16_lossy(&path[begin..]))
+}
+fn private_bytes(handle: &OwnedHandle) -> Result<u64> {
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX {
+        cb: mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The same limited-query handle is held; the EX buffer is live and correctly sized.
+    if unsafe {
+        K32GetProcessMemoryInfo(handle.as_raw_handle(), (&raw mut memory).cast(), memory.cb)
+    } == 0
+    {
+        return Err(Error::last("K32GetProcessMemoryInfo"));
+    }
+    Ok(memory.PrivateUsage as u64)
 }
 fn cleanup_start(handle: &OwnedHandle, mut error: Error) -> Error {
     if let Err(cleanup) = terminate(handle, 1) {
@@ -627,4 +677,39 @@ fn terminate(handle: &OwnedHandle, code: u32) -> Result<()> {
         return Err(Error::last("TerminateProcess"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_member_that_cannot_be_queried_is_recorded_as_skipped() {
+        let refused = Error {
+            call: "OpenProcess job member",
+            os_error: ERROR_ACCESS_DENIED,
+            cleanup: vec![],
+        };
+        let mut skipped = Vec::new();
+        assert!(kept::<OwnedHandle>(7, Err(refused.clone()), &mut skipped).is_none());
+        assert_eq!(kept(8, Ok(42_u64), &mut skipped), Some(42));
+        let [only] = &skipped[..] else {
+            panic!("{skipped:?}")
+        };
+        assert_eq!((only.pid, &only.error), (7, &refused));
+    }
+    #[test]
+    fn failed_optional_queries_keep_one_error_and_no_value() {
+        for call in ["QueryFullProcessImageNameW", "K32GetProcessMemoryInfo"] {
+            let injected = Error {
+                call,
+                os_error: ERROR_ACCESS_DENIED,
+                cleanup: vec![],
+            };
+            let mut errors = Vec::new();
+            assert_eq!(query_value::<u64>(Err(injected.clone()), &mut errors), None);
+            assert_eq!(errors, vec![injected]);
+            assert_eq!(query_value(Ok(42_u64), &mut errors), Some(42));
+            assert_eq!(errors.len(), 1);
+        }
+    }
 }

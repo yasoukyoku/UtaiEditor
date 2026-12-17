@@ -33,7 +33,35 @@ pub struct Server {
     stop: Arc<AtomicBool>,
     closer: PipeCloser,
     listener: Option<JoinHandle<()>>,
-    connections: Arc<Mutex<Vec<Arc<Connection>>>>,
+    connections: Arc<Mutex<Vec<Arc<Link>>>>,
+    shared: Arc<Shared>,
+}
+struct Link {
+    connection: Arc<Connection>,
+    reported: AtomicBool,
+}
+impl Link {
+    fn report(&self, shared: &Shared) {
+        if !self.connection.is_closed() || self.reported.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Ok(ready) = self.connection.wait_ready(Some(Instant::now())) {
+            let (role, pid) = match &ready.peer {
+                PeerHello::Client(h) => (&h.role, h.pid),
+                PeerHello::Server(h) => (&h.role, h.pid),
+            };
+            let mut fields = self.connection.link_report();
+            fields["peer"] = json!(role);
+            fields["peerPid"] = json!(pid);
+            shared.log(
+                Level::Info,
+                "link.stats",
+                "The link ended with its final traffic counts.",
+                fields,
+                None,
+            );
+        }
+    }
 }
 /// The listener retries a failed accept after this delay, doubled on every further failure up to the maximum.
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(50);
@@ -93,6 +121,7 @@ impl Server {
         let connections = Arc::new(Mutex::new(Vec::new()));
         let accepted = connections.clone();
         let run = run.clone();
+        let server_shared = shared.clone();
         let listener = thread::Builder::new()
             .name("guardian listener".into())
             .spawn(move || {
@@ -201,6 +230,13 @@ impl Server {
                             "The guardian refused the peer identity.",
                         ))
                     };
+                    // Share the creation gate with the main thread's shutdown snapshot.
+                    // Once stop is set and that snapshot has acquired this lock, no
+                    // connection can become Ready without being in its retained list.
+                    let mut registry = accepted.lock().unwrap_or_else(PoisonError::into_inner);
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
                     let connection = match Connection::server(
                         stream,
                         local.clone(),
@@ -216,29 +252,39 @@ impl Server {
                             continue;
                         }
                     };
-                    accepted
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(connection.clone());
+                    let link = Arc::new(Link {
+                        connection: connection.clone(),
+                        reported: AtomicBool::new(false),
+                    });
+                    registry.push(link.clone());
+                    drop(registry);
                     let session_shared = shared.clone();
                     let session_job = job.clone();
                     let session_connections = accepted.clone();
                     let failed_connection = connection.clone();
                     let failed_admitted = admitted.clone();
+                    let failed_link = link.clone();
                     let session = thread::Builder::new()
                         .name("guardian session".into())
                         .spawn(move || {
-                            serve(connection.clone(), admitted, session_shared, session_job);
+                            serve(
+                                connection.clone(),
+                                admitted,
+                                session_shared.clone(),
+                                session_job,
+                            );
+                            link.report(&session_shared);
                             session_connections
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner)
-                                .retain(|c| !Arc::ptr_eq(c, &connection));
+                                .retain(|c| !Arc::ptr_eq(c, &link));
                         });
                     match session {
                         Ok(session) => sessions.push(session),
                         Err(e) => {
                             shared.failed_call(io_error("start session thread", e));
                             failed_connection.close(Duration::ZERO);
+                            failed_link.report(&shared);
                             // close() has joined the reader, so no hello check can still admit.
                             if let Some(record) = failed_admitted
                                 .lock()
@@ -253,16 +299,17 @@ impl Server {
                             accepted
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner)
-                                .retain(|c| !Arc::ptr_eq(c, &failed_connection));
+                                .retain(|c| !Arc::ptr_eq(c, &failed_link));
                         }
                     }
                 }
-                for connection in accepted
+                for link in accepted
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone()
                 {
-                    connection.close(Duration::ZERO);
+                    link.connection.close(Duration::ZERO);
+                    link.report(&shared);
                 }
                 for session in sessions {
                     let _ = session.join();
@@ -274,6 +321,7 @@ impl Server {
             closer,
             listener: Some(listener),
             connections,
+            shared: server_shared,
         })
     }
 }
@@ -281,16 +329,26 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.closer.close();
-        for connection in self
+        for link in self
             .connections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         {
-            connection.close(Duration::ZERO);
+            link.connection.close(Duration::ZERO);
+            link.report(&self.shared);
         }
         if let Some(listener) = self.listener.take() {
             let _ = listener.join();
+        }
+        for link in self
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            link.connection.close(Duration::ZERO);
+            link.report(&self.shared);
         }
     }
 }
@@ -369,8 +427,9 @@ fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
         if shared.diag {
             if method == DIAG_JOB_MEMBERS {
                 let result = job.members_with_skips().map(|snapshot| {
-                    for skip in snapshot.skipped {
-                        let error = call_error(skip.error);
+                    let result = job_members(snapshot);
+                    for skip in &result.skipped {
+                        let error = &skip.error;
                         shared.log(
                             Level::Warn,
                             "job.memberSkipped",
@@ -379,18 +438,7 @@ fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
                             Some(&error.code),
                         );
                     }
-                    JobMembers {
-                        members: snapshot
-                            .members
-                            .into_iter()
-                            .map(|m| JobMember {
-                                pid: m.pid,
-                                process_start_time: m.process_start_time,
-                                in_our_job: m.in_our_job,
-                                in_any_job: m.in_any_job,
-                            })
-                            .collect(),
-                    }
+                    result
                 });
                 return match result {
                     Ok(result) => sender.send_response::<DiagJobMembersMethod>(
@@ -451,6 +499,32 @@ fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
             json!({"method":method,"id":id,"error":format!("{error:?}")}),
             code,
         );
+    }
+}
+#[cfg(feature = "diag")]
+fn job_members(snapshot: utai_supervise::MemberSnapshot) -> JobMembers {
+    JobMembers {
+        members: snapshot
+            .members
+            .into_iter()
+            .map(|m| JobMember {
+                pid: m.pid,
+                process_start_time: m.process_start_time,
+                in_our_job: m.in_our_job,
+                in_any_job: m.in_any_job,
+                image_name: m.image_name,
+                private_bytes: m.private_bytes,
+                errors: m.errors.into_iter().map(call_error).collect(),
+            })
+            .collect(),
+        skipped: snapshot
+            .skipped
+            .into_iter()
+            .map(|s| JobMemberSkip {
+                pid: s.pid,
+                error: call_error(s.error),
+            })
+            .collect(),
     }
 }
 #[cfg(feature = "diag")]
@@ -517,5 +591,72 @@ mod tests {
         // SAFETY: The output is a live i64.
         assert_ne!(unsafe { QueryPerformanceFrequency(&mut frequency) }, 0);
         assert_eq!(hello().unwrap().qpc_frequency, frequency);
+    }
+    #[cfg(feature = "diag")]
+    #[test]
+    fn member_answer_preserves_failed_queries_and_skipped_identities() {
+        let failure = |call| utai_supervise::Error {
+            call,
+            os_error: 5,
+            cleanup: vec![],
+        };
+        let snapshot = utai_supervise::MemberSnapshot {
+            members: vec![
+                utai_supervise::Member {
+                    pid: 11,
+                    process_start_time: "123".into(),
+                    in_our_job: true,
+                    in_any_job: true,
+                    image_name: None,
+                    private_bytes: Some(42),
+                    errors: vec![failure("QueryFullProcessImageNameW")],
+                },
+                utai_supervise::Member {
+                    pid: 12,
+                    process_start_time: "456".into(),
+                    in_our_job: true,
+                    in_any_job: true,
+                    image_name: Some("test-child.exe".into()),
+                    private_bytes: None,
+                    errors: vec![failure("K32GetProcessMemoryInfo")],
+                },
+            ],
+            skipped: vec![
+                utai_supervise::MemberSkip {
+                    pid: 13,
+                    error: failure("OpenProcess job member"),
+                },
+                utai_supervise::MemberSkip {
+                    pid: 14,
+                    error: failure("GetProcessTimes"),
+                },
+            ],
+        };
+        let bytes = utai_protocol::runtime::encode("JobMembers", &job_members(snapshot)).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value["members"][0].get("imageName").is_none());
+        assert_eq!(value["members"][0]["privateBytes"], 42);
+        assert!(value["members"][1].get("privateBytes").is_none());
+        for (index, call) in ["QueryFullProcessImageNameW", "K32GetProcessMemoryInfo"]
+            .into_iter()
+            .enumerate()
+        {
+            let errors = value["members"][index]["errors"].as_array().unwrap();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0]["params"]["call"], call);
+            assert_eq!(errors[0]["params"]["os_error"], 5);
+            assert_eq!(errors[0]["englishDetail"], format!("{call}: Win32 5"));
+        }
+        assert_eq!(value["skipped"].as_array().unwrap().len(), 2);
+        assert_eq!(value["skipped"][0]["pid"], 13);
+        assert_eq!(
+            value["skipped"][0]["error"]["params"]["call"],
+            "OpenProcess job member"
+        );
+        assert_eq!(value["skipped"][1]["pid"], 14);
+        assert_eq!(
+            value["skipped"][1]["error"]["params"]["call"],
+            "GetProcessTimes"
+        );
     }
 }

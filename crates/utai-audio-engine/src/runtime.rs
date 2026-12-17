@@ -94,6 +94,7 @@ pub(crate) fn write_log(
     code: Option<&str>,
 ) {
     let message = match event {
+        "link.stats" => "The link ended with its final traffic counts.",
         "audio.started" => "Audio started with the guardian environment.",
         "stream.open" => "An output stream opened.",
         "stream.deferred" => "The output opens at the first Play.",
@@ -202,7 +203,10 @@ pub fn run(config: Config) -> i32 {
             None,
         );
     }));
-    let code = unwind::outer(|| start(config, log.clone()));
+    let registry = Arc::new(links::Registry::default());
+    let code = unwind::outer(|| start(config, log.clone(), registry.clone()));
+    // A last nonblocking look covers closes that outlived the existing shutdown wait.
+    registry.report_closed(&log);
     write_log(
         &log,
         Level::Info,
@@ -212,7 +216,7 @@ pub fn run(config: Config) -> i32 {
     );
     code
 }
-fn start(config: Config, log: Arc<Logger>) -> i32 {
+fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i32 {
     let shared = Arc::new(rt::Shared::default());
     shared.publish_transport(1, false);
     let render = Arc::new(Mutex::new(render::RenderState::default()));
@@ -245,7 +249,7 @@ fn start(config: Config, log: Arc<Logger>) -> i32 {
         let renderer = render::spawn(producer, render.clone(), shared.clone(), stop.clone())
             .map_err(thread_error)?;
         let loader = loader::spawn(load_receive, send.clone()).map_err(thread_error)?;
-        let guardian = match links::guardian(&config, &hello) {
+        let guardian = match links::guardian(&config, &hello, &registry) {
             Ok(g) => g,
             Err(e) => {
                 stop.store(true, Ordering::Release);
@@ -271,11 +275,18 @@ fn start(config: Config, log: Arc<Logger>) -> i32 {
                     json!({"error":e}),
                     Some(&e.code),
                 );
+                for c in registry.seal() {
+                    c.close(Duration::ZERO);
+                }
+                registry.report_closed(&log);
                 return 1;
             }
         };
     let count = Arc::new(AtomicUsize::new(0));
-    let accept = Arc::new(Control::default());
+    let accept = Arc::new(Control {
+        registry,
+        ..Control::default()
+    });
     let closer = listener.closer();
     let threads = (|| -> Result<(), ErrorObject> {
         links::pump(guardian.clone(), Source::Guardian, send.clone())?;
@@ -506,6 +517,7 @@ impl Audio {
         let mut counters = (0, 0, 0, 0, 0, 0, 0, 0);
         let mut eco_logged = false;
         loop {
+            self.accept.registry.report_closed(&self.log);
             self.apply_loss();
             let eco = self.shared.render_ecoqos.load(Ordering::Acquire);
             if !eco_logged && eco != 0 {
@@ -1152,14 +1164,8 @@ impl Audio {
         self.output.finish_tap_within(TAP_FINISH_LIMIT);
         self.cancel_exports(true, deadline);
         self.output.shutdown_until(deadline);
-        let connections: Vec<_> = self
-            .accept
-            .sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .collect();
+        self.accept.registry.seal();
+        let connections = self.accept.registry.sessions();
         for c in connections {
             let fallback = c.clone();
             // A short drain even past the deadline, as session.done gets one: the terminal

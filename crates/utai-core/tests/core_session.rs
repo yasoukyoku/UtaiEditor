@@ -13,6 +13,200 @@ use utai_ipc::{ConnectionEvent, Envelope, Event, SendError, SendWait, envelope};
 use utai_protocol::{constants::*, methods::*, types::*};
 use utai_stand_in_audio::{Options, Received};
 
+fn link_lines(test: &Fixture) -> Vec<serde_json::Value> {
+    fs::read_to_string(
+        test.folder
+            .0
+            .join("logs")
+            .join(format!("core-test.{}.0.jsonl", &test.run.as_str()[..8])),
+    )
+    .unwrap()
+    .split_inclusive('\n')
+    .filter(|line| line.ends_with('\n'))
+    .map(|line| serde_json::from_str(line).unwrap())
+    .filter(|line: &serde_json::Value| line["evt"] == "link.stats")
+    .collect()
+}
+
+fn wait_for_link(test: &Fixture, peer: &str) {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = link_lines(test)
+            .iter()
+            .any(|line| line["f"]["peer"] == peer && line["f"]["peerPid"] == std::process::id());
+        assert!(
+            test.core.0.lock().unwrap().try_wait().unwrap().is_none(),
+            "core exited before live link.stats for {peer}"
+        );
+        if found {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "live core link.stats deadline for {peer}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn check_link_fields(line: &serde_json::Value, peer: &str, pid: u32) {
+    assert_eq!(line["lvl"], "info");
+    assert_eq!(line["f"]["peer"], peer);
+    assert_eq!(line["f"]["peerPid"], pid);
+    let expected: BTreeSet<_> = [
+        "peer",
+        "peerPid",
+        "stats",
+        "unsentFrames",
+        "inboundWaits",
+        "discardedEvents",
+        "panickedThreads",
+        "uncountedFrames",
+        "uncountedBytes",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        line["f"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
+    for end in ["client", "audio", "shutdown", "guardian"] {
+        let mut test = Fixture::new(false, Some(Options::default()));
+        let mut client = test.client("shell");
+        test.running(&mut client);
+        client
+            .call::<DocApplyMethod>(&DocApply {
+                client_seq: 1,
+                command: command("track.add", None, json!({"name":"Track","kind":"audio"})),
+            })
+            .unwrap();
+        client.notice::<DocChangedMethod>(5);
+        client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
+        let own = client.connection.stats().by_method["doc.apply"].clone();
+        assert!(
+            client
+                .call::<TransportCommandMethod>(&TransportCommand {
+                    seq: 1,
+                    op: TransportOp::Pause,
+                    frame: None,
+                    r#loop: None,
+                })
+                .unwrap()
+                .accepted
+        );
+        assert_eq!(
+            test.audio
+                .as_ref()
+                .unwrap()
+                .received()
+                .iter()
+                .filter(|r| matches!(r, Received::Transport(_)))
+                .count(),
+            1
+        );
+        assert!(Client::connect(&test.run, "worker", None).is_err());
+        match end {
+            "client" => {
+                client.connection.close(Duration::from_secs(1));
+                wait_for_link(&test, "shell");
+            }
+            "audio" => {
+                test.audio.as_mut().unwrap().stop();
+                let until = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if client.notice_until::<EngineStatusMethod>(until).state == EngineState::Down {
+                        break;
+                    }
+                }
+            }
+            "guardian" => {
+                test.guardian.close(Duration::ZERO);
+            }
+            _ => {}
+        }
+        if end == "guardian" {
+            assert_eq!(test.core.wait(5).code(), Some(1));
+        } else {
+            test.shutdown();
+        }
+        let lines = link_lines(&test);
+        assert_eq!(lines.len(), 3, "end path {end}: {lines:?}");
+        for peer in ["guardian", "audio", "shell"] {
+            let matching: Vec<_> = lines
+                .iter()
+                .filter(|line| line["f"]["peer"] == peer)
+                .collect();
+            assert_eq!(matching.len(), 1, "end path {end}, peer {peer}");
+            check_link_fields(matching[0], peer, std::process::id());
+        }
+        let line = lines
+            .iter()
+            .find(|line| line["f"]["peer"] == "shell")
+            .unwrap();
+        let row = &line["f"]["stats"]["byMethod"]["doc.apply"];
+        assert_eq!(row["msgsIn"], own.msgs_out);
+        assert_eq!(row["bytesIn"], own.bytes_out);
+        assert_eq!(row["msgsOut"], own.msgs_in);
+        assert_eq!(row["bytesOut"], own.bytes_in);
+        assert_eq!(row["maxBytes"], own.max_bytes);
+        let audio = lines
+            .iter()
+            .find(|line| line["f"]["peer"] == "audio")
+            .unwrap();
+        let row = &audio["f"]["stats"]["byMethod"]["transport.command"];
+        assert_eq!(row["msgsOut"], 1, "audio transport.command request count");
+        assert_eq!(row["msgsIn"], 1, "audio transport.command response count");
+        assert!(row["bytesOut"].as_u64().unwrap() > 0);
+        assert!(row["bytesIn"].as_u64().unwrap() > 0);
+        if end != "guardian" {
+            let guardian = lines
+                .iter()
+                .find(|line| line["f"]["peer"] == "guardian")
+                .unwrap();
+            let row = &guardian["f"]["stats"]["byMethod"]["session.done"];
+            assert_eq!(row["msgsOut"], 1, "guardian session.done count");
+            assert!(row["bytesOut"].as_u64().unwrap() > 0);
+        }
+    }
+}
+
+#[test]
+fn every_audio_connection_reports_across_reconnection_and_shutdown() {
+    let test = Fixture::new(false, Some(Options::default()));
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    test.audio.as_ref().unwrap().end_connection();
+    assert_eq!(
+        client.notice::<EngineStatusMethod>(5).state,
+        EngineState::Down
+    );
+    test.running(&mut client);
+    client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
+    wait_for_link(&test, "audio");
+    test.shutdown();
+    let lines = link_lines(&test);
+    assert_eq!(lines.len(), 4);
+    for (peer, expected) in [("audio", 2), ("shell", 1), ("guardian", 1)] {
+        let matching: Vec<_> = lines
+            .iter()
+            .filter(|line| line["f"]["peer"] == peer)
+            .collect();
+        assert_eq!(matching.len(), expected, "reports for {peer}");
+        for line in matching {
+            check_link_fields(line, peer, std::process::id());
+        }
+    }
+}
+
 #[test]
 fn start_hello_pipe_and_heartbeats() {
     let test = Fixture::new(false, None);
@@ -675,6 +869,72 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
             .count()
             >= 2
     );
+    test.shutdown();
+}
+
+fn assert_no_transport_before_barrier(client: &mut Client) {
+    // The response follows every replay notice on this same session.
+    client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
+    assert!(
+        !client.saved.iter().any(|message| matches!(message,
+        Envelope::Notification { method, .. } if method == TRANSPORT_STATE_CHANGED)),
+        "a transport notice preceded the barrier response"
+    );
+}
+
+#[test]
+fn audio_loss_forgets_transport_until_the_current_link_sends_a_new_state() {
+    let mut test = Fixture::new(false, Some(Options::default()));
+    let mut original = test.client("shell");
+    test.running(&mut original);
+    let play = TransportCommand {
+        seq: 10,
+        op: TransportOp::Play,
+        frame: None,
+        r#loop: None,
+    };
+    assert!(
+        original
+            .call::<TransportCommandMethod>(&play)
+            .unwrap()
+            .accepted
+    );
+    assert_eq!(
+        original.notice::<TransportStateChangedMethod>(5).state,
+        TransportState::Playing
+    );
+    test.audio.take().unwrap().stop();
+    assert_eq!(
+        original.notice::<EngineStatusMethod>(5).state,
+        EngineState::Down
+    );
+    assert_no_transport_before_barrier(&mut original);
+
+    let mut while_down = test.client("shell");
+    assert_eq!(
+        while_down.notice::<EngineStatusMethod>(5).state,
+        EngineState::Down
+    );
+    assert_no_transport_before_barrier(&mut while_down);
+
+    test.audio = Some(utai_stand_in_audio::start(test.run.clone(), Options::default()).unwrap());
+    test.running(&mut original);
+    test.running(&mut while_down);
+    assert_no_transport_before_barrier(&mut while_down);
+    let mut after_reconnect = test.client("shell");
+    test.running(&mut after_reconnect);
+    assert_no_transport_before_barrier(&mut after_reconnect);
+    let answered = after_reconnect
+        .call::<TransportCommandMethod>(&play)
+        .unwrap();
+    assert!(answered.accepted);
+    let fresh = after_reconnect.notice::<TransportStateChangedMethod>(5);
+    assert_eq!(fresh.seq, answered.seq);
+    assert_eq!(fresh.state, TransportState::Playing);
+    assert_eq!(while_down.notice::<TransportStateChangedMethod>(5), fresh);
+    let mut later = test.client("shell");
+    test.running(&mut later);
+    assert_eq!(later.notice::<TransportStateChangedMethod>(5), fresh);
     test.shutdown();
 }
 

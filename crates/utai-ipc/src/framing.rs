@@ -48,6 +48,8 @@ enum State {
 pub struct FramingError {
     pub error: ErrorObject,
     pub fatal: bool,
+    /// Body bytes consumed or announced; zero when the header is broken.
+    pub body_len: usize,
 }
 impl std::ops::Deref for FramingError {
     type Target = ErrorObject;
@@ -56,12 +58,20 @@ impl std::ops::Deref for FramingError {
     }
 }
 fn diagnostic(error: ErrorObject, fatal: bool) -> FramingError {
-    FramingError { error, fatal }
+    body_diagnostic(error, fatal, 0)
+}
+fn body_diagnostic(error: ErrorObject, fatal: bool, body_len: usize) -> FramingError {
+    FramingError {
+        error,
+        fatal,
+        body_len,
+    }
 }
 pub struct Decoder {
     max: usize,
     peer_role: String,
     state: State,
+    unfinished: Option<usize>,
 }
 impl Decoder {
     pub fn new(max: usize, peer_role: &str) -> Self {
@@ -69,6 +79,7 @@ impl Decoder {
             max,
             peer_role: peer_role.into(),
             state: State::Header(Vec::new()),
+            unfinished: None,
         }
     }
     /// Consume arbitrary stream chunks. Oversized bodies are discarded without buffering.
@@ -100,7 +111,7 @@ impl Decoder {
                                     self.max,
                                     "message exceeds configured maximum",
                                 );
-                                output.push(Err(diagnostic(e, false)));
+                                output.push(Err(body_diagnostic(e, false, size)));
                             }
                             if size == 0 {
                                 output.push(
@@ -137,9 +148,10 @@ impl Decoder {
                     *remaining -= n;
                     if *remaining == 0 {
                         if !*discard {
+                            let size = body.len();
                             output.push(
                                 finish(std::mem::take(body), content_type.take(), &self.peer_role)
-                                    .map_err(|e| diagnostic(e, false)),
+                                    .map_err(|e| body_diagnostic(e, false, size)),
                             );
                         }
                         self.state = State::Header(Vec::new());
@@ -154,6 +166,17 @@ impl Decoder {
             return Ok(());
         }
         let clean = matches!(&self.state,State::Header(h)if h.is_empty());
+        if self.unfinished.is_none() {
+            self.unfinished = match &self.state {
+                State::Header(header) if !header.is_empty() => Some(0),
+                State::Body {
+                    body,
+                    discard: false,
+                    ..
+                } => Some(body.len()),
+                _ => None,
+            };
+        }
         self.state = State::Header(Vec::new());
         if clean {
             Ok(())
@@ -163,6 +186,12 @@ impl Decoder {
                 "truncated frame at end of stream",
             ))
         }
+    }
+    /// Ends decoding and takes the unfinished frame once, including after `eof`.
+    /// An oversized body's diagnostic already accounts for that entire frame.
+    pub(crate) fn take_unfinished_frame(&mut self) -> Option<usize> {
+        let _ = self.eof();
+        self.unfinished.take()
     }
     pub fn set_peer_role(&mut self, role: &str) {
         self.peer_role = role.into();
