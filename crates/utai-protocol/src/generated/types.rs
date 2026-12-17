@@ -408,12 +408,32 @@ pub struct JobMember {
     pub in_our_job: bool,
     #[serde(rename = "inAnyJob")]
     pub in_any_job: bool,
+    #[serde(rename = "imageName", default, skip_serializing_if = "Option::is_none")]
+    pub image_name: Option<String>,
+    #[serde(
+        rename = "privateBytes",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "safe_u64_option"
+    )]
+    pub private_bytes: Option<u64>,
+    #[serde(rename = "errors")]
+    pub errors: Vec<ErrorObject>,
 }
-/// Candidate: Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobMemberSkip {
+    #[serde(rename = "pid")]
+    pub pid: u32,
+    #[serde(rename = "error")]
+    pub error: ErrorObject,
+}
+/// Candidate: Includes per-member query errors and skipped identities; settled by process supervision and sampling measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobMembers {
     #[serde(rename = "members")]
     pub members: Vec<JobMember>,
+    #[serde(rename = "skipped")]
+    pub skipped: Vec<JobMemberSkip>,
 }
 /// Candidate: No default exit code until termination measurements establish it; callers must supply it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

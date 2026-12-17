@@ -174,11 +174,12 @@ pub fn run(config: Config) -> i32 {
         json!({"run":config.run.as_str(),"instance":config.instance,"guardianPipe":config.guardian_pipe,"corePipe":config.core_pipe,"audioPipe":config.audio_pipe,"diag":config.diag}),
         None,
     );
+    let registry = Arc::new(links::Registry::default());
     let start = (|| -> Result<_, ErrorObject> {
         let listener =
             PipeListener::new(PipeName::new(&config.run, PipeSuffix::Core), "core", None)?;
         let hello = platform::hello(&config.instance)?;
-        let guardian = links::guardian(&config, &hello)?;
+        let guardian = links::guardian(&config, &hello, &registry)?;
         Ok((listener, hello, guardian))
     })();
     let (listener, hello, guardian) = match start {
@@ -191,6 +192,10 @@ pub fn run(config: Config) -> i32 {
                 json!({"error":error}),
                 Some(&error.code),
             );
+            for c in registry.seal() {
+                c.close(Duration::ZERO);
+            }
+            registry.report_closed(&log);
             write_log(
                 &log,
                 Level::Info,
@@ -204,8 +209,14 @@ pub fn run(config: Config) -> i32 {
     write_log(&log, Level::Info, "core.guardianReady", json!({}), None);
     let (send, receive) = mpsc::sync_channel(256);
     let count = Arc::new(AtomicUsize::new(0));
-    let accept_control = Arc::new(Control::default());
-    let audio_control = Arc::new(Control::default());
+    let accept_control = Arc::new(Control {
+        registry: registry.clone(),
+        ..Control::default()
+    });
+    let audio_control = Arc::new(Control {
+        registry: registry.clone(),
+        ..Control::default()
+    });
     let listener_closer = listener.closer();
     let threads = (|| -> Result<(), ErrorObject> {
         links::pump(guardian.clone(), Source::Guardian, send.clone())?;
@@ -234,7 +245,10 @@ pub fn run(config: Config) -> i32 {
         accept_control.stop.store(true, Ordering::Release);
         listener_closer.close();
         audio_control.stop.store(true, Ordering::Release);
-        guardian.close(Duration::ZERO);
+        for c in registry.seal() {
+            c.close(Duration::ZERO);
+        }
+        registry.report_closed(&log);
         write_log(
             &log,
             Level::Error,
@@ -306,6 +320,7 @@ pub fn run(config: Config) -> i32 {
             }
             heartbeat = now + Duration::from_millis(HEARTBEAT_INTERVAL_MS);
         }
+        registry.report_closed(&core.log);
         core.tick();
         match receive.recv_timeout(DISPATCH_TICK) {
             Ok(Input::Session(id, session)) => {
@@ -343,13 +358,10 @@ pub fn run(config: Config) -> i32 {
     core.accept_control.stop.store(true, Ordering::Release);
     core.listener_closer.close();
     core.audio_control.stop.store(true, Ordering::Release);
-    if let Some(audio) = core.audio.take() {
-        audio.close(Duration::ZERO);
+    for connection in registry.seal() {
+        connection.close(Duration::ZERO);
     }
-    for session in core.sessions.values() {
-        session.connection.close(Duration::ZERO);
-    }
-    core.guardian.close(Duration::ZERO);
+    registry.report_closed(&core.log);
     core.log(Level::Info, "core.exiting", json!({"exitCode":exit}), None);
     exit
 }
@@ -362,6 +374,7 @@ pub(crate) fn write_log(
     code: Option<&str>,
 ) {
     let message = match event {
+        "link.stats" => "The link ended with its final traffic counts.",
         "core.started" => "Core started with the guardian environment.",
         "core.guardianReady" => "Core completed the guardian handshake.",
         "core.sessionAccepted" => "Core admitted a session.",
@@ -932,6 +945,7 @@ impl Core {
         }
     }
     fn audio_lost(&mut self, reason: String) {
+        self.last_transport = None;
         // A link that ends before its first load answer still logs its link-up, without an epoch.
         if self.audio_up_epoch.is_none() {
             self.audio_up(None);
@@ -1133,14 +1147,7 @@ impl Core {
         let drain =
             SHUTDOWN_SESSION_DRAIN.min(deadline.saturating_duration_since(Instant::now()) / 2);
         let session_deadline = Instant::now() + drain;
-        let connections: Vec<_> = self
-            .accept_control
-            .sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .collect();
+        let connections = self.accept_control.registry.sessions();
         thread::scope(|scope| {
             for connection in connections {
                 let closing = connection.clone();

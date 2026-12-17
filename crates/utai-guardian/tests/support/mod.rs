@@ -438,6 +438,15 @@ pub fn request<M: Method>(
     connection: &Connection,
     params: &M::Params,
 ) -> Result<M::Result, utai_ipc::RpcError> {
+    request_or_end::<M>(connection, params)
+        .unwrap_or_else(|reason| panic!("request ended: {reason:?}"))
+}
+/// The answer to a request, or the reason why the link ended before it came.
+#[cfg(feature = "diag")]
+pub fn request_or_end<M: Method>(
+    connection: &Connection,
+    params: &M::Params,
+) -> Result<Result<M::Result, utai_ipc::RpcError>, utai_ipc::EndReason> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let sender = connection.sender();
     let id = sender.allocate_request_id().unwrap();
@@ -451,13 +460,13 @@ pub fn request<M: Method>(
                     id: ref response, ..
                 },
             ))) if response == &id => {
-                return Ok(envelope::typed_result::<M>(message, "guardian").unwrap());
+                return Ok(Ok(envelope::typed_result::<M>(message, "guardian").unwrap()));
             }
             Some(ConnectionEvent::Event(Event::Message(Envelope::Error {
                 id: Some(response),
                 error,
-            }))) if response == id => return Err(error),
-            Some(ConnectionEvent::Ended(reason)) => panic!("request ended: {reason:?}"),
+            }))) if response == id => return Ok(Err(error)),
+            Some(ConnectionEvent::Ended(reason)) => return Err(reason),
             None => panic!("request deadline"),
             _ => {}
         }

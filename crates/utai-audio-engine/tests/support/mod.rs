@@ -433,10 +433,13 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(diag: bool, output: &str, tap: bool) -> Self {
-        Self::build(diag, output, tap, false, 90)
+        Self::build(diag, output, tap, false, 90, "tap.wav")
+    }
+    pub fn missing_tap_folder() -> Self {
+        Self::build(true, "null", true, false, 90, "missing/tap.wav")
     }
     pub fn with_device(diag: bool, output: &str, tap: bool, watchdog_seconds: u64) -> Self {
-        Self::build(diag, output, tap, true, watchdog_seconds)
+        Self::build(diag, output, tap, true, watchdog_seconds, "tap.wav")
     }
     fn build(
         diag: bool,
@@ -444,6 +447,7 @@ impl Fixture {
         tap: bool,
         allow_device: bool,
         watchdog_seconds: u64,
+        tap_name: &str,
     ) -> Self {
         let watchdog = Watchdog::with_limit(Duration::from_secs(watchdog_seconds));
         let run = RunId::generate().unwrap();
@@ -457,7 +461,7 @@ impl Fixture {
         let mut command = audio_command(&run, &folder.0, diag);
         command.args(["--output", output]);
         if tap {
-            command.arg("--tap").arg(folder.0.join("tap.wav"));
+            command.arg("--tap").arg(folder.0.join(tap_name));
         }
         let audio = watchdog.spawn(&mut command);
         let stream = listener
@@ -559,7 +563,7 @@ impl Fixture {
         assert_eq!(self.audio.wait_until(until).code(), Some(0));
         sent.elapsed()
     }
-    /// Every line of the first log file, parsed; read it after the process has exited.
+    /// Complete lines of the first log file; a live writer may leave a partial last line.
     pub fn log_lines(&self) -> Vec<serde_json::Value> {
         fs::read_to_string(
             self.folder
@@ -568,7 +572,8 @@ impl Fixture {
                 .join(format!("audio-test.{}.0.jsonl", &self.run.as_str()[..8])),
         )
         .unwrap()
-        .lines()
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
     }

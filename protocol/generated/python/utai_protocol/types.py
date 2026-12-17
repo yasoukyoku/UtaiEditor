@@ -162,9 +162,16 @@ class JobMember(TypedDict):
     processStartTime: str
     inOurJob: bool
     inAnyJob: bool
-# Candidate: Settled by process supervision and restart measurements.
+    imageName: NotRequired[str]
+    privateBytes: NotRequired[int]
+    errors: list[ErrorObject]
+class JobMemberSkip(TypedDict):
+    pid: int
+    error: ErrorObject
+# Candidate: Includes per-member query errors and skipped identities; settled by process supervision and sampling measurements.
 class JobMembers(TypedDict):
     members: list[JobMember]
+    skipped: list[JobMemberSkip]
 # Candidate: No default exit code until termination measurements establish it; callers must supply it.
 class DiagKill(TypedDict):
     pid: int

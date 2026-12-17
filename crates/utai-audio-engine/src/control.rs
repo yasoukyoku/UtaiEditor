@@ -317,6 +317,52 @@ impl Drop for Control {
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;
+
+fn tap_failed(shared: &rt::Shared, log: &Logger, step: &str, error: &std::io::Error) {
+    shared.tap_broken.store(true, Ordering::Release);
+    let mut fields = json!({"step":step});
+    if let Some(number) = error.raw_os_error() {
+        fields["osError"] = json!(number);
+    }
+    write_log(log, Level::Warn, "tap.failed", fields, None);
+}
+fn drain_tap(
+    writer: &mut impl Encoder,
+    consumer: &mut rtrb::Consumer<f32>,
+    stopped: &AtomicBool,
+    shared: &rt::Shared,
+    log: &Logger,
+) {
+    let mut overflow_logged = false;
+    let mut write_failed = false;
+    let mut samples = [0.0_f32; rt::BLOCK_FRAMES * rt::CHANNELS];
+    loop {
+        if shared.tap_broken.load(Ordering::Acquire) && !overflow_logged {
+            write_log(log, Level::Warn, "tap.overflow", json!({}), None);
+            overflow_logged = true;
+        }
+        let (filled, _) = consumer.pop_partial_slice(&mut samples);
+        if !filled.is_empty() {
+            if let Err(error) = writer.write_frames(filled) {
+                tap_failed(shared, log, "write", &error);
+                write_failed = true;
+                break;
+            }
+        } else {
+            if stopped.load(Ordering::Acquire) || overflow_logged {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // Finish even after a failed write, but report only the first failure of this tap.
+    if let Err(error) = writer.finish()
+        && !write_failed
+    {
+        tap_failed(shared, log, "finish", &error);
+    }
+}
+
 struct Tap {
     done: Arc<AtomicBool>,
     thread: JoinHandle<()>,
@@ -518,7 +564,7 @@ where
                     &self.log,
                     Level::Warn,
                     "stream.failed",
-                    json!({"hresult":hresult_text(code),"reason":error.to_string(),"resourcesLost":self.returned.is_none()}),
+                    json!({"hresult":hresult_text(code),"reason":"The real-time thread could not start.","os_error":error.raw_os_error().unwrap_or(0),"resourcesLost":self.returned.is_none()}),
                     Some("AUDIO_OUTPUT_UNAVAILABLE"),
                 );
                 false
@@ -709,28 +755,7 @@ where
                 .name("audio tap writer".into())
                 .spawn(move || {
                     unwind::outer(|| {
-                        let mut overflow_logged = false;
-                        let mut samples = [0.0_f32; rt::BLOCK_FRAMES * rt::CHANNELS];
-                        loop {
-                            if shared.tap_broken.load(Ordering::Acquire) && !overflow_logged {
-                                write_log(&log, Level::Warn, "tap.overflow", json!({}), None);
-                                overflow_logged = true;
-                            }
-                            let (filled, _) = consumer.pop_partial_slice(&mut samples);
-                            if !filled.is_empty() {
-                                if writer.write_frames(filled).is_err() {
-                                    shared.tap_broken.store(true, Ordering::Release);
-                                    write_log(&log, Level::Warn, "tap.failed", json!({}), None);
-                                    break;
-                                }
-                            } else {
-                                if stopped.load(Ordering::Acquire) || overflow_logged {
-                                    break;
-                                }
-                                thread::sleep(Duration::from_millis(1));
-                            }
-                        }
-                        let _ = writer.finish();
+                        drain_tap(&mut writer, &mut consumer, &stopped, &shared, &log);
                     })
                 });
             match thread {
@@ -742,18 +767,11 @@ where
                     }
                 }
                 Err(error) => {
-                    self.shared.tap_broken.store(true, Ordering::Release);
-                    write_log(
-                        &self.log,
-                        Level::Warn,
-                        "tap.failed",
-                        json!({"os_error":error.raw_os_error().unwrap_or(0),"reason":error.to_string()}),
-                        None,
-                    );
+                    tap_failed(&self.shared, &self.log, "thread", &error);
                 }
             }
-        } else {
-            write_log(&self.log, Level::Warn, "tap.failed", json!({}), None);
+        } else if let Err(error) = writer {
+            tap_failed(&self.shared, &self.log, "create", &error);
         }
         if !self.resume() {
             // The Play is refused, so this recording ends at once; later plays do not tap.

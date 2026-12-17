@@ -1,6 +1,6 @@
-# Protocol contract 0.1
+# Protocol contract 0.2
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 1.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 2.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -130,7 +130,8 @@ incomplete headers or bodies at EOF. A length of 0 is a complete empty frame; th
 endpoint answers its empty body at once with -32700, like any body that is not
 JSON. A malformed or oversized header, a header without a usable length, or a
 length above 2^32-1 reports a fatal IPC_FRAME_MALFORMED. FramingError exposes its
-fatal flag and ErrorObject. After a fatal error the decoder yields nothing more
+fatal flag, ErrorObject and body length (zero for a broken header). After a fatal
+error the decoder yields nothing more
 and EOF succeeds. A valid oversized length up to 2^32-1 reports
 IPC_MESSAGE_TOO_LARGE immediately, streams past the entire body without buffering
 it, and accepts the next frame. Unsupported content types and malformed bodies
@@ -157,6 +158,11 @@ raw language types alone do not enforce all field constraints.
 
 ErrorObject carries a string code, parameter object and English diagnostic
 detail. User-visible text comes from the existing message catalogues.
+`JobMembers` carries `members: JobMember[]` and `skipped: JobMemberSkip[]`.
+Each member includes pid, decimal creation FILETIME, both membership flags,
+optional basename-only `imageName`, optional `privateBytes` and required
+`errors: ErrorObject[]`. Each skipped identity carries pid and one `error`.
+Query failures leave optional values absent; they never silently drop a member.
 The generated Rust ERROR_PARAMETERS table lists the declared parameters of every
 protocol code. Locally created errors have exactly those parameters. Component
 names identify the peer for received malformed data, negotiation, timeouts,
@@ -341,7 +347,19 @@ endpoint keeps (see unknown notifications above). Longer names, names that begin
 with `<` and every new name after those share the row `<unknown>`; messages
 without a usable method name share `<protocol>`. The table, and with it every
 session.stats answer, therefore stays bounded whatever the peer sends. Binary clock traffic
-is separate: whether it belongs in the control-flow budget remains a candidate.
+is separate in `session.stats`. `Connection::link_report` additionally counts
+every received frame without an incoming stats row in `uncountedFrames` and
+`uncountedBytes`: clock records, invalid notifications and answers, unmatched
+answers and errors, framing diagnostics and unfinished frames when the reader
+ends. Body bytes exclude framing; unfinished frames use body bytes received so
+far, or zero for a partial header. An empty header adds nothing. Oversized frames
+use their announced length once, even if cut off, and broken headers use zero.
+Its other fields are `stats`, `unsentFrames`, `inboundWaits`, `discardedEvents`
+and `panickedThreads`. Outbound stats include queued frames that never fully
+left, identified by `unsentFrames`. When `panickedThreads` is not 0, received
+frames may be missing from every count. These counts are final only after the link
+has ended and `close` returned. Guardian, core and audio log each admitted Ready
+link's final report as `link.stats` (see their process documents).
 Shell relays must count both their renderer hop and pipe hop. On the renderer
 hop, messages are whole strings without framing. The window's client
 (`ui/src/bridge/rpcClient.ts`) checks the UTF-8 size and the types of what it
@@ -632,6 +650,15 @@ except guardian may keep the top-level Job handle: that would defeat kill-on-clo
 The sections above state the contract. The minimal core and the guardian
 implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
 
+- Link observability: guardian, core and audio write `link.stats` once after
+  closing each admitted Ready connection. Core covers every audio reconnection.
+  Audio reports on its main thread and leaves out a session whose close still
+  has not completed at its last nonblocking shutdown check.
+- Guardian diagnostics: `diag.jobMembers` returns live members, optional image
+  basenames and private bytes, per-member errors and explicitly skipped
+  identities. Both optional queries use the identity handle. Nested-job members
+  remain in the outer job's answer; outside processes are absent.
+
 - Readiness: the guardian counts a child Ready when the child's guardian
   handshake completes, or once it runs if the launch plan says it does not
   connect. The shell has no guardian connection, so its pin checks and primary
@@ -665,8 +692,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
 - Audio loss: core reports the engine down, fails running exports and pending
   relayed requests with `IPC_PEER_GONE`, and reconnects. Nothing restarts audio
   or restores the transport position, a failed task carries no worker
-  diagnostic, and core keeps the last transport state of the lost audio for
-  sessions that connect later.
+  diagnostic. Core clears the lost audio's transport state; later sessions
+  receive engine status alone until the current audio link sends a new state.
 - Heartbeats: core sends them to the guardian; neither the guardian nor core
   checks any heartbeat deadline, and the shell sends none. The guardian sends no
   `session.shutdown` and no `proc.*` notifications yet.
@@ -675,8 +702,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   no `UTAI_CRASH_SOCKET` and does not infer the hang or Python-error end
   classes. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
   has a WASAPI output that opens at the first Play and a null output for
-  tests; no launch plan starts it yet, and core's tests still use the
-  test-only `workers/stand-in-audio`.
+  tests; `tools/dev/app_root.py` writes a launch plan that starts it;
+  core's tests still use the test-only `workers/stand-in-audio`.
 
 ## Vectors and validation
 

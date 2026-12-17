@@ -426,10 +426,307 @@ mod diagnostics {
     use utai_ipc::{Connection, Decoder, Endpoint, Envelope, Event, Frame, Id, Transport};
     use utai_protocol::methods::*;
     use utai_protocol::types::*;
+    #[test]
+    fn link_counts_cover_normal_killed_and_outside_sessions() {
+        for end in ["closed", "open", "killed"] {
+            let test = Test::new(60);
+            let app = App::start(
+                &test,
+                vec![
+                    entry(
+                        "connected",
+                        if end == "killed" {
+                            &["connect"][..]
+                        } else {
+                            &["connect", "--done-after-ms", "1500"][..]
+                        },
+                        true,
+                    ),
+                    entry("idle", &["idle"], false),
+                ],
+                true,
+            );
+            let started = app.started(&test, 2);
+            let child = started
+                .iter()
+                .find(|entry| entry["instance"] == "connected")
+                .unwrap();
+            let idle = started
+                .iter()
+                .find(|entry| entry["instance"] == "idle")
+                .unwrap();
+            let child_pid = child["pid"].as_u64().unwrap() as u32;
+            app.until(&test, |lines| {
+                lines
+                    .iter()
+                    .any(|line| line["evt"] == "proc.ready" && line["f"]["pid"] == child_pid)
+            });
+            let client = app.client(&test, "test", std::process::id());
+            ready(&client);
+            let refused_client = app.client(&test, "worker", std::process::id());
+            refused(&refused_client);
+            refused_client.close(Duration::ZERO);
+            if end == "killed" {
+                request::<DiagKillMethod>(
+                    &client,
+                    &DiagKill {
+                        pid: child_pid,
+                        process_start_time: child["processStartTime"].as_str().unwrap().into(),
+                        exit_code: "1".into(),
+                    },
+                )
+                .unwrap();
+            }
+            if end == "closed" {
+                client.close(Duration::ZERO);
+                app.until(&test, |lines| {
+                    lines.iter().any(|line| {
+                        line["evt"] == "link.stats" && line["f"]["peerPid"] == std::process::id()
+                    })
+                });
+                assert!(
+                    app.process.alive(),
+                    "guardian must still run after reporting the closed test session"
+                );
+            }
+            let second = (end == "closed").then(|| {
+                let client = app.client(&test, "test", std::process::id());
+                ready(&client);
+                client
+            });
+            let killing = second.as_ref().unwrap_or(&client);
+            let answered = kill_last(
+                killing,
+                idle["pid"].as_u64().unwrap() as u32,
+                idle["processStartTime"].as_str().unwrap(),
+            );
+            let own = killing.stats().by_method["diag.kill"].clone();
+            assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+            let lines = app.logs();
+            let reports: Vec<_> = lines
+                .iter()
+                .filter(|line| line["evt"] == "link.stats")
+                .collect();
+            assert_eq!(
+                reports.len(),
+                if end == "closed" { 3 } else { 2 },
+                "end path {end}: {reports:?}"
+            );
+            for pid in [child_pid, std::process::id()] {
+                let matching: Vec<_> = reports
+                    .iter()
+                    .filter(|line| line["f"]["peerPid"] == pid)
+                    .collect();
+                assert_eq!(
+                    matching.len(),
+                    if pid == std::process::id() && end == "closed" {
+                        2
+                    } else {
+                        1
+                    },
+                    "end path {end}, peer pid {pid}"
+                );
+                for line in matching {
+                    assert_eq!(line["lvl"], "info");
+                    assert_eq!(line["f"]["peer"], "test");
+                    let expected: std::collections::BTreeSet<_> = [
+                        "peer",
+                        "peerPid",
+                        "stats",
+                        "unsentFrames",
+                        "inboundWaits",
+                        "discardedEvents",
+                        "panickedThreads",
+                        "uncountedFrames",
+                        "uncountedBytes",
+                    ]
+                    .into_iter()
+                    .collect();
+                    assert_eq!(
+                        line["f"]
+                            .as_object()
+                            .unwrap()
+                            .keys()
+                            .map(String::as_str)
+                            .collect::<std::collections::BTreeSet<_>>(),
+                        expected
+                    );
+                }
+            }
+            if end != "killed" {
+                let child = reports
+                    .iter()
+                    .find(|line| line["f"]["peerPid"] == child_pid)
+                    .unwrap();
+                let row = &child["f"]["stats"]["byMethod"]["session.done"];
+                assert_eq!(row["msgsIn"], 1, "child session.done count");
+                assert!(row["bytesIn"].as_u64().unwrap() > 0);
+            }
+            let diagnostic = reports
+                .iter()
+                .find(|line| {
+                    line["f"]["peerPid"] == std::process::id()
+                        && line["f"]["stats"]["byMethod"].get("diag.kill").is_some()
+                })
+                .unwrap();
+            let row = &diagnostic["f"]["stats"]["byMethod"]["diag.kill"];
+            assert_eq!(
+                row["msgsIn"],
+                if end == "killed" { 2 } else { 1 },
+                "test diag.kill count"
+            );
+            assert_eq!(row["bytesIn"], own.bytes_out);
+            if answered {
+                assert_eq!(row["msgsOut"], own.msgs_in);
+                assert_eq!(row["bytesOut"], own.bytes_in);
+                assert_eq!(row["maxBytes"], own.max_bytes);
+            }
+            if let Some(second) = second {
+                second.close(Duration::ZERO);
+            }
+            client.close(Duration::ZERO);
+            app.cleanup();
+        }
+    }
     fn members(client: &Connection) -> Vec<JobMember> {
-        request::<DiagJobMembersMethod>(client, &Empty {})
+        let result = request::<DiagJobMembersMethod>(client, &Empty {}).unwrap();
+        assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+        for member in &result.members {
+            let name = member.image_name.as_ref().expect("image name is available");
+            assert!(
+                !name.is_empty() && !name.contains(['\\', '/']),
+                "only a basename is returned"
+            );
+            assert!(member.private_bytes.is_some());
+            assert!(member.errors.is_empty(), "{:?}", member.errors);
+        }
+        result.members
+    }
+    fn kill_member(client: &Connection, pid: u32, start: &str) {
+        assert!(
+            request::<DiagKillMethod>(
+                client,
+                &DiagKill {
+                    pid,
+                    process_start_time: start.into(),
+                    exit_code: "1".into()
+                }
+            )
             .unwrap()
-            .members
+            .killed
+        );
+    }
+    /// Ends the last child. The guardian then exits, and its answer may not leave any more; true if it came.
+    fn kill_last(client: &Connection, pid: u32, start: &str) -> bool {
+        let kill = DiagKill {
+            pid,
+            process_start_time: start.into(),
+            exit_code: "1".into(),
+        };
+        match request_or_end::<DiagKillMethod>(client, &kill) {
+            Ok(answer) => {
+                assert!(answer.unwrap().killed);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    fn wait_member_ended(pid: u32, start: &str) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while alive(pid, start) {
+            assert!(Instant::now() < until, "nested job member exit deadline");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn nested_job_members_are_listed_killable_and_end_with_the_guardian() {
+        for end in ["member", "guardian"] {
+            let test = Test::new(60);
+            let app = App::start(
+                &test,
+                vec![entry("parent", &["spawnNestedGrandchild"], false)],
+                true,
+            );
+            let parent = app.started(&test, 1);
+            let (pid, start) = grandchild(&app, &test, "parent");
+            let client = app.client(&test, "test", std::process::id());
+            ready(&client);
+            let listed = members(&client);
+            let member = listed
+                .iter()
+                .find(|member| member.pid == pid)
+                .expect("nested grandchild listed");
+            assert_eq!(member.process_start_time, start);
+            assert_eq!(member.image_name.as_deref(), Some("test-child.exe"));
+            let parent_member = listed
+                .iter()
+                .find(|member| member.pid == parent[0]["pid"].as_u64().unwrap() as u32)
+                .expect("nested parent listed");
+            assert_eq!(parent_member.image_name.as_deref(), Some("test-child.exe"));
+            if end == "member" {
+                kill_member(&client, pid, &start);
+                wait_member_ended(pid, &start);
+                assert!(alive(
+                    parent[0]["pid"].as_u64().unwrap() as u32,
+                    parent[0]["processStartTime"].as_str().unwrap()
+                ));
+            } else {
+                app.stop();
+                wait_member_ended(pid, &start);
+                wait_member_ended(
+                    parent[0]["pid"].as_u64().unwrap() as u32,
+                    parent[0]["processStartTime"].as_str().unwrap(),
+                );
+            }
+            client.close(Duration::ZERO);
+            app.cleanup();
+        }
+    }
+    #[test]
+    fn killing_a_parent_closes_only_its_nested_job() {
+        for mode in ["spawnNestedGrandchild", "spawnGrandchild"] {
+            let test = Test::new(60);
+            let app = App::start(
+                &test,
+                vec![
+                    entry("parent", &[mode], false),
+                    entry("idle", &["idle"], false),
+                ],
+                true,
+            );
+            let started = app.started(&test, 2);
+            let parent = started
+                .iter()
+                .find(|row| row["instance"] == "parent")
+                .unwrap();
+            let (pid, start) = grandchild(&app, &test, "parent");
+            let client = app.client(&test, "test", std::process::id());
+            ready(&client);
+            assert!(members(&client).iter().any(|member| member.pid == pid));
+            let parent_pid = parent["pid"].as_u64().unwrap() as u32;
+            let parent_start = parent["processStartTime"].as_str().unwrap();
+            kill_member(&client, parent_pid, parent_start);
+            wait_member_ended(parent_pid, parent_start);
+            if mode == "spawnNestedGrandchild" {
+                wait_member_ended(pid, &start);
+            } else {
+                assert!(alive(pid, &start));
+                kill_member(&client, pid, &start);
+                wait_member_ended(pid, &start);
+            }
+            let idle = started
+                .iter()
+                .find(|row| row["instance"] == "idle")
+                .unwrap();
+            kill_last(
+                &client,
+                idle["pid"].as_u64().unwrap() as u32,
+                idle["processStartTime"].as_str().unwrap(),
+            );
+            assert!(app.process.wait(&test, Duration::from_secs(10)).success());
+            client.close(Duration::ZERO);
+            app.cleanup();
+        }
     }
     fn tree(test: &Test) -> App {
         let app = App::start(
@@ -469,6 +766,15 @@ mod diagnostics {
                 && m.process_start_time == *start
                 && m.in_our_job
                 && m.in_any_job));
+            assert_eq!(
+                listed
+                    .iter()
+                    .find(|m| m.pid == *pid)
+                    .unwrap()
+                    .image_name
+                    .as_deref(),
+                Some("test-child.exe")
+            );
         }
         let idle = app.output_until(&test, "idle", |s| s.contains("out console-window none\n"));
         assert!(!idle.contains("present"));

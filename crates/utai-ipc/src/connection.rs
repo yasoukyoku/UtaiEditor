@@ -695,6 +695,31 @@ impl Connection {
     pub fn stats(&self) -> utai_protocol::types::SessionStatsResult {
         self.shared.lock().endpoint.stats.result()
     }
+    /// Link counts, final only after the connection has ended and `close` has returned.
+    /// Outbound rows include queued frames; `unsentFrames` counts those never fully sent.
+    /// Uncounted frames include unfinished frames at reader end, using received body bytes
+    /// (zero for a partial header); oversized frames use their already counted announced size.
+    pub fn link_report(&self) -> serde_json::Value {
+        let counters = self.counters();
+        let state = self.shared.lock();
+        serde_json::json!({
+            "stats": state.endpoint.stats.result(),
+            "unsentFrames": counters.unsent_frames,
+            "inboundWaits": counters.inbound_waits,
+            "discardedEvents": counters.discarded_events,
+            "panickedThreads": counters.panicked_threads,
+            "uncountedFrames": state.endpoint.uncounted_frames,
+            "uncountedBytes": state.endpoint.uncounted_bytes,
+        })
+    }
+    /// Whether a call to `close` has returned. Does not wait for a close in progress.
+    pub fn is_closed(&self) -> bool {
+        self.close_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .result
+            .is_some()
+    }
     /// Event consumers must send with NoWait, or move sending to a separate thread.
     pub fn next_event(&self, deadline: Option<Instant>) -> Option<ConnectionEvent> {
         let mut state = self.shared.lock();
@@ -845,6 +870,7 @@ impl Drop for RunnerGuard<'_> {
         );
         decide(&mut state, EndReason::Io(error), false);
         if self.reader {
+            state.endpoint.finish_reader();
             state.final_ready = true;
         } else {
             if self.in_flight {
@@ -956,6 +982,7 @@ fn protocol_notice(error: ErrorObject, local: &str) -> Envelope {
 }
 fn finish_reader(shared: &Shared) {
     let mut state = shared.lock();
+    state.endpoint.finish_reader();
     state.final_ready = true;
     shared.changed.notify_all();
     if let Some(limit) = state.graceful_deadline {
@@ -1368,6 +1395,112 @@ fn handshake_event(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn test_hello(role: &str) -> Hello {
+        Hello {
+            protocol: utai_protocol::types::ProtocolVersion { major: 0, minor: 1 },
+            role: utai_protocol::types::Role(role.into()),
+            instance: "test".into(),
+            pid: std::process::id(),
+            process_start_time: "1".into(),
+            build_id: "test".into(),
+            capabilities: vec![],
+            max_message_bytes: 10000,
+            qpc_frequency: 10000000,
+        }
+    }
+
+    #[test]
+    fn link_report_preserves_each_distinct_counter() {
+        let (ours, _peer) = crate::MemoryTransport::pair();
+        let connection = Connection::client(
+            ours,
+            test_hello("test"),
+            [],
+            Some("guardian"),
+            None,
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        {
+            let mut state = connection.shared.lock();
+            state.counters.unsent_frames = 11;
+            state.counters.inbound_waits = 22;
+            state.counters.discarded_events = 33;
+            state.counters.panicked_threads = 44;
+        }
+        let report = connection.link_report();
+        assert_eq!(report["unsentFrames"], 11);
+        assert_eq!(report["inboundWaits"], 22);
+        assert_eq!(report["discardedEvents"], 33);
+        assert_eq!(report["panickedThreads"], 44);
+        connection.close(Duration::ZERO);
+    }
+
+    #[test]
+    fn is_closed_waits_for_a_close_in_progress_to_return() {
+        use std::sync::mpsc;
+        let (ours, peer) = crate::MemoryTransport::pair();
+        let (entered, entering) = mpsc::channel();
+        let (release, releasing) = mpsc::channel();
+        let server = Arc::new(
+            Connection::server(
+                ours,
+                test_hello("guardian"),
+                [],
+                Some("test"),
+                crate::RunId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                move |_, _| {
+                    entered.send(()).unwrap();
+                    releasing
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("release hello check deadline");
+                    Ok(())
+                },
+                ConnectionOptions::default(),
+            )
+            .unwrap(),
+        );
+        let client = Connection::client(
+            peer,
+            test_hello("test"),
+            [],
+            Some("guardian"),
+            None,
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        entering
+            .recv_timeout(Duration::from_secs(5))
+            .expect("hello check entry deadline");
+        assert!(!server.is_closed(), "close has not started");
+        let closing = server.clone();
+        let (done, finished) = mpsc::channel();
+        let closer = thread::spawn(move || {
+            closing.close(Duration::ZERO);
+            done.send(()).unwrap();
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !server.close_state.lock().unwrap().started {
+            assert!(Instant::now() < until, "close started deadline");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            !server.is_closed(),
+            "close in progress must not count as closed"
+        );
+        assert!(matches!(
+            finished.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        release.send(()).unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("close returned deadline");
+        closer.join().unwrap();
+        assert!(server.is_closed(), "close returned");
+        client.close(Duration::ZERO);
+    }
 
     #[test]
     fn events_count_the_bytes_of_their_message() {

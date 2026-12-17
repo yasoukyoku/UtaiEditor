@@ -7,6 +7,9 @@ run id defaults to `RunId::generate`. Invalid arguments exit with 1. The guardia
 sets `SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX` before parsing arguments;
 it preserves WER as required by ADR-0013 item 5.
 
+A test harness chooses its own run id and passes `--run-id`, so it knows the
+pipe names before the guardian starts. This use of an explicit run id is settled.
+
 ```json
 {"children":[{"role":"test","instance":"first","exe":"test-child.exe","args":["connect","--done-after-ms","200"],"env":{},"connects":true,"readyTimeoutMs":30000}]}
 ```
@@ -80,13 +83,49 @@ creation FILETIME, and matching role and instance. Refusals use
 `test` with their actual pipe client PID, without opening them or checking their
 job membership. Admission never looks up a child solely by PID.
 
+Each admitted connection that reached Ready writes one info `link.stats` after
+it has ended and `Connection::close` has returned. Its fixed English message
+accompanies `peer` (the role in the peer hello), `peerPid`, `stats`,
+`unsentFrames`, `inboundWaits`, `discardedEvents`, `panickedThreads`,
+`uncountedFrames` and `uncountedBytes`. `stats` is the unchanged
+`SessionStatsResult`; outbound rows include frames queued but never fully sent,
+which `unsentFrames` counts. The uncounted fields cover received frames without
+an incoming stats row, including clock records, invalid notifications or
+answers, answers without an open request, framing errors and unfinished frames
+when the reader ends. Bytes count bodies; an unfinished frame uses the body
+bytes received so far, or zero for a partial header. An empty header adds
+nothing. Oversized frames use the announced length once, even if cut off;
+broken headers use zero.
+Counts are final only after the connection ended and was closed. Refused peers
+and handshakes that never reached Ready have no line. A strong registry keeps
+links until their reports are written, including links not yet dispatched.
+
+`link.stats` is the only sign that a link's counts were written.
+`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded`, `proc.ended` and
+`guardian.exiting` can precede it. When ending processes in order, wait in the
+surviving process's log for the `link.stats` with the ended peer's `peerPid`
+before ending that process. Read the guardian log to its end only after the
+guardian process has exited. A process terminated from outside writes nothing;
+the surviving end reports that link.
+
 Diagnostics require both the `utai-guardian` feature `diag` and `UTAI_DIAG=1` at
 start. `diag.jobMembers {}` queries the guardian's own job, then opens each
-listed process once with limited query and synchronization rights for creation
-time, a zero-time exit check and both membership checks. Exited entries
-that cannot be opened are omitted. Open failures other than an already-gone PID,
-and creation-time query failures, omit that entry and produce `job.memberSkipped`
-warnings with the call and OS error. Entries outside our job are omitted.
+listed process once with `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE`
+for creation time, image name, private bytes, a zero-time exit check and both
+membership checks. `JobMembers` contains `members` and `skipped`. Each member
+has pid, `processStartTime`, `inOurJob`, `inAnyJob`, optional `imageName` and
+`privateBytes`, and `errors`. `imageName` is only the last path component from
+`QueryFullProcessImageNameW`; the folder never leaves that query function.
+`privateBytes` is `PrivateUsage` from `K32GetProcessMemoryInfo`, not working set.
+Both queries use that same handle, before the exit check. A failed query leaves
+its value absent and adds an `ErrorObject` naming the call and numeric OS error;
+otherwise `errors` is empty. Exited entries are omitted as before.
+Open failures other than an already-gone PID, and creation-time query failures,
+produce a `skipped` entry with pid and `error`, plus the existing
+`job.memberSkipped` warning. `skipped` is empty for a complete successful query.
+Processes outside the guardian's job never appear in the answer, so the two
+membership flags cannot reveal a process that escaped. Nested-job members are
+included in the outer job's list.
 `diag.kill` requires `pid`, decimal FILETIME
 `processStartTime` and a decimal or `0x` hexadecimal 32-bit `exitCode`. Direct
 children use their retained handles; other members are opened once, checked and
@@ -96,7 +135,7 @@ IPC with -32602. With diagnostics off, requests receive -32601 and outside test
 clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 
-Events are `guardian.started`, `guardian.exiting`, `guardian.failed`,
+Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `proc.started`, `proc.ready`, `proc.readyTimeout`, `proc.startFailed`,
 `proc.ended`, `listener.acceptFailed`, `session.refused`, `session.ended`,
 `session.replyFailed` and `job.memberSkipped`. Process events contain role, instance, PID and `processStartTime`;
@@ -110,7 +149,9 @@ A waiter failure still writes `proc.ended` with the known identity, available
 exit facts and error code, and makes the guardian exit nonzero after the plan.
 Failed reply sends are `session.replyFailed` warnings with the method and request id. Session event
 threads always send with `SendWait::NoWait`. Finished sessions release their
-connections, and the listener joins finished session threads between accept attempts.
+connections after their link reports, and the listener joins finished session
+threads between accept attempts. At exit the main thread closes registered links
+and writes any missing reports; the server joins all session threads before exit.
 
 Listener accept errors are logged as `listener.acceptFailed` with their code. A
 failure that repeats is logged when it starts and then once a minute with a
@@ -151,6 +192,7 @@ These additional modes are test-only and are not added to the contract:
 | `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
 | `idle` | Report console presence on stdout and `idle ready` on stderr, then remain alive. |
+| `spawnNestedGrandchild` | Like `spawnGrandchild`, but assign the grandchild to the parent's own non-inheritable kill-on-close job, nested inside the guardian job. Check membership before printing the same identity line. A job-call failure prints its call and error number on stderr and exits 1. |
 | `breakaway` | Query its innermost job and print `job-limits 0x<8 uppercase hex digits>`, attempt breakaway, print refusal or success, then end a successfully started child through its handle. |
 | `printEnv` | Print sorted environment entries and exit. Tests supply an environment without account or machine data. |
 | `zeroWrite` | Call `WriteFile` directly on stdout with zero bytes, write at least 70000 bytes in lines, print `zeroWrite done` last, and exit zero. |
@@ -202,7 +244,7 @@ All the following are candidates, not settled policy:
 | Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
 | Clean/silent/native classification only; all other nonzero exits unclassified | Crash drills and ADR-0013's unclassified-exit decision. |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
-| Optional explicit run id, otherwise generated | Launcher/test interoperability; later. |
+| Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Error mode contains only the two stated flags | Crash drill comparing WER reporting and fault UI (ADR-0013 item 5 and open questions). |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
 | Spawned/InJob/Running/Ready/Ended lifecycle and handshake readiness | Per-role readiness integration; later. |

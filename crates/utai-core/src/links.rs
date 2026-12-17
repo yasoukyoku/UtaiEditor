@@ -7,7 +7,7 @@ use serde_json::json;
 use std::{
     io,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -44,9 +44,77 @@ pub struct Admission {
 pub struct Control {
     pub stop: AtomicBool,
     pub current: Mutex<Option<Arc<Connection>>>,
-    pub sessions: Mutex<Vec<Weak<Connection>>>,
+    pub registry: Arc<Registry>,
 }
-pub fn guardian(config: &Config, hello: &Hello) -> Result<Arc<Connection>, ErrorObject> {
+
+/// Retains every link until its final report has been written by the main thread.
+#[derive(Default)]
+pub struct Registry {
+    state: Mutex<RegistryState>,
+}
+#[derive(Default)]
+struct RegistryState {
+    sealed: bool,
+    links: Vec<(Arc<Connection>, bool)>,
+}
+impl Registry {
+    fn open(
+        &self,
+        session: bool,
+        create: impl FnOnce() -> Result<Connection, ErrorObject>,
+    ) -> Result<Arc<Connection>, ErrorObject> {
+        let mut state = self.state.lock().unwrap();
+        if state.sealed {
+            return Err(utai_ipc::peer_gone(
+                "core",
+                "The process is closing its links.",
+            ));
+        }
+        let connection = Arc::new(create()?);
+        state.links.push((connection.clone(), session));
+        Ok(connection)
+    }
+    pub fn sessions(&self) -> Vec<Arc<Connection>> {
+        self.state
+            .lock()
+            .unwrap()
+            .links
+            .iter()
+            .filter(|(_, session)| *session)
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+    pub fn seal(&self) -> Vec<Arc<Connection>> {
+        let mut state = self.state.lock().unwrap();
+        state.sealed = true;
+        state.links.iter().map(|(c, _)| c.clone()).collect()
+    }
+    pub fn report_closed(&self, log: &Logger) {
+        // Removing a closed entry marks it reported, including a handshake that never became Ready.
+        self.state.lock().unwrap().links.retain(|(connection, _)| {
+            if !connection.is_closed() {
+                return true;
+            }
+            if let Ok(ready) = connection.wait_ready(Some(Instant::now())) {
+                let pid = match &ready.peer {
+                    PeerHello::Client(h) => h.pid,
+                    PeerHello::Server(h) => h.pid,
+                };
+                let mut fields = connection.link_report();
+                fields["peer"] = json!(peer_role(&ready.peer));
+                fields["peerPid"] = json!(pid);
+                write_log(log, Level::Info, "link.stats", fields, None);
+            }
+            false
+        });
+    }
+}
+
+pub fn guardian(
+    config: &Config,
+    hello: &Hello,
+    registry: &Registry,
+) -> Result<Arc<Connection>, ErrorObject> {
     let until = Instant::now() + GUARDIAN_CONNECT_LIMIT;
     let stream = loop {
         match pipe::connect(
@@ -62,14 +130,16 @@ pub fn guardian(config: &Config, hello: &Hello) -> Result<Arc<Connection>, Error
             Err(e) => return Err(e),
         }
     };
-    let connection = Arc::new(Connection::client(
-        stream,
-        hello.clone(),
-        [],
-        Some("guardian"),
-        Some(config.run.clone()),
-        ConnectionOptions::default(),
-    )?);
+    let connection = registry.open(false, || {
+        Connection::client(
+            stream,
+            hello.clone(),
+            [],
+            Some("guardian"),
+            Some(config.run.clone()),
+            ConnectionOptions::default(),
+        )
+    })?;
     match connection.wait_ready(Some(
         Instant::now() + Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
     )) {
@@ -227,26 +297,18 @@ pub fn accept(
                         ))
                     }
                 };
-                match Connection::server(
-                    stream,
-                    hello.clone(),
-                    [],
-                    None,
-                    run.clone(),
-                    check,
-                    ConnectionOptions::default(),
-                ) {
+                match stop.registry.open(true, || {
+                    Connection::server(
+                        stream,
+                        hello.clone(),
+                        [],
+                        None,
+                        run.clone(),
+                        check,
+                        ConnectionOptions::default(),
+                    )
+                }) {
                     Ok(connection) => {
-                        let connection = Arc::new(connection);
-                        {
-                            let mut registry = stop.sessions.lock().unwrap();
-                            if stop.stop.load(Ordering::Acquire) {
-                                connection.close(Duration::ZERO);
-                                break;
-                            }
-                            registry.retain(|c| c.strong_count() > 0);
-                            registry.push(Arc::downgrade(&connection));
-                        }
                         let session = Session {
                             connection: connection.clone(),
                             metadata: metadata.clone(),
@@ -332,14 +394,14 @@ pub fn audio(
                     Some("audio"),
                     Some(Instant::now() + Duration::from_millis(100)),
                 )?;
-                let connection = Arc::new(Connection::client(
+                let connection = control.registry.open(false, || Connection::client(
                     stream,
                     hello.clone(),
                     [],
                     Some("audio"),
                     Some(run.clone()),
                     ConnectionOptions::default(),
-                )?);
+                ))?;
                 *control.current.lock().unwrap() = Some(connection.clone());
                 let mut was_ready = false;
                 while !control.stop.load(Ordering::Acquire) {
@@ -424,4 +486,18 @@ pub fn audio(
             sleep(&control, pause);
         }
     }).map(|_| ()).map_err(thread_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sealed_registry_opens_no_link() {
+        let registry = Registry::default();
+        assert!(registry.seal().is_empty());
+        let opened = registry.open(true, || panic!("a sealed registry must not make a link"));
+        assert!(opened.is_err());
+        assert!(registry.seal().is_empty());
+    }
 }

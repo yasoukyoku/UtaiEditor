@@ -7,6 +7,145 @@ use std::{
 use support::*;
 use utai_ipc::{ConnectionEvent, Envelope, Event};
 use utai_protocol::{methods::*, types::*};
+
+#[cfg(feature = "diag")]
+#[test]
+fn a_missing_tap_folder_reports_create_once_and_play_still_runs() {
+    let f = Fixture::missing_tap_folder();
+    let mut client = f.client();
+    client
+        .call::<EngineLoadProjectMethod>(&mix_project(&f))
+        .unwrap();
+    assert!(
+        client
+            .call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
+            .unwrap()
+            .accepted
+    );
+    assert_eq!(
+        client.notice::<TransportStateChangedMethod>(5).state,
+        TransportState::Playing
+    );
+    assert_eq!(
+        client
+            .call::<EngineDescribeMethod>(&Empty {})
+            .unwrap()
+            .transport
+            .state,
+        TransportState::Playing
+    );
+    client
+        .call::<TransportCommandMethod>(&command(2, TransportOp::Pause, None, None))
+        .unwrap();
+    assert!(
+        client
+            .call::<TransportCommandMethod>(&command(3, TransportOp::Play, None, None))
+            .unwrap()
+            .accepted
+    );
+    f.shutdown();
+    let lines = f.log_lines();
+    let failed: Vec<_> = lines
+        .iter()
+        .filter(|line| line["evt"] == "tap.failed")
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        failed[0]["f"],
+        serde_json::json!({"step":"create","osError":3})
+    );
+}
+
+#[test]
+fn ended_links_report_once_and_exiting_remains_last() {
+    for end in ["shutdown", "client", "guardian"] {
+        let f = Fixture::new(false, "null", false);
+        assert!(Client::connect(&f.run, "shell", None).is_err());
+        let mut client = f.client();
+        client.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+        let own = client.connection.stats().by_method["engine.describe"].clone();
+        if end == "client" {
+            client.connection.close(Duration::from_secs(1));
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let found = f.log_lines().iter().any(|line| {
+                    line["evt"] == "link.stats"
+                        && line["f"]["peer"] == "core"
+                        && line["f"]["peerPid"] == std::process::id()
+                });
+                assert!(
+                    f.audio.0.lock().unwrap().try_wait().unwrap().is_none(),
+                    "audio exited before live link.stats for core"
+                );
+                if found {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "live audio link.stats deadline for core"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if end == "guardian" {
+            f.guardian.close(Duration::ZERO);
+            assert_eq!(f.audio.wait(5).code(), Some(1));
+        } else {
+            f.shutdown();
+        }
+        let lines = f.log_lines();
+        assert_eq!(lines.last().unwrap()["evt"], "audio.exiting");
+        let reports: Vec<_> = lines
+            .iter()
+            .filter(|line| line["evt"] == "link.stats")
+            .collect();
+        assert_eq!(reports.len(), 2, "end path {end}: {reports:?}");
+        for peer in ["core", "guardian"] {
+            let matching: Vec<_> = reports
+                .iter()
+                .filter(|line| line["f"]["peer"] == peer)
+                .collect();
+            assert_eq!(matching.len(), 1, "end path {end}, peer {peer}");
+            let line = matching[0];
+            assert_eq!(line["lvl"], "info");
+            assert_eq!(line["f"]["peerPid"], std::process::id());
+            if peer == "core" {
+                let row = &line["f"]["stats"]["byMethod"]["engine.describe"];
+                assert_eq!(row["msgsIn"], 1, "core engine.describe request count");
+                assert_eq!(row["bytesIn"], own.bytes_out);
+                assert_eq!(row["msgsOut"], own.msgs_in);
+                assert_eq!(row["bytesOut"], own.bytes_in);
+                assert_eq!(row["maxBytes"], own.max_bytes);
+            } else if end != "guardian" {
+                let row = &line["f"]["stats"]["byMethod"]["session.done"];
+                assert_eq!(row["msgsOut"], 1, "guardian session.done count");
+                assert!(row["bytesOut"].as_u64().unwrap() > 0);
+            }
+            let expected: std::collections::BTreeSet<_> = [
+                "peer",
+                "peerPid",
+                "stats",
+                "unsentFrames",
+                "inboundWaits",
+                "discardedEvents",
+                "panickedThreads",
+                "uncountedFrames",
+                "uncountedBytes",
+            ]
+            .into_iter()
+            .collect();
+            assert_eq!(
+                line["f"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected
+            );
+        }
+    }
+}
 #[test]
 fn startup_admission_reconnection_and_log() {
     let f = Fixture::new(false, "null", false);

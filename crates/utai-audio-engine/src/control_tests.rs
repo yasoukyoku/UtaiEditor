@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     fs,
     rc::Rc,
-    sync::{Mutex, atomic::AtomicU32},
+    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicU32},
 };
 use utai_audio_device::{
     Opened,
@@ -60,6 +60,48 @@ struct Scenario {
     partial: bool,
     open: bool,
     alive: bool,
+    violations: Vec<String>,
+}
+fn scenario_lock(scenario: &Mutex<Scenario>) -> MutexGuard<'_, Scenario> {
+    scenario.lock().unwrap_or_else(PoisonError::into_inner)
+}
+impl Scenario {
+    fn control_thread(&mut self, operation: &str) {
+        let current = thread::current();
+        if current.name() != Some("audio control") {
+            self.violations.push(format!(
+                "{operation} on wrong thread: {}",
+                current.name().unwrap_or("unnamed")
+            ));
+        }
+    }
+}
+/// Declared before the control object, so cleanup completes before the test-thread check.
+#[derive(Default)]
+struct ScenarioChecks {
+    scenarios: Vec<Arc<Mutex<Scenario>>>,
+}
+impl ScenarioChecks {
+    fn scenario(&mut self, value: Scenario) -> Arc<Mutex<Scenario>> {
+        let scenario = Arc::new(Mutex::new(value));
+        self.scenarios.push(scenario.clone());
+        scenario
+    }
+}
+impl Drop for ScenarioChecks {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            return;
+        }
+        for scenario in &self.scenarios {
+            let scenario = scenario_lock(scenario);
+            assert!(
+                scenario.violations.is_empty(),
+                "fake output violations: {}",
+                scenario.violations.join("; ")
+            );
+        }
+    }
 }
 struct FakeOutput {
     scenario: Arc<Mutex<Scenario>>,
@@ -76,8 +118,8 @@ struct FakeRealtime {
 }
 impl Drop for FakeRealtime {
     fn drop(&mut self) {
-        assert_eq!(thread::current().name(), Some("audio control"));
-        let mut s = self.scenario.lock().unwrap();
+        let mut s = scenario_lock(&self.scenario);
+        s.control_thread("drop");
         s.events.push("drop");
         s.alive = false;
     }
@@ -85,21 +127,21 @@ impl Drop for FakeRealtime {
 impl RealtimeOutput for FakeRealtime {
     fn enter_thread(&mut self) -> Result<(), u32> {
         self.stats.mmcss.store(1, Ordering::Release);
-        self.scenario.lock().unwrap().events.push("enter");
+        scenario_lock(&self.scenario).events.push("enter");
         Ok(())
     }
     fn leave_thread(&mut self) {
-        self.scenario.lock().unwrap().events.push("leave");
+        scenario_lock(&self.scenario).events.push("leave");
     }
     fn wait(&mut self) -> WaitResult {
         thread::sleep(Duration::from_millis(2));
-        self.waits += 1;
+        self.waits = self.waits.saturating_add(1);
         if self.stop.load(Ordering::Acquire) {
             WaitResult::Stopped
         } else if self.fail_after.is_some_and(|n| self.waits >= n)
-            || self.scenario.lock().unwrap().fail_now
+            || scenario_lock(&self.scenario).fail_now
         {
-            let code = self.scenario.lock().unwrap().fail_code;
+            let code = scenario_lock(&self.scenario).fail_code;
             WaitResult::Failed(if code == 0 { 0x88890004 } else { code })
         } else {
             WaitResult::Frames(512)
@@ -112,9 +154,9 @@ impl RealtimeOutput for FakeRealtime {
 impl OutputControl for FakeOutput {
     type Realtime = FakeRealtime;
     fn open(&mut self, format: OutputFormat) -> Result<Opened<Self::Realtime>, OpenError> {
-        assert_eq!(thread::current().name(), Some("audio control"));
         let (delay, error, fail_after) = {
-            let mut s = self.scenario.lock().unwrap();
+            let mut s = scenario_lock(&self.scenario);
+            s.control_thread("open");
             s.events.push("open");
             s.partial = true;
             (s.delay, s.open_errors.pop_front().flatten(), s.fail_after)
@@ -124,7 +166,7 @@ impl OutputControl for FakeOutput {
             return Err(error);
         }
         {
-            let mut s = self.scenario.lock().unwrap();
+            let mut s = scenario_lock(&self.scenario);
             s.open = true;
             s.alive = true;
         }
@@ -143,9 +185,9 @@ impl OutputControl for FakeOutput {
         })
     }
     fn start(&mut self) -> Result<(), OpenError> {
-        let mut s = self.scenario.lock().unwrap();
+        let mut s = scenario_lock(&self.scenario);
         s.events.push("start");
-        s.starts += 1;
+        s.starts = s.starts.saturating_add(1);
         if s.start_error_at == Some(s.starts) {
             return Err(OpenError {
                 step: "reset",
@@ -156,18 +198,27 @@ impl OutputControl for FakeOutput {
         Ok(())
     }
     fn stop(&mut self) -> Result<(), u32> {
-        self.scenario.lock().unwrap().events.push("stop");
+        scenario_lock(&self.scenario).events.push("stop");
         self.stop.store(true, Ordering::Release);
         Ok(())
     }
     fn close(&mut self) {
-        let mut s = self.scenario.lock().unwrap();
-        assert!(!s.alive, "close preceded the real-time half's drop");
+        let mut s = scenario_lock(&self.scenario);
+        if s.alive {
+            s.violations
+                .push("close preceded the real-time half's drop".into());
+        }
         if s.partial {
             s.events.push("close");
             s.open = false;
             s.partial = false;
         }
+    }
+}
+impl Drop for FakeOutput {
+    fn drop(&mut self) {
+        // A direct Host test may unwind while its real-time half still runs.
+        self.stop.store(true, Ordering::Release);
     }
 }
 fn start_fake(
@@ -204,10 +255,86 @@ fn await_condition(mut condition: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(2));
     }
 }
+
+#[test]
+fn tap_write_and_finish_failures_report_only_the_first_step() {
+    struct Writer {
+        fail_write: bool,
+        fail_finish: bool,
+        number: Option<i32>,
+        finished: bool,
+    }
+    impl Writer {
+        fn error(&self) -> std::io::Error {
+            self.number.map_or_else(
+                || std::io::Error::other("Injected writer failure."),
+                std::io::Error::from_raw_os_error,
+            )
+        }
+    }
+    impl Encoder for Writer {
+        fn write_frames(&mut self, _: &[f32]) -> std::io::Result<()> {
+            if self.fail_write {
+                Err(self.error())
+            } else {
+                Ok(())
+            }
+        }
+        fn finish(&mut self) -> std::io::Result<()> {
+            self.finished = true;
+            if self.fail_finish {
+                Err(self.error())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    for (fail_write, fail_finish, step, number) in [
+        (true, false, "write", Some(5)),
+        (false, true, "finish", Some(112)),
+        (true, true, "write", Some(5)),
+        (true, true, "write", None),
+    ] {
+        let folder = Folder::new();
+        let log = folder.logger();
+        let shared = rt::Shared::default();
+        let (mut producer, mut consumer) = rtrb::RingBuffer::new(8);
+        producer.push(0.25).unwrap();
+        producer.push(-0.25).unwrap();
+        let mut writer = Writer {
+            fail_write,
+            fail_finish,
+            number,
+            finished: false,
+        };
+        drain_tap(
+            &mut writer,
+            &mut consumer,
+            &AtomicBool::new(true),
+            &shared,
+            &log,
+        );
+        assert!(writer.finished);
+        assert!(shared.tap_broken.load(Ordering::Acquire));
+        let lines = folder.lines();
+        let failed: Vec<_> = lines
+            .iter()
+            .filter(|line| line["evt"] == "tap.failed")
+            .collect();
+        assert_eq!(failed.len(), 1);
+        let expected = if let Some(number) = number {
+            json!({"step":step,"osError":number})
+        } else {
+            json!({"step":step})
+        };
+        assert_eq!(failed[0]["f"], expected);
+    }
+}
 #[test]
 fn lazy_start_is_deferred_and_open_is_idempotent() {
+    let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
-    let scenario = Arc::new(Mutex::new(Scenario::default()));
+    let scenario = checks.scenario(Scenario::default());
     let (mut control, _) = start_fake(scenario.clone(), &folder, false);
     assert!(scenario.lock().unwrap().events.is_empty());
     assert_eq!(folder.lines()[0]["evt"], "stream.deferred");
@@ -239,8 +366,9 @@ fn lazy_start_is_deferred_and_open_is_idempotent() {
 }
 #[test]
 fn failed_open_and_start_close_and_next_open_retries() {
+    let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
-    let scenario = Arc::new(Mutex::new(Scenario {
+    let scenario = checks.scenario(Scenario {
         open_errors: [
             Some(OpenError {
                 step: "mixFormat",
@@ -250,7 +378,7 @@ fn failed_open_and_start_close_and_next_open_retries() {
         ]
         .into(),
         ..Scenario::default()
-    }));
+    });
     let (mut control, _) = start_fake(scenario.clone(), &folder, false);
     assert_eq!(
         control.open(),
@@ -271,10 +399,10 @@ fn failed_open_and_start_close_and_next_open_retries() {
     assert!(matches!(control.open(), Opening::Opened(_)));
     control.shutdown_until(Instant::now() + Duration::from_secs(2));
     let folder = Folder::new();
-    let scenario = Arc::new(Mutex::new(Scenario {
+    let scenario = checks.scenario(Scenario {
         start_error_at: Some(1),
         ..Scenario::default()
-    }));
+    });
     let (mut control, _) = start_fake(scenario.clone(), &folder, false);
     assert_eq!(
         control.open(),
@@ -295,11 +423,12 @@ fn failed_open_and_start_close_and_next_open_retries() {
 }
 #[test]
 fn an_open_timeout_closes_its_late_success() {
+    let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
-    let scenario = Arc::new(Mutex::new(Scenario {
+    let scenario = checks.scenario(Scenario {
         delay: Duration::from_secs(4),
         ..Scenario::default()
-    }));
+    });
     let (mut control, _) = start_fake(scenario.clone(), &folder, false);
     let started = Instant::now();
     assert_eq!(
@@ -324,12 +453,13 @@ fn an_open_timeout_closes_its_late_success() {
 }
 #[test]
 fn ended_thread_is_joined_dropped_closed_and_logged_with_hresult() {
+    let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
-    let scenario = Arc::new(Mutex::new(Scenario {
+    let scenario = checks.scenario(Scenario {
         fail_after: Some(5),
         fail_code: 1460,
         ..Scenario::default()
-    }));
+    });
     let (mut control, shared) = start_fake(scenario.clone(), &folder, false);
     assert!(matches!(control.open(), Opening::Opened(_)));
     await_condition(|| scenario.lock().unwrap().events.contains(&"close"));
@@ -347,11 +477,12 @@ fn ended_thread_is_joined_dropped_closed_and_logged_with_hresult() {
 }
 #[test]
 fn failed_tap_relaunch_closes_the_output_and_preserves_failure() {
+    let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
-    let scenario = Arc::new(Mutex::new(Scenario {
+    let scenario = checks.scenario(Scenario {
         start_error_at: Some(2),
         ..Scenario::default()
-    }));
+    });
     let (mut control, shared) = start_fake(scenario.clone(), &folder, true);
     assert!(matches!(control.open(), Opening::Opened(_)));
     assert!(!control.start_tap(48000));
@@ -362,12 +493,13 @@ fn failed_tap_relaunch_closes_the_output_and_preserves_failure() {
 }
 #[test]
 fn failure_while_tapping_is_logged_and_never_relaunched() {
+    let mut checks = ScenarioChecks::default();
+    let scenario = checks.scenario(Scenario::default());
     // Drive Host directly so FinishTap handles the failure before the periodic check.
     thread::Builder::new()
         .name("audio control".into())
-        .spawn(|| {
+        .spawn(move || {
             let folder = Folder::new();
-            let scenario = Arc::new(Mutex::new(Scenario::default()));
             let shared = Arc::new(rt::Shared::default());
             let (_, consumer) = crate::render::ring();
             let mut host = Host {
@@ -424,6 +556,7 @@ fn failure_while_tapping_is_logged_and_never_relaunched() {
 
 #[test]
 fn a_lost_consumer_uses_the_policy_specific_log_fields() {
+    let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
     let log = folder.logger();
     for policy in [
@@ -438,7 +571,7 @@ fn a_lost_consumer_uses_the_policy_specific_log_fields() {
         ),
         Policy::Lazy("default"),
     ] {
-        let scenario = Arc::new(Mutex::new(Scenario::default()));
+        let scenario = checks.scenario(Scenario::default());
         let shared = Arc::new(rt::Shared::default());
         let mut host = Host {
             policy,

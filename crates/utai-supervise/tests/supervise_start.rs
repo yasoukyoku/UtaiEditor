@@ -202,6 +202,134 @@ fn first_check_captures_both_streams_and_ends_before_the_grace() {
     }
     run.cleanup();
 }
+
+#[test]
+fn more_than_thirty_two_live_members_keep_every_creation_time() {
+    let mut run = Run::start(&["idle"]);
+    let mut children = Vec::new();
+    for index in 1..40 {
+        children.push(
+            run.job
+                .spawn(&Spawn {
+                    exe: test_child(),
+                    args: vec!["idle".into()],
+                    current_dir: run.folder.clone(),
+                    environment: Environment::default(),
+                    log_dir: run.folder.clone(),
+                    role: "test".into(),
+                    instance: format!("child-{index}"),
+                    run: "0123456789abcdef0123456789abcdef".into(),
+                })
+                .expect("CreateProcessW and AssignProcessToJobObject for forty members"),
+        );
+    }
+    let snapshot = run
+        .job
+        .members_with_skips()
+        .expect("QueryInformationJobObject for forty members");
+    assert!(snapshot.skipped.is_empty(), "{:?}", snapshot.skipped);
+    // Headless console hosts can also join the job. Check all forty held identities,
+    // and require every returned identity to be unique and have a creation time.
+    assert!(snapshot.members.len() >= 40);
+    let unique: std::collections::BTreeSet<_> = snapshot.members.iter().map(|m| m.pid).collect();
+    assert_eq!(unique.len(), snapshot.members.len());
+    assert!(snapshot.members.iter().all(|m| {
+        m.process_start_time
+            .parse::<u64>()
+            .is_ok_and(|time| time != 0)
+    }));
+    for process in std::iter::once(&run.process).chain(children.iter().map(|c| &c.process)) {
+        let member = snapshot
+            .members
+            .iter()
+            .find(|m| m.pid == process.pid())
+            .expect("every live member listed");
+        assert_eq!(member.process_start_time, process.process_start_time());
+        assert!(member.private_bytes.is_some());
+        assert!(member.errors.is_empty(), "{:?}", member.errors);
+        if process.pid() != run.process.pid() {
+            assert_eq!(member.image_name.as_deref(), Some("test-child.exe"));
+        }
+        process.terminate(0).expect("TerminateProcess held member");
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    for child in children {
+        assert!(
+            child
+                .process
+                .wait_until(until)
+                .expect("WaitForSingleObject held member"),
+            "forty member exit deadline"
+        );
+        assert_eq!(child.wait(|_| false).unwrap().exit_code, 0);
+    }
+    run.wait();
+    run.cleanup();
+}
+
+#[test]
+fn private_bytes_are_private_usage_rather_than_working_set() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
+    fn read(handle: &OwnedHandle) -> (u64, u64) {
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The held limited-query handle and correctly sized EX buffer remain live.
+        assert_ne!(
+            unsafe {
+                K32GetProcessMemoryInfo(handle.as_raw_handle(), (&raw mut memory).cast(), memory.cb)
+            },
+            0,
+            "K32GetProcessMemoryInfo: Win32 {}",
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        );
+        (memory.PrivateUsage as u64, memory.WorkingSetSize as u64)
+    }
+    let mut run = Run::start(&["idle"]);
+    // SAFETY: Query only; ownership of the returned non-inheritable handle is taken below.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            run.process.pid(),
+        )
+    };
+    assert!(
+        !raw.is_null(),
+        "OpenProcess: Win32 {}",
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    );
+    // SAFETY: OpenProcess returned a newly owned handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let before = read(&handle);
+        let members = run
+            .job
+            .members()
+            .expect("QueryInformationJobObject and member queries");
+        let after = read(&handle);
+        if before == after {
+            let member = members.iter().find(|m| m.pid == run.process.pid()).unwrap();
+            assert!(member.errors.is_empty(), "{:?}", member.errors);
+            assert_eq!(member.private_bytes, Some(before.0));
+            assert_ne!(member.private_bytes, Some(before.1));
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "stable PrivateUsage and WorkingSetSize deadline"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    run.process
+        .terminate(0)
+        .expect("TerminateProcess held idle child");
+    run.wait();
+    run.cleanup();
+}
 #[test]
 fn zero_length_write_does_not_end_the_output_drain() {
     let mut run = Run::start(&["zeroWrite"]);

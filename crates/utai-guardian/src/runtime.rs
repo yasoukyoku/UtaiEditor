@@ -111,7 +111,11 @@ impl Shared {
         ) && !self.log_failed.swap(true, Ordering::AcqRel)
         {
             use std::io::Write as _;
-            let _ = writeln!(std::io::stderr(), "The guardian log write failed: {error}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "The guardian log write failed (os error {}).",
+                error.raw_os_error().unwrap_or(0)
+            );
         }
     }
     pub fn failed_call(&self, e: ErrorObject) {
