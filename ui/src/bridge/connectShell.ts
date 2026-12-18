@@ -4,6 +4,9 @@ import type { ShellBridge } from "../generated/protocol/bridge.ts";
 import { project } from "../generated/protocol/runtime.ts";
 import type { ErrorObject, JsonValue } from "../generated/protocol/types.ts";
 import { ClockRecordReader } from "./clockReader.ts";
+import { electronPort } from "./electronPort.ts";
+import type { UtaiShell } from "./electronPort.ts";
+import type { ShellPort } from "./rpcClient.ts";
 import { createShellBridge } from "./shellBridge.ts";
 import { WebView2Port } from "./webView2Port.ts";
 import type { WebMessages } from "./webView2Port.ts";
@@ -24,6 +27,13 @@ export function readIdentity(query: string): { windowId: string; kind: string; p
   return { windowId, kind: values.get("kind") ?? "", params: project("jsonMap", params) as Record<string, JsonValue> };
 }
 
+/** The way to the shell that this page runs in; null in a plain browser. */
+function findPort(): ShellPort | null {
+  const { chrome, utaiShell } = globalThis as { chrome?: { webview?: WebMessages }; utaiShell?: UtaiShell };
+  if (utaiShell !== undefined) return electronPort(utaiShell);
+  return chrome?.webview === undefined ? null : new WebView2Port({ messages: chrome.webview });
+}
+
 let connected: ShellWindow | null = null;
 
 /**
@@ -34,10 +44,9 @@ export function connectShell(
   report: (error: ErrorObject) => void = (error) => console.error(`${error.code}: ${error.englishDetail}`),
 ): ShellWindow | null {
   if (connected !== null) return connected;
-  const { chrome } = globalThis as { chrome?: { webview?: WebMessages } };
-  if (chrome?.webview === undefined) return null;
+  const port = findPort();
+  if (port === null) return null;
   const { windowId, kind, params } = readIdentity(location.search);
-  const port = new WebView2Port({ messages: chrome.webview });
   connected = { bridge: createShellBridge({ windowId, port, clock: new ClockRecordReader(), report }), kind, params };
   return connected;
 }
