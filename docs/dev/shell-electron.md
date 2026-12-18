@@ -1,0 +1,157 @@
+# Shell B (Electron)
+
+`shell/electron` is the second shell candidate of ADR-0015. It shows the same build of the pages as shell A, speaks the
+same protocol to core and writes the same log lines, and both shells are to pass one end-to-end suite. This file lists
+what differs from shell A; everything that it does not mention is as `docs/dev/shell.md` describes it.
+
+## Layout
+
+| Folder | Task |
+| --- | --- |
+| `src/plain` | Everything that decides something: frames, messages, the connection to core and the link, the relay between pages and core, the pages of a window, the checks of the start, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
+| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers), `windows.ts`, `messages.ts` (messages of the pages and the link) |
+| `src/preload.ts` | Gives a page one object, `utaiShell`, with `send` and `receive`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
+| `scripts/pack.js` | The steps of the assembly that need Node: the archive, its integrity entry, the resources and the fuses |
+
+Lint keeps the split: an import of `electron` in `src/plain` is an error, and so are `fs`, `original-fs`,
+`child_process`, `autoUpdater` and `setAudioMuted` with anything but `true` anywhere in `src`. Vite bundles `main.ts`
+and `preload.ts` into one file each, `main.cjs` and `preload.cjs`; a sandboxed preload cannot load a second file, so the
+two share types only. The package has only development dependencies; nothing from npm is shipped.
+
+## Start
+
+The guardian starts `app/<version>/electron/utai-ui.exe`, Electron renamed, whose `resources/app.asar` holds
+`package.json`, `main.cjs` and `preload.cjs`. `ui/` lies next to `electron/`, as for shell A. The variables are those of
+shell A; the guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not read. The plan sets
+`stdout` to `jsonLines` for this child (`docs/dev/guardian.md`).
+
+- **Variables that move the engine** are removed by the guardian for every child and refused in a plan; shell B refuses
+  to start if one is still there: `ELECTRON_*`, `NODE_*`, `CHROME_*`, `GOOGLE_*`, `BREAKPAD_DUMP_LOCATION`,
+  `SSLKEYLOGFILE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF`, `UV_THREADPOOL_SIZE` and `TZ`, compared without
+  case.
+- **Arguments**: exactly `--user-data-dir=webview/electron-45`, relative to the app root, which is the guardian's
+  working folder for its children; test plans add `--force-renderer-accessibility=complete`, without which UI Automation
+  finds no element of a page. Any other list is refused, because no fuse covers Chromium's switches (`--no-sandbox`,
+  `--remote-debugging-port`, `--proxy-server`).
+- **The pin**: the program is the engine, so there is no foreign runtime to load. `shell.pinCheck` compares Electron's
+  version with the one that was built in, and the data folder with `<app root>/webview/electron-45`; `policies` is
+  always empty and `shell.policies` says that this engine reads none.
+- Then the crash reporter (dumps in `webview/electron-45/Crashpad`, nothing uploaded), the switches that leave the
+  engine without a network, the sandbox for every renderer, the scheme of the pages and no application menu. A second
+  shell on the same data folder ends with code 1. The main window opens once `index.html` could be read; the link to
+  core starts after its `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the first page has loaded.
+
+| Exit code | Meaning | Last lines |
+| --- | --- | --- |
+| `0` | The main window was closed | `window.closed`, `link.stats`, `core.closed` |
+| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, the start limit, a second shell, a preload that throws | `shell.failed`, `link.stats` |
+| `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
+| `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version or the data folder | `shell.refused` |
+| `9` | Node refused a variable before our script ran | stderr only |
+| a status code | A missing library, a changed archive (`0x80000003`), a GPU that fails in every mode, a crash | stderr, and a dump after a crash |
+
+`link.stats` stands there only if a connection was up. A missing program is the guardian's `PROC_START_FAILED`, so
+`0x20550002` never occurs. Exit code 1 after an uncaught error is new: shell A's panic hook sets none.
+
+## The log
+
+Shell B writes each line to stdout, and the guardian writes it into `<instance>.<run8>.<n>.jsonl`, so the file is the
+same as for the other processes. A write to a pipe returns on Windows when it is done, so every line written before the
+end arrives; the price is that main waits when the guardian does not read.
+
+- `tid` is 0: Node knows no id of its thread.
+- `shell.policies` and `shell.panic` have sentences of their own. Nine of shell A's events cannot occur here:
+  `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`, `relay.reentered`,
+  `core.linkNotStarted`, `core.linkFailed`, and `window.notClosed`: Electron itself closes a window whose page calls
+  `window.close()`.
+- In `link.stats`, `inboundWaits` and `panickedThreads` are always 0. `core.lost` has one more field, `longestDelayMs`,
+  the greatest lateness of a 250 ms timer during the connection, which tells a blocked shell from an ended core.
+- Texts from outside are cut after 2048 characters; a line over 256 KiB keeps its event and code and only says how much
+  it lost (`{"cutBytes": n}`).
+
+## Core and the pages
+
+The rules of `docs/dev/shell.md` ("Core") and of `docs/dev/protocol.md` ("Relays") hold, with these differences:
+
+- There are no batches. A page's message goes to main with `ipcRenderer.invoke`, and main answers once it has handled
+  it. At most 16 messages of a page are on their way; the rest wait in the page's own process (`src/plain/outbox.ts`),
+  and a message whose request was withdrawn while it waited is not sent. Without this brake a page that sent 200000
+  messages of 1 KB made a second window wait up to 6.3 s and main grow by 587 MiB; with it, 29 ms and 55 MiB.
+- Each message for core has its own wait of at most 100 ms for room in the connection's queue, in four steps of 25 ms,
+  so that a busy stretch of main uses up one step and not the whole wait. Of core's messages at most 64 are handled in
+  one turn, the rest after `setImmediate`, so that the windows are served in between.
+- One thread does all of it: core's messages are decoded where the windows are served.
+- When a write to core fails, Node closes the socket, so the last messages of an ending core can be missing; a request
+  then ends with "it may have been carried out".
+
+## What a page cannot do
+
+The same as in shell A, by Electron's means: navigations other than to our pages and redirects are cancelled
+(`window.navigationBlocked`), `window.open` is denied (`window.popupBlocked`), permissions are denied
+(`window.permissionDenied`, whose `kind` uses Electron's names), downloads are cancelled, `beforeunload` cannot keep a
+window open, and every window is muted (`UI_AUDIO_EMITTED` if a page plays sound anyway). The engine has no network:
+`host-resolver-rules` maps every name to `^NOTFOUND`, no proxy is used, and every window's WebRTC policy is
+`disable_non_proxied_udp`, because the two switches do not cover UDP. `app.enableSandbox()` sandboxes a window even if
+it forgets to ask. A renderer that ends is reloaded within the limits of shell A; when the GPU process ends, the page
+goes on.
+
+## Assembly
+
+`tools/dev/electron_package.py` assembles the program from Electron's release archive, whose SHA-256 the installed npm
+package names; nothing is downloaded, and the same input gives the same bytes. It renames `electron.exe`, writes the
+icon, the names and the version, puts our scripts into `resources/app.asar` with its integrity entry, leaves out
+`electron_wer.dll` (it would leave a value in the user's registry), and sets the fuses last, reading them back:
+
+| Fuse | Value |
+| --- | --- |
+| `RunAsNode`, `EnableNodeOptionsEnvironmentVariable`, `EnableNodeCliInspectArguments` | off |
+| `EnableEmbeddedAsarIntegrityValidation`, `OnlyLoadAppFromAsar` | on |
+| `GrantFileProtocolExtraPrivileges`, `EnableCookieEncryption`, `LoadBrowserProcessSpecificV8Snapshot` | off |
+| `WasmTrapHandlers` | on |
+
+Fuses and the integrity entry are bytes in the program, so whoever can write the folder can undo them; the program's
+signature is gone too. Only the app's own list of hashes can tell damage.
+
+## Running it
+
+Build the guardian and core as for shell A and the pages with `tools/ci/run_ui.py`, bundle the scripts and assemble the
+program from the work copy of `tools/ci/run_shell_electron.py` as `docs/dev/building.md` ("Shell B (Electron)")
+describes, and lay it into an app root:
+
+```sh
+python tools/dev/app_root.py --shell electron --out ROOT --programs TARGET/release --runtime ASSEMBLED --ui WORK/dist
+```
+
+`tools/ci/run_shell_electron.py --work WORK --programs TARGET/debug --electron ZIP` runs, as CI does, the package's
+lint, lint controls, type check and unit tests, the pipe tests, the build of the two scripts, the assembly and the
+refused starts below; `TARGET/debug` needs `stand-in-core.exe` besides the guardian and core ([ci.md](ci.md)).
+
+The pipe tests (`tests/pipes`) run the link to core and the relay of `src/plain`, wired as `src/main/messages.ts` wires
+them, over real pipes, in plain Node and with real time: with `stand-in-core` and its options, and with the real core
+that the real guardian starts. In the copy of the package, `npm run test:pipes` runs them with the folder of the
+programs in `UTAI_TEST_PROGRAMS`; without it each test fails at once.
+
+Two scripts start the assembled program and need Windows:
+
+- `tools/dev/electron_checks.py` starts it in ways that it must refuse: variables, no arguments or wrong ones, another
+  folder or version, an error while the scripts load, three fuses turned over, a changed archive and a folder in its
+  place. For most guards a second start without the guard shows the difference. It also reads all nine fuses from the
+  program and compares them with a list of its own, and assembles the program a second time, which must give the same
+  bytes. No start opens a window, the job that holds the starts keeps a crash from showing a dialog, and
+  `run_shell_electron.py` runs it.
+- `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
+  `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the pages' guards, the network,
+  sound, lost renderers and GPU, two windows sharing core, a page that sends without a pause, a second shell, faults and
+  the sandbox.
+
+## What shell B cannot do
+
+- The pipe's owner and integrity are not checked, and its server may impersonate the user. This must be closed before a
+  release with this shell.
+- Main has no watch over itself: the start limit is a timer of the thread that may hang.
+- Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
+  the shell again; an error in the link's own code ends it in the same way, where shell A keeps its windows.
+- UI Automation answers only known screen readers, or with the switch above; other assistive programs find empty
+  windows.
+- Main does not know the pid of the pipe's server (the hello's is logged), its own exact start time, the window of a
+  lost helper, or why a fail-fast end happened, since such an end leaves no dump.

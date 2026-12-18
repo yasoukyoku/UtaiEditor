@@ -393,7 +393,8 @@ carried out. A request that core never got ends with a detail that starts with
 shell's refusal of it (a message that its method's type does not take). A
 request that finds no room in the queue to core within 100 ms ends with
 IPC_TIMEOUT {timeout_ms: 100}; the requests that one batch of a window passes on
-share those 100 ms. At most 1024 requests wait for core at once; beyond that the
+share those 100 ms (shell B has no batches, so each of its requests has 100 ms of
+its own). At most 1024 requests wait for core at once; beyond that the
 oldest ends with IPC_TIMEOUT carrying its age. An answer of core is passed on
 under the window's id, which may be longer than the shell's own: an answer
 within a few bytes of the message limit may exceed it then, and the window gets
@@ -452,7 +453,11 @@ objects of creators at medium or higher carry no label; the detail is then "pipe
 integrity is below this process". A sandbox at low integrity, an AppContainer
 included, cannot stand in for a server of a client outside it. A process of the
 same user at the same level, also one with a restricted token, passes both checks
-(measured for a restricted token).
+(measured for a restricted token). Shell B (docs/dev/shell-electron.md) opens the
+pipe through Node, which offers none of this: it checks neither the owner nor the
+label, and it lets the server impersonate it, so a server under an account that
+may impersonate clients can act as the user once it has read the hello. This is
+accepted for the prototype and must be closed before a release with that shell.
 
 Each I/O operation owns an OVERLAPPED and a manual-reset event. Waits put its
 completion event before the close event, cancel on deadline or local close, then

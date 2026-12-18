@@ -1,8 +1,9 @@
 # Shell A (Tauri and WebView2)
 
-`shell/tauri` is one of the two shell candidates of ADR-0015. Its program, `utai-ui.exe`, is the shell's main process:
-it owns the windows, checks that they run on the bundled web engine, and passes messages between the pages and core. It
-keeps no document state. It is a client of core's pipe (see "Core" below).
+`shell/tauri` is one of the two shell candidates of ADR-0015; `docs/dev/shell-electron.md` describes the other one,
+shell B, by what it does differently. Shell A's program, `utai-ui.exe`, is the shell's main process: it owns the
+windows, checks that they run on the bundled web engine, and passes messages between the pages and core. It keeps no
+document state. It is a client of core's pipe (see "Core" below).
 
 ## Layout
 
@@ -169,4 +170,5 @@ channel.
 - Tests of real pointer and keyboard input have to inject it with `SendInput`, which reaches the shown desktop only. They
   belong in a virtual machine. This part has not been tried yet.
 
-Shell B is to use the same method; whether Electron answers in the same way is checked with that shell.
+Shell B answers in the same way, but only with the switch `--force-renderer-accessibility=complete`, which its test plans
+add (`docs/dev/shell-electron.md`).
