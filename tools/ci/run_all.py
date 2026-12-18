@@ -44,6 +44,7 @@ def main():
         ('ui-csp', ['check_ui_csp.py']),
         ('ui-tripwire', ['check_ui_tripwire.py']),
         ('realtime', ['check_realtime.py']),
+        ('process-end', ['check_process_end.py']),
         ('tests', ['run_tests.py']),
         ('reserved-names', ['check_reserved_names.py']),
     ]

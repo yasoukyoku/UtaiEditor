@@ -42,7 +42,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | --- | --- | --- |
 | `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0023 item 3; ADR-0018 item 4 |
 | `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases, npm updater packages and the audio and media packages of `ui/lint/audio-packages.json` (also as transitive entries) fail | ADR-0019 items 4, 7, 8; UI audio lint rules 6, 7 and 14 |
-| `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates or ONNX Runtime bindings; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies | UI audio lint rule 13; ADR-0002 (core loads no ML runtime); ADR-0017 item 2a |
+| `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates or ONNX Runtime bindings; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies; no workspace member, copyleft programs included, reaches `utai-harness` through normal or build dependencies (`GRAPH_HARNESS`); no workspace member has `diag` or `leak-samples` enabled by default or through any member's dependency, development dependencies included (`GRAPH_DEFAULT_DIAGNOSTICS`) | UI audio lint rule 13; ADR-0002 (core loads no ML runtime); ADR-0017 item 2a; the harness and diagnostic features are never part of a release |
 | `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
 | `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0024 item 2 |
 | `check_version.py` | Every workspace member inherits its version; UI, shell and Tauri JSON copies equal `workspace.package.version` | ADR-0018 items 9, 10 |
@@ -52,6 +52,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `check_fluent.py` | Every catalogue exists in all three languages with matching messages, attributes and per-field variable sets | ADR-0016 item 15 |
 | `gen_error_codes.py --check` | The checked-in TypeScript catalogue equals the two error tables | ADR-0013 items 14-16; ADR-0016 item 15 |
 | `check_realtime.py` | List-based tripwire for listed logs, panics, locks, allocation and I/O in audio `src/rt/`; rejects renamed/glob imports (after any attribute), extern crates, owning/locking aliases, path/include escapes (also through `cfg_attr`) and workspace paths that do not enter `rt` directly below a crate root (self/super resolved per file) except per-crate plain data; lexes literals, precise captures and qualified calls; requires engine/device root modules when their crates exist and fails if no real-time file exists | ADR-0008 item 7 |
+| `check_process_end.py` | The code that drives real processes from outside (the folders and files in its `SCOPE`) ends a process only through a handle it holds: calls that end one stand only in the files of `allow/process-end.txt`, ways that name a process by number or name and job handles stand nowhere, comments included, and `OpenProcess` gets its rights by name at the call, none of which can end a process. It reads text, so it does not see a call that is put together at run time | A pid can belong to another program by the time it is used |
 | `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
 | `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
@@ -87,6 +88,10 @@ restrict direct dependents; the Python check independently covers transitive
 reachability. All tree and metadata commands are locked and offline, with the
 repository as their working directory, and normal binary trees use all targets.
 Licence traversal includes normal and build edges, excluding dev-only edges.
+The harness rule follows the same edges. Metadata is requested without feature
+options; the features it reports are unified over the normal, build and
+development dependencies of all members, so the diagnostic rule also refuses
+`diag` or `leak-samples` that only a development dependency enables.
 
 `about.toml` accepts the same licences, ignores private first-party crates and
 covers the dependencies of the Windows build only, which is what ships.
@@ -342,6 +347,7 @@ failure. Keep entries narrow and remove them as their reason stops applying.
 | `guardian-deps.txt` | one crate name per line; includes every direct and transitive normal dependency, all targets |
 | `no-tests.txt` | kept by hand, no tool writes it: one package without tests per line; remove an entry when tests are added |
 | `privacy.txt` | the reviewed rules described above |
+| `process-end.txt` | exact relative path, tab, reason; the file must lie in the scope of the check and still end a process |
 
 `toolchain-pins.toml` records `unpinned` for the MSVC toolset and Windows SDK:
 ADR-0024 decides that they are reported, not pinned. The check reports detected
@@ -352,6 +358,23 @@ Roots registry key and installed SDK include directories. Detection restrictions
 are printed explicitly.
 
 ## Tests and positive controls
+
+The headless process command is:
+
+```sh
+python -I -B tools/ci/run_ipc_smoke.py --work ../ipc-smoke-work
+```
+
+It always builds the diagnostic guardian, core and audio with the harness and
+test child, builds a separate leaking audio control, runs `utai-harness` with
+`diag-programs`, and checks both complete real runs. Its work folder must be
+outside the repository and carry its own marker. Steps have deadlines and new
+output files; timed-out steps are ended through held process objects, without
+a pid scan. Step output is printed with placeholders for local paths, and a
+`result.json` that holds one of those paths is a finding. See `harness.md` for
+verdict rules, controls and limitations. The command belongs after the
+diagnostic audio tests, preceded by Clippy of the harness with `diag-programs`
+and of audio with `diag,leak-samples`.
 
 ```sh
 python -I -B -m unittest discover -s tools/ci/tests -v
