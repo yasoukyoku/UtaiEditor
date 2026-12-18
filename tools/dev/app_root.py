@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Assemble an app root for a development run of the guardian, core, audio and shell A (docs/dev/shell.md).
+"""Assemble an app root for a development run of the guardian, core, audio and a shell (docs/dev/shell.md).
 
-OUT gets UtaiEditor.exe, the guardian, and app/<version>/ with utai-core.exe, audio.exe, utai-ui.exe, webview2/, ui/ and
-plan.json, the launch plan that starts the three in this order. The runtime is hard-linked when OUT is on its volume and
-copied otherwise; the programs and the pages are copied. Everything under OUT/app/<version> is replaced, the rest of OUT
-(logs and the user data of the runtime among it) is kept. Hard-linked files share one access list with the unpacked
-runtime and with every other root linked to it, so to see the guardian give a new runtime access, use another volume.
+OUT gets UtaiEditor.exe, the guardian, and app/<version>/ with utai-core.exe, audio.exe, the shell, ui/ and plan.json,
+the launch plan that starts the three in this order. The shell is utai-ui.exe with the runtime in webview2/ (shell A,
+Tauri), or electron/ with utai-ui.exe in it, the folder that electron_package.py makes (shell B). This folder of the web
+engine is hard-linked when OUT is on its volume and copied otherwise; the programs and the pages are copied. Everything
+under OUT/app/<version> is replaced, the rest of OUT (logs and the user data of the web engine among it) is kept.
+Hard-linked files share one access list with the unpacked runtime and with every other root linked to it, so to see the
+guardian give shell A's runtime access, use another volume.
 """
 import argparse
 import json
@@ -17,8 +19,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 GUARDIAN = 'UtaiEditor.exe'
-# Role, program, and whether it connects to the guardian's pipe: the shell connects only to core so far.
-CHILDREN = (('core', 'utai-core.exe', True), ('audio', 'audio.exe', True), ('shell', 'utai-ui.exe', False))
+CORE = 'utai-core.exe'
+AUDIO = 'audio.exe'
+SHELL = 'utai-ui.exe'
+# The folder of the web engine in the program folder, and the files that show that it is the right one.
+ENGINES = {'tauri': ('webview2', ('msedgewebview2.exe',)), 'electron': ('electron', (SHELL, 'resources/app.asar'))}
 
 
 def link_or_copy(source, target):
@@ -28,14 +33,32 @@ def link_or_copy(source, target):
         shutil.copy2(source, target)
 
 
-def launch_plan(folder):
-    return {'children': [{'role': role, 'instance': role, 'exe': f'{folder}/{program}', 'connects': connects}
-                         for role, program, connects in CHILDREN]}
+def electron_major():
+    package = json.loads((REPO / 'shell/electron/package.json').read_text(encoding='utf-8'))
+    return package['devDependencies']['electron'].split('.')[0]
 
 
-def assemble(out, programs, runtime, ui):
-    names = [GUARDIAN, *(program for _, program, _ in CHILDREN)]
-    for needed in (*(programs / name for name in names), runtime / 'msedgewebview2.exe', ui / 'index.html'):
+def launch_plan(folder, shell):
+    def child(role, program, connects, **more):
+        return {'role': role, 'instance': role, 'exe': f'{folder}/{program}', 'connects': connects, **more}
+    children = [child('core', CORE, True), child('audio', AUDIO, True)]
+    # The shell connects only to core so far.
+    if shell == 'tauri':
+        children.append(child('shell', SHELL, False))
+    else:
+        # Electron makes its data folder before any script of ours runs, so it has to be an argument. It is relative to
+        # the app root, where the guardian starts every child. The shell has no access to files, so the guardian writes
+        # its log.
+        children.append(child('shell', f'electron/{SHELL}', False, stdout='jsonLines',
+                              args=[f'--user-data-dir=webview/electron-{electron_major()}']))
+    return {'children': children}
+
+
+def assemble(out, programs, shell, runtime, ui):
+    copied = [CORE, AUDIO, *([SHELL] if shell == 'tauri' else [])]
+    engine, parts = ENGINES[shell]
+    for needed in (*(programs / name for name in (GUARDIAN, *copied)), *(runtime / part for part in parts),
+                   ui / 'index.html'):
         if not needed.is_file():
             raise SystemExit(f'app root: {needed} is missing')
     version = tomllib.loads((REPO / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
@@ -46,11 +69,11 @@ def assemble(out, programs, runtime, ui):
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    for _, program, _ in CHILDREN:
+    for program in copied:
         shutil.copy2(programs / program, folder / program)
     shutil.copytree(ui, folder / 'ui')
-    shutil.copytree(runtime, folder / 'webview2', copy_function=link_or_copy)
-    plan = json.dumps(launch_plan(f'app/{version}'), indent=2) + '\n'
+    shutil.copytree(runtime, folder / engine, copy_function=link_or_copy)
+    plan = json.dumps(launch_plan(f'app/{version}', shell), indent=2) + '\n'
     (folder / 'plan.json').write_text(plan, encoding='utf-8', newline='\n')
     return folder
 
@@ -58,11 +81,13 @@ def assemble(out, programs, runtime, ui):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--out', type=Path, required=True, help='the app root to write')
-    parser.add_argument('--programs', type=Path, required=True, help='a cargo build with the four programs')
-    parser.add_argument('--runtime', type=Path, required=True, help='the unpacked WebView2 Fixed Version folder')
+    parser.add_argument('--programs', type=Path, required=True, help='a cargo build with the programs')
+    parser.add_argument('--shell', choices=ENGINES, default='tauri', help='which shell to lay down (default: tauri)')
+    parser.add_argument('--runtime', type=Path, required=True,
+                        help='the unpacked WebView2 Fixed Version folder, or the folder that electron_package.py made')
     parser.add_argument('--ui', type=Path, required=True, help='a build of the UI or of the slice test page')
     args = parser.parse_args()
-    folder = assemble(args.out.resolve(), args.programs.resolve(), args.runtime.resolve(), args.ui.resolve())
+    folder = assemble(args.out.resolve(), args.programs.resolve(), args.shell, args.runtime.resolve(), args.ui.resolve())
     files = sum(1 for path in folder.rglob('*') if path.is_file())
     print(f'app root: {GUARDIAN} and {files} files in app/{folder.name}')
     return 0

@@ -1,0 +1,50 @@
+{
+  "tauri": {
+    "children": [
+      {
+        "role": "core",
+        "instance": "core",
+        "exe": "app/0.0.0/utai-core.exe",
+        "connects": true
+      },
+      {
+        "role": "audio",
+        "instance": "audio",
+        "exe": "app/0.0.0/audio.exe",
+        "connects": true
+      },
+      {
+        "role": "shell",
+        "instance": "shell",
+        "exe": "app/0.0.0/utai-ui.exe",
+        "connects": false
+      }
+    ]
+  },
+  "electron": {
+    "children": [
+      {
+        "role": "core",
+        "instance": "core",
+        "exe": "app/0.0.0/utai-core.exe",
+        "connects": true
+      },
+      {
+        "role": "audio",
+        "instance": "audio",
+        "exe": "app/0.0.0/audio.exe",
+        "connects": true
+      },
+      {
+        "role": "shell",
+        "instance": "shell",
+        "exe": "app/0.0.0/electron/utai-ui.exe",
+        "connects": false,
+        "stdout": "jsonLines",
+        "args": [
+          "--user-data-dir=webview/electron-45"
+        ]
+      }
+    ]
+  }
+}
