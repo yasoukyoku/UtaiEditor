@@ -1,4 +1,6 @@
-"""Check audio and ML-runtime boundaries, guardian dependencies and licence direction."""
+"""Check audio and ML-runtime boundaries, guardian dependencies and licence direction, that no workspace member reaches
+the test harness through normal or build dependencies (GRAPH_HARNESS), and that no member has diag or leak-samples
+enabled without feature options (GRAPH_DEFAULT_DIAGNOSTICS)."""
 import re
 import sys
 from pathlib import Path
@@ -17,6 +19,17 @@ def tree_names(text):
 
 def copyleft(license_expression):
     return bool(re.search(r'(?:A|L)?GPL', license_expression or '', re.IGNORECASE))
+
+
+def reachable(nodes, package_id):
+    pending, visited = [package_id], {package_id}
+    while pending:
+        for dependency in nodes.get(pending.pop(), {}).get('deps', []):
+            if dependency['pkg'] not in visited and any(
+                    kind.get('kind') in (None, 'normal', 'build') for kind in dependency.get('dep_kinds', [])):
+                visited.add(dependency['pkg'])
+                pending.append(dependency['pkg'])
+    return visited - {package_id}
 
 
 def check(root):
@@ -55,22 +68,23 @@ def check(root):
     nodes = {node['id']: node for node in data.get('resolve', {}).get('nodes', [])}
     for package_id in sorted(workspace):
         source = packages[package_id]
+        manifest = Path(source['manifest_path']).relative_to(root)
+        reached = [packages[target] for target in sorted(reachable(nodes, package_id))]
+        # Product binaries are copyleft too, so this rule has no licence exemption.
+        if any(package['name'] == 'utai-harness' for package in reached):
+            report.add(manifest, 1, 'GRAPH_HARNESS',
+                       f'{source["name"]} reaches the test-only harness through normal or build dependencies')
+        # Metadata without feature options unifies the features that every member's normal, build and development
+        # dependencies enable, so this refuses diag or leak-samples enabled by default or through any of them.
+        enabled = set(nodes.get(package_id, {}).get('features', [])) & {'diag', 'leak-samples'}
+        if enabled:
+            report.add(manifest, 1, 'GRAPH_DEFAULT_DIAGNOSTICS',
+                       f'{source["name"]} has diagnostic features enabled by default or through a dependency: ' + ', '.join(sorted(enabled)))
         if copyleft(source.get('license')):
             continue
-        pending, visited = [package_id], {package_id}
-        while pending:
-            for dependency in nodes.get(pending.pop(), {}).get('deps', []):
-                if not any(kind.get('kind') in (None, 'normal', 'build') for kind in dependency.get('dep_kinds', [])):
-                    continue
-                target = dependency['pkg']
-                if target in visited:
-                    continue
-                visited.add(target)
-                pending.append(target)
-                reached = packages[target]
-                if not reached.get('license') or copyleft(reached['license']):
-                    report.add(Path(source['manifest_path']).relative_to(root), 1, 'GRAPH_LICENSE',
-                               f'{source["name"]} reaches a copyleft or unlicensed crate: {reached["name"]}')
+        for package in reached:
+            if not package.get('license') or copyleft(package['license']):
+                report.add(manifest, 1, 'GRAPH_LICENSE', f'{source["name"]} reaches a copyleft or unlicensed crate: {package["name"]}')
     return report
 
 

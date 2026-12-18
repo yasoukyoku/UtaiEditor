@@ -1,0 +1,286 @@
+# Headless process harness
+
+`utai-harness` is an unpublished test library and the `ipc-bytes-smoke` program.
+Product crates cannot reach it through normal or build dependencies. Existing
+process test supports remain independent. The library uses their retained
+process handles, watchdogs, saved-message queues and numeric log rotation
+patterns, with errors instead of assertions.
+
+## Library and ownership
+
+`RunFolder::create(parent, deadline)` requires an explicit parent. It creates
+one exclusively named `harness.<run>` app root, with a `harness.marker` naming
+its creator and run id. There is no system temporary-folder default. A caller
+can instead supply an assembled root with `RunFolder::assembled`, or with
+`RunFolder::assembled_at` for a given run id. That adds
+`harness.<run>.plan.json` and an exclusive `media.<run8>` folder; a media folder
+that exists already is refused. It never overwrites the assembled root's plan,
+clears that root, or removes it. Source, tap and export files belong only to
+the new media folder.
+
+`Program` describes an executable, role, instance, arguments, environment,
+connection participation, readiness timeout, ready event, start event and log
+name. The list order is the guardian's launch order. Executables are absolute
+or relative to the app root; the harness does not copy them. A shell can use
+`connects: false` while still requiring its own ready event.
+
+`PreparedRun` generates the id before startup and writes the exact plan it
+starts. Its `PreparedStart` exposes the executable, arguments, quoted Windows
+command line, complete filtered environment, current directory and two stream
+files. `start_with` accepts an alternate launcher returning an owned process
+handle and pid. Later operations have no dependency on `std::process::Child`.
+The standard launcher uses `CREATE_NO_WINDOW`, null stdin and captured stdout
+and stderr. It removes inherited `UTAI_*`, `WEBVIEW2_*` and `COREWEBVIEW2_*`
+variables without regard to case, adding `UTAI_DIAG=1` only when requested.
+
+Startup requires `guardian.started`, every planned `proc.ready`, and every
+declared child ready event in that child's own log. Diagnostic mode is checked
+in guardian, core and audio start events. A plain build produces an error with
+the diagnostic build command. Guardian failure, child start failure, readiness
+timeout, early child exit and guardian exit end the wait immediately. Early
+child exits include the stdio basename and a plain-build hint. A wait for a
+line in a child's log ends early when the guardian logs that child's
+`proc.ended`, or when the guardian exits. Either way the log is read once more
+first, so a line written just before the end is still found.
+
+`Client` connects as `test` with its real pid and process creation FILETIME.
+It supports any generated RPC method. An eager reader thread takes events and
+stamps them with `QueryPerformanceCounter`; calls and notice waits return the
+stamp as well as the decoded value. Notices encountered during a call remain
+in arrival order. A missing pipe is retried within the deadline; hello refusal
+is returned immediately. Deadlines are absolute and shared by sub-operations.
+Errors identify the step, expected event or answer, elapsed time and limit.
+OS failures expose the call and number, never localized OS text.
+
+All process-ending calls are confined to `src/end.rs`. A process is ended
+through the exact handle returned by its launcher, or through guardian
+`diag.kill` with pid, creation time and exit code. Giving up and the overall
+watchdog end the guardian through its retained handle. Only guardian holds its
+job. The harness never opens, creates or duplicates a job handle, or opens a
+process with a right to end it.
+
+`HeldMembers::capture` refuses incomplete `diag.jobMembers` answers with any
+`skipped` entry. It opens each observed identity once for query and
+synchronization, verifies creation time through that handle, and waits for two
+consecutive identical membership answers. It retains earlier observed members
+too. A member that Windows reports as gone (`ERROR_INVALID_PARAMETER`), or that
+has already ended, is left out; any other open failure is an error with the
+call and number. A pid whose process has another creation time is not held:
+its member may have ended and left the pid to another process, so the next
+round opens it again. Only an identity that still differs in both answers of
+the final stable pair is an error. `capture_with` takes the opener, so tests can
+make it fail. Required image counts must be present and alive, including
+directly before ending guardian. `guardian_and_members` ends guardian, waits
+for its handle, then checks all retained member handles against one
+ten-second deadline. The report lists all held identities and every survivor;
+it never reopens a pid after the end.
+
+This cannot see three kinds of process: one started after the last membership
+answer, one that left the job, and a child that the guardian was creating when
+it was ended. The guardian creates each child suspended and already inside its
+job, so the job ends such a child together with the guardian. The harness holds
+no handle to it, however, and cannot confirm that it ended. The start controls
+in the tests therefore put the failing child last, so that the guardian starts
+nothing after the event that makes the harness end it. A later interactive kit
+adds a process scan. An empty or already-dead required set cannot prove
+successful containment.
+
+## Media and log judges
+
+The source is stereo float32 at 48000 Hz. SplitMix64 supplies signed 24-bit
+integers, multiplied by exactly `2^-29`. Peak is at most `2^-6`; zero is
+positive. If a generated stereo frame repeats its predecessor, the right
+integer's low bit changes, guaranteeing different neighboring frames. The
+16-frame checksum is `fcd4c346`: FNV-1a starting at 2166136261, XORing each
+sample bit pattern's little-endian bytes and multiplying by 16777619 modulo
+`2^32`. The fixture is written with `utai-audio-wav`.
+
+The judge reads WAV itself and does not use the engine's decoder. RIFF size,
+float32 stereo format, byte rate, block alignment, fact frame count and data
+length must agree with the complete file. Unfinished headers and truncated
+chunks fail. Each header check has its own message, and a header whose sizes
+point past the file is an error, never a panic. Export must preserve rate,
+frame count and every sample bit.
+Tap comparison follows consecutive source frames from each declared start.
+It finds the seek boundary by matching the next start, rather than assuming
+the command takes effect immediately. Both smoke parts require at least 48000
+frames. Beyond the source, only positive zero is accepted. Errors identify
+part, file frame, expected source frame, channel and expected/actual bits.
+
+Logs rotate numerically, so index 10 follows 9. Only complete live lines are
+read. A complete non-object JSON line is an error with file and line number.
+A final incomplete line is an error unless that process was ended externally.
+Each declared process must have a nonempty log starting with its named event.
+
+The candidate interpretation of ADR-0013 item 17 checks program-owned text:
+`evt`, `msg`, `code`, `role`, and top-level keys of `f`. It uses precisely the
+Han/kana ranges in `tools/ci/_policy.py`. Values in `f`, including nested keys,
+are data. Findings identify the key and `U+XXXX`, without printing rejected
+text. This range check does not establish that every possible sentence is
+English; the eventual scope of the English requirement remains open.
+
+Guardian's captured stdout and stderr, and core/audio stdio files, must exist
+and be empty. For a shell, captured `out ` or `err ` lines containing a JSON
+object with `evt`, or an object-looking line cut by guardian, fail. Other
+browser-engine lines are data. A line rejected by the core or audio logger
+leaves no trace at all; stream inspection cannot recover it.
+
+## Byte verdict
+
+The JSONL adapter reads every `link.stats`, regardless of which process wrote
+it. Rules consume `CountedEnd` data, so another adapter can supply a third
+source without changing rules or table output. Additional role pairs can be
+added to the data table. One end counts both directions; counts at opposite
+ends need not agree. Extra fields, including shell `generation`, are allowed.
+Core's report for shell remains required even if shell's own report is optional.
+
+Every required end and peer pid needs exactly one report. The verdict rejects
+unknown role pairs, absent or mistyped report fields, invalid
+`SessionStatsResult`, methods outside the exact allow-list, messages above their
+ceiling, and missing or zero-message required methods. Real unknown method
+names are checked as well as `<unknown>` and `<protocol>`. Uncounted frames,
+uncounted bytes and panicked threads must all be zero. Both directions' total
+body bytes must be at most five percent of `tap frames * 8` (ADR-0003 item 7a).
+This also prevents many small allowed messages from carrying audio.
+
+The table prints message/byte counts in both directions, largest message and
+ceiling for each method. Per end it prints total bytes, budget, bytes per
+second and `CONTROL_TRAFFIC_BYTES_PER_SEC`, currently 64000. The rate uses the
+process's logged time span because final connection QPC is not logged. It is
+a labeled reference figure, not a measured exact connection lifetime or an
+additional verdict rule. The working traffic limit remains open. Unsent frames,
+inbound waits and discarded events are recorded but not judged.
+
+Ceilings were set from three ordinary real runs, approximately twice the
+largest message after subtracting path text. Bases are at most 2048 bytes and
+do not depend on source duration. Each path-bearing method adds a JSON path
+allowance per path; the smoke uses the longest possible path in its media
+folder, including the temporary export suffix. `diag.jobMembers` uses base 128
+plus 320 bytes per member. Optional `session.done` has a source-derived 128-byte
+ceiling and was not observed in diagnostic-kill runs. The shell link uses the
+same-method test-client measurements and is explicitly not yet measured.
+
+| Method | Largest measured body | Base ceiling | Path count |
+| --- | ---: | ---: | ---: |
+| session.hello | 295 | 600 | 0 |
+| session.heartbeat | 89 | 180 | 0 |
+| session.done | not observed | 128 | 0 |
+| diag.jobMembers | 354 for two members | 128 + 320/member | 0 |
+| diag.kill | 123 | 256 | 0 |
+| engine.loadProject | 728 (560 without path) | 1120 | 1 |
+| transport.command | 100 | 208 | 0 |
+| transport.stateChanged | 123 | 256 | 0 |
+| export.run | 616 (258 without paths) | 528 | 2 |
+| export.progress | 150 | 304 | 0 |
+| export.finished | 125 | 256 | 0 |
+| doc.newTestProject | 333 (165 without path) | 336 | 1 |
+| doc.changed | 79 | 160 | 0 |
+| engine.status | 212 | 432 | 0 |
+| export.start | 318 (150 without path) | 304 | 1 |
+| task.updated | 291 | 592 | 0 |
+
+The exact allowed and required method sets are in `verdict::table`, with sender
+comments beside entries. To change a ceiling, establish the source of the new
+traffic, measure three ordinary runs and explain the new bound. A red run is
+not a reason to enlarge it. Neither audio payloads nor the leaking control
+justify changing a ceiling.
+
+## Running and interpreting failures
+
+```sh
+ipc-bytes-smoke --programs <target>/debug --runs ../smoke-runs --keep
+ipc-bytes-smoke --programs <target>/debug --runs ../smoke-runs --audio <target>/leak-control/debug/audio.exe --keep
+```
+
+`--programs` and `--runs` are required. `--audio` selects another audio program;
+`--frames` changes source length; `--keep` retains a passing run. Default length
+is sixty seconds: the measured debug fixture-and-load steps were 0.71-0.91 s,
+below the three-second threshold for shortening the default. Every audio start
+uses `--output null`; no sound device or shell is opened. The overall deadline
+is 120 seconds.
+
+`<target>` is the Cargo target folder: `CARGO_TARGET_DIR`, otherwise `target` in
+the repository.
+
+The program connects to guardian and core, verifies running audio and complete
+membership, loads `wavPlayback`, plays about two seconds, seeks halfway through
+the source while playing, records about two more seconds, stops, then exports
+the whole project as float32 WAV. Task progress must never move backward and
+must finish every frame with no remaining `.utai-partial` file.
+
+Shutdown ends audio, waits up to five seconds for core's audio report, closes
+the core client, waits for core's test report, and ends core. Other planned
+clients are ended while core can still report them. Missing reports do not
+abort shutdown: only a wait that reached its deadline lets it go on, and the
+verdict finds the missing report. A lost final diagnostic answer is
+proved by the retained core handle and matching `proc.ended` exit code.
+Guardian must then exit zero itself. Final media, log and link judges all run.
+Tap failure/overflow and error-level events before shutdown are findings too.
+
+Exit 0 means every check passed, 1 means findings, and 3 means checks could not
+begin, such as invalid arguments, missing programs or plain builds, or failed
+startup. The console table and `result.json` contain the same findings and
+sizes, with run id, both tap lengths, step seconds, warn/error event counts,
+the held members that survived the guardian, and the `leakSamples` field of
+`audio.started` with its value whenever that field is present. They contain no
+absolute path. Failed runs stay in their folder. Passing owned folders are
+removed unless kept; a passing folder that cannot be removed stays, with a
+warning on the console, and the run still exits 0.
+
+`LINK_MISSING` asks for the surviving reporter's log and guardian's process-end
+events. `LINK_CEILING` identifies the method and end. `EXPORT_BITS` and
+`TAP_BITS` identify exact sample positions and bit patterns. `LOG_*` findings
+identify basenames and line numbers. `STEP_FAILED` names the operation, expected
+answer/event and deadline; later findings may be consequences of that failure.
+`JOB_UNEXPECTED_MEMBER` names the image and pid of a job member other than core,
+audio or a console host. `JOB_SURVIVOR` names the image, pid and start time of
+a held member still running after the guardian ended, whether the run ended in
+order or was given up; each survivor is reported once.
+OS errors retain numeric call evidence. Logs remain available for local review.
+
+```sh
+python -I -B tools/ci/run_ipc_smoke.py --work ../ipc-smoke-work
+```
+
+This always builds diagnostic guardian/core/audio, test-child and harness;
+builds only leaking audio in a separate `leak-control` target; runs harness
+tests with `diag-programs`; then runs ordinary and leaking smoke checks with
+retention. Only the expected leaking ceiling findings (and optional budgets on
+those links) count as a successful control. Exit codes are 0 for success, 1 for
+findings, and 2 when a step cannot run. Each step has a new output file and a
+deadline. Output is printed after the step through path placeholders, without
+waiting on an inherited output pipe. A timed-out step is ended through its
+held process object; the runner warns that descendants may remain and does not
+look for them. Only a completely successful command removes its two run trees.
+
+The runner's findings (exit 1):
+
+- `SMOKE_HARNESS_TESTS`: the harness tests with `diag-programs` failed.
+- `SMOKE_GREEN_EXIT`, `SMOKE_GREEN_FINDINGS`: the run with the ordinary engine
+  did not exit 0, or recorded findings; its `result.json` names them.
+- `SMOKE_GREEN_LEAK`: that run recorded `leakSamples`, which only the leaking
+  engine writes, so the wrong `audio.exe` ran.
+- `SMOKE_RESULT_EXIT`: the exit code in `result.json` differs from the
+  program's own.
+- `SMOKE_RESULT_PATH`: `result.json` holds a local path: the repository or its
+  parent, or the work, target or Cargo folder.
+- `CONTROL_PASSED`: the leaking control found nothing, so the verdict missed
+  the samples in a message.
+- `CONTROL_WRONG_EXIT`: the control exited with neither 0 nor 1; 3 means its
+  checks could not begin.
+- `CONTROL_ORDINARY_BUILD`: the control did not record `leakSamples: true`, so
+  it did not run the leaking engine.
+- `CONTROL_UNEXPECTED_FINDING`: the control found something other than the
+  expected ceilings and budgets, so it failed for a wrong reason.
+- `CONTROL_FINDINGS`: an expected ceiling finding is missing, or repeated at one
+  end.
+
+A `result.json` that is missing, belongs to another run or cannot be read
+(`SMOKE_RESULT_MISSING`, `SMOKE_RESULT_RUN`, `SMOKE_RESULT_INVALID`) is an
+operational error, not a finding, and the runner exits 2. A valid one has a
+list of findings, an integer exit code and a list of survivors.
+
+No export-folder watch currently checks temporary-name/rename ordering.
+Shell page counters `page.replaced` and `window.closed` are not read until a
+run includes a real shell. Sound recording, windows, desktop automation and
+escaped-process scans belong to the later interactive kit.

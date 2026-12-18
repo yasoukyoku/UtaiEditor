@@ -1,0 +1,29 @@
+[package]
+name = "utai-harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "ipc-bytes-smoke"
+path = "src/main.rs"
+
+[[test]]
+name = "programs"
+required-features = ["diag-programs"]
+
+[features]
+# Tests that start the diagnostic builds of the real programs; tools/ci/run_ipc_smoke.py builds those first.
+diag-programs = []
+
+[dependencies]
+serde_json.workspace = true
+utai-audio-wav = { path = "../utai-audio-wav" }
+utai-ipc = { path = "../utai-ipc" }
+utai-protocol = { path = "../utai-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Threading"] }

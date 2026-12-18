@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{Deadline, Result};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::PathBuf};
+
+/// A process description also supplies readiness that the guardian cannot observe.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub program: PathBuf,
+    pub role: String,
+    pub instance: String,
+    pub args: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub connects: bool,
+    pub ready_timeout_ms: u64,
+    pub ready_event: Option<String>,
+    pub start_event: String,
+    pub log_name: String,
+}
+impl Program {
+    pub fn new(program: impl Into<PathBuf>, role: &str, instance: &str) -> Self {
+        Self {
+            program: program.into(),
+            role: role.into(),
+            instance: instance.into(),
+            args: vec![],
+            environment: BTreeMap::new(),
+            connects: true,
+            ready_timeout_ms: 30_000,
+            ready_event: None,
+            start_event: format!("{role}.started"),
+            log_name: instance.into(),
+        }
+    }
+    pub fn entry(&self, wait: &Deadline) -> Result<Value> {
+        let program = self.program.to_str().ok_or_else(|| {
+            wait.fail("program path is not UTF-8 and cannot be written to the plan")
+        })?;
+        Ok(
+            json!({"role": self.role, "instance": self.instance, "exe": program,
+            "args": self.args, "env": self.environment, "connects": self.connects,
+            "readyTimeoutMs": self.ready_timeout_ms}),
+        )
+    }
+}
+/// The caller's order is the guardian's order; readiness advances this list.
+pub fn plan(programs: &[Program], wait: &Deadline) -> Result<Value> {
+    let entries = programs
+        .iter()
+        .map(|program| program.entry(wait))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"children": entries}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shell_plan_preserves_guardian_order_and_nonconnecting_shell() {
+        let core = Program::new("utai-core.exe", "core", "core");
+        let audio = Program::new("audio.exe", "audio", "audio");
+        let mut shell = Program::new("shell.exe", "shell", "shell");
+        shell.connects = false;
+        shell.ready_event = Some("shell.started".into());
+        let wait = Deadline::after(
+            "plan",
+            "child descriptions",
+            std::time::Duration::from_secs(1),
+        );
+        let value = plan(&[core, audio, shell], &wait).unwrap();
+        assert_eq!(
+            value["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["role"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["core", "audio", "shell"]
+        );
+        assert_eq!(value["children"][2]["connects"], false);
+        assert!(value["children"][2].get("ready_event").is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn unrepresentable_program_paths_return_an_error_instead_of_panicking() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        let program = Program::new(
+            PathBuf::from(OsString::from_wide(&[0xd800])),
+            "test",
+            "test",
+        );
+        let wait = Deadline::after(
+            "plan",
+            "JSON program path",
+            std::time::Duration::from_secs(1),
+        );
+        assert!(
+            plan(&[program], &wait)
+                .unwrap_err()
+                .detail
+                .contains("program path is not UTF-8")
+        );
+    }
+}

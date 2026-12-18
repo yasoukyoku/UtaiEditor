@@ -11,6 +11,7 @@ members = [
     "crates/utai-errors",
     "crates/utai-gpu-registry",
     "crates/utai-guardian",
+    "crates/utai-harness",
     "crates/utai-ipc",
     "crates/utai-jobs",
     "crates/utai-log",

@@ -1,0 +1,10 @@
+[package]
+name = "fixture-defaults"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+version.workspace = true
+[features]
+default = ["diag", "leak-samples"]
+diag = []
+leak-samples = []

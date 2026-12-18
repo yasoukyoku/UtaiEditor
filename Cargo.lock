@@ -3695,6 +3695,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "utai-harness"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "utai-audio-wav",
+ "utai-ipc",
+ "utai-protocol",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "utai-ipc"
 version = "0.0.0"
 dependencies = [
