@@ -195,4 +195,17 @@ mod tests {
         assert!(parse(vec![e]).is_err());
         assert!(Plan::parse(br#"{"children":[],"unknown":1}"#).is_err());
     }
+    /// The plans that tools/dev/app_root.py writes for the two shells;
+    /// tools/ci/tests/test_app_root.py checks that the file holds what it writes.
+    #[test]
+    fn the_plans_of_a_development_app_root_are_accepted() {
+        let plans: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/app-root-plans.json")).unwrap();
+        for (shell, stdout) in [("tauri", Stdout::Text), ("electron", Stdout::JsonLines)] {
+            let plan = Plan::parse(&serde_json::to_vec(&plans[shell]).unwrap()).unwrap();
+            let last = plan.children.last().unwrap();
+            assert_eq!(last.role.0, "shell", "{shell}");
+            assert_eq!(last.stdout, stdout, "{shell}");
+        }
+    }
 }

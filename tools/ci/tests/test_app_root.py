@@ -1,6 +1,8 @@
 import json
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 from support import CheckTest, ROOT
 
 SCRIPT = ROOT / 'tools/dev/app_root.py'
@@ -15,11 +17,17 @@ class AppRootTests(CheckTest):
             (base / name).write_text(name, encoding='utf-8')
         return base
 
-    def assemble(self, base):
-        arguments = ['--out', base / 'root', '--programs', base / 'build', '--runtime', base / 'runtime',
-                     '--ui', base / 'ui']
-        return subprocess.run([sys.executable, '-I', '-B', SCRIPT, *arguments], capture_output=True, text=True,
+    def assemble(self, base, *more, runtime='runtime', script=SCRIPT):
+        arguments = ['--out', base / 'root', '--programs', base / 'build', '--runtime', base / runtime,
+                     '--ui', base / 'ui', *more]
+        return subprocess.run([sys.executable, '-I', '-B', script, *arguments], capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=60)
+
+    def engine(self, base, *names):
+        """The folder that electron_package.py makes, with these of its files."""
+        (base / 'electron/resources').mkdir(parents=True)
+        for name in names:
+            (base / 'electron' / name).write_text(name, encoding='utf-8')
 
     def test_the_plan_names_the_programs_that_were_copied(self):
         base = self.inputs()
@@ -43,6 +51,63 @@ class AppRootTests(CheckTest):
         self.assertEqual([child['connects'] for child in children], [True, True, False])
         copied = [(base / 'root' / child['exe']).read_text(encoding='utf-8') for child in children]
         self.assertEqual(copied, [f'build/{program}' for program in PROGRAMS[1:]])
+
+    def test_shell_b_lies_in_the_folder_of_its_engine(self):
+        base = self.inputs()
+        # A cargo build has the program of shell A or not; shell B does not need it.
+        (base / 'build/utai-ui.exe').unlink()
+        (base / 'electron/resources').mkdir(parents=True)
+        (base / 'electron/utai-ui.exe').write_text('electron', encoding='utf-8')
+        result = self.assemble(base, '--shell', 'electron', runtime='electron')
+        self.assertIn('app.asar is missing', result.stderr)
+        self.assertFalse((base / 'root').exists())
+        (base / 'electron/resources/app.asar').write_text('code', encoding='utf-8')
+        result = self.assemble(base, '--shell', 'electron', runtime='electron')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        folder = next((base / 'root/app').iterdir())
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         ['audio.exe', 'electron', 'plan.json', 'ui', 'utai-core.exe'])
+        # The folder of the engine is several hundred MB; on the volume of its source it is linked, not copied.
+        self.assertTrue((folder / 'electron/utai-ui.exe').samefile(base / 'electron/utai-ui.exe'))
+        shell = json.loads((folder / 'plan.json').read_text(encoding='utf-8'))['children'][2]
+        self.assertEqual((base / 'root' / shell.pop('exe')).read_text(encoding='utf-8'), 'electron')
+        self.assertEqual(shell, {'role': 'shell', 'instance': 'shell', 'connects': False, 'stdout': 'jsonLines',
+                                 'args': ['--user-data-dir=webview/electron-45']})
+
+    def test_shell_b_needs_its_program_in_the_folder_of_its_engine(self):
+        base = self.inputs()
+        # The program of shell A in the build does not stand in for it.
+        self.engine(base, 'resources/app.asar')
+        result = self.assemble(base, '--shell', 'electron', runtime='electron')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'{Path("electron", "utai-ui.exe")} is missing', result.stderr)
+        self.assertFalse((base / 'root').exists())
+
+    def test_the_data_folder_of_shell_b_follows_the_version_of_electron_in_its_package(self):
+        base = self.inputs()
+        self.engine(base, 'utai-ui.exe', 'resources/app.asar')
+        # A repository of its own, whose package of shell B pins another major version of Electron.
+        repository = base / 'repository'
+        package = {'devDependencies': {'electron': '46.0.1'}}
+        for name, text in {'Cargo.toml': '[workspace.package]\nversion = "1.2.3"\n',
+                           'shell/electron/package.json': json.dumps(package)}.items():
+            (repository / name).parent.mkdir(parents=True, exist_ok=True)
+            (repository / name).write_text(text, encoding='utf-8')
+        (repository / 'tools/dev').mkdir(parents=True)
+        shutil.copy2(SCRIPT, repository / 'tools/dev/app_root.py')
+        result = self.assemble(base, '--shell', 'electron', runtime='electron',
+                               script=repository / 'tools/dev/app_root.py')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        shell = json.loads((base / 'root/app/1.2.3/plan.json').read_text(encoding='utf-8'))['children'][2]
+        self.assertEqual(shell['args'], ['--user-data-dir=webview/electron-46'])
+
+    def test_the_guardian_is_tested_with_the_plans_that_it_writes(self):
+        # The guardian's test of these plans reads this file.
+        sys.path.insert(0, str(ROOT / 'tools/dev'))
+        from app_root import launch_plan
+        tested = ROOT / 'crates/utai-guardian/tests/fixtures/app-root-plans.json'
+        self.assertEqual({shell: launch_plan('app/0.0.0', shell) for shell in ('tauri', 'electron')},
+                         json.loads(tested.read_text(encoding='utf-8')))
 
     def test_a_missing_program_changes_nothing(self):
         base = self.inputs()
