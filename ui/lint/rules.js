@@ -55,7 +55,8 @@ export const MEDIA_MEMBERS = [
 // Rule 6. tools/ci/check_locks.py reads the same file for the package denylist.
 export const AUDIO_PACKAGES = audioPackages.names;
 export const AUDIO_PACKAGE_PATTERNS = audioPackages.patterns;
-export const FILE_ACCESS_PACKAGES = ["@tauri-apps/plugin-fs", "node:fs", "fs"];
+// original-fs is Electron's name for fs without its changes for archives.
+export const FILE_ACCESS_PACKAGES = ["@tauri-apps/plugin-fs", "node:fs", "fs", "original-fs", "node:original-fs"];
 export const CHILD_PROCESS_PACKAGES = ["child_process", "node:child_process"];
 
 // Files that the rules exempt. Each list is reviewed; keep them narrow.
@@ -152,7 +153,7 @@ export function restrictedImports({ fileAccess = true, childProcess = false } = 
   return { paths, patterns };
 }
 
-function moduleLoadSelectors(names, message) {
+export function moduleLoadSelectors(names, message) {
   const pattern = MODULE_PATTERN(names);
   return [
     ...strings("ImportExpression", "source", pattern, message),
@@ -183,6 +184,8 @@ export function syntaxBase() {
     { selector: `TemplateElement[value.raw=/<\\s*(${MEDIA})\\b/i]`, message: MESSAGES.rule5 },
     // Rule 7.
     { selector: "MemberExpression[object.name='autoUpdater']", message: MESSAGES.rule7 },
+    { selector: "MemberExpression[property.name='autoUpdater']", message: MESSAGES.rule7 },
+    ...strings("MemberExpression[computed=true]", "property", "'autoUpdater'", MESSAGES.rule7),
     { selector: "ImportSpecifier[imported.name='autoUpdater']", message: MESSAGES.rule7 },
     { selector: "ObjectPattern > Property[key.name='autoUpdater']", message: MESSAGES.rule7 },
     // Rule 11: frames, in JSX, from the element factories and in string content.

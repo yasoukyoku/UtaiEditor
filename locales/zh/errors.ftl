@@ -33,7 +33,7 @@ error-ui-audio-api-access = UtaiEditor 的一个窗口试图使用已被禁止�
     .action = 请附上日志文件报告问题。通过音频引擎的播放不受影响。
 
 error-shell-pin-check-failed = 网页引擎的设置与 UtaiEditor 自带的不一致（{ $check }），因此没有启动窗口。
-    .action = 请移除其他软件或管理员设置的 WebView2 策略与环境变量，然后重新启动 UtaiEditor。详细信息在日志文件中。
+    .action = 请移除其他软件或管理员为网页引擎设置的策略与环境变量，然后重新启动 UtaiEditor。详细信息在日志文件中。
 
 error-shell-runtime-missing = UtaiEditor 自带的网页引擎缺失或不完整，因此没有启动窗口：{ $path }
     .action = 请重新安装或重新解压 UtaiEditor。您的工程和设置不受影响。

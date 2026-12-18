@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the tests with real pipes share: the programs of a cargo build, processes that end with their test, and the link
+// to core wired to the relay as src/main/messages.ts wires them, with everything that the two tell. Times are real here.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import type { TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { SessionStatsResult } from "../../../../ui/src/generated/protocol/types.ts";
+import { QpcClock } from "../../src/plain/clock.ts";
+import { CoreRelay } from "../../src/plain/coreRelay.ts";
+import type { Action } from "../../src/plain/coreRelay.ts";
+import type { Reply } from "../../src/plain/endpoint.ts";
+import type { Id } from "../../src/plain/envelope.ts";
+import { Link } from "../../src/plain/link.ts";
+import type { LinkEvent } from "../../src/plain/link.ts";
+import { config } from "../../src/plain/settings.ts";
+
+export { sleep };
+
+/** The variable that names the folder of the programs; tools/ci/run_shell_electron.py sets it from --programs. */
+export const PROGRAMS = "UTAI_TEST_PROGRAMS";
+/** How long anything is waited for: far longer than it takes. */
+const LIMIT_MS = 20_000;
+/** The window and the page that the requests come from. */
+const VIEW = "main";
+const PAGE = "page-1";
+
+/**
+ * The path of a program of the cargo build. A run without the folder fails here, at the start of each test, and does not
+ * skip: the runner counts a skipped test as a failure.
+ */
+export function program(name: string): string {
+  const folder = process.env[PROGRAMS];
+  if (folder === undefined || folder === "") {
+    assert.fail(
+      `${PROGRAMS} is not set; it names the folder of a cargo build with stand-in-core.exe, UtaiEditor.exe and ` +
+        "utai-core.exe (tools/ci/run_shell_electron.py --programs FOLDER sets it)",
+    );
+  }
+  const file = path.join(folder, name);
+  assert.ok(fs.statSync(file, { throwIfNoEntry: false })?.isFile(), `${name} is not in the folder that ${PROGRAMS} names`);
+  return file;
+}
+
+/** A run id of its own for each test, so that no two of them share a pipe. */
+export const newRun = (): string => randomBytes(16).toString("hex");
+
+/** The steps that a test leaves for its end, done whether it passes or fails, the last one first. */
+export function atEnd(t: TestContext): (step: () => unknown) => void {
+  const steps: (() => unknown)[] = [];
+  t.after(async () => {
+    const errors: unknown[] = [];
+    for (const step of steps.reverse()) {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) throw errors[0];
+  });
+  return (step) => steps.push(step);
+}
+
+/** Waits until the condition holds, and fails with what `state` tells if it does not within LIMIT_MS. */
+export async function until(condition: () => boolean, state: () => unknown): Promise<void> {
+  const deadline = performance.now() + LIMIT_MS;
+  while (!condition()) {
+    if (performance.now() > deadline) assert.fail(`not within ${LIMIT_MS} ms; ${JSON.stringify(state())}`);
+    await sleep(10);
+  }
+}
+
+export interface Running {
+  readonly pid: number;
+  /** The lines on its stderr so far. */
+  readonly lines: string[];
+  /** The fields of the lines with this event, for a program that writes one JSON object per line, as stand-in-core does. */
+  logged(event: string): unknown[];
+}
+
+/**
+ * Starts a program that ends with the test, also when the test fails: `end` gets the step that ends it. Its environment is
+ * that of this process without the variables of a run, as the tests of core start it; its stdout is not read.
+ */
+export async function start(end: ReturnType<typeof atEnd>, file: string, args: readonly string[]): Promise<Running> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^UTAI_/i.test(name)));
+  const child = spawn(file, args, { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  const ended = new Promise<void>((resolve) => {
+    child.once("exit", () => resolve());
+    child.once("error", () => resolve());
+  });
+  end(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await ended;
+  });
+  const lines: string[] = [];
+  let rest = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    const parts = (rest + chunk).split(/\r?\n/);
+    rest = parts.pop() ?? "";
+    lines.push(...parts);
+  });
+  await once(child, "spawn");
+  const pid = child.pid ?? assert.fail(`${path.basename(file)} has no pid`);
+  const logged = (event: string) =>
+    lines.flatMap((text) => {
+      const line = parsed(text);
+      return line?.evt === event ? [line.f] : [];
+    });
+  return { pid, lines, logged };
+}
+
+/** The fields of link.stats that the link reports, with the number of the connection. */
+export type Report = {
+  readonly stats: SessionStatsResult;
+  readonly generation: number;
+  readonly peer: string;
+  readonly peerPid: number;
+  readonly unsentFrames: number;
+} & Record<string, unknown>;
+
+export interface Shell {
+  readonly link: Link;
+  /**
+   * What the link and the relay told, in a few words and in their order: the events of the link but ticks and core's
+   * messages (`up 1`, `down 1 peerClosed`, `unreachable CODE true`), each report (`link.stats 1`), the lines that the
+   * relay logs (`core.lost`), what it gives a page (`answer error 7`) and the notifications for every window.
+   */
+  readonly heard: string[];
+  readonly events: LinkEvent[];
+  readonly reports: Report[];
+  /** What the page got, by the id that the page gave its request. */
+  readonly answers: Map<Id | null, Reply>;
+  /** A request of a page for core. */
+  ask(id: number, method: string, params: unknown): void;
+}
+
+/** The shell's link to the core pipe of this run, started; it stops with the test. */
+export function linkTo(end: ReturnType<typeof atEnd>, run: string): Shell {
+  const clock = new QpcClock(() => process.hrtime.bigint());
+  const core = config({ UTAI_RUN_ID: run }, { pid: process.pid, buildId: "pipe-test", qpcFrequency: clock.frequency });
+  if (core.kind !== "pipe") assert.fail(core.reason);
+  const relay = new CoreRelay(null);
+  const heard: string[] = [];
+  const events: LinkEvent[] = [];
+  const reports: Report[] = [];
+  const answers = new Map<Id | null, Reply>();
+  const act = (actions: Action[]) => {
+    for (const action of actions) {
+      if (action.kind === "log") {
+        heard.push(action.event);
+      } else if (action.kind === "fanOut") {
+        heard.push(`notification ${action.message.method}`);
+      } else {
+        const { message } = action;
+        const id = "id" in message ? message.id : null;
+        answers.set(id, message);
+        heard.push(`answer ${message.kind} ${id}`);
+      }
+    }
+  };
+  const link = new Link(
+    () => net.connect(core.pipe),
+    core.hello,
+    core.run,
+    clock,
+    (event) => {
+      events.push(event);
+      if (event.kind !== "tick" && event.kind !== "core") heard.push(words(event));
+      act(relay.onLink(performance.now(), event));
+    },
+    (stats) => {
+      const report = stats as Report;
+      reports.push(report);
+      heard.push(`link.stats ${report.generation}`);
+    },
+  );
+  // As the shell ends: the relay first, then the link.
+  end(() => {
+    relay.stop();
+    link.stop();
+  });
+  link.start();
+  const ask = (id: number, method: string, params: unknown) =>
+    act(relay.onPage(performance.now(), VIEW, PAGE, { kind: "request", id, method, params }));
+  return { link, heard, events, reports, answers, ask };
+}
+
+function words(event: Exclude<LinkEvent, { kind: "tick" | "core" }>): string {
+  switch (event.kind) {
+    case "up":
+      return `up ${event.generation}`;
+    case "down":
+      return `down ${event.generation} ${event.reason}`;
+    case "unreachable":
+      return `unreachable ${event.error.code} ${event.permanent}`;
+    case "waited":
+      return `waited ${event.generation} ${event.ticket}`;
+  }
+}
+
+/** The messages in and out of each method, as [in, out]. */
+export function counts({ byMethod }: SessionStatsResult): Record<string, [number, number]> {
+  return Object.fromEntries(Object.entries(byMethod).map(([method, row]) => [method, [row.msgsIn, row.msgsOut]]));
+}
+
+/** A line of a JSON log, or undefined for one that is not JSON, such as the start of a panic. */
+export function parsed(text: string): { evt?: string; f?: unknown } | undefined {
+  try {
+    return JSON.parse(text) as { evt?: string; f?: unknown };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the process with this id still runs. */
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}

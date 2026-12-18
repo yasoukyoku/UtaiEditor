@@ -1,0 +1,29 @@
+{
+  "name": "utai-shell-electron",
+  "version": "0.0.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": "26.14.0"
+  },
+  "scripts": {
+    "lint": "eslint --max-warnings 0 .",
+    "lint:controls": "node scripts/check-lint-controls.js",
+    "test": "node --test --test-timeout=60000 \"tests/*.test.ts\"",
+    "test:pipes": "node --test --test-timeout=60000 \"tests/pipes/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "@electron/fuses": "2.1.3",
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
+    "electron": "45.6.1",
+    "eslint": "10.16.0",
+    "resedit": "3.1.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2"
+  }
+}
