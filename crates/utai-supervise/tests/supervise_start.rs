@@ -58,7 +58,7 @@ impl Run {
                 instance: "child".into(),
                 run: "0123456789abcdef0123456789abcdef".into(),
             })
-            .expect("CreateProcessW, handle list, AssignProcessToJobObject and ResumeThread");
+            .expect("CreateProcessW with handle and job lists, and ResumeThread");
         let process = child.process.clone();
         let watched = process.clone();
         let failed = Arc::new(AtomicBool::new(false));
@@ -158,7 +158,7 @@ fn test_child() -> PathBuf {
     path
 }
 #[test]
-fn suspended_handle_list_job_assignment_and_resume_run_the_parser() {
+fn suspended_creation_in_the_job_with_a_handle_list_and_resume_run_the_parser() {
     let mut run = Run::start(&[]);
     let report = run.wait();
     assert_eq!(report.exit_code, 2);
@@ -202,6 +202,23 @@ fn first_check_captures_both_streams_and_ends_before_the_grace() {
     }
     run.cleanup();
 }
+#[test]
+fn closing_the_job_ends_its_members() {
+    let mut run = Run::start(&["idle"]);
+    // The member's job is closed here; the run keeps an empty one in its place.
+    drop(std::mem::replace(
+        &mut run.job,
+        Job::new().expect("CreateJobObjectW and SetInformationJobObject"),
+    ));
+    assert!(
+        run.process
+            .wait_until(Instant::now() + Duration::from_secs(10))
+            .expect("WaitForSingleObject member"),
+        "member outlived its closed job"
+    );
+    run.wait();
+    run.cleanup();
+}
 
 #[test]
 fn more_than_thirty_two_live_members_keep_every_creation_time() {
@@ -220,7 +237,7 @@ fn more_than_thirty_two_live_members_keep_every_creation_time() {
                     instance: format!("child-{index}"),
                     run: "0123456789abcdef0123456789abcdef".into(),
                 })
-                .expect("CreateProcessW and AssignProcessToJobObject for forty members"),
+                .expect("CreateProcessW in the job for forty members"),
         );
     }
     let snapshot = run

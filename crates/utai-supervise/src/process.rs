@@ -226,7 +226,7 @@ impl Job {
     pub fn spawn(&self, spec: &Spawn) -> Result<Child> {
         self.spawn_registered(spec, |_| {})
     }
-    /// Register the held identity after assignment and before the primary thread runs.
+    /// Register the held identity of a child that is in the job and has not run yet.
     pub fn spawn_registered(
         &self,
         spec: &Spawn,
@@ -267,22 +267,30 @@ impl Job {
             out_write.as_raw_handle(),
             err_write.as_raw_handle(),
         ];
+        // The child is created inside the job. Assigned after creation, it would stay
+        // suspended outside every job if this process ended between the two calls.
+        let jobs = [self.handle.as_raw_handle()];
         let mut list = Attributes::new()?;
-        // SAFETY: The attribute's value points to exactly the three live inheritable
-        // standard handles, retained until CreateProcessW returns.
-        if unsafe {
-            UpdateProcThreadAttribute(
-                list.pointer(),
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                mem::size_of_val(&handles),
-                ptr::null_mut(),
-                ptr::null(),
-            )
-        } == 0
-        {
-            return Err(Error::last("UpdateProcThreadAttribute"));
+        for (attribute, value) in [
+            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles[..]),
+            (PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs[..]),
+        ] {
+            // SAFETY: Each value points to live handles retained until CreateProcessW
+            // returns: exactly the three inheritable standard handles, or this job.
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    list.pointer(),
+                    0,
+                    attribute as usize,
+                    value.as_ptr().cast(),
+                    mem::size_of_val(value),
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            } == 0
+            {
+                return Err(Error::last("UpdateProcThreadAttribute"));
+            }
         }
         // SAFETY: Zero is the initial state of both startup and output structures.
         let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
@@ -303,6 +311,8 @@ impl Job {
                 ptr::null(),
                 ptr::null(),
                 1,
+                // Suspended only until `register` has run: the guardian admits a
+                // child's hello only for an identity it has registered.
                 CREATE_SUSPENDED
                     | CREATE_NO_WINDOW
                     | CREATE_UNICODE_ENVIRONMENT
@@ -327,16 +337,6 @@ impl Job {
         let thread_handle = owned(info.hThread, "CreateProcessW thread handle")
             .map_err(|error| cleanup_start(&process_handle, error))?;
         let started = (|| {
-            // SAFETY: The process is still suspended and both handles are held.
-            if unsafe {
-                AssignProcessToJobObject(
-                    self.handle.as_raw_handle(),
-                    process_handle.as_raw_handle(),
-                )
-            } == 0
-            {
-                return Err(Error::last("AssignProcessToJobObject"));
-            }
             let creation_time = creation_time(&process_handle)?;
             output.start(File::from(out_read), 0)?;
             output.start(File::from(err_read), 1)?;
@@ -484,9 +484,10 @@ struct Attributes(Vec<usize>);
 impl Attributes {
     fn new() -> Result<Self> {
         let mut bytes = 0;
+        // Two attributes: the handle list and the job list.
         // SAFETY: The documented sizing query writes only the required size.
         unsafe {
-            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes);
+            InitializeProcThreadAttributeList(ptr::null_mut(), 2, 0, &mut bytes);
         }
         if bytes == 0 {
             return Err(Error::last("InitializeProcThreadAttributeList size"));
@@ -494,7 +495,7 @@ impl Attributes {
         let mut storage = vec![0usize; bytes.div_ceil(mem::size_of::<usize>())];
         // SAFETY: Storage is pointer-aligned and at least the queried size.
         if unsafe {
-            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 2, 0, &mut bytes)
         } == 0
         {
             // Do not delete an uninitialized attribute list.
@@ -711,5 +712,47 @@ mod tests {
             assert_eq!(query_value(Ok(42_u64), &mut errors), Some(42));
             assert_eq!(errors.len(), 1);
         }
+    }
+    #[test]
+    fn a_job_that_cannot_take_the_child_fails_its_creation() {
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let mut raw = ptr::null_mut();
+        // SAFETY: Both pseudo-handles and the job handle are live; the copy is owned below.
+        let copied = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                job.handle.as_raw_handle(),
+                GetCurrentProcess(),
+                &mut raw,
+                SYNCHRONIZE,
+                0,
+                0,
+            )
+        };
+        assert_ne!(copied, 0, "DuplicateHandle");
+        // Without the right to assign processes, this handle cannot take a child.
+        let refusing = Job {
+            handle: owned(raw, "DuplicateHandle").unwrap(),
+        };
+        let folder =
+            std::env::temp_dir().join(format!("supervise refusing job {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // This test program exists, and with --list it would only print test names.
+        let started = refusing.spawn(&Spawn {
+            exe: std::env::current_exe().unwrap(),
+            args: vec!["--list".into()],
+            current_dir: folder.clone(),
+            environment: Environment::default(),
+            log_dir: folder.clone(),
+            role: "test".into(),
+            instance: "refused".into(),
+            run: "0123456789abcdef0123456789abcdef".into(),
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+        let error = started.err().expect("a child was created outside its job");
+        assert_eq!(
+            (error.call, error.os_error),
+            ("CreateProcessW", ERROR_ACCESS_DENIED)
+        );
     }
 }
