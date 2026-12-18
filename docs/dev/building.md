@@ -71,6 +71,12 @@ Every build uses `--locked`, so a build never changes `Cargo.lock` (ADR-0019 ite
 - The development server (`npm run dev` in the copy) gives the `<style>` elements it injects a fresh nonce and adds that nonce to `style-src` in the page's Content Security Policy; without it the page's `style-src 'self'` would block the CSS. Built pages keep their policy unchanged, and the configuration inlines no asset as a `data:` URL.
 - npm keeps its cache per user, outside the working tree.
 
+## Shell B (Electron)
+
+- `shell/electron` has a lock of its own and is installed and checked like `ui/`: `python -I -B tools/ci/run_shell_electron.py --work <folder outside the working tree> --programs <CARGO_TARGET_DIR>/debug --electron <zip>` copies it, with the files of `ui/` and `protocol/` that it uses, into `<folder>/tree` and installs there ([ci.md](ci.md)). Its pipe tests start programs of a debug build, so build them first with `cargo build --locked -p utai-guardian -p utai-core -p utai-stand-in-core`; the zip is Electron's release archive, as for `electron_package.py` below, and the run also bundles, assembles and starts the program in `<folder>`. Give it a folder of its own: a run clears the packages that `run_ui.py` installed in its folder, and the other way round.
+- In `<folder>/tree/shell/electron`, `node node_modules/vite/bin/vite.js build --outDir <folder outside the working tree> --emptyOutDir` bundles the two scripts, `main.cjs` and `preload.cjs`.
+- `python -I -B tools/dev/electron_package.py --electron <zip> --package <folder>/tree/shell/electron --build <scripts> --out <new folder>` assembles the program. It downloads nothing: the zip is Electron's release archive `electron-v<version>-win32-x64.zip` of the locked version, and the script refuses it unless its SHA-256 is the one in the installed package's `checksums.json`. `tools/dev/app_root.py --shell electron --runtime <that folder>` lays it into an app root, and [shell-electron.md](shell-electron.md) describes the rest.
+
 ## Checking that the working tree stays clean
 
 A build adds nothing to the output of `git status --porcelain` (on a clean checkout it prints nothing), and `git status --porcelain --ignored` lists no build outputs (`target/`, `build/`, `dist/`, `out/`, `node_modules/`, `*.tsbuildinfo`, bundles). The design tools render `docs/design/shots/states/` and `docs/design/fonts/candidates/` on demand; these and `__pycache__/` folders are allowed in that list. Plain `git status` does not show ignored files, so always check with `--ignored`.

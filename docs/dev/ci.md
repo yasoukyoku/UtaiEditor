@@ -4,7 +4,8 @@ These checks use Python 3.12 or newer and its standard library. Rust checks use
 the channel in `rust-toolchain.toml`. Run commands from the repository root and
 set `CARGO_TARGET_DIR`, `CARGO_HOME`, `TMP` and `TEMP` to writable folders outside
 the repository. See [building.md](building.md) for the build environment.
-No check updates a lock file, and only `run_ui.py` installs packages: from the lock, into its work folder outside the repository. Set `PYTHONDONTWRITEBYTECODE=1`
+No check updates a lock file, and only `run_ui.py` and `run_shell_electron.py` install packages: from the lock, into
+their work folders outside the repository. Set `PYTHONDONTWRITEBYTECODE=1`
 or use `python -I -B` to avoid Python cache files. Each executable script derives
 its default root from its own location and accepts `--root DIR` for another tree.
 
@@ -193,7 +194,8 @@ switch one kind off without dropping the others. Exemptions are named lists in
 `rules.js`, empty until the module they name exists, except the control kit
 folder for form controls. Shell rules (rule 8's beep, `setAudioMuted` and
 `child_process` bans) apply under any `shell/` folder; the notification rules
-of rule 8 apply to all UI code.
+of rule 8 apply to all UI code. The Electron shell has a configuration of its
+own from the same lists (next section).
 
 The controls are the positive controls of these rules. Each file in
 `ui/tests/lint-controls/` is linted under a virtual path named in its
@@ -241,6 +243,82 @@ only clears folders that it created. `gen_ui_tokens.py` writes the token sheet;
 it imports `build_variables()` from `docs/design/tools/build_kit.py`, so the UI
 and the design kit share one generator and no second implementation needs an
 equality check.
+
+## Electron shell checks
+
+`shell/electron` is a package of its own with its own lock. One command runs its
+checks that need Node.js (the version in `.node-version`), outside the working
+tree, on Windows:
+
+```sh
+python -I -B tools/ci/run_shell_electron.py --work <folder outside the repository> --programs <target folder>/debug --electron <zip>
+```
+
+`--programs` is the folder of a cargo build with `stand-in-core.exe`,
+`UtaiEditor.exe` and `utai-core.exe`
+(`cargo build --locked -p utai-guardian -p utai-core -p utai-stand-in-core`), and
+`--electron` is Electron's release archive `electron-v<version>-win32-x64.zip` of
+the version that the package's lock names. Both are inputs: when one is missing,
+the script ends with code 2 before it runs anything.
+
+It works like `run_ui.py` and shares its code: the rules for the work folder, the
+install from the lock (also with `--offline`), steps that go on after a failure,
+and the time limit of a step. Give each of the two scripts a work folder of its
+own, because a run clears the packages that the other one installed. The script
+copies the tracked files of `shell/electron/`, and those of `ui/` and `protocol/`,
+where the shell's lint lists, generated sources and test vectors are. The assembly
+takes shell A's icon from the checkout of `tools/dev/electron_package.py`. Its steps
+show what they looked at:
+
+1. ESLint over the package. Every message is a finding at its file and line, and
+   a run that looked at no file in `src/` fails.
+2. The lint controls (`shell/electron/scripts/check-lint-controls.js`), with
+   their number of cases.
+3. The type check of the sources and tests, with the lines of TypeScript it read.
+4. The unit tests (`node --test`). At least one must run, and one that fails, is
+   cancelled, is skipped or is marked as todo fails the step. Node exits 0 for
+   the last two, even when the todo test fails, so the script reads the counts.
+   Two more things look like a pass to Node and fail the step: a suite, because
+   the tests of a skipped one are in no count, and a file without a test or one
+   that ends its process, which Node shows as one passed test with the file's name.
+5. The files of `tests/controls/`, which hold each of these kinds. Each must show
+   in the output, or step 4 could not notice it.
+6. The pipe tests (`tests/pipes`, `node --test`), with the folder of the programs in
+   the variable `UTAI_TEST_PROGRAMS`; without it every test fails at its start.
+   They count as the unit tests do. The link to core and the relay of `src/plain`
+   connect over real pipes, first to `stand-in-core` (an answer; a core that ends
+   each connection, with a request that was sent; a peer that says it is audio, and
+   one of another major version; a stop while an answer is awaited), then to the
+   real core, which the real guardian starts from a plan that holds only core, in
+   a temporary folder: core answers `task.list`, refuses `settings.get` as unknown,
+   and the `link.stats` line that core writes for the connection has the methods and
+   message counts of the shell's report, in and out swapped. Every process that a
+   test starts ends with the test.
+7. The build of `main.cjs` and `preload.cjs` with Vite into `<folder>/build`, with
+   Vite's time and the names of the files.
+8. The assembly with `tools/dev/electron_package.py` into `<folder>/assembled`,
+   which refuses an archive of another SHA-256 and names the scripts and fuses that
+   it packed.
+9. The refused starts of `tools/dev/electron_checks.py` in `<folder>/checks`, with
+   their number of cases; none of them opens a window.
+
+Steps 8 and 9 need the build and are reported as not run without it. They run the
+scripts of `tools/dev` of the tree that `--root` names, with paths as arguments,
+so not through npm.
+
+The lint configuration applies the rules of [ui-audio-lint.md](ui-audio-lint.md)
+that cover shell code (1, 2 and 5 to 8) to everything in `src/`, from the lists
+and local rules of `ui/lint/`; rule 16 comes with these lists. In `src/plain/`,
+in the unit tests and in the pipe tests, which run in plain Node.js, an import of
+`electron`, of `src/main/` or of `src/preload.ts` is an error as well: there it
+would download the program of Electron. The controls are the files of
+`ui/tests/lint-controls/` for these rules and three files of the shell's own: one
+for `src/plain/`, one for the tests, linted as a unit test and as a pipe test, and
+one with the paths two folders up, linted as a pipe test. The shared files are
+linted as if they lay in `src/main/`, in `src/plain/` and at `src/preload.ts`,
+except that the one for rule 8 imports
+`electron` and leaves out `src/plain/`. Every line must be reported exactly as its
+`@expect` says.
 
 ## Version and error code generation
 
@@ -442,13 +520,22 @@ job:
    with its `diag` feature, Clippy and the tests of the audio engine with its
    `diag` feature, and the advisories check.
 
-The `ui` job checks out the commit, installs Python 3.13.15 and the Node.js
-version of `.node-version` (without setup-node's package cache), prints the
-tool versions and runs `run_ui.py` with its work folder in the runner's
-temporary folder. `npm ci` downloads the locked packages from the npm registry
-and checks them against the integrity hashes of the lock. It also runs with
-`python -X utf8`, because the Node tools print non-ASCII symbols; `run_ui.py`
-escapes them only on a console that cannot encode them.
+The `ui` job checks out the commit, installs Python 3.13.15, the Node.js
+version of `.node-version` (without setup-node's package cache) and the channel
+of `rust-toolchain.toml`, prints the tool versions and runs `run_ui.py` with its
+work folder in the runner's temporary folder. It then runs `cargo fetch --locked`,
+builds the guardian, core and `stand-in-core` (debug) into a target folder in the
+runner's temporary folder, takes Electron's release archive of the version in
+the workflow's `SHELL_ELECTRON_VERSION` from the Actions cache, whose key is the
+archive's file name, or downloads it from Electron's release on GitHub when the
+cache has none, and runs `run_shell_electron.py` with another work folder, the
+folder of the programs and the archive. The workflow keeps no hash of the
+archive: `electron_package.py` compares it with the one that the locked npm
+package names. `npm ci`
+downloads the locked packages from the npm registry and checks them against the
+integrity hashes of the lock. Both scripts run with `python -X utf8`, because the
+Node tools print non-ASCII symbols; the scripts escape them only on a console
+that cannot encode them.
 
 Actions are pinned by full commit SHA with the release tag in a comment. A new
 action, runner label, Python or tool version is a reviewed change of the SHA or
@@ -457,8 +544,8 @@ legacy code page cannot print every character; the child checks print ASCII.
 
 The advisories check runs only in CI, because it fetches the RustSec database.
 Besides checking out the commit and the setup steps that download tools, the
-toolchain and the crates, it and the package install of `run_ui.py` are the
-only steps that need the network. A new advisory can turn an
+toolchain, the crates and Electron's release archive, it and the package installs of `run_ui.py` and
+`run_shell_electron.py` are the only steps that need the network. A new advisory can turn an
 unchanged commit red; that is intended.
 
 Hosted images are rebuilt every week and change Visual Studio versions: on
