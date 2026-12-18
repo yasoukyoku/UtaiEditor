@@ -178,13 +178,14 @@ pub fn run(config: Config) -> i32 {
             return 1;
         }
     };
-    write_log(
-        &log,
-        Level::Info,
-        "audio.started",
-        json!({"run":config.run.as_str(),"instance":config.instance,"guardianPipe":config.guardian_pipe,"corePipe":config.core_pipe,"audioPipe":config.audio_pipe,"diag":config.diag,"output":config.output.as_log()}),
-        None,
-    );
+    let started_fields = json!({"run":config.run.as_str(),"instance":config.instance,"guardianPipe":config.guardian_pipe,"corePipe":config.core_pipe,"audioPipe":config.audio_pipe,"diag":config.diag,"output":config.output.as_log()});
+    #[cfg(feature = "leak-samples")]
+    let started_fields = {
+        let mut fields = started_fields;
+        fields["leakSamples"] = true.into();
+        fields
+    };
+    write_log(&log, Level::Info, "audio.started", started_fields, None);
     unwind::install_exit_log(log.clone());
     let panic_log = log.clone();
     std::panic::set_hook(Box::new(move |info| {
@@ -381,7 +382,13 @@ impl Audio {
             self.state = TransportState::Held;
             self.hold = Some(hold);
             self.bump();
+            #[cfg(not(feature = "leak-samples"))]
             self.notice::<TransportStateChangedMethod>(&self.changed());
+            #[cfg(feature = "leak-samples")]
+            self.notice::<TransportStateChangedMethod>(&crate::leak::with_samples(
+                self.project.as_deref(),
+                self.changed(),
+            ));
             // The notice precedes the bounded tap finish, so it cannot delay the loss report.
             self.output.finish_tap_within(TAP_FINISH_LIMIT);
         }
@@ -1008,6 +1015,8 @@ impl Audio {
         if accepted {
             let mut changed = self.changed();
             changed.frame = self.position;
+            #[cfg(feature = "leak-samples")]
+            let changed = crate::leak::with_samples(self.project.as_deref(), changed);
             self.notice::<TransportStateChangedMethod>(&changed);
         }
     }
