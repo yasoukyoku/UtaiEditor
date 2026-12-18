@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 # Accepts the diagnostic role and the tap; never in a release.
 diag = []
+# Puts rendered samples into transport.stateChanged, so that the byte check is seen to fail; never in a release.
+leak-samples = []
 
 [dependencies]
 rtrb = "=0.4.1"

@@ -39,6 +39,17 @@ the surviving end reports that link.
 
 ## Environment and startup
 
+The debug-only `leak-samples` feature is a deliberately bad build for
+`ipc-bytes-smoke`'s byte-verdict control (see `harness.md`). It is independent
+of `diag`. Each `transport.stateChanged` adds 512 stereo source frames as JSON
+numbers under `hold.error.params.samples`, using the final frame in that
+message, including after an accepted seek. When the state has no hold, the
+build adds one with `AUDIO_OUTPUT_UNAVAILABLE` to carry the samples, so clients
+see a hold in every state of that build. Core forwards that notice unchanged.
+Playback, tap and export remain unchanged. `audio.started` records
+`leakSamples: true` only with the feature. The payload code is absent without
+it. A compile-time error prevents any release build carrying `leak-samples`.
+
 | Variable | Check |
 | --- | --- |
 | `UTAI_RUN_ID` | Exactly 32 lowercase hexadecimal digits. |

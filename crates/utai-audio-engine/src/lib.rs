@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native graph rendering, output and process control.
+#[cfg(all(feature = "leak-samples", not(debug_assertions)))]
+compile_error!(
+    "The leak-samples control deliberately sends audio over IPC and must never be built for release."
+);
 pub mod config;
 mod control;
 pub mod convert;
 mod export;
+#[cfg(feature = "leak-samples")]
+mod leak;
 mod links;
 mod loader;
 pub mod platform;
