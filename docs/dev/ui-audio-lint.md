@@ -58,13 +58,13 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 6. Audio libraries and direct file access
 
-- Pattern: ESLint `no-restricted-imports` (paths and patterns): `wavesurfer.js`, `howler`, `tone`, `standardized-audio-context`, `pizzicato`, `soundtouchjs`, `peaks.js`, `waveform-data`, `audiobuffer-to-wav`, `web-audio-*`, `node-web-audio-api`, `speaker`, `naudiodon`, `play-sound`, `sound-play`, `audic`, `react-player`, `video.js`, `hls.js`, `dashjs`, `@ffmpeg/*`, `ffmpeg.wasm`. Also `@tauri-apps/plugin-fs`, `node:fs` and `fs` everywhere in UI code except one allow-listed settings import and export module. Dynamic `import()` and `require()` of the same modules, named by a string or a template literal without substitutions, are banned by `no-restricted-syntax`, because `no-restricted-imports` sees only static imports and re-exports. The same list runs as a CI denylist over the UI and shell `package.json` and `package-lock.json`, so transitive installs also fail.
+- Pattern: ESLint `no-restricted-imports` (paths and patterns): `wavesurfer.js`, `howler`, `tone`, `standardized-audio-context`, `pizzicato`, `soundtouchjs`, `peaks.js`, `waveform-data`, `audiobuffer-to-wav`, `web-audio-*`, `node-web-audio-api`, `speaker`, `naudiodon`, `play-sound`, `sound-play`, `audic`, `react-player`, `video.js`, `hls.js`, `dashjs`, `@ffmpeg/*`, `ffmpeg.wasm`. Also `@tauri-apps/plugin-fs`, `node:fs`, `fs`, `node:original-fs` and `original-fs` (Electron's name for `fs` without its changes for archives) everywhere in UI code except one allow-listed settings import and export module. Dynamic `import()` and `require()` of the same modules, named by a string or a template literal without substitutions, are banned by `no-restricted-syntax`, because `no-restricted-imports` sees only static imports and re-exports. The same list runs as a CI denylist over the UI and shell `package.json` and `package-lock.json`, so transitive installs also fail.
 - Scope: UI code, the shell TS, and the UI and shell `package.json` and `package-lock.json` files.
 - Why: v1 used the Web Audio backend of a waveform library. v2 read whole audio files into the page through the Tauri file-system plugin. The UI never holds audio bytes (ADR-0003).
 
 ### 7. Self-update ban
 
-- Pattern: cargo-deny `[bans] deny = [{crate='tauri-plugin-updater'}]`. The npm denylist adds `electron-updater`, `update-electron-app` and `@tauri-apps/plugin-updater`. `no-restricted-syntax` bans `MemberExpression[object.name='autoUpdater']`, `ImportSpecifier[imported.name='autoUpdater']` and `ObjectPattern > Property[key.name='autoUpdater']` (taking it by destructuring).
+- Pattern: cargo-deny `[bans] deny = [{crate='tauri-plugin-updater'}]`. The npm denylist adds `electron-updater`, `update-electron-app` and `@tauri-apps/plugin-updater`. `no-restricted-syntax` bans `MemberExpression[object.name='autoUpdater']`, `MemberExpression[property.name='autoUpdater']` (also as `['autoUpdater']`), `ImportSpecifier[imported.name='autoUpdater']` and `ObjectPattern > Property[key.name='autoUpdater']` (taking it by destructuring).
 - Scope: the Rust workspace, the UI and shell packages, and the Electron main TS.
 - Why: nothing updates itself (ADR-0019); updates go through the guardian (ADR-0018). v2 shipped the Tauri updater plugin.
 
@@ -137,7 +137,7 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ## Implementation
 
-The rule data and local rules are in `ui/lint/`, the runtime tripwire in `ui/src/tripwire/`, and the positive controls in `ui/tests/lint-controls/`. The `no-restricted-syntax` selectors of these rules run in local copies of that ESLint rule (`utai/syntax-*`), one for each kind of check, so that a group of files can switch one kind off without dropping the others. [ci.md](ci.md) (section "UI checks") describes how they run, the Python checks of rules 6, 9 and 11, and the controls that show each rule firing.
+The rule data and local rules are in `ui/lint/`, the runtime tripwire in `ui/src/tripwire/`, and the positive controls in `ui/tests/lint-controls/`. The `no-restricted-syntax` selectors of these rules run in local copies of that ESLint rule (`utai/syntax-*`), one for each kind of check, so that a group of files can switch one kind off without dropping the others. `shell/electron/eslint.config.js` builds the rules that cover shell code (1, 2 and 5 to 8) from the same data, and `shell/electron/scripts/check-lint-controls.js` lints the same controls with it. [ci.md](ci.md) (sections "UI checks" and "Electron shell checks") describes how they run, the Python checks of rules 6, 9 and 11, and the controls that show each rule firing.
 
 ## Related decisions
 

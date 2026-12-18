@@ -33,7 +33,7 @@ error-ui-audio-api-access = A UtaiEditor window tried to use the blocked browser
     .action = Report the problem with the log files. Playback through the audio engine is not affected.
 
 error-shell-pin-check-failed = UtaiEditor did not start its window because the web engine is not set up the way UtaiEditor ships it ({ $check }).
-    .action = Remove WebView2 policies and environment variables that other software or an administrator has set, then start UtaiEditor again. The details are in the log files.
+    .action = Remove the policies and environment variables for the web engine that other software or an administrator has set, then start UtaiEditor again. The details are in the log files.
 
 error-shell-runtime-missing = UtaiEditor did not start its window because the web engine that belongs to it is missing or incomplete: { $path }
     .action = Install or unpack UtaiEditor again. Your projects and settings are not affected.

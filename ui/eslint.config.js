@@ -19,8 +19,8 @@ const CODE = ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 const TOOLING = ["eslint.config.js", "stylelint.config.js", "vite.config.ts", "lint/**", "scripts/**", "tests/**"];
 // Rule 3: the modules that draw the playhead, meters or audition state.
 const CLOCK = ["**/{transport,playhead,timeline,audition,meter}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
-// Shell TS (preload and main process). The shells will have their own packages; until then only the positive
-// controls are linted under this path.
+// Shell TS (preload and main process). The Electron shell is linted in its own package; only the positive controls are
+// linted under this path here.
 const SHELL = ["**/shell/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
 const GENERATED = ["src/generated/**"];
 
