@@ -33,11 +33,12 @@ CMD_SPECIAL = set('&|<>^%!()"')
 STAMP = 'node_modules.stamp'
 # Seconds for one step. The slowest takes about a minute; an install over a slow line may take longer.
 STEP_LIMIT = 900
-# Files outside ui/ that the UI checks read: the design kit is linted with the UI style sheets, and the lint
-# controls compare the rule lists of the documentation with the implementation.
-EXTRA = ('docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version')
-# The bridge tests read the clock vectors that the Rust writer produced.
-EXTRA_PREFIXES = ('ui/', 'protocol/vectors/clock-')
+# What the UI checks read, as the starts of paths. Outside ui/: the design kit is linted with the UI style sheets, the
+# lint controls compare the rule lists of the documentation with the implementation, and the bridge tests read the
+# clock vectors that the Rust writer produced.
+INPUTS = ('ui/', 'docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version', 'protocol/vectors/clock-')
+# What node --test prints at its end; its lines start with a symbol. It exits 0 when it finds no test file.
+NODE_TESTS = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
 
 
 def inside(path, parent):
@@ -59,7 +60,7 @@ def prepare(root, work, windows=os.name == 'nt'):
         if any(work.iterdir()) and not (work / MARKER).is_file():
             raise CouldNotRun(f'the work folder is not empty and has no {MARKER} marker; refusing to clear it')
     work.mkdir(parents=True, exist_ok=True)
-    (work / MARKER).write_text('Work folder of tools/ci/run_ui.py; its contents are regenerated on every run.\n',
+    (work / MARKER).write_text('Work folder of a runner in tools/ci; its contents are regenerated on every run.\n',
                                encoding='utf-8')
 
 
@@ -70,9 +71,10 @@ def clear(path):
         shutil.rmtree(path)
 
 
-def copy_tree(root, tree):
-    """Copy the tracked inputs into tree, keeping tree/ui/node_modules. Returns the number of files copied."""
-    modules = tree / 'ui' / 'node_modules'
+def copy_tree(root, tree, package, inputs):
+    """Copy the tracked files whose paths start with one of inputs into tree, keeping the installed packages of the
+    folder package. Returns the number of files copied."""
+    modules = tree / package / 'node_modules'
     kept = tree.parent / 'node_modules.kept'
     clear(kept)
     if modules.is_dir() and not modules.is_symlink():
@@ -80,15 +82,14 @@ def copy_tree(root, tree):
     clear(tree)
     copied = 0
     for path in files(root):
-        posix = path.as_posix()
-        if not (posix.startswith(EXTRA_PREFIXES) or posix in EXTRA):
+        if not path.as_posix().startswith(inputs):
             continue
         target = tree / path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / path, target)
         copied += 1
-    if not (tree / 'ui' / 'package-lock.json').is_file():
-        raise CouldNotRun('ui/package-lock.json is not tracked')
+    if not (tree / package / 'package-lock.json').is_file():
+        raise CouldNotRun(f'{package}/package-lock.json is not tracked')
     if kept.is_dir():
         kept.rename(modules)
     return copied
@@ -129,18 +130,38 @@ def step(label, args, cwd, env, limit=STEP_LIMIT):
     return status, output
 
 
-def main():
-    ap = parser(__doc__)
+def checked_step(report, package, code, label, args, expected, cwd, env):
+    """Run a step, and report it when it fails or when its output lacks a pattern of expected. Returns the output."""
+    status, output = step(label, args, cwd, env)
+    if status:
+        report.add(package, 1, code, f'{label} failed; see the output above')
+    else:
+        for pattern in expected:
+            if not re.search(pattern, output, re.MULTILINE):
+                report.add(package, 1, code,
+                           f'{label} exited 0, but its output lacks /{pattern}/; it may have checked nothing')
+    return output
+
+
+def arguments(description, more=None):
+    """The options of a runner; `more` adds those of its own to the parser."""
+    ap = parser(description)
     ap.add_argument('--work', type=Path, required=True, help='work folder outside the repository')
     ap.add_argument('--offline', action='store_true', help='install from the npm cache only')
+    if more:
+        more(ap)
     args = ap.parse_args()
     # The tools print symbols that a legacy console code page cannot encode; escape them instead of failing.
     sys.stdout.reconfigure(errors='backslashreplace')
-    root = args.root.resolve()
-    work = args.work.resolve()
-    report = Report('ui')
-    prepare(root, work)
+    args.root, args.work = args.root.resolve(), args.work.resolve()
+    return args
 
+
+def install(args, report, package, inputs, code):
+    """Fill the work folder and install the locked packages of the folder package there. Returns the copy of that
+    folder and the environment for its steps, or None after a finding that leaves nothing to run."""
+    root, work = args.root, args.work
+    prepare(root, work)
     node, npm = tool('node'), tool('npm')
     env = os.environ.copy()
     env.update({'NO_COLOR': '1', 'FORCE_COLOR': '0', 'NO_UPDATE_NOTIFIER': '1', 'npm_config_update_notifier': 'false',
@@ -148,26 +169,39 @@ def main():
     version = subprocess.run([node, '--version'], capture_output=True, text=True).stdout.strip().lstrip('v')
     wanted = read(root / '.node-version').strip()
     if version != wanted:
-        report.add('.node-version', 1, 'UI_NODE_VERSION', f'Node {version} is running; the UI is built with {wanted}')
-        return report.finish()
+        report.add('.node-version', 1, f'{code}_NODE_VERSION', f'Node {version} is running; this file names {wanted}')
+        return None
 
     tree = work / 'tree'
-    copied = copy_tree(root, tree)
-    ui = tree / 'ui'
-    print(f'ui: copied {copied} tracked files into the work folder', flush=True)
-    lock = (ui / 'package-lock.json').read_bytes()
+    copied = copy_tree(root, tree, package, inputs)
+    folder = tree / package
+    print(f'{report.name}: copied {copied} tracked files into the work folder', flush=True)
+    lock = (folder / 'package-lock.json').read_bytes()
     stamp = hashlib.sha256(lock + version.encode()).hexdigest()
     stamp_file = work / STAMP
-    if (ui / 'node_modules').is_dir() and stamp_file.is_file() and stamp_file.read_text(encoding='utf-8').strip() == stamp:
+    if ((folder / 'node_modules').is_dir() and stamp_file.is_file()
+            and stamp_file.read_text(encoding='utf-8').strip() == stamp):
         print('== install: the installed packages match the lock; kept', flush=True)
     else:
         clear(stamp_file)
-        clear(ui / 'node_modules')
-        install = [npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'] + (['--offline'] if args.offline else [])
-        if step('install', install, ui, env)[0]:
-            report.add('ui/package-lock.json', 1, 'UI_INSTALL', 'npm ci failed; see the output above')
-            return report.finish()
+        clear(folder / 'node_modules')
+        command = [npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'] + (['--offline'] if args.offline else [])
+        if step('install', command, folder, env)[0]:
+            report.add(f'{package}/package-lock.json', 1, f'{code}_INSTALL', 'npm ci failed; see the output above')
+            return None
         stamp_file.write_text(stamp + '\n', encoding='utf-8')
+    return folder, env
+
+
+def main():
+    args = arguments(__doc__)
+    root, work = args.root, args.work
+    report = Report('ui')
+    installed = install(args, report, 'ui', INPUTS, 'UI')
+    if installed is None:
+        return report.finish()
+    ui, env = installed
+    node, npm = tool('node'), tool('npm')
 
     dist = work / 'dist'
     slice_page = work / 'slice-page'
@@ -182,7 +216,6 @@ def main():
     # directly, not through npm.cmd and cmd.exe; they run the same commands as the package's build and lint:controls
     # scripts.
     vite = str(ui / 'node_modules' / 'vite' / 'bin' / 'vite.js')
-    node_tests = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
     csp_check = str(Path(__file__).resolve().parent / 'check_ui_csp.py')
 
     def csp(tree):
@@ -203,21 +236,14 @@ def main():
         ('UI_SLICE_CSP', 'CSP of the slice test page', csp(slice_page), csp_seen),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
-        # The summary lines of node --test start with a symbol ("tests 11", "fail 0").
-        ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], node_tests),
-        ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], node_tests),
+        ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], NODE_TESTS),
+        ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], NODE_TESTS),
     ]
     for code, label, command, expected in steps:
         if code in outputs and not outputs[code].is_dir():
             report.add('ui', 1, code, 'not run: the build produced no output folder')
             continue
-        status, output = step(label, command, ui, env)
-        if status:
-            report.add('ui', 1, code, f'{label} failed; see the output above')
-        else:
-            for pattern in expected:
-                if not re.search(pattern, output, re.MULTILINE):
-                    report.add('ui', 1, code, f'{label} exited 0, but its output lacks /{pattern}/; it may have checked nothing')
+        checked_step(report, 'ui', code, label, command, expected, ui, env)
     # The controls must refuse a scratch folder inside the package before they write anything: their own guard case
     # checks the refusal rules, and this step checks that the script applies them.
     inside = ui / 'src'

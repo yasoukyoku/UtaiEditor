@@ -18,6 +18,9 @@ env:
   CARGO_DENY_SHA256: 975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc
   CARGO_ABOUT_VERSION: 0.9.2
   CARGO_ABOUT_SHA256: 1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748
+  # The version of Electron that shell/electron/package-lock.json locks. run_shell_electron.py compares the SHA-256 of
+  # its release archive with the one that the installed package names, so the workflow keeps no hash of its own.
+  SHELL_ELECTRON_VERSION: 45.6.1
 
 jobs:
   baseline:
@@ -130,7 +133,7 @@ jobs:
 
   ui:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -152,6 +155,20 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
 
+      - name: Set build folders outside the checkout
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'utai'
+          New-Item -ItemType Directory -Force (Join-Path $base 'target'), (Join-Path $base 'electron') | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "CARGO_TARGET_DIR=$(Join-Path $base 'target')"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "UTAI_ELECTRON=$(Join-Path $base 'electron')"
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          rustc -V
+          cargo -V
+
       - name: Record tool versions
         run: |
           "node: $(node --version)"
@@ -160,3 +177,28 @@ jobs:
 
       - name: UI lint, type check, build and controls
         run: python -X utf8 -I -B tools/ci/run_ui.py --work (Join-Path $env:RUNNER_TEMP 'utai-ui')
+
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Build the guardian, core and the stand-in core for the pipe tests
+        run: cargo build --locked --offline -p utai-guardian -p utai-core -p utai-stand-in-core
+
+      - name: Restore Electron's release archive from the cache
+        id: electron-archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\utai\electron
+          key: electron-v${{ env.SHELL_ELECTRON_VERSION }}-win32-x64.zip
+
+      - name: Download Electron's release archive
+        if: steps.electron-archive.outputs.cache-hit != 'true'
+        run: |
+          $name = "electron-v$($env:SHELL_ELECTRON_VERSION)-win32-x64.zip"
+          Invoke-WebRequest -Uri "https://github.com/electron/electron/releases/download/v$($env:SHELL_ELECTRON_VERSION)/$name" -OutFile (Join-Path $env:UTAI_ELECTRON $name)
+
+      - name: Electron shell lint, controls, type check, unit and pipe tests, build, assembly and refused starts
+        run: >-
+          python -X utf8 -I -B tools/ci/run_shell_electron.py --work (Join-Path $env:RUNNER_TEMP 'utai-shell-electron')
+          --programs (Join-Path $env:CARGO_TARGET_DIR 'debug')
+          --electron (Join-Path $env:UTAI_ELECTRON "electron-v$($env:SHELL_ELECTRON_VERSION)-win32-x64.zip")
