@@ -56,20 +56,25 @@ last and cannot name any of these variables or removed prefixes.
 `UTAI_CRASH_SOCKET` is not set.
 
 One unnamed, non-inheritable job has only `KILL_ON_JOB_CLOSE`; the guardian never
-duplicates its handle. `CreateProcessW` creates each child suspended, with no
-console window, a Unicode environment and extended startup information. Its
-handle list contains exactly NUL stdin and the stdout/stderr pipe write ends.
-Both pipe ends start non-inheritable; only each child's write end is then made
-inheritable. Assignment to the job precedes creation-time retrieval and
-`ResumeThread`. A registration callback records the held identity and
-`proc.started` before resume; the records lock covers only registration and that
-write. A failed start terminates the held process and waits at most five seconds;
-the error preserves the original call and any termination or cleanup-wait failure.
+duplicates its handle. `CreateProcessW` creates each child suspended and inside
+the job, with no console window, a Unicode environment and extended startup
+information. Its job list holds that job, so no child exists outside it, even
+when the guardian ends during a start; if the job cannot take the child,
+`CreateProcessW` fails. Its handle list contains exactly NUL stdin and the
+stdout/stderr pipe write ends. Both pipe ends start non-inheritable; only each
+child's write end is then made inheritable. Creation-time retrieval precedes
+`ResumeThread`. The child stays suspended so that a registration callback
+records the held identity and `proc.started` before resume: a hello never
+arrives before its identity is held. The records lock covers only registration
+and that write. A failed start terminates the held process and waits at most
+five seconds; the error preserves the original call and any termination or
+cleanup-wait failure.
 Executable paths are absolute and command-line quoting follows
 `CommandLineToArgvW`. A caller mixing supervisor starts with std process starts
 in the same process must serialize them: std inherits all inheritable handles.
 
-Spawned, InJob and Running occur in that order inside the spawn call. Ready
+Spawned and InJob occur together, because the child is created inside the job,
+and Running follows; all three happen inside the spawn call. Ready
 means the guardian handshake completed, or Running for a non-connecting child.
 The next child starts after Ready, actual process exit, or the readiness timeout
 measured immediately after the `proc.started` write. A timeout does not terminate

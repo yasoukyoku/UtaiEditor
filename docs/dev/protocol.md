@@ -407,8 +407,8 @@ the page ends or its window closes.
 
 ## Contract behavior by subsystem
 
-Guardian creates server endpoints before spawning suspended children, places
-them in the top-level Job before resume, and drains their stdio on dedicated
+Guardian creates server endpoints before it creates children, suspended and
+inside the top-level Job, and drains their stdio on dedicated
 threads. Candidate pipe names use a random 128-bit runId and guardian, core,
 audio and audio-clock suffixes. Guardian accepts core, audio, shell, probe and
 test clients; core accepts shell and probe, and test when diagnostics are on
