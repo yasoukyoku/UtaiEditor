@@ -3,6 +3,15 @@ use crate::{Deadline, Result};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
+/// What the child writes to stdout. JsonLines makes the guardian move whole event lines
+/// into the child's log file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stdout {
+    #[default]
+    Text,
+    JsonLines,
+}
+
 /// A process description also supplies readiness that the guardian cannot observe.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -10,6 +19,7 @@ pub struct Program {
     pub role: String,
     pub instance: String,
     pub args: Vec<String>,
+    pub stdout: Stdout,
     pub environment: BTreeMap<String, String>,
     pub connects: bool,
     pub ready_timeout_ms: u64,
@@ -24,6 +34,7 @@ impl Program {
             role: role.into(),
             instance: instance.into(),
             args: vec![],
+            stdout: Stdout::Text,
             environment: BTreeMap::new(),
             connects: true,
             ready_timeout_ms: 30_000,
@@ -36,11 +47,13 @@ impl Program {
         let program = self.program.to_str().ok_or_else(|| {
             wait.fail("program path is not UTF-8 and cannot be written to the plan")
         })?;
-        Ok(
-            json!({"role": self.role, "instance": self.instance, "exe": program,
+        let mut entry = json!({"role": self.role, "instance": self.instance, "exe": program,
             "args": self.args, "env": self.environment, "connects": self.connects,
-            "readyTimeoutMs": self.ready_timeout_ms}),
-        )
+            "readyTimeoutMs": self.ready_timeout_ms});
+        if self.stdout == Stdout::JsonLines {
+            entry["stdout"] = json!("jsonLines");
+        }
+        Ok(entry)
     }
 }
 /// The caller's order is the guardian's order; readiness advances this list.
@@ -55,6 +68,14 @@ pub fn plan(programs: &[Program], wait: &Deadline) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stdout_written_only_for_json_lines() {
+        let wait = Deadline::after("plan", "stdout", std::time::Duration::from_secs(1));
+        let mut shell = Program::new("shell.exe", "shell", "shell");
+        assert!(shell.entry(&wait).unwrap().get("stdout").is_none());
+        shell.stdout = Stdout::JsonLines;
+        assert_eq!(shell.entry(&wait).unwrap()["stdout"], "jsonLines");
+    }
     #[test]
     fn shell_plan_preserves_guardian_order_and_nonconnecting_shell() {
         let core = Program::new("utai-core.exe", "core", "core");
