@@ -484,7 +484,7 @@ fn endpoint_stop_tail_by_loopback() {
     );
     assert!(
         tail <= bound,
-        "measured stop tail exceeds the candidate tolerance"
+        "measured stop tail exceeds the tolerance derived from the buffer and the rate"
     );
 }
 #[test]
