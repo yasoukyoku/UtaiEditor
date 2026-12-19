@@ -58,6 +58,25 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 Every build uses `--locked`, so a build never changes `Cargo.lock` (ADR-0019 item 3). Clippy warnings fail the check (`-D warnings`). After changing a dependency in a `Cargo.toml`, update the lock with `cargo update --workspace`, which leaves the existing entries alone, and commit `Cargo.lock`.
 
+## Application drill workspace
+
+`tools/drill-kit` has its own Cargo workspace, lock and cargo-deny policy. Run
+Cargo from that folder; it inherits the repository's pinned toolchain. Use the
+same external `CARGO_HOME`, `CARGO_TARGET_DIR`, `TMP` and `TEMP` as the product.
+This is the exception to the repository-root working directory in rule 1:
+always use the root of the workspace being checked as Cargo's working directory.
+
+```sh
+cargo build --release --locked --offline
+cargo test --locked --offline
+cargo clippy --locked --offline --all-targets --features diag-programs,machine -- -D warnings
+```
+
+From the repository root, `python -I -B tools/ci/run_drill_kit.py --work WORK`
+also builds the diagnostic programs needed by integration tests before running
+them. It does not run tests that need a desktop or sound device. See
+[drill-kit.md](drill-kit.md) for the boundary between pure and machine checks.
+
 ## UI (Node.js)
 
 - Check the Node.js version with `node --version`; it must print `v26.14.0`. npm treats `engines` as advisory unless `engine-strict` is set, so a mismatch only prints an `EBADENGINE` warning and does not stop `npm ci`.

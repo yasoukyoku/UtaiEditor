@@ -11,6 +11,18 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+# Repository-relative roots. Fixtures deliberately have their own isolated workspaces.
+WORKSPACES = (Path('.'), Path('tools/drill-kit'))
+
+
+def workspaces(root):
+    return [(directory, root / directory) for directory in WORKSPACES]
+
+
+def print_output(text):
+    """External tools may use glyphs absent from the Windows console encoding."""
+    encoding = sys.stdout.encoding or 'utf-8'
+    sys.stdout.write(text.encode(encoding, errors='backslashreplace').decode(encoding))
 
 
 class CouldNotRun(Exception):

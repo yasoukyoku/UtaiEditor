@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import CouldNotRun, Report, parser, run
+from _common import CouldNotRun, Report, parser, print_output, run
 
 MARKER = '.utai-ipc-smoke-work'
 MARKER_TEXT = 'Work folder of tools/ci/run_ipc_smoke.py.\n'
@@ -24,20 +24,20 @@ def os_failure(call, error):
     return f'{call}: OS {getattr(error, "winerror", None) or error.errno or 0}'
 
 
-def prepare(root, work):
+def prepare(root, work, *, marker=MARKER, marker_text=MARKER_TEXT):
     if work == Path(work.anchor) or work.is_relative_to(root) or root.is_relative_to(work):
         raise CouldNotRun('the work folder must be outside the repository and cannot be its parent or a drive root')
     if work.exists():
         if not work.is_dir():
             raise CouldNotRun('the work path is not a folder')
-        if any(work.iterdir()) and not (work / MARKER).is_file():
-            raise CouldNotRun('the work folder is not empty and has no smoke marker')
-        if (work / MARKER).exists() and (work / MARKER).read_text(encoding='utf-8') != MARKER_TEXT:
-            raise CouldNotRun('the work folder has a foreign smoke marker')
+        if any(work.iterdir()) and not (work / marker).is_file():
+            raise CouldNotRun('the work folder is not empty and has no smoke marker' if marker == MARKER else 'the work folder is not empty and has no command marker')
+        if (work / marker).exists() and (work / marker).read_text(encoding='utf-8') != marker_text:
+            raise CouldNotRun('the work folder has a foreign smoke marker' if marker == MARKER else 'the work folder has a foreign command marker')
     work.mkdir(parents=True, exist_ok=True)
-    if not (work / MARKER).exists():
-        with (work / MARKER).open('x', encoding='utf-8', newline='\n') as output:
-            output.write(MARKER_TEXT)
+    if not (work / marker).exists():
+        with (work / marker).open('x', encoding='utf-8', newline='\n') as output:
+            output.write(marker_text)
 
 
 def redact(text, roots):
@@ -71,7 +71,7 @@ def step(command, root, output, environment, limit, roots):
     seconds = time.monotonic() - started
     # Do not wait for pipe EOF: a descendant can still hold an inherited output handle.
     text = output.read_bytes().decode('utf-8', errors='replace')
-    print(redact(text, roots), end='' if text.endswith('\n') or not text else '\n')
+    print_output(redact(text, roots) + ('' if text.endswith('\n') or not text else '\n'))
     if timed_out:
         print('Step deadline reached; processes of that run may be left. No process scan was attempted.')
     print(f'step {output.stem.rsplit(".", 1)[-1]}: exit {code}; {seconds:.3f}s')

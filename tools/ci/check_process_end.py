@@ -11,15 +11,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import Report, entries, files, parser, read, run
 
-SCOPE = ('crates/utai-harness', 'tools/ci/run_ipc_smoke.py')
+SCOPE = ('crates/utai-harness', 'tools/drill-kit', 'tools/ci/run_ipc_smoke.py', 'tools/ci/run_drill_kit.py')
 ALLOW = 'tools/ci/allow/process-end.txt'
 PROSE = {'.md', '.lock'}
 
 BY_NUMBER_OR_NAME = re.compile(
     r'taskkill|tskill|pkill|killall|killpg|Stop-Process|GetProcessById|GetProcessesByName|WTSTerminateProcess'
-    r'|\bRmShutdown\b|\bEndTask\b|\bos\.kill\b|\bwmic\b', re.IGNORECASE)
+    r'|\bRmShutdown\b|\bEndTask\b|\bos\.kill\b|\bwmic\b|\bInvoke-(?:Cim|Wmi)Method\b|\bWin32_Process\b', re.IGNORECASE)
 JOB = re.compile(r'\b(?:TerminateJobObject|OpenJobObject[AW]?|CreateJobObject[AW]?|AssignProcessToJobObject)\b')
-THROUGH_HANDLE = re.compile(r'\b(?:Nt|Zw)?TerminateProcess\b|\bkill\s*\(|::kill\b|\bterminate\s*\(|\bsend_signal\s*\(')
+THROUGH_HANDLE = re.compile(r'\b(?:Nt|Zw)?TerminateProcess\b|\b[Kk]ill\s*\(|::[Kk]ill\b|\bterminate\s*\(|\bsend_signal\s*\(')
 # The rights must stand at the call; under another name the call would not be found.
 OPEN = re.compile(r'\b(?:Nt|Zw)?OpenProcess\s*(?:\(([^,)]*)|as\b)')
 STRONG = re.compile(r'\bPROCESS_(?:TERMINATE|ALL_ACCESS)\b|\bMAXIMUM_ALLOWED\b|\bGENERIC_(?:ALL|WRITE|EXECUTE)\b'

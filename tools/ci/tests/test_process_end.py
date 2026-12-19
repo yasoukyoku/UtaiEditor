@@ -35,7 +35,9 @@ class ProcessEndTests(CheckTest):
                 ('GetProcessesByName("a")', 'END_BY_NUMBER'), ('WTSTerminateProcess(s, 1, 1)', 'END_BY_NUMBER'),
                 ('RmShutdown(s, 1, f)', 'END_BY_NUMBER'), ('EndTask(w, 0, 1)', 'END_BY_NUMBER'),
                 ('tskill 1', 'END_BY_NUMBER'), ('pkill audio', 'END_BY_NUMBER'), ('killall audio', 'END_BY_NUMBER'),
-                ('wmic process 1 delete', 'END_BY_NUMBER'), ('OpenJobObjectW(a, 0, n)', 'END_JOB_HANDLE'),
+                ('wmic process 1 delete', 'END_BY_NUMBER'),
+                ('Invoke-CimMethod -MethodName Terminate', 'END_BY_NUMBER'), ('Invoke-WmiMethod', 'END_BY_NUMBER'),
+                ('Get-CimInstance Win32_Process', 'END_BY_NUMBER'), ('OpenJobObjectW(a, 0, n)', 'END_JOB_HANDLE'),
                 ('MAXIMUM_ALLOWED', 'END_STRONG_RIGHT'), ('GENERIC_ALL', 'END_STRONG_RIGHT'),
                 ('TerminateJobObject(job, 1)', 'END_JOB_HANDLE'), ('CreateJobObjectW(a, b)', 'END_JOB_HANDLE'),
                 ('AssignProcessToJobObject(j, p)', 'END_JOB_HANDLE'), ('let r = PROCESS_TERMINATE;', 'END_STRONG_RIGHT'),
@@ -55,7 +57,7 @@ class ProcessEndTests(CheckTest):
 
     def test_an_end_outside_the_listed_files(self):
         for text in ('child.kill()', 'child.kill ()', 'Child::kill', 'TerminateProcess(h, 1)', 'NtTerminateProcess(h, 1)',
-                     'process.terminate()', 'process.send_signal(15)'):
+                     'process.terminate()', 'process.send_signal(15)', '$p.Kill()', '[Process]::Kill'):
             with self.subTest(text):
                 found = self.findings({'crates/h/tests/t.rs': '\n' + text + '\n'})
                 self.assertEqual(found, [('crates/h/tests/t.rs', 2, 'END_OUTSIDE_MODULE')])
