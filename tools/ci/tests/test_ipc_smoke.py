@@ -17,7 +17,8 @@ RUN = '0123456789abcdef0123456789abcdef'
 ROOTS = [(ROOT, '<repository>'), (ROOT.parent / 'smoke-work', '<work>'), (ROOT.parent / 'smoke-target', '<target>'),
          (ROOT.parent / 'smoke-cargo', '<cargo>')]
 # Exit code and timeout of each step when everything is as it should be.
-STEPS = {'build': (0, False), 'leak-build': (0, False), 'tests': (0, False), 'green': (0, False), 'control': (1, False)}
+STEPS = {'build': (0, False), 'leak-build': (0, False), 'tests-build': (0, False), 'tests': (0, False), 'green': (0, False),
+         'control': (1, False)}
 
 
 def green():
@@ -183,6 +184,16 @@ class SmokeCommandTests(unittest.TestCase):
             status, shown = self.command(work, dict(STEPS, tests=(101, False)))
             self.assertEqual(status, 1, shown)
             self.assertIn('SMOKE_HARNESS_TESTS harness tests exited 101', shown)
+            self.assertEqual(self.run_parents(work), ['control', 'green'])
+
+    def test_harness_tests_that_do_not_build_are_a_finding_and_are_not_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            steps = dict(STEPS, **{'tests-build': (101, False)})
+            del steps['tests']  # running the tests step would raise KeyError in the made-up runner
+            status, shown = self.command(work, steps)
+            self.assertEqual(status, 1, shown)
+            self.assertIn('SMOKE_HARNESS_TESTS harness tests could not be built, exit 101', shown)
             self.assertEqual(self.run_parents(work), ['control', 'green'])
 
     def test_a_failed_build_could_not_run(self):

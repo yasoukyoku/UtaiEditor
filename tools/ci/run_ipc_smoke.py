@@ -196,9 +196,15 @@ def main(run_step=step):
     if code or expired:
         report.error('the isolated leaking engine could not be built')
         return report.finish()
-    code, expired = execute('tests', ['cargo', 'test', '--offline', '--locked', '-p', 'utai-harness', '--features', 'diag-programs'], TEST_LIMIT)
+    # The test configuration is built under the build limit first, so that the test limit covers only the tests.
+    tests = ['cargo', 'test', '--offline', '--locked', '-p', 'utai-harness', '--features', 'diag-programs']
+    code, expired = execute('tests-build', [*tests, '--no-run'], BUILD_LIMIT)
     if code and not expired:
-        report.add('tools/ci/run_ipc_smoke.py', 1, 'SMOKE_HARNESS_TESTS', f'harness tests exited {code}')
+        report.add('tools/ci/run_ipc_smoke.py', 1, 'SMOKE_HARNESS_TESTS', f'harness tests could not be built, exit {code}')
+    elif not expired:
+        code, expired = execute('tests', tests, TEST_LIMIT)
+        if code and not expired:
+            report.add('tools/ci/run_ipc_smoke.py', 1, 'SMOKE_HARNESS_TESTS', f'harness tests exited {code}')
     parents = []
     executable = target / 'debug' / 'ipc-bytes-smoke.exe'
     for name, judge, extra in [('green', assess_green, []), ('control', assess_control, ['--audio', str(target / 'leak-control' / 'debug' / 'audio.exe')])]:
