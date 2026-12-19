@@ -55,7 +55,7 @@ External facts as of 2026-12 (the planned stack):
 11. Layers that we cannot pin are probed and logged at start, and problems in them stay diagnosable:
     - GPU drivers, Windows ML EPs and the DirectML.dll version (ADR-0010);
     - the OS audio stack, logged at every stream open (ADR-0020 item 19), and audio-session state (a persisted mute, a per-app device preference, communications ducking), which the engine watches and shows as a reason for silence (ADR-0020 item 17);
-    - the VC++ runtime (ADR-0024 item 2);
+    - the VC++ runtime (ADR-0025 item 1);
     - enterprise policies and environment variables that change web-engine behaviour; the shell reads and logs the WebView2 policy values under HKLM and HKCU at every start (ADR-0015 item 8).
 
     A probe that fails is logged as unknown with its error code, never omitted. Where a fallback exists, it is taken visibly and logged as a fact (ADR-0010, ADR-0013); nothing degrades silently.
@@ -180,7 +180,7 @@ Risks and how we watch them:
 
 ## Open questions
 
-- Which binaries ship the VC++ runtime app-local and which link `+crt-static`. ORT's DLLs import MSVCP140, so every lane that loads ORT needs the runtime DLLs whatever the Rust binaries do (inferred). The redistribution terms for an app-local runtime are still to be checked.
+- Which binaries other than those of ADR-0025 item 2 ship the VC++ runtime app-local, and which link the C runtime statically (with `+crt-static` or as in ADR-0025 item 2). ORT's DLLs import MSVCP140, so every lane that loads ORT needs the runtime DLLs whatever the Rust binaries do (inferred). The redistribution terms for an app-local runtime are still to be checked.
 - How an entry is approved for the exception list, and where the list lives in the repository.
 - Where the archive is hosted and how long it keeps each version. This is decided with distribution (ADR-0018).
 - Whether dependencies other than the web engine get a security-update deadline.

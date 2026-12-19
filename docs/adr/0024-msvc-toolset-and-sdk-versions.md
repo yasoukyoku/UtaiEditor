@@ -1,6 +1,6 @@
 # ADR-0024: MSVC toolset and Windows SDK versions are reported, not pinned
 
-- Status: Accepted
+- Status: Accepted; item 2 superseded by ADR-0025
 - Date: 2026-12-11
 
 ## Context
@@ -13,8 +13,8 @@ People who build from source after a release use whatever Visual Studio they hav
 
 ## Decision
 
-1. Supersedes ADR-0019 item 1. The implementation language is not fixed by this rule. Nothing nightly, pre-release or self-updating is used, in the product or in its build, except as ADR-0019 item 2 allows, and nothing whose version can change without our action, except the MSVC toolset and Windows SDK of the build machine (item 2). Every other dependency is pinned to an exact version and, where its package system allows, to a hash.
-2. Supersedes ADR-0019 item 6. The MSVC toolset and Windows SDK are not pinned (owner decision, 2026-12-11). Every CI run, including a run that builds a release (ADR-0018 item 8a), prints in its log the versions that the toolchain check detects on the build machine (`tools/ci/check_toolchain.py`). A pin can only be introduced by a new ADR. The VC++ runtime ships app-local, or Rust binaries link with `+crt-static`. Processes that load ORT need the VC++ runtime DLLs app-local in any case (inferred; ORT imports MSVCP140). The system VC++ runtime version is probed and logged at start (ADR-0019 item 11). The row for the MSVC toolset and Windows SDK in the build toolchain table of ADR-0019 item 14 records the plan of ADR-0019 item 6 as of 2026-12-06; as item 14 says, its tables record that date.
+1. Supersedes ADR-0019 item 1. The implementation language is not fixed by this rule. Nothing nightly, pre-release or self-updating is used, in the product or in its build, except as ADR-0019 item 2 allows, and nothing whose version can change without our action, except the MSVC toolset and Windows SDK of the build machine (ADR-0025 item 1). Every other dependency is pinned to an exact version and, where its package system allows, to a hash.
+2. Supersedes ADR-0019 item 6. The MSVC toolset and Windows SDK are not pinned (owner decision, 2026-12-11). Every CI run, including a run that builds a release (ADR-0018 item 8a), prints in its log the versions that the toolchain check detects on the build machine (`tools/ci/check_toolchain.py`). A pin can only be introduced by a new ADR. The VC++ runtime ships app-local, or Rust binaries link with `+crt-static`. Processes that load ORT need the VC++ runtime DLLs app-local in any case (inferred; ORT imports MSVCP140). The system VC++ runtime version is probed and logged at start (ADR-0019 item 11). The row for the MSVC toolset and Windows SDK in the build toolchain table of ADR-0019 item 14 records the plan of ADR-0019 item 6 as of 2026-12-06; as item 14 says, its tables record that date. (superseded by ADR-0025)
 
 ## Consequences
 

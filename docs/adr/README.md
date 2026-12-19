@@ -29,6 +29,7 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0021](0021-record-architecture-decisions-revised.md) | Record architecture decisions (revised) | Accepted |
 | [0022](0022-visual-design.md) | Visual design | Accepted |
 | [0023](0023-ui-framework-and-build-tool.md) | UI framework and build tool | Accepted |
-| [0024](0024-msvc-toolset-and-sdk-versions.md) | MSVC toolset and Windows SDK versions are reported, not pinned | Accepted |
+| [0024](0024-msvc-toolset-and-sdk-versions.md) | MSVC toolset and Windows SDK versions are reported, not pinned | Accepted; item 2 superseded by ADR-0025 |
+| [0025](0025-hybrid-c-runtime.md) | Hybrid C runtime for the guardian, core and audio engine | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).
