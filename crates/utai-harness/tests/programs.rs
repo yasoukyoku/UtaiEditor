@@ -147,6 +147,105 @@ fn two_children_end_by_diagnostics_and_guardian_exits_cleanly() {
     drop(client);
     cleanup(app);
 }
+
+#[test]
+fn minimum_alive_count_allows_ended_helpers_but_requires_the_minimum() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut app = prepared(vec![
+        child("first", &["idle"], false),
+        child("second", &["idle"], false),
+        child("third", &["idle"], false),
+    ])
+    .start()
+    .unwrap();
+    let mut client = Client::connect(
+        &app.folder.run,
+        PipeSuffix::Guardian,
+        "guardian",
+        &app.overall,
+    )
+    .unwrap();
+    let held = HeldMembers::capture(
+        &mut client,
+        &[ExpectedProgram::at_least("test-child.exe", 2)],
+        &app.overall,
+    )
+    .unwrap();
+    assert_eq!(
+        held.members
+            .iter()
+            .filter(|member| member.image == "test-child.exe")
+            .count(),
+        3
+    );
+    kill_planned(&mut app, &mut client, "first");
+    held.check_expected_alive(&app.overall).unwrap();
+    kill_planned(&mut app, &mut client, "second");
+    assert!(
+        held.check_expected_alive(&app.overall)
+            .unwrap_err()
+            .detail
+            .contains("at least 2 alive, found 1")
+    );
+    app.end(&deadline("end remaining helper guardian", 5))
+        .unwrap();
+    assert!(
+        held.wait_ended(&deadline("all held helpers ended", 10))
+            .unwrap()
+            .is_empty()
+    );
+    drop(client);
+    cleanup(app);
+}
+
+#[test]
+fn orderly_end_skips_a_planned_client_whose_end_is_logged() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut programs = real_programs();
+    programs.push(child("shell", &["idle"], false));
+    let mut app = prepared(programs).start().unwrap();
+    let mut guardian = Client::connect(
+        &app.folder.run,
+        PipeSuffix::Guardian,
+        "guardian",
+        &app.overall,
+    )
+    .unwrap();
+    let mut core =
+        Client::connect(&app.folder.run, PipeSuffix::Core, "core", &app.overall).unwrap();
+    smoke::wait_engine_running(&mut core, &app.overall).unwrap();
+    kill_planned(&mut app, &mut guardian, "shell");
+    let held = HeldMembers::capture(&mut guardian, &real_expected(), &app.overall).unwrap();
+    let core_pid = held
+        .members
+        .iter()
+        .find(|member| member.image == "utai-core.exe")
+        .unwrap()
+        .pid;
+    let audio_pid = held
+        .members
+        .iter()
+        .find(|member| member.image == "audio.exe")
+        .unwrap()
+        .pid;
+    let report = smoke::orderly_end(
+        &mut app,
+        &mut guardian,
+        &mut core,
+        &held,
+        &smoke::expected_links(core_pid, audio_pid),
+        &deadline("orderly end after client ended", 15),
+    )
+    .unwrap();
+    assert!(report.survivors.is_empty());
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].instance, "shell");
+    assert_eq!(report.skipped[0].exit_code, "0x00000000");
+    assert!(smoke::skipped_findings(&report.skipped, 0).is_empty());
+    assert_eq!(smoke::skipped_findings(&report.skipped, 1).len(), 1);
+    drop((guardian, core));
+    cleanup(app);
+}
 #[test]
 fn missing_event_wait_names_event_and_stops_at_its_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -570,7 +669,7 @@ fn alternate_instances_and_log_names_use_the_same_orderly_end() {
         &deadline("parameterized orderly end", 15),
     )
     .unwrap();
-    assert!(survivors.is_empty(), "{survivors:?}");
+    assert!(survivors.survivors.is_empty(), "{survivors:?}");
     let lines = app
         .all_logs(&deadline("all parameterized logs", 5))
         .unwrap();
