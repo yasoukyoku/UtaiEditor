@@ -1,0 +1,65 @@
+# A workspace of its own: it needs wasapi, which the rules of the product's workspace keep inside utai-audio-device.
+[workspace]
+resolver = "3"
+members = ["."]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/yasoukyoku/UtaiEditor"
+publish = false
+
+[package]
+name = "utai-drill-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "slice-e2e"
+path = "src/main.rs"
+
+[[test]]
+name = "programs"
+required-features = ["diag-programs"]
+
+[[test]]
+name = "machine"
+required-features = ["machine"]
+
+[features]
+# Tests that start the diagnostic builds of the real programs; tools/ci/run_drill_kit.py builds those first.
+diag-programs = []
+# Tests that need a desktop, PowerShell or a sound device; never run in CI.
+machine = []
+
+[dependencies]
+serde_json = "=1.0.157"
+utai-audio-wav = { path = "../../crates/utai-audio-wav" }
+utai-harness = { path = "../../crates/utai-harness" }
+utai-ipc = { path = "../../crates/utai-ipc" }
+utai-protocol = { path = "../../crates/utai-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "=0.28.0"
+windows-sys = { version = "=0.101.0", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

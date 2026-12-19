@@ -1,0 +1,21 @@
+# The product's rules for this workspace: it may record from a sound device and may not use the product's device code.
+[bans]
+deny = [
+  { name = "wasapi", wrappers = ["utai-drill-kit"] },
+  { name = "cpal" },
+  { name = "utai-audio-device" },
+  { name = "utai-audio-decode" },
+  { name = "utai-audio-engine" },
+]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0", "Unicode-3.0", "Zlib"]
+# A build dependency of GTK, which Tauri uses on Linux; the lock file lists it and no Windows build compiles it.
+exceptions = [{ allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" }]
+
+[licenses.private]
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

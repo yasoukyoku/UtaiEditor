@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Test-only kit that judges the assembled application with its windows and its sound.
+
+#[cfg(windows)]
+pub mod app_judge;
+#[cfg(windows)]
+pub mod application;
+pub mod desktop;
+#[cfg(windows)]
+pub mod driver;
+#[cfg(windows)]
+pub mod engine;
+#[cfg(windows)]
+pub mod held;
+#[cfg(windows)]
+pub mod launch;
+pub mod page_links;
+pub mod processes;
+pub mod readings;
+pub mod recorder;
+pub mod sound;
+pub mod watch;
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Pass,
+    Finding,
+    CouldNotJudge,
+}
+
+#[derive(Clone, Debug)]
+pub struct Check {
+    pub code: &'static str,
+    pub status: Status,
+    pub detail: String,
+    pub numbers: serde_json::Value,
+}
+
+impl Check {
+    pub fn new(code: &'static str, status: Status, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            status,
+            detail: detail.into(),
+            numbers: serde_json::Value::Null,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Error {
+    pub step: &'static str,
+    pub expected: &'static str,
+    pub limit_ms: u64,
+    pub call: Option<&'static str>,
+    pub number: Option<u32>,
+}
+
+impl Error {
+    pub fn data(step: &'static str, expected: &'static str) -> Self {
+        Self {
+            step,
+            expected,
+            limit_ms: 0,
+            call: None,
+            number: None,
+        }
+    }
+    pub fn os(step: &'static str, call: &'static str, number: u32) -> Self {
+        Self {
+            step,
+            expected: "successful call",
+            limit_ms: 0,
+            call: Some(call),
+            number: Some(number),
+        }
+    }
+    pub fn timeout(step: &'static str, expected: &'static str, limit_ms: u64) -> Self {
+        Self {
+            step,
+            expected,
+            limit_ms,
+            call: None,
+            number: None,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            output,
+            "{}: waiting for {}; limit {} ms",
+            self.step, self.expected, self.limit_ms
+        )?;
+        if let (Some(call), Some(number)) = (self.call, self.number) {
+            write!(output, "; {call}: OS {number}")?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for Error {}
