@@ -17,12 +17,21 @@ use windows_sys::Win32::{Foundation::*, System::Threading::*};
 pub struct ExpectedProgram {
     pub image: String,
     pub count: usize,
+    minimum: bool,
 }
 impl ExpectedProgram {
     pub fn new(image: &str, count: usize) -> Self {
         Self {
             image: image.into(),
             count,
+            minimum: false,
+        }
+    }
+    pub fn at_least(image: &str, count: usize) -> Self {
+        Self {
+            image: image.into(),
+            count,
+            minimum: true,
         }
     }
 }
@@ -214,7 +223,9 @@ impl HeldMembers {
                 .iter()
                 .filter(|m| m.image.eq_ignore_ascii_case(&expected.image))
                 .collect();
-            if named.len() != expected.count {
+            if (!expected.minimum && named.len() != expected.count)
+                || (expected.minimum && named.len() < expected.count)
+            {
                 return Err(wait.fail(format!(
                     "expected {} count {}, held {}",
                     expected.image,
@@ -222,13 +233,24 @@ impl HeldMembers {
                     named.len()
                 )));
             }
+            let mut alive = 0;
             for member in named {
                 if member.ended(wait)? {
+                    if expected.minimum {
+                        continue;
+                    }
                     return Err(wait.fail(format!(
                         "expected {} ended before guardian: pid {}, start {}",
                         member.image, member.pid, member.start
                     )));
                 }
+                alive += 1;
+            }
+            if expected.minimum && alive < expected.count {
+                return Err(wait.fail(format!(
+                    "expected {} at least {} alive, found {alive}",
+                    expected.image, expected.count
+                )));
             }
         }
         Ok(())

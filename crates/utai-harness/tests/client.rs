@@ -239,6 +239,80 @@ fn a_notice_that_arrives_while_nobody_waits_keeps_its_arrival_stamp() {
     server.close(Duration::ZERO);
 }
 
+#[test]
+fn notice_observer_collects_before_a_delayed_consumer_and_can_be_removed() {
+    let wait = Deadline::after(
+        "notice observer",
+        "arrival evidence",
+        Duration::from_secs(5),
+    );
+    let (mut client, server) = connected("core", &wait);
+    let (send, receive) = mpsc::channel();
+    client
+        .set_notice_observer(
+            Some(std::sync::Arc::new(move |notice| {
+                let _ = send.send(notice.qpc);
+            })),
+            &wait,
+        )
+        .unwrap();
+    server
+        .sender()
+        .send_notification::<EngineStatusMethod>(&running(1), SendWait::Until(wait.until()))
+        .unwrap();
+    let arrival = receive.recv_timeout(wait.remaining()).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        client.notice::<EngineStatusMethod>(&wait).unwrap().qpc,
+        arrival
+    );
+    client.set_notice_observer(None, &wait).unwrap();
+    server
+        .sender()
+        .send_notification::<EngineStatusMethod>(&running(2), SendWait::Until(wait.until()))
+        .unwrap();
+    assert_eq!(
+        client
+            .notice::<EngineStatusMethod>(&wait)
+            .unwrap()
+            .value
+            .epoch,
+        Some(2)
+    );
+    assert!(receive.try_recv().is_err());
+    client.close(&wait).unwrap();
+    server.close(Duration::ZERO);
+}
+
+#[test]
+fn a_panicking_notice_observer_becomes_a_named_client_error() {
+    let wait = Deadline::after(
+        "notice observer control",
+        "returned client error",
+        Duration::from_secs(5),
+    );
+    let (mut client, server) = connected("core", &wait);
+    client
+        .set_notice_observer(
+            Some(std::sync::Arc::new(|_| panic!("observer control"))),
+            &wait,
+        )
+        .unwrap();
+    server
+        .sender()
+        .send_notification::<EngineStatusMethod>(&running(1), SendWait::Until(wait.until()))
+        .unwrap();
+    assert_eq!(
+        client
+            .notice::<EngineStatusMethod>(&wait)
+            .unwrap_err()
+            .detail,
+        "notice observer panicked"
+    );
+    client.close(&wait).unwrap();
+    server.close(Duration::ZERO);
+}
+
 /// A guardian over memory that answers diag.jobMembers with each answer in turn and then repeats
 /// the last. The thread returns the number of calls once the client has gone.
 fn fake_guardian(

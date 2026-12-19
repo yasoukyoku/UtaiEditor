@@ -158,16 +158,7 @@ impl PreparedRun {
         self,
         launcher: impl FnOnce(PreparedStart) -> Result<Process>,
     ) -> Result<App> {
-        let process = launcher(self.start)?;
-        let guardian = ManagedProcess::watch(process, &self.overall)?;
-        let app = App {
-            folder: self.folder,
-            programs: self.programs,
-            guardian,
-            overall: self.overall,
-            diagnostics: self.diagnostics,
-            external: BTreeSet::new(),
-        };
+        let app = self.launch_with(launcher)?;
         let wait = app.overall.capped(
             "start",
             "guardian.started and planned children ready",
@@ -175,6 +166,22 @@ impl PreparedRun {
         );
         app.wait_started(&wait)?;
         Ok(app)
+    }
+    /// Retain the launched guardian before readiness so callers can judge and clean a failed start.
+    pub fn launch_with(
+        self,
+        launcher: impl FnOnce(PreparedStart) -> Result<Process>,
+    ) -> Result<App> {
+        let process = launcher(self.start)?;
+        let guardian = ManagedProcess::watch(process, &self.overall)?;
+        Ok(App {
+            folder: self.folder,
+            programs: self.programs,
+            guardian,
+            overall: self.overall,
+            diagnostics: self.diagnostics,
+            external: BTreeSet::new(),
+        })
     }
 }
 
@@ -208,7 +215,8 @@ impl App {
             wait,
         )
     }
-    fn wait_started(&self, wait: &Deadline) -> Result<()> {
+    /// Wait for the same readiness rules used by start_with without relinquishing ownership.
+    pub fn wait_started(&self, wait: &Deadline) -> Result<()> {
         loop {
             self.guardian.check()?;
             let guardian = self.logs("guardian", wait)?;

@@ -320,6 +320,39 @@ fn planned_member<'a>(
         })?;
     Ok((program.instance.clone(), member))
 }
+#[derive(Debug)]
+pub struct SkippedEnd {
+    pub instance: String,
+    pub pid: u32,
+    pub start: String,
+    pub exit_code: String,
+}
+impl SkippedEnd {
+    pub fn json(&self) -> Value {
+        json!({"instance":self.instance,"pid":self.pid,"processStartTime":self.start,"exitCode":self.exit_code})
+    }
+}
+#[derive(Debug)]
+pub struct OrderlyEnd {
+    pub survivors: Vec<MemberIdentity>,
+    pub skipped: Vec<SkippedEnd>,
+}
+/// Callers choose the exit expected for clients that ended before orderly_end.
+pub fn skipped_findings(skipped: &[SkippedEnd], expected: u32) -> Vec<Finding> {
+    skipped
+        .iter()
+        .filter(|ended| ended.exit_code != format!("0x{expected:08X}"))
+        .map(|ended| {
+            Finding::new(
+                "PLANNED_EXIT",
+                format!(
+                    "{} pid {} start {} ended with {}, expected 0x{expected:08X}",
+                    ended.instance, ended.pid, ended.start, ended.exit_code
+                ),
+            )
+        })
+        .collect()
+}
 /// Leave one living reporter per expected link, then prove the final core end with retained handles and logs.
 /// Returns the held members that are still running after the guardian exited.
 pub fn orderly_end(
@@ -329,7 +362,8 @@ pub fn orderly_end(
     held: &HeldMembers,
     links: &[ExpectedEnd],
     wait: &Deadline,
-) -> Result<Vec<MemberIdentity>> {
+) -> Result<OrderlyEnd> {
+    let mut skipped = Vec::new();
     held.check_expected_alive(wait)?;
     let (audio_instance, audio) = planned_member(app, held, "audio", wait)?;
     let (core_instance, core_process) = planned_member(app, held, "core", wait)?;
@@ -362,6 +396,37 @@ pub fn orderly_end(
             .and_then(|l| l.value["f"]["pid"].as_u64())
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| wait.fail("planned client identity is missing"))?;
+        if let Some(ended) = starts.iter().find(|line| {
+            line.value["evt"] == "proc.ended"
+                && line.value["f"]["instance"] == program.instance
+                && line.value["f"]["pid"].as_u64() == Some(u64::from(pid))
+        }) {
+            let start = starts
+                .iter()
+                .find(|line| {
+                    line.value["evt"] == "proc.started"
+                        && line.value["f"]["instance"] == program.instance
+                        && line.value["f"]["pid"].as_u64() == Some(u64::from(pid))
+                })
+                .and_then(|line| line.value["f"]["processStartTime"].as_str())
+                .ok_or_else(|| wait.fail("skipped client creation time missing"))?;
+            let exit = ended.value["f"]["exitCode"]
+                .as_str()
+                .ok_or_else(|| wait.fail("skipped client exit code missing"))?;
+            skipped.push(SkippedEnd {
+                instance: program.instance.clone(),
+                pid,
+                start: start.into(),
+                exit_code: exit.into(),
+            });
+            for link in links
+                .iter()
+                .filter(|link| link.end == "core" && link.peer_pid == pid)
+            {
+                wait_link(app, link, wait)?;
+            }
+            continue;
+        }
         let member = held
             .members
             .iter()
@@ -402,11 +467,14 @@ pub fn orderly_end(
     if code != 0 {
         return Err(wait.fail(format!("guardian natural exitCode {code}, expected 0")));
     }
-    Ok(held
-        .wait_ended(&HeldMembers::after_guardian_deadline(wait))?
-        .iter()
-        .map(|m| m.identity())
-        .collect())
+    Ok(OrderlyEnd {
+        survivors: held
+            .wait_ended(&HeldMembers::after_guardian_deadline(wait))?
+            .iter()
+            .map(|member| member.identity())
+            .collect(),
+        skipped,
+    })
 }
 /// Windows may add a console host for a console program; any other image is a finding.
 pub fn unexpected_members(members: &[MemberIdentity]) -> Vec<Finding> {
@@ -837,7 +905,7 @@ pub fn run(options: Options) -> Result<Outcome> {
             .collect::<Vec<_>>(),
     );
     let mut before_end_ms = i64::MAX;
-    let action = (|| -> Result<Vec<MemberIdentity>> {
+    let action = (|| -> Result<OrderlyEnd> {
         timed(&mut seconds, "load", || {
             wav::fixture(&media.source, options.frames as usize, &overall)?;
             let wait = overall.capped(
@@ -927,7 +995,10 @@ pub fn run(options: Options) -> Result<Outcome> {
         })
     })();
     let survivors = match action {
-        Ok(survivors) => survivors,
+        Ok(report) => {
+            findings.extend(skipped_findings(&report.skipped, 0));
+            report.survivors
+        }
         Err(error) => {
             findings.push(Finding::new("STEP_FAILED", error.to_string()));
             if let Err(error) = app.end(&Deadline::after(

@@ -2,7 +2,7 @@
 use crate::{Deadline, Result, process::creation_time};
 use std::{
     collections::VecDeque,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
@@ -69,6 +69,9 @@ fn send_error(wait: &Deadline, error: SendError) -> crate::Error {
     }
 }
 
+/// A short synchronous callback on the reader; later messages wait until it returns.
+pub type NoticeObserver = Arc<dyn Fn(&Stamped<Envelope>) + Send + Sync>;
+
 /// An eager reader timestamps arrival; calls and notice waits share one ordered saved queue.
 pub struct Client {
     connection: Arc<Connection>,
@@ -76,6 +79,7 @@ pub struct Client {
     saved: VecDeque<Stamped<Envelope>>,
     peer: String,
     closed: bool,
+    observer: Arc<Mutex<Option<NoticeObserver>>>,
 }
 impl Client {
     pub fn connect(
@@ -127,12 +131,33 @@ impl Client {
         let receiving = connection.clone();
         let lifetime = overall.clone();
         let (send, events) = mpsc::channel();
+        let observer = Arc::new(Mutex::new(None::<NoticeObserver>));
+        let observing = observer.clone();
         thread::Builder::new()
             .name("harness-client".into())
             .spawn(move || {
                 while let Some(event) = receiving.next_event(Some(lifetime.until())) {
                     let ended = matches!(event, ConnectionEvent::Ended(_));
-                    let stamped = qpc(&lifetime).map(|qpc| Stamped { value: event, qpc });
+                    let stamped = qpc(&lifetime).and_then(|qpc| {
+                        if let ConnectionEvent::Event(Event::Message(message)) = &event
+                            && matches!(message, Envelope::Notification { .. })
+                        {
+                            let callback = observing
+                                .lock()
+                                .map_err(|_| lifetime.fail("notice observer lock poisoned"))?
+                                .clone();
+                            if let Some(callback) = callback {
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    callback(&Stamped {
+                                        value: message.clone(),
+                                        qpc,
+                                    })
+                                }))
+                                .map_err(|_| lifetime.fail("notice observer panicked"))?;
+                            }
+                        }
+                        Ok(Stamped { value: event, qpc })
+                    });
                     let failed = stamped.is_err();
                     if send.send(stamped).is_err() || ended || failed {
                         break;
@@ -146,7 +171,22 @@ impl Client {
             saved: VecDeque::new(),
             peer: peer.into(),
             closed: false,
+            observer,
         })
+    }
+    /// Collect evidence on the eager reader before a notice enters its saved queue.
+    /// The callback must finish promptly and must not call this client.
+    pub fn set_notice_observer(
+        &mut self,
+        observer: Option<NoticeObserver>,
+        wait: &Deadline,
+    ) -> Result<()> {
+        wait.check()?;
+        *self
+            .observer
+            .lock()
+            .map_err(|_| wait.fail("notice observer lock poisoned"))? = observer;
+        Ok(())
     }
     pub fn send<M: Method>(&self, params: &M::Params, wait: &Deadline) -> Result<Id> {
         wait.check()?;
