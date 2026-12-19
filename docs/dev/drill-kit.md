@@ -1,0 +1,606 @@
+# Application drill kit
+
+`tools/drill-kit` is a separate, unpublished Cargo workspace for checking the
+assembled Windows application. Its direct dependencies are limited to the
+harness, WAV, IPC and protocol crates, plus serde_json, wasapi and windows-sys.
+Its registry packages must already exist in the root lock with the same version
+and checksum. Licence and source policies are compared as parsed TOML values.
+The product workspace cannot reach a package in this workspace, through normal,
+build, development, optional or target-specific dependencies.
+
+The workspace runner is:
+
+```sh
+python -I -B tools/ci/run_drill_kit.py --work WORK
+```
+
+WORK is an external, command-owned folder. Each invocation creates new step
+logs; it keeps previous logs and uses the same external Cargo target folder for
+both workspaces. The diagnostic build always runs because a plain build can
+replace programs in that folder. The runner checks formatting, all-target Clippy
+with `diag-programs,machine`, diagnostic prerequisites, plain tests, `programs`
+and cargo-deny. It never runs `machine` tests. Timeouts and other missing
+evidence are not successful checks.
+
+The library's application judges distinguish pass, finding and could not
+judge. A finding is observed behavior that violates a rule; could not judge
+means that evidence was unavailable or incomplete and never counts as pass.
+Pure judges consume data and know thresholds. Thin machine adapters collect
+data with bounded waits and preserve the failed call's numeric error.
+
+## Sound evidence
+
+The pure judge in `sound.rs` implements these numbered rules. They are
+candidates checked on one real machine so far, not new product audio
+requirements.
+
+1. Frame level is the largest absolute sample over all channels. Windows are
+   10 ms, with their largest frame level. Quiet is below 0.001 (-60 dBFS),
+   following `endpoint_stop_tail_by_loopback` in the audio-device tests. Exactly
+   0.001 is loud. Integer counter conversion uses the recorded frequency and
+   preserves large values without first converting them to floating point.
+2. The last second before writing the press must be quiet. Sound after the
+   press but earlier than 100 ms before the playing notice cannot be attributed
+   to the application. Either condition means could not judge. Driver return
+   times play no part in the acoustic intervals.
+3. Search begins 100 ms before the playing notice. The first loud window must
+   begin at most one second after it. Between the first and last loud windows
+   there must be no quiet window, and the last must end within 100 ms before
+   the stopped notice. These are separate findings. Only windows beginning
+   before stopped belong to Play. The first two channels must each be loud
+   (one channel on a mono endpoint); all channels count for gaps and tail.
+4. Fixture peak is at most 2^-6, from the harness's deterministic noise. A peak
+   above 2^-4 in most Play windows is a level finding. Isolated high
+   windows or high tail windows mean could not judge. The result records peak,
+   its time and `stream.open.effects`. The factor needs real-device evidence.
+5. Tail ends at the last loud frame, including sound returning after silence.
+   Its candidate limit is `(bufferFrames + 512) / sampleRateHz + 50 ms`, from
+   the buffer/chunk discussion in [audio.md](audio.md), with allowance for
+   downstream device latency. Equality passes. Tail, limit, buffer, rate and
+   period are recorded.
+   A foreign tail frame makes the tail unattributable: `SOUND_FOREIGN`
+   records tail and limit, and `SOUND_TAIL` is omitted.
+6. No packet is not silence. A judged interval needs packets without holes
+   longer than 10 ms or timestamp/discontinuity flags, from one second before
+   the press through `stopped + max(1 s, limit + 500 ms)`. Coverage records
+   that span's end. A recording ending earlier is too short. All packets
+   establish recording length; the first packet starting beyond the span
+   closes a boundary hole only within the ten-millisecond allowance. Its
+   flags, peak and tail are not judged. Wrong endpoint, absent or nonnumeric stream fields,
+   more or fewer than one `stream.open`, stream loss/failure/closure, early
+   recorder completion or a remote session mean could not judge. The rejected
+   event names are preserved. A null output lacks endpoint evidence.
+   Numeric validation includes the stream format/buffer/period, fill target,
+   serial and open time, native default/minimum periods, stream latency and
+   spatial-object count, following `stream_fields` and the endpoint probes.
+   An `unknown (...)` probe is missing evidence, including a numeric probe
+   that the tail formula itself does not use.
+7. The first Play opens the device lazily. Its only acoustic question is
+   whether a loud window occurred between playing and stopped. One passes,
+   regardless of flags or earlier holes. None is a finding only with coverage
+   of the last 500 ms before stopped; otherwise it is could not judge.
+   This question requires a completed local recording of the endpoint in the
+   run's first `stream.open`, and no `stream.lost`, `stream.failed` or
+   `stream.openFailed` before its stopped notice. Failed prerequisites give
+   `SOUND_FIRST_EVIDENCE`, naming each missing condition.
+
+The recorder has its own MTA thread. It opens the default Console-role render
+endpoint, captures shared float32 loopback at the endpoint format, and polls
+every millisecond. It reports ready after the first packet-size poll, treats
+silent-flag packets as zeros and retains all channels in memory. It changes
+no device, volume or default setting. Stop has a two-second wait limit. The
+collector itself contains no acoustic thresholds.
+Errors after Start preserve collected packets and the failing call/status;
+Stop and Reset are still attempted. An incomplete recording or a collector
+that times out, panics or ends without sending gives `SOUND_RECORDER_EARLY`
+and does not stop the remaining application checks. Recording write and sound
+judgement errors also become their own missing-evidence checks.
+
+```sh
+slice-e2e record --seconds N --out DIR
+```
+
+N is 1 through 3600. DIR must be new. `loopback.wav` holds the first two
+channels (one for mono); `packets.jsonl` retains all samples, arrival and device
+stamps, flags, frame counts and levels. Device identity stays in local packet
+evidence. Stdout contains packet/hole/flag counts and a peak for each second,
+never device identity or an absolute path. Raw files stay outside the repository
+because logs, recordings and endpoint probes can contain local data.
+
+## Export-folder evidence
+
+The watch implements the export commit described in [core.md](core.md) and
+[audio.md](audio.md):
+
+The harness client's eager notice observer snapshots the folder before a
+completed notice enters its saved queue. This remains true when a UIA press
+has not returned. Both the notice and the completed snapshot carry QPC stamps
+in `watch.json`; a later caller-side snapshot cannot replace this evidence.
+
+1. The basename `<target>.<first eight hexadecimal task-id digits>.utai-partial`
+   must be added and then renamed to the target. Rename halves can arrive in
+   separate reads. A target event before that rename, a removal/copy instead
+   of rename, or any other filename is a finding.
+2. At the completed notice, the target must exist and the temporary file must
+   be absent. At the final snapshot only the target can remain. A later rename
+   cannot repair a bad completed snapshot.
+3. A watch not ready before the press, or a zero-byte read indicating overflow,
+   means could not judge. No events never establish a pass.
+
+`Watch` opens a directory for overlapped `ReadDirectoryChangesW`, watching file
+names, sizes and writes. It is ready only after Windows accepts the first read.
+After completion it submits the next read before parsing the previous buffer.
+Stop cancels its own operation with `CancelIoEx` and waits at most two seconds
+for completion. Errors retain call and numeric OS code. If cancellation cannot
+complete, pinned buffers remain allocated so an outstanding kernel write cannot
+access freed memory. An explicit failed stop is not retried by the destructor.
+
+Real-file tests include direct target writes, copy/removal, wrong temporary and
+intermediate names, leftover files, no write and a rename delayed 300 ms past
+the completed snapshot. `programs` also watches an export by real diagnostic
+guardian/core/audio using null output, then rejects the same events with a
+different task id.
+
+After the temporary-to-target rename, only Modified may name the target.
+Removing it, adding it again or renaming it again is
+`EXPORT_TARGET_REWRITTEN`, even if the final snapshot looks correct. A watch
+that cannot start records `WATCH_NOT_READY` with its call and number and
+export continues. Native status 1022 is lost notification evidence, hence
+`WATCH_OVERFLOW`, like a zero-byte read.
+
+## Process containment evidence
+
+1. The pure judge intersects two Toolhelp snapshots, taken around the diagnostic
+   job answer. Stable pid/start-time identities alone participate. Shell ancestry
+   includes descendants of descendants; a process older than a supposed parent
+   is excluded from that parent's tree because the pid may have been reused.
+2. Independently, every image below the app root is found by whole normalized
+   path components, without regard to case. Slash, extended and relative root
+   spellings use the same pure normalization. The root list must include all
+   caller-named programs at their required minimum counts. Empty is a finding.
+3. Every stable tree/root identity except guardian must be in `diag.jobMembers`
+   with its creation time. Unexplained extra members are findings; children of
+   the plan and `conhost.exe` are explainable. Skipped identities or unreadable
+   images of a named program or WebView2 mean could not judge, retaining the
+   failed call and number. The tree must include the shell and the requested
+   minimum engine count, even if the root list otherwise looks complete.
+4. Independent scanning continues until the root list is empty or the supplied
+   deadline expires (the application runner uses ten seconds). The caller keeps
+   the last list. An empty post-end list proves containment only when the same
+   function and root named every required program directly before ending. A
+   possible unreadable survivor is missing evidence. The harness's waits on
+   earlier held handles remain necessary alongside this scan.
+
+The adapter uses `CreateToolhelp32Snapshot`, `Process32FirstW`/`Process32NextW`,
+`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `GetProcessTimes` and
+`QueryFullProcessImageNameW`. Snapshot handles and query handles are owned.
+No query handle has a right to end a process. This closes the harness's gap
+for late children and processes outside guardian's job (ADR-0002).
+
+```sh
+slice-e2e list --app-root ROOT
+```
+
+This prints stable shell-tree and app-root lists with relative image paths,
+pids and creation times. No absolute local paths are printed. `programs`
+exercises real descendants and a separately started child from a copied run
+folder, proves the job omission, and ends that child only through its start
+handle before proving that the root scan is empty.
+
+## Desktop and window evidence
+
+1. A hidden desktop is created on the process's window station with only
+   `DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS`. Its name includes the run id.
+   The caller's desktop handle is captured with `GetThreadDesktop` before
+   creation; both `UOI_NAME` values are recorded and must differ. The kit never
+   switches the visible desktop. It restores the calling thread's original
+   association with `SetThreadDesktop`, so the kit itself cannot keep the hidden
+   desktop busy or change which desktop a later run regards as its own. This
+   does not activate a desktop. Keep the new handle until the run has ended.
+2. `launch::prepared` consumes the harness's complete `PreparedStart`, opens
+   NUL stdin, duplicates only the three stream handles for inheritance and
+   supplies an explicit handle list, Unicode environment and optional desktop
+   to `CreateProcessW`. The normal mode uses `CREATE_NO_WINDOW`. It creates no
+   job. The resulting process handle goes through `Process::from_started`.
+   A separate duplicate has only `PROCESS_QUERY_LIMITED_INFORMATION` for
+   `K32GetProcessMemoryInfo` and cannot end a process. The inner launcher also
+   accepts pipe streams for the future page driver.
+3. `EnumDesktopWindows` collects windows on both desktops. An enumeration with
+   no callbacks, return zero and error zero or six is recorded as empty, not
+   a call failure. Empty evidence still cannot pass the shell-window count.
+4. Job members must own no `ConsoleWindowClass`, `PseudoConsoleWindow` or
+   `CASCADIA_HOSTING_WINDOW_CLASS` window on either desktop, and no member can
+   be `OpenConsole.exe`. No member has a visible window on the caller desktop.
+   Exactly the requested number of visible shell windows titled `UtaiEditor`
+   must be on the hidden desktop. Windows outside the job are not judged.
+
+These rules exercise the windowless guardian start and ADR-0015's shell
+boundary. Pure controls isolate each rule. A real diagnostic launcher test
+checks quoted paths, Unicode environment values, stream capture, restricted
+memory querying and held-handle shutdown without a desktop name.
+
+The `machine` tests separately attempt an empty hidden desktop, a windowless
+child and a deliberately minimized console. `visible_console_handoff_is_found`
+is ignored by default and must be started explicitly by hand: it can open
+a terminal briefly on the visible desktop on Windows 11. It proves that the
+child's pseudo-console window is still found even when a terminal outside the
+job owns the visible terminal UI. Denied desktop calls remain failures.
+
+## Page-link evidence
+
+1. `page_links::read` adapts shell `window.closed` and `page.replaced` lines
+   into the harness's `CountedEnd` data. Every page end is judged separately.
+   Required methods belong to each `ExpectedEnd`; a good last page cannot hide
+   a bad replaced page. Null stats are a finding when a page was expected.
+   Counters absent from these events remain null and explicitly not reported.
+2. The caller names every expected page end. Window id, engine number and page
+   ordinal form a deterministic numeric peer identity for the verdict. The
+   ordinal distinguishes multiple reloads in one engine. Indices are bounded
+   to 1..1023; overflow is an error, never an alias. Process-peer collisions
+   are rejected. Missing and extra ends are findings.
+3. The kit adds a shell-page rule to the existing table, derived from
+   `shell/tauri/src/hop.rs`, `relay.rs` and the slice page. Page senders are
+   `shell.qpcSync`, `shell.openWindow`, `transport.command` and `export.start`.
+   Core sends `transport.stateChanged`, `task.updated`, `engine.status` and
+   `doc.changed`. Pages send no `session.hello`. Ceilings for the first five
+   measured methods are respectively 188, 236, 198, 334 plus JSON path text,
+   and 234 for the state notice. The other entries reuse same-method test-link
+   ceilings. All page entries remain unmeasured with a real project. The
+   existing provisional core-shell table is preserved.
+4. Runs controlled through a page require test-client hello, project creation,
+   transport notices and task notices; core-shell requires hello, transport
+   commands/notices, export start and task notices. Shell-page requires the
+   same without hello and with clock sync. Guardian and core-audio keep the
+   harness's requirements (ADR-0003).
+5. A successful leaking control must yield exactly one `LINK_CEILING` for
+   `transport.stateChanged` at core's audio, test and shell ends, shell's core
+   end, and shell's page end. Budgets on those links may also fail. Missing,
+   repeated or unrelated findings fail the control, as does an ordinary build.
+
+The adapter returns measured-size rows from `verdict::judge` for `result.json`.
+Both shell-link tables still need settling from real-project measurements.
+Pure controls cover missing/extra/null ends, forbidden and missing methods,
+one byte above a ceiling, replaced pages, many small messages and each missing
+control end. The combined made-up control yields exactly five findings.
+
+## Page driver
+
+`driver/page-driver.ps1` supports Windows PowerShell 5.1 and lazily loads
+`UIAutomationClient` and `UIAutomationTypes`. It reads and writes one JSON
+object per line through raw streams using UTF-8 without a BOM. A malformed
+line gets an answer and does not end the loop. Every command has `id`,
+`command` and `limitMs` (1..240000); answers repeat the id. Success has `ok`
+true and `data`; failure has `ok` false, `code`, `step` and numeric `hresult`.
+
+| Command | Other fields | Result or action |
+| --- | --- | --- |
+| `ping` | `text` | Same text, without loading UI Automation |
+| `windows` | `pid`, `title`, `count`, `without` | Wait for exactly that many visible top-level handles after exclusions |
+| `read` | `pid`, `window`, `idOfControl` | Join names of descendant Text elements in order; wait while none exist |
+| `press` | `pid`, `window`, `idOfControl` | Wait for an enabled control, then InvokePattern |
+| `set` | `pid`, `window`, `idOfControl`, `text` | ValuePattern followed by exact read-back |
+| `close` | `pid`, `window` | WindowPattern.Close |
+| `quit` | none | Answer and exit zero; stdin EOF also exits zero |
+
+Handles are decimal strings. `idOfControl` distinguishes the automation id
+from the command id. Reading the control's own Name would read its label,
+so the driver always reads Text descendants. It never sends pointer or
+keyboard input, takes focus, scans processes or ends one.
+
+The program writes its embedded script into each run folder, locates
+PowerShell through `GetSystemDirectoryW` and starts it with an explicit pipe
+list, filtered environment and optional hidden desktop. Commands and answers
+have program-side QPC stamps in `driver.transcript.jsonl`. A press requires at
+least ten seconds. An answer absent for its limit plus ten seconds is a lost
+driver error. Return time from Invoke is never an acoustic timestamp. Callers
+wait for the application notice or log that a press must cause, and refresh
+window handles after engine recreation, excluding former handles.
+
+Pure reading parsers cover window/kind/parameters, pending/measured/failed
+clock sync, transport/frame, export progress and failure code/text. Unknown
+text is an error. Protocol tests initially ran under `machine`; ping, bad
+JSON recovery, unknown command, missing field, escaped Unicode round trip,
+missing-window press, quit and EOF all passed in the sandbox, so those tests
+now run under `programs`. Real control invocation on a hidden application
+window still requires a machine with WebView2.
+
+## Application runs
+
+```sh
+slice-e2e run --app-root ROOT --leak-audio FILE [--only plain|tapped|control] [--output default|null]
+```
+
+Assemble ROOT using `tools/dev/app_root.py --out ROOT --programs PROGRAMS
+--runtime RUNTIME --ui WORK/slice-page`. Build diagnostic guardian, core and
+audio, then the ordinary shell into PROGRAMS, and build the slice page with
+`run_ui.py`. FILE is a separate debug `audio.exe` built with
+`diag,leak-samples`; release intentionally refuses that feature. The control
+copies FILE into its new media folder so its image remains below ROOT for the
+independent scan. No installed program is replaced.
+
+The kit judges shell A only: ROOT comes from `app_root.py` with its default
+`--shell tauri`. A root of shell B has no `app/<version>/utai-ui.exe`, so a
+run cannot begin (exit 3); shell B has its own checks, the starts it must
+refuse in `tools/dev/electron_checks.py` and its windows with misbehaving
+pages in `tools/dev/electron_windows.py`. The harness treats every
+`guardian.failed` before readiness as a failed start, so a guardian that
+reports `SHELL_RUNTIME_ACL_FAILED` for the engine's folder ends each start
+before it is ready; its log names the failure.
+
+Each start has an exclusive media folder and a 240-second deadline. Before
+starting, the root must have no live process. The harness starts core, audio
+and shell in order. Shell uses `shell.policies` as its first log event and
+`core.connected` as readiness, with 45 seconds to outlast its own engine
+check. The test client creates the default noise project and receives notices;
+all Play, Stop and export requests go through page controls. The page's clock
+must be measured before commands. Startup order, engine pins, logs, streams,
+unexpected link/page losses and any UI sound event are judged independently.
+
+The plain start records loopback before guardian starts, samples job/guardian
+private bytes five seconds after readiness and loading before reading the page,
+opens two more windows, compares both process lists with job membership and
+checks both desktop window lists. It warms up the device with a first Play,
+waits two seconds after Stop, then judges another Play lasting at least three
+seconds and waits 1.5 seconds after Stop. Four memory samples are recorded and
+not judged. It retains old and new member handles, requires at least two engine
+processes still alive, ends guardian through its handle and waits for all held
+identities plus the independent scan and shell windows. Forced ends have no
+link verdict because those processes cannot write final counts.
+
+The tapped start plays until at least three seconds of tap frames exist,
+stops, exports through the page to a watched new folder, checks task progress
+and the page's completion/failure readings, then closes main through UIA.
+Shell must exit zero and core must report its shell link. The harness then
+ends audio, the test link and core in order; guardian exits zero itself.
+Earlier engine handles are sampled until they end or their wait expires.
+The tap is one part from source frame zero with at least 96000 frames; tap and
+whole-project export must match source bits and each other where they overlap.
+The watch, process logs, both core-shell ends and every expected page end are
+also judged. Control repeats this using the leaking audio and requires exactly
+the five specified ceiling findings, with optional budgets on those links.
+
+Exit codes are 0 for all pass, 1 for findings, 3 when a run cannot begin, and 4
+for no finding but missing evidence. Null output always leaves sound unjudged;
+it is never selected automatically. Default-output recorder setup failure names
+`--output null`. A failed step after startup is a finding and triggers
+held-handle cleanup. Panics within application steps are caught for the same
+cleanup path. A nonempty final root scan prevents another start.
+
+Stdout contains check codes, results and numbers, then findings, and media
+folder names relative to ROOT. `result.json` keeps checks, findings, explicit
+not-asked checks, step seconds, measured message sizes, memory, pin versions,
+sync round trip, QPC moments and survivors. Packet/WAV files, raw logs, process
+and window lists, watch events, engine-exit observations and the driver
+transcript remain locally. Nothing is removed or uploaded. Reports do not copy
+device identities or local absolute paths to stdout.
+
+`programs` runs plain and tapped rehearsals with copied real guardian/core/audio,
+null output and `test-child idle` as shell. The page interface sends the same
+requests through the harness client; the recording interface supplies packets
+around real command/notice stamps. Windows are explicitly made-up evidence.
+Only the shell description omits its nonexistent log, readiness, engine, pages
+and core link, listing each as not asked. Both rehearsals exit 4 with only
+sound missing. A counterfactual device-open line passes the same sound data;
+a long tail fails. Ignored Stop, wrong export path and a guardian deliberately
+left alive are red controls, followed by safe cleanup. A saved rehearsal folder
+with exact shell log shapes tests the full shell/page verdict and its controls.
+
+On a real machine the assembled application ran every start and case of this
+document on a hidden desktop, with real page invocation and audible playback,
+and each ended as expected. The tail limit, the 100 ms and one-second timing
+candidates, the level factor and the page and core-shell ceilings are still
+candidates from that one machine.
+
+Persisted window evidence includes only job members. It preserves the product
+title `UtaiEditor` and replaces other titles with `<other-title>`; unrelated
+desktop application content is never copied into the evidence folder. The pure
+window judge receives the complete collected list before that filtering.
+
+## Browser-loss refusal
+
+```sh
+slice-e2e engine --case browser --app-root ROOT
+```
+
+This uses null output and the hidden desktop, so it needs windows and WebView2
+but plays no sound. It selects the engine process below shell whose command
+line has no `--type=` and ends that identity through guardian diagnostics four
+times. After each of the first three it waits for `browserProcessExited` with
+`recreate`, another successful pin report, the next engine's `window.opened`,
+a new visible handle excluding old handles, a page read and measured clock sync.
+All four losses must fit the 300-second restart window; the run's overall
+deadline is 240 seconds.
+
+The fourth loss must have action `none`, followed by `shell.failed`, then the
+shell's `link.stats` for core. Guardian must report shell exit one, and core
+must write its shell-peer counts. Audio, the test link and core then end in
+order. Four `page.replaced` ends, `main:1` through `main:4`, each require
+`shell.qpcSync`; no closed-page end is expected. There is no tap and no byte
+budget: `LINK_BUDGET_INPUT` is the expected not-asked budget result; all other
+link findings count. Message ceilings still apply.
+
+`NtQueryInformationProcess` class 60 reads the command line through a new
+limited-query handle with verified creation time. Only a sanitized `--type=`
+value leaves that function, and no command line is written to an artifact.
+Failure to collect it means could not judge. The pure case judge checks the
+four losses, actions, final stats ordering, exit and core counts. Its controls
+remove or move stats, change the exit, remove a loss, allow another recreation,
+remove core's line or exceed the restart window. The query call itself passed
+against a known creation-time identity in `programs`; the browser drill has
+passed on a real machine with the assembled application.
+
+## Renderer and held-page loss
+
+```sh
+slice-e2e engine --case renderer --app-root ROOT
+slice-e2e engine --case held-reload --app-root ROOT
+slice-e2e engine --case held-close --app-root ROOT
+```
+
+Renderer loss ends every collected `--type=renderer` identity below shell with
+only main open. It requires `renderProcessExited` with action `reload`, a
+replaced old page, the same window handle, a new measured page clock, a Play
+notice and playing reading, then main close and shell exit zero. The two main
+page ends have separate required-method sets. The null-output run has no byte
+budget and still checks message ceilings and final link counts.
+
+The held cases plan shell alone, ready at `window.opened`. After startup the kit
+starts `stand-in-core.exe --run-id RUN` through its own process handle on the
+hidden desktop. The stand-in must be beside the kit executable, outside ROOT;
+its two stdout/stderr captures remain in the media folder. `run_drill_kit.py`
+builds the stand-in in debug only, so copy that `stand-in-core.exe` beside a
+release `slice-e2e`. No test client
+connects to its core pipe. After core connects, the page opens w2 and measures
+its clock. The first stand-in is ended through its start handle. After
+`core.lost`, Play is pressed in w2. The press returns when the control was
+invoked, before the page has sent its request, so the kit reads w2's
+`in-flight` reading until it shows one request without an answer, then waits
+250 ms more, which makes it likely that the request waits in the shell.
+Without that reading within two seconds, and once more after the 250 ms, the
+kit reads w2's `failure` reading. The shell gives a held request up by itself
+only after five seconds, so a failure read within four seconds of writing the
+press means the request was answered while core was away (`HELD_ANSWERED`, a
+finding); a later failure, or none when the reading never showed one request,
+leaves the case `HELD_REQUEST_SENT`, could not judge.
+Then w2 is closed or all current renderer identities are ended. The old page
+must write `page.heldDropped` for `w2:1` with count one. Reload also requires
+its replaced-page end and reload actions. The old page's end (`page.replaced`
+or `window.closed`) must count the request among the `transport.command`
+messages it received; if it counts none, the request had not reached the
+shell, the case is `HELD_REQUEST_SENT`, could not judge, and the final link
+verdict is not asked.
+
+A second owned stand-in reconnects, main's clock is measured, and Play on main
+must produce its playing reading. Closing main ends shell and guardian zero.
+The second shell-core connection must count one outbound transport command and
+one inbound answer: the request from the gone page was never sent. Both
+stand-ins are ended through their own handles even on failure.
+
+The interval from writing the held press to receiving the old page's independent
+end log is a conservative upper bound, using QPC conversion. Above four seconds
+or without evidence the case cannot be judged; no driver return time supplies
+the end. The result names this timing basis. Outside that interval final link
+expectations are explicitly not asked, since the request could have expired
+under shell's five-second hold limit.
+
+The stand-in writes no product core counted end. Its two shell-reported ends
+therefore use an explicit `shell<->stand-in-core` adapter pair with the existing
+core-shell method ceilings. Product core-shell still requires core's own end;
+that harness rule is unchanged. Page ends and the guardian-test link retain
+their normal roles. The absent budget is not asked. Pure controls change the
+reload action, remove a replaced/closed page, change the drop count, add a new
+connection command or exceed the four-second interval. Actual renderer and held
+flows have compiled but await a machine that permits the hidden desktop.
+
+## Start expectations and durable results
+
+After the guardian is launched, a planned child that fails readiness is
+APP_NOT_READY, including a shell engine or pin refusal, a missing
+core.connected within forty-five seconds, or a child ending during startup.
+The check names the child, its proc.ended location when present and the
+retained last log lines in startup-failure.json. Cleanup explicitly ends and
+waits for members and scans the app root for ten seconds before desktop
+closure. Arguments, missing programs and denied prelaunch calls remain exit 3.
+
+CONTROL_LEAK judges the complete start: exactly five expected ceiling findings,
+optional budgets only on those links, and no other finding or finding check.
+Its application exit remains 1. Each invocation writes run.json in its
+relative drill run folder and prints a last verdict line with every start's
+exit and expectation, and the whole run's expectation. That line is the drill
+verdict. Plain and tapped expect no finding; control expects CONTROL_LEAK to
+pass. A later start that cannot begin is retained with COULD_NOT_BEGIN.
+Root-survivor skips are recorded as missing evidence. Exit severity is 1 if
+any start found a problem, otherwise 3 for inability to begin, then 4 for
+missing evidence, otherwise 0.
+
+A guardian left running after successful activity gives GUARDIAN_LEFT_ALIVE
+before cleanup ends it. Cleanup and final judgement errors retain earlier
+checks, continue independent work and are findings. Desktop closure precedes
+the final result write. Only exact duplicate findings are removed.
+
+While waiting for playing, stream.openFailed gives SOUND_OPEN_FAILED with the
+line's code, and a page failure gives PAGE_PLAY_FAILED with the reading's code.
+Page readings allow two seconds for the shell's notice relay and retain the
+last value and elapsed time. Renderer reload checks the same handle's window
+id and kind before and after; browser runs retain those readings as well.
+
+Every window command supplies the shell pid. The driver rejects an element
+whose ProcessId differs with notFound before reading or acting on it.
+Process preflight refuses only readable images below ROOT and records
+unreadable matching names as notes. Unreadable creation times are never
+stable identities, and a whole-machine survivor scan pauses one hundred
+milliseconds between snapshots. A missing-evidence process check does not
+prevent independent membership and tree checks from being reported.
+
+
+The drill requires guardian.started diagnostics true. A false diagnostics flag
+is COULD_NOT_BEGIN and exit 3, decided before waiting for child readiness;
+cleanup still ends and waits for members and scans ROOT. This build refusal
+is the sole exit-3 case after guardian launch. The outer readiness allowance
+is the sum of all planned readyTimeoutMs values plus fifteen seconds from
+launch, so the guardian can enforce each child's own timeout (shell: 45 s).
+APP_NOT_READY identifies the first planned proc.ended or proc.readyTimeout
+after guardian.started, rather than the last child ended during cleanup.
+
+Each polled page read uses the whole start deadline and its normal command
+limit. The two-second relay window decides whether to begin another read;
+an in-flight read may finish later without losing the driver. A stale value
+is a page finding with the last obtained value and elapsed time. If every
+read fails, the last read error fails the step as STEP_FAILED; an empty
+invented reading is never judged. Driver loss still uses the command limit
+plus ten seconds, independently of the longer start deadline.
+
+RealPage attach retains that start deadline through its driver watchdog.
+A ping completes script startup before the first-window wait begins. It has
+a thirty-second command limit, so the driver counts as lost when a cold
+PowerShell start takes more than forty seconds; later pings keep one second.
+The first-window wait is capped at thirty seconds. Fixture parameters for
+the script and first-window cap exercise the same attach path with a short
+cap, and a later ping proves that the driver survives it.
+
+Recording length uses the endpoints of all captured packets. The first
+packet starting at or beyond the judged span end closes coverage across
+that boundary only when the gap is no more than ten milliseconds. Its
+flags and frames are not judged. Thus a tiny boundary gap is covered;
+a gap over ten milliseconds is SOUND_COVERAGE, while a recording that
+really ends before the span is SOUND_RECORDING_SHORT. Frame offsets and
+loud-frame ends use the capture rate, including when stream.open has a
+different rate; only the tail limit uses stream.open rate and buffer size.
+
+Recorder completion is a pure fold over the recording and the loop, Stop
+and Reset outcomes. It retains every collected packet and appends call
+and status evidence in that order, with finished false on any failure.
+First-Play attribution uses the first stream.open even when another
+endpoint opens later. Its check records streamSnapshotSeconds, the time
+spent reading and parsing the audio log synchronously at stopped arrival.
+
+Unreadable rows of our program names are collected directly from either
+snapshot, once per pid, including rows whose creation time and image both
+failed OpenProcess. Stable readable identities still govern membership
+and tree checks; PROCESS_UNREADABLE does not suppress those checks.
+A process that ended after the listing is not a row: OpenProcess finds no
+process for its pid (error 87), or an open handle keeps its object and its
+exit code is no longer `STILL_ACTIVE` (its image query then fails with error
+31); a process that ends with the code 259 stays a row. An ended
+process is neither a live member nor a survivor, and the job answer lists
+only live ones; any other failed query stays an unreadable row.
+
+The library sequences starts and writes run.json. A nonempty root causes
+remaining planned starts to have START_SKIPPED with exit 4. A missing or
+nonnumeric exit also counts as 4. A COULD_NOT_BEGIN start is retained, and
+no later start is included. Run severity stays findings, refusal, missing
+evidence, pass. Control-mode rehearsals exercise the actual start's final
+CONTROL_LEAK check with an additional STEP_FAILED; pure five-end controls
+separately pin its exact expected finding set.
+
+Guardian cleanup receives the actual activity outcome and running status.
+Only a finding is retained: activity that already failed does not acquire
+GUARDIAN_LEFT_ALIVE simply because cleanup still has to end its guardian.
+
+The CI runner builds the plain tests and the diag-programs programs target
+separately with --no-run before their test steps, using exactly each step's
+features and target selection. Each build gets 900 seconds; each test step
+gets 180 seconds and reuses its compiled kit. A separate machine-build
+compile-checks the machine target without running it. The first and last
+acceptance step logs are retained to verify no kit compilation occurs in
+either test step. A cold hosted CI trial is still required before adoption.

@@ -26,6 +26,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   const [sync, setSync] = useState("not measured");
   const [failure, setFailure] = useState("none");
   const [exportPath, setExportPath] = useState("");
+  const [inFlight, setInFlight] = useState(0);
   const seq = useRef(0);
   const bridge = shell?.bridge;
 
@@ -44,9 +45,14 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
 
   if (shell === null || bridge === undefined) return <main className="slice">This page runs in the shell only.</main>;
 
+  // The number of requests of this page that have no answer yet: the drill waits for it before it ends a page that
+  // holds a request.
   const run = (request: Promise<unknown>) => {
     setFailure("none");
-    request.catch((error: unknown) => setFailure(describe(error)));
+    setInFlight((count) => count + 1);
+    request
+      .catch((error: unknown) => setFailure(describe(error)))
+      .finally(() => setInFlight((count) => count - 1));
   };
   const command = (op: TransportOp) => run(bridge.request("transport.command", { seq: ++seq.current, op }));
   const startExport = () =>
@@ -94,6 +100,9 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
       </Reading>
       <Reading id="failure" label="Last failure">
         {failure}
+      </Reading>
+      <Reading id="in-flight" label="Requests without an answer">
+        {inFlight}
       </Reading>
     </main>
   );

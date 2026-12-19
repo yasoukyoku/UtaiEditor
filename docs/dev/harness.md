@@ -69,8 +69,10 @@ call and number. A pid whose process has another creation time is not held:
 its member may have ended and left the pid to another process, so the next
 round opens it again. Only an identity that still differs in both answers of
 the final stable pair is an error. `capture_with` takes the opener, so tests can
-make it fail. Required image counts must be present and alive, including
-directly before ending guardian. `guardian_and_members` ends guardian, waits
+make it fail. `ExpectedProgram::new` requires the exact held image count and
+every one alive. `ExpectedProgram::at_least` permits additional ended helpers,
+while requiring the minimum count still alive. Both are checked during capture
+and directly before ending guardian. `guardian_and_members` ends guardian, waits
 for its handle, then checks all retained member handles against one
 ten-second deadline. The report lists all held identities and every survivor;
 it never reopens a pid after the end.
@@ -81,7 +83,7 @@ it was ended. The guardian creates each child suspended and already inside its
 job, so the job ends such a child together with the guardian. The harness holds
 no handle to it, however, and cannot confirm that it ended. The start controls
 in the tests therefore put the failing child last, so that the guardian starts
-nothing after the event that makes the harness end it. A later interactive kit
+nothing after the event that makes the harness end it. The independent drill kit
 adds a process scan. An empty or already-dead required set cannot prove
 successful containment.
 
@@ -215,6 +217,9 @@ abort shutdown: only a wait that reached its deadline lets it go on, and the
 verdict finds the missing report. A lost final diagnostic answer is
 proved by the retained core handle and matching `proc.ended` exit code.
 Guardian must then exit zero itself. Final media, log and link judges all run.
+Orderly ending skips another planned client only when guardian has already
+logged `proc.ended` for that instance and pid. This lets a shell close itself
+before audio and core are ended; its surviving core link is still awaited.
 Tap failure/overflow and error-level events before shutdown are findings too.
 
 Exit 0 means every check passed, 1 means findings, and 3 means checks could not
@@ -280,7 +285,58 @@ A `result.json` that is missing, belongs to another run or cannot be read
 operational error, not a finding, and the runner exits 2. A valid one has a
 list of findings, an integer exit code and a list of survivors.
 
-No export-folder watch currently checks temporary-name/rename ordering.
-Shell page counters `page.replaced` and `window.closed` are not read until a
-run includes a real shell. Sound recording, windows, desktop automation and
-escaped-process scans belong to the later interactive kit.
+The independent [drill kit](drill-kit.md) now watches export folders and checks
+temporary-name/rename ordering, including the state at completion. Its sound
+judge and loopback recorder also cover evidence beyond the diagnostic tap,
+and its `run` command checks real audible application playback.
+The drill kit adapts shell page counters from `page.replaced` and
+`window.closed` into counted ends, preserving absent fields as not reported.
+It judges each page separately and adds a provisional shell-page rule without
+changing the core-shell table. The drill kit's independent process scan finds
+descendants and processes outside the job using pid/start-time identities and
+whole app-root path components. The kit also has desktop enumeration and a
+UIA driver, which drive the assembled windows on a real machine.
+
+`Client::set_notice_observer` optionally collects evidence on the eager reader
+before a notice enters its saved queue. The drill kit uses it to snapshot an
+export folder at completion even while UI Automation is still invoking the
+button. The hook sends no message and changes no existing arrival stamp or link count.
+While its synchronous callback runs, later messages are neither read nor stamped.
+Keep the callback short; the drill records the completion snapshot duration.
+Callbacks must be prompt; a callback panic becomes a named client error.
+
+`PreparedRun::launch_with` returns the owned guardian before readiness, and
+`App::wait_started` applies the same startup rules separately. This lets the
+drill retain a not-ready application, record APP_NOT_READY and explicitly end
+and wait for its members before closing its desktop.
+
+`smoke::orderly_end` returns `OrderlyEnd`: surviving identities and skipped
+planned clients, each with instance, pid, creation time and logged exit code.
+The caller judges those exit codes. The normal drill and headless smoke
+expect zero; the browser refusal case expects one for its shell. A skipped
+client's counted link still must appear. The observer snapshot callback only
+lists its small export directory and queues that evidence; writing it is done
+by the caller. Watch evidence records completedSnapshotSeconds.
+
+The drill checks guardian.started diagnostics before App::wait_started:
+false is a build refusal with exit 3, with normal member cleanup and scan.
+Its readiness allowance covers every planned child's readyTimeoutMs plus
+fifteen seconds; the guardian alone enforces shell's 45-second limit.
+The first planned ending or timeout after guardian.started identifies failure.
+
+The drill gives a polled page read the start deadline. Its two-second relay
+window limits starting further reads, leaving an active driver's normal
+command limit intact. No successful read means STEP_FAILED with the last
+driver error, rather than a judgement of an invented empty reading.
+
+The first-stopped observer reads and parses the whole audio log to freeze
+first-Play stream evidence. This synchronous work delays later notice reads
+and their arrival stamps, just as the export snapshot does. The first-Play
+check records its duration in streamSnapshotSeconds; the measured stopped
+notice itself keeps the arrival stamp taken before that callback.
+
+The drill judges unreadable matching-name processes from either snapshot
+even when OpenProcess prevented both start-time and image collection.
+Its independent membership and tree judgements still run. Cleanup passes
+the activity outcome and observed guardian status to the pure cleanup rule;
+only successful activity leaving a running guardian adds a finding.

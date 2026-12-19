@@ -1,0 +1,972 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A held request must disappear with its page before core reconnects.
+use crate::{Check, Status};
+use utai_harness::logs::Line;
+pub fn judge(lines: &[Line], reload: bool, elapsed_ns: Option<i128>) -> Vec<Check> {
+    if elapsed_ns.is_none_or(|elapsed| !(0..=4_000_000_000).contains(&elapsed)) {
+        return vec![Check::new(
+            "HELD_TIME",
+            Status::CouldNotJudge,
+            "page-end evidence is missing or exceeds four seconds from writing the press",
+        )];
+    }
+    // The press must have reached the shell before its page ended: the old page's end counts what the shell received.
+    let end = lines.iter().find(|line| {
+        if reload {
+            line.value["evt"] == "page.replaced" && line.value["f"]["view"] == "w2:1"
+        } else {
+            line.value["evt"] == "window.closed" && line.value["f"]["window"] == "w2"
+        }
+    });
+    if let Some(end) = end
+        && end.value["f"]["stats"]["byMethod"]["transport.command"]["msgsIn"]
+            .as_u64()
+            .is_none_or(|count| count == 0)
+    {
+        return vec![Check::new(
+            "HELD_REQUEST_SENT",
+            Status::CouldNotJudge,
+            "the old w2 page's end counts no transport.command: the request had not reached the shell",
+        )];
+    }
+    let dropped: Vec<_> = lines
+        .iter()
+        .filter(|line| line.value["evt"] == "page.heldDropped" && line.value["f"]["view"] == "w2:1")
+        .collect();
+    let mut checks = vec![Check::new(
+        "HELD_DROPPED",
+        if dropped.len() == 1 && dropped[0].value["f"]["count"] == 1 {
+            Status::Pass
+        } else {
+            Status::Finding
+        },
+        "the old w2 page drops exactly one held request",
+    )];
+    if reload {
+        let losses: Vec<_> = lines
+            .iter()
+            .filter(|line| {
+                line.value["evt"] == "shell.rendererGone"
+                    && line.value["f"]["kind"] == "renderProcessExited"
+            })
+            .collect();
+        checks.push(Check::new(
+            "HELD_RELOAD_ACTION",
+            if !losses.is_empty()
+                && losses
+                    .iter()
+                    .all(|line| line.value["f"]["action"] == "reload")
+            {
+                Status::Pass
+            } else {
+                Status::Finding
+            },
+            "renderer losses reload their pages",
+        ));
+        checks.push(Check::new(
+            "HELD_REPLACED",
+            if lines.iter().any(|line| {
+                line.value["evt"] == "page.replaced" && line.value["f"]["view"] == "w2:1"
+            }) {
+                Status::Pass
+            } else {
+                Status::Finding
+            },
+            "old w2 page has a replaced end",
+        ));
+    } else {
+        checks.push(Check::new(
+            "HELD_CLOSED",
+            if lines.iter().any(|line| {
+                line.value["evt"] == "window.closed" && line.value["f"]["window"] == "w2"
+            }) {
+                Status::Pass
+            } else {
+                Status::Finding
+            },
+            "old w2 page has a closed end",
+        ));
+    }
+    let links: Vec<_> = lines
+        .iter()
+        .filter(|line| {
+            line.value["role"] == "shell"
+                && line.value["evt"] == "link.stats"
+                && line.value["f"]["generation"] == 2
+        })
+        .collect();
+    let counted = links.len() == 1
+        && links[0].value["f"]["stats"]["byMethod"]["transport.command"]["msgsOut"] == 1
+        && links[0].value["f"]["stats"]["byMethod"]["transport.command"]["msgsIn"] == 1;
+    checks.push(Check::new(
+        "HELD_NEW_COMMAND",
+        if counted {
+            Status::Pass
+        } else {
+            Status::Finding
+        },
+        "new core connection carries exactly one transport request and its answer",
+    ));
+    checks
+}
+
+/// What a failure that w2 shows after its Play means, by how long after writing the press it was read. The shell gives a
+/// held request up by itself only after five seconds, so a failure read within four seconds is an answer while core was
+/// away; a later one cannot be told from that expiry.
+pub fn answered(failure: &str, read_ns: i128) -> Option<Check> {
+    if failure == "none" {
+        return None;
+    }
+    Some(if (0..=4_000_000_000).contains(&read_ns) {
+        Check::new(
+            "HELD_ANSWERED",
+            Status::Finding,
+            format!("the request was answered while core was away: {failure}"),
+        )
+    } else {
+        Check::new(
+            "HELD_REQUEST_SENT",
+            Status::CouldNotJudge,
+            format!(
+                "a failure was read {} ms after the press, too late to tell an answer from the shell's hold expiry: {failure}",
+                read_ns / 1_000_000
+            ),
+        )
+    })
+}
+
+fn clock(
+    page: &mut dyn crate::application::Page,
+    window: &str,
+    wait: &utai_harness::Deadline,
+) -> utai_harness::Result<u64> {
+    loop {
+        match crate::readings::sync(&page.read(window, "sync", wait)?)
+            .map_err(|error| wait.fail(error.to_string()))?
+        {
+            crate::readings::Sync::Measured { round_trip_us, .. } => return Ok(round_trip_us),
+            crate::readings::Sync::Waiting => wait.pause()?,
+            crate::readings::Sync::Failed { code, .. } => {
+                return Err(wait.fail(format!("page clock failed {code}")));
+            }
+        }
+    }
+}
+pub fn run(
+    root: &std::path::Path,
+    stand_in: &std::path::Path,
+    reload: bool,
+) -> utai_harness::Result<crate::application::Outcome> {
+    use serde_json::json;
+    use std::{fs, io::Write, time::Duration};
+    let mut started = false;
+    let mut media = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_inner(root, stand_in, reload, &mut started, &mut media)
+    }))
+    .unwrap_or_else(|_| {
+        Err(
+            utai_harness::Deadline::after("held panic", "safe cleanup", Duration::from_secs(1))
+                .fail("held-page case panicked"),
+        )
+    });
+    match result {
+        Err(error) if started => {
+            let wait = utai_harness::Deadline::after(
+                "held failure",
+                "final evidence",
+                Duration::from_secs(10),
+            );
+            let media =
+                media.ok_or_else(|| wait.fail("started held-page case has no media folder"))?;
+            let root_text = media.parent().unwrap_or(root).to_string_lossy();
+            let snapshot = crate::processes::snapshot();
+            let scan_ok = snapshot.is_ok();
+            let scan_error = snapshot.as_ref().err().map(|error| error.to_string());
+            let remaining = snapshot
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|process| {
+                    process.image.as_ref().is_ok_and(|image| {
+                        crate::processes::relative(image, &root_text, &root_text)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let result = json!({"case":if reload{"held-reload"}else{"held-close"},"exitCode":1,"checks":[],"findings":[utai_harness::finding::Finding::new("STEP_FAILED",error.to_string()).json()],"scanError":scan_error,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+            if !media.join("result.json").exists()
+                && let Ok(mut file) = fs::File::create_new(media.join("result.json"))
+            {
+                let _ = file.write_all(result.to_string().as_bytes());
+            }
+            Ok(crate::application::Outcome {
+                exit_code: 1,
+                result,
+                media,
+                root_empty: scan_ok && remaining.is_empty(),
+            })
+        }
+        result => result,
+    }
+}
+fn run_inner(
+    root: &std::path::Path,
+    stand_in: &std::path::Path,
+    reload: bool,
+    did_start: &mut bool,
+    media_out: &mut Option<std::path::PathBuf>,
+) -> utai_harness::Result<crate::application::Outcome> {
+    use crate::{
+        app_judge,
+        application::{Page, RealPage},
+        desktop::Desktop,
+        engine, page_links,
+        processes::{self, Identity, Required},
+        readings, sound,
+    };
+    use serde_json::json;
+    use std::{
+        fs,
+        io::Write,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+    use utai_harness::{
+        Deadline, audit,
+        client::{self, Client},
+        end::{self, ManagedProcess},
+        members::{ExpectedProgram, HeldMembers},
+        plan::Program,
+        process::{PreparedStart, command_line, filtered_environment},
+        run::{PreparedRun, RunFolder},
+        verdict::{self, ExpectedEnd, Pair},
+    };
+    use utai_ipc::pipe::PipeSuffix;
+    let overall = Deadline::after(
+        "held page case",
+        "page loss before core reconnect",
+        Duration::from_secs(240),
+    );
+    let started = Instant::now();
+    let root =
+        fs::canonicalize(root).map_err(|error| overall.os("GetFullPathNameW held root", error))?;
+    let root_text = root
+        .to_str()
+        .ok_or_else(|| overall.fail("UTF-8 app root required"))?;
+    if !stand_in.is_file() {
+        return Err(overall.fail(
+            "stand-in-core.exe missing beside slice-e2e; run tools/ci/run_drill_kit.py --work WORK",
+        ));
+    }
+    let helper = fs::canonicalize(stand_in)
+        .map_err(|error| overall.os("GetFullPathNameW stand-in", error))?;
+    if helper.starts_with(&root) {
+        return Err(overall.fail("stand-in-core must be outside ROOT because its own start handle owns it outside the app job"));
+    }
+    let folder = RunFolder::assembled(&root, &overall)?;
+    let media = folder.media.clone();
+    *media_out = Some(media.clone());
+    let run = folder.run.as_str().to_string();
+    let shell_program = root
+        .join("app")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join("utai-ui.exe");
+    let guardian_program = root.join("UtaiEditor.exe");
+    if !shell_program.is_file() || !guardian_program.is_file() {
+        return Err(overall.fail(
+            "guardian or shell missing; assemble ROOT with diagnostic guardian and ordinary shell",
+        ));
+    }
+    let required = vec![
+        Required {
+            name: "UtaiEditor.exe".into(),
+            minimum: 1,
+        },
+        Required {
+            name: "utai-ui.exe".into(),
+            minimum: 1,
+        },
+        Required {
+            name: "msedgewebview2.exe".into(),
+            minimum: 5,
+        },
+    ];
+    for process in processes::snapshot().map_err(|error| overall.fail(error.to_string()))? {
+        if process.image.as_ref().is_ok_and(|image| {
+            processes::relative(image, root_text, root_text)
+                .ok()
+                .flatten()
+                .is_some()
+        }) {
+            return Err(overall.fail("app root contains a live process before held-page start"));
+        }
+    }
+    let mut desktop = Desktop::create(&run).map_err(|error| overall.fail(error.to_string()))?;
+    let mut shell = Program::new(shell_program, "shell", "shell");
+    shell.connects = false;
+    shell.start_event = "shell.policies".into();
+    shell.ready_event = Some("window.opened".into());
+    shell.ready_timeout_ms = 45_000;
+    let prepared = PreparedRun::new(
+        folder,
+        &guardian_program,
+        vec![shell],
+        true,
+        overall.clone(),
+    )?;
+    let mut app = prepared.start_with(|start| {
+        Ok(crate::launch::prepared(start, Some(&desktop.hidden_name), &overall)?.process)
+    })?;
+    *did_start = true;
+    let mut page = RealPage::default();
+    let mut helpers = Vec::<ManagedProcess>::new();
+    let mut held_sets = Vec::new();
+    let mut checks = Vec::new();
+    let mut findings = Vec::new();
+    let mut elapsed = None;
+    let mut pre_end = Vec::new();
+    let mut shell_pid = 0;
+    let mut shell_start = 0;
+    let mut completed = false;
+    let mut types = Vec::new();
+    let now_ms = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |value| value.as_millis() as i64)
+    };
+    let mut ending = now_ms();
+    let action = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || -> utai_harness::Result<()> {
+            let mut guardian =
+                Client::connect(&app.folder.run, PipeSuffix::Guardian, "guardian", &overall)?;
+            let starts = app.logs("guardian", &overall)?;
+            let fields = &starts
+                .iter()
+                .find(|line| {
+                    line.value["evt"] == "proc.started" && line.value["f"]["instance"] == "shell"
+                })
+                .ok_or_else(|| overall.fail("shell start identity missing"))?
+                .value["f"];
+            shell_pid = fields["pid"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| overall.fail("shell pid missing"))?;
+            shell_start = fields["processStartTime"]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| overall.fail("shell creation time missing"))?;
+            app.wait_event(
+                "shell",
+                "core.unreachable",
+                |_| true,
+                &overall.capped(
+                    "initial core absence",
+                    "core.unreachable",
+                    Duration::from_secs(10),
+                ),
+            )?;
+            let start_helper = |number: u32| -> utai_harness::Result<ManagedProcess> {
+                let args = vec!["--run-id".into(), run.clone().into()];
+                let start = PreparedStart {
+                    program: helper.clone(),
+                    command_line: command_line(helper.as_os_str(), &args),
+                    args,
+                    environment: filtered_environment(std::env::vars_os(), false),
+                    current_dir: root.clone(),
+                    stdout: fs::File::create_new(
+                        media.join(format!("stand-in.{number}.stdout.log")),
+                    )
+                    .map_err(|error| overall.os("CreateFileW stand-in stdout", error))?,
+                    stderr: fs::File::create_new(
+                        media.join(format!("stand-in.{number}.stderr.log")),
+                    )
+                    .map_err(|error| overall.os("CreateFileW stand-in stderr", error))?,
+                };
+                let process =
+                    crate::launch::prepared(start, Some(&desktop.hidden_name), &overall)?.process;
+                ManagedProcess::watch(process, &overall)
+            };
+            helpers.push(start_helper(1)?);
+            app.wait_event(
+                "shell",
+                "core.connected",
+                |line| line["f"]["generation"] == 1,
+                &overall,
+            )?;
+            let handles = page.attach(&media, shell_pid, Some(&desktop.hidden_name), &overall)?;
+            let main = handles
+                .first()
+                .ok_or_else(|| overall.fail("main handle missing"))?
+                .clone();
+            let sync = overall.capped(
+                "main before commands",
+                "measured page clock",
+                Duration::from_secs(30),
+            );
+            clock(&mut page, &main, &sync)?;
+            page.press(&main, "open-window", &mut guardian, &overall)?;
+            app.wait_event(
+                "shell",
+                "window.opened",
+                |line| line["f"]["window"] == "w2",
+                &overall,
+            )?;
+            let handles = page.windows(shell_pid, 2, &overall)?;
+            let mut second = None;
+            for handle in &handles {
+                let window = readings::window(&page.read(handle, "window", &overall)?)
+                    .map_err(|error| overall.fail(error.to_string()))?;
+                if window.id == "w2" {
+                    second = Some(handle.clone());
+                }
+            }
+            let second = second.ok_or_else(|| overall.fail("w2 handle missing"))?;
+            let sync = overall.capped(
+                "w2 ready",
+                "clock sync before held request",
+                Duration::from_secs(30),
+            );
+            clock(&mut page, &second, &sync)?;
+            let held = HeldMembers::capture(
+                &mut guardian,
+                &[
+                    ExpectedProgram::new("utai-ui.exe", 1),
+                    ExpectedProgram::at_least("msedgewebview2.exe", 5),
+                ],
+                &overall,
+            )?;
+            held_sets.push(held);
+            let before = processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
+            let answer = guardian
+                .call::<utai_protocol::methods::DiagJobMembersMethod>(
+                    &utai_protocol::types::Empty {},
+                    &overall,
+                )?
+                .value;
+            let after = processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
+            let guardian_identity = Identity {
+                pid: app.guardian.process().pid,
+                start: app
+                    .guardian
+                    .process()
+                    .creation_time(&overall)?
+                    .parse()
+                    .map_err(|_| overall.fail("guardian identity invalid"))?,
+            };
+            let request = processes::Request {
+                root: root_text,
+                base: root_text,
+                guardian: guardian_identity,
+                shell: Identity {
+                    pid: shell_pid,
+                    start: shell_start,
+                },
+                required: &required,
+                engine_minimum: 5,
+            };
+            checks.extend(
+                processes::judge(
+                    &before,
+                    &after,
+                    &processes::Answer::from_protocol(&answer)
+                        .map_err(|error| overall.fail(error.to_string()))?,
+                    &request,
+                )
+                .map_err(|error| overall.fail(error.to_string()))?,
+            );
+            let lists = processes::lists(
+                &before,
+                &after,
+                root_text,
+                root_text,
+                request.shell,
+                &required,
+            )
+            .map_err(|error| overall.fail(error.to_string()))?;
+            let mut renderers = Vec::new();
+            if reload {
+                for process in lists
+                    .tree
+                    .iter()
+                    .filter(|process| process.name.eq_ignore_ascii_case("msedgewebview2.exe"))
+                {
+                    let start = process.start.map_err(|error| {
+                        overall.fail(format!("{} OS {}", error.call, error.number))
+                    })?;
+                    let kind = match engine::process_type(process.pid, start) {
+                        Ok(kind) => kind,
+                        Err(error) => {
+                            checks.push(Check::new(
+                                "HELD_ENGINE_QUERY",
+                                Status::CouldNotJudge,
+                                error.to_string(),
+                            ));
+                            return Ok(());
+                        }
+                    };
+                    types.push(json!({"pid":process.pid,"start":start.to_string(),"type":kind}));
+                    if kind.as_deref() == Some("renderer") {
+                        renderers.push(Identity {
+                            pid: process.pid,
+                            start,
+                        });
+                    }
+                }
+                if renderers.is_empty() {
+                    checks.push(Check::new(
+                        "HELD_RENDERERS",
+                        Status::CouldNotJudge,
+                        "no renderer identity was collected",
+                    ));
+                    return Ok(());
+                }
+            }
+            end::through_handle(helpers[0].process(), 0, &overall)?;
+            app.wait_event(
+                "shell",
+                "core.lost",
+                |line| line["f"]["generation"] == 1,
+                &overall,
+            )?;
+            let press = page.press(&second, "play", &mut guardian, &overall)?;
+            let freq = client::hello(&overall)?.qpc_frequency as u64;
+            let since_press = || -> utai_harness::Result<i128> {
+                let now = client::qpc(&overall)?;
+                Ok(sound::counter_ns(now as u64, freq)
+                    .map_err(|error| overall.fail(error.to_string()))?
+                    - sound::counter_ns(press as u64, freq)
+                        .map_err(|error| overall.fail(error.to_string()))?)
+            };
+            // The press returns when the control was invoked, before the page has sent its request. Ending the page
+            // then leaves no held request to drop, so wait until the page shows the request without an answer, and a
+            // little longer, which makes it likely to wait in the shell. Whether it did is judged from the old page's
+            // end counts; a request answered while core is away (a failure read within four seconds) is a finding.
+            let sent = overall.capped(
+                "held request",
+                "page shows its request without an answer",
+                Duration::from_secs(2),
+            );
+            let mut in_flight = String::new();
+            while in_flight != "1" && !sent.remaining().is_zero() {
+                in_flight = page.read(&second, "in-flight", &overall)?;
+                if in_flight != "1" {
+                    let _ = sent.pause();
+                }
+            }
+            if in_flight != "1" {
+                let failure = page.read(&second, "failure", &overall)?;
+                checks.push(answered(&failure, since_press()?).unwrap_or_else(|| {
+                    Check::new(
+                        "HELD_REQUEST_SENT",
+                        Status::CouldNotJudge,
+                        format!("the page showed {in_flight:?} requests without an answer, not one, within two seconds"),
+                    )
+                }));
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            // A request that the shell refuses at once is not counted at the page's end either: look once more.
+            let failure = page.read(&second, "failure", &overall)?;
+            if let Some(check) = answered(&failure, since_press()?) {
+                checks.push(check);
+                return Ok(());
+            }
+            if reload {
+                for process in renderers {
+                    end::by_guardian(
+                        &mut guardian,
+                        process.pid,
+                        &process.start.to_string(),
+                        1,
+                        &overall,
+                    )?;
+                }
+            } else {
+                page.close(
+                    &second,
+                    Identity {
+                        pid: shell_pid,
+                        start: shell_start,
+                    },
+                    &mut guardian,
+                    &overall,
+                )?;
+            }
+            let drop_wait = overall.capped(
+                "held page end",
+                "old w2 page-end event",
+                Duration::from_secs(5),
+            );
+            let dropped = if reload {
+                app.wait_event(
+                    "shell",
+                    "page.replaced",
+                    |line| line["f"]["view"] == "w2:1",
+                    &drop_wait,
+                )
+            } else {
+                app.wait_event(
+                    "shell",
+                    "window.closed",
+                    |line| line["f"]["window"] == "w2",
+                    &drop_wait,
+                )
+            };
+            let arrival = client::qpc(&overall)?;
+            elapsed = Some(
+                sound::counter_ns(arrival as u64, freq)
+                    .map_err(|error| overall.fail(error.to_string()))?
+                    - sound::counter_ns(press as u64, freq)
+                        .map_err(|error| overall.fail(error.to_string()))?,
+            );
+            if let Err(error) = dropped
+                && elapsed.is_some_and(|elapsed| elapsed <= 4_000_000_000)
+            {
+                return Err(error);
+            }
+            helpers.push(start_helper(2)?);
+            app.wait_event(
+                "shell",
+                "core.connected",
+                |line| line["f"]["generation"] == 2,
+                &overall,
+            )?;
+            let ready = overall.capped(
+                "main after reconnect",
+                "measured page clock",
+                Duration::from_secs(30),
+            );
+            clock(&mut page, &main, &ready)?;
+            page.press(&main, "play", &mut guardian, &overall)?;
+            let playing = overall.capped(
+                "main after held page",
+                "playing reading from notice",
+                Duration::from_secs(15),
+            );
+            loop {
+                if matches!(
+                    readings::transport(&page.read(&main, "transport", &playing)?)
+                        .map_err(|error| playing.fail(error.to_string()))?,
+                    readings::Transport::Known {
+                        state: readings::State::Playing,
+                        ..
+                    }
+                ) {
+                    break;
+                }
+                playing.pause()?;
+            }
+            held_sets.push(HeldMembers::capture(
+                &mut guardian,
+                &[
+                    ExpectedProgram::new("utai-ui.exe", 1),
+                    ExpectedProgram::at_least("msedgewebview2.exe", 2),
+                ],
+                &overall,
+            )?);
+            pre_end = processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
+            ending = now_ms();
+            page.close(
+                &main,
+                Identity {
+                    pid: shell_pid,
+                    start: shell_start,
+                },
+                &mut guardian,
+                &overall,
+            )?;
+            app.wait_event(
+                "guardian",
+                "proc.ended",
+                |line| {
+                    line["f"]["pid"].as_u64() == Some(u64::from(shell_pid))
+                        && line["f"]["exitCode"] == "0x00000000"
+                },
+                &overall,
+            )?;
+            if app.guardian.process().wait(&overall)? != 0 {
+                return Err(overall.fail("guardian did not exit zero after shell close"));
+            }
+            completed = true;
+            Ok(())
+        },
+    ));
+    match action {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => findings.push(utai_harness::finding::Finding::new(
+            "STEP_FAILED",
+            error.to_string(),
+        )),
+        Err(_) => findings.push(utai_harness::finding::Finding::new(
+            "STEP_PANIC",
+            "held-page case panicked",
+        )),
+    }
+    let cleanup = Deadline::after(
+        "held cleanup",
+        "owned processes and evidence",
+        Duration::from_secs(20),
+    );
+    if app.guardian.process().exit_code(&cleanup)?.is_none() {
+        ending = now_ms();
+        app.end(&cleanup)?;
+    }
+    if let Err(error) = page.finish(&cleanup) {
+        findings.push(utai_harness::finding::Finding::new(
+            "DRIVER_END",
+            error.to_string(),
+        ));
+    }
+    for helper in &helpers {
+        end::through_handle(helper.process(), 0, &cleanup)?;
+    }
+    for held in &held_sets {
+        let survivors = held.wait_ended(&HeldMembers::after_guardian_deadline(&cleanup))?;
+        findings.extend(utai_harness::smoke::survivor_findings(
+            &survivors
+                .iter()
+                .map(|member| member.identity())
+                .collect::<Vec<_>>(),
+        ));
+    }
+    let remaining = processes::scan_until_empty(
+        root_text,
+        root_text,
+        &required,
+        &Deadline::after(
+            "held root scan",
+            "no app process remains",
+            Duration::from_secs(10),
+        ),
+    )
+    .map_err(|error| cleanup.fail(error.to_string()))?;
+    let guardian_identity = Identity {
+        pid: app.guardian.process().pid,
+        start: app
+            .guardian
+            .process()
+            .creation_time(&cleanup)?
+            .parse()
+            .map_err(|_| cleanup.fail("guardian identity invalid"))?,
+    };
+    let request = processes::Request {
+        root: root_text,
+        base: root_text,
+        guardian: guardian_identity,
+        shell: Identity {
+            pid: shell_pid,
+            start: shell_start,
+        },
+        required: &required,
+        engine_minimum: 0,
+    };
+    checks.push(
+        processes::judge_end(&pre_end, &remaining, &request)
+            .map_err(|error| cleanup.fail(error.to_string()))?,
+    );
+    let lines = app.all_logs(&cleanup)?;
+    let mut process_logs = Vec::new();
+    for (name, event) in [
+        ("guardian", "guardian.started"),
+        ("shell", "shell.policies"),
+    ] {
+        let own = utai_harness::logs::read(
+            &root.join("logs"),
+            name,
+            &app.folder.run,
+            app.final_completion(name),
+            &cleanup,
+        )?;
+        process_logs.push(audit::process_log(
+            &root,
+            name,
+            event,
+            &app.folder.run,
+            own,
+            &cleanup,
+        )?);
+    }
+    let streams = vec![
+        audit::guardian_stream(&root, "stdout", &app.folder.run, &cleanup)?,
+        audit::guardian_stream(&root, "stderr", &app.folder.run, &cleanup)?,
+        audit::child_stream(
+            &root,
+            "shell",
+            &app.folder.run,
+            audit::StreamPolicy::Shell,
+            &cleanup,
+        )?,
+    ];
+    findings.extend(audit::check(&process_logs, &streams));
+    let filtered: Vec<_> = lines
+        .iter()
+        .filter(|line| {
+            !(line.value["evt"] == "core.lost" && line.value["f"]["generation"] == 1)
+                && !(reload
+                    && line.value["evt"] == "shell.rendererGone"
+                    && line.value["f"]["kind"] == "renderProcessExited")
+        })
+        .cloned()
+        .collect();
+    findings.extend(app_judge::events(&filtered, ending));
+    let (pins, versions) = app_judge::pins(&lines, root_text, env!("CARGO_PKG_VERSION"));
+    checks.extend(pins);
+    if completed {
+        checks.extend(judge(&lines, reload, elapsed));
+    }
+    let mut sizes = Vec::new();
+    let mut link_rows = Vec::new();
+    let mut page_records = Vec::new();
+    let mut not_asked = vec![
+        "core and audio logs: shell-only plan",
+        "test client to core: stand-in serves shell only",
+        "sound: no audio process",
+        "byte budget: no tap",
+    ];
+    let reached = !checks.iter().any(|check| check.code == "HELD_REQUEST_SENT");
+    if completed && reached && elapsed.is_some_and(|elapsed| elapsed <= 4_000_000_000) {
+        let pair = Pair::new("shell", "stand-in-core");
+        let mut table = page_links::table();
+        let rule = table[&Pair::new("core", "shell")].clone();
+        table.insert(pair.clone(), rule);
+        let mut expected = Vec::new();
+        for (index, helper) in helpers.iter().enumerate() {
+            let mut end = ExpectedEnd::new("shell", "stand-in-core", "shell", helper.process().pid);
+            end.required = Some(page_links::required(if index == 0 {
+                &["session.hello"]
+            } else {
+                &[
+                    "session.hello",
+                    "transport.command",
+                    "transport.stateChanged",
+                ]
+            }));
+            expected.push(end);
+        }
+        let mut guardian_end = ExpectedEnd::new("guardian", "test", "guardian", std::process::id());
+        guardian_end.required = Some(page_links::required(if reload {
+            &["session.hello", "diag.jobMembers", "diag.kill"]
+        } else {
+            &["session.hello", "diag.jobMembers"]
+        }));
+        expected.push(guardian_end);
+        let pages = if reload {
+            vec![
+                page_links::PageExpected::new("main", 1, 1, &["shell.qpcSync", "shell.openWindow"]),
+                page_links::PageExpected::new(
+                    "main",
+                    1,
+                    2,
+                    &[
+                        "shell.qpcSync",
+                        "transport.command",
+                        "transport.stateChanged",
+                    ],
+                ),
+                page_links::PageExpected::new("w2", 1, 1, &["shell.qpcSync", "transport.command"]),
+                page_links::PageExpected::new("w2", 1, 2, &["shell.qpcSync"]),
+            ]
+        } else {
+            vec![
+                page_links::PageExpected::new(
+                    "main",
+                    1,
+                    1,
+                    &[
+                        "shell.qpcSync",
+                        "shell.openWindow",
+                        "transport.command",
+                        "transport.stateChanged",
+                    ],
+                ),
+                page_links::PageExpected::new("w2", 1, 1, &["shell.qpcSync", "transport.command"]),
+            ]
+        };
+        let pages =
+            page_links::read(&lines, &pages).map_err(|error| cleanup.fail(error.to_string()))?;
+        let mut ends = verdict::read(&lines, &expected);
+        for end in &mut ends {
+            if end.pair.as_ref() == Some(&Pair::new("core", "shell")) {
+                if helpers
+                    .iter()
+                    .any(|helper| end.peer_pid == Some(helper.process().pid))
+                {
+                    end.pair = Some(pair.clone());
+                } else {
+                    findings.push(utai_harness::finding::Finding::new(
+                        "HELD_UNEXPECTED_PEER",
+                        "shell counts name neither owned stand-in identity",
+                    ));
+                }
+            }
+        }
+        expected.extend(pages.expected);
+        ends.extend(pages.ends);
+        page_records = pages.records;
+        findings.extend(pages.findings);
+        let verdict = verdict::judge(
+            &ends,
+            &expected,
+            &table,
+            &verdict::Context {
+                tap_frames: 0,
+                path_json_bytes: 0,
+                members: held_sets
+                    .iter()
+                    .map(|held| held.members.len())
+                    .max()
+                    .unwrap_or(0) as u64,
+            },
+            &cleanup,
+        )?;
+        sizes = verdict.rows;
+        link_rows = verdict.links;
+        findings.extend(
+            verdict
+                .findings
+                .into_iter()
+                .filter(|finding| finding.code != "LINK_BUDGET_INPUT"),
+        );
+    } else {
+        not_asked.push(if reached {
+            "final link/page verdict: held interval could not be established"
+        } else {
+            "final link/page verdict: the held request had not reached the shell"
+        });
+    }
+    findings.extend(
+        checks
+            .iter()
+            .filter(|check| check.status == Status::Finding)
+            .map(|check| utai_harness::finding::Finding::new(check.code, &check.detail)),
+    );
+    let exit_code = if !findings.is_empty() {
+        1
+    } else if checks
+        .iter()
+        .any(|check| check.status == Status::CouldNotJudge)
+    {
+        4
+    } else {
+        0
+    };
+    let result = json!({"runId":run,"case":if reload{"held-reload"}else{"held-close"},"exitCode":exit_code,"checks":checks.iter().map(|check|json!({"code":check.code,"result":match check.status{Status::Pass=>"pass",Status::Finding=>"finding",Status::CouldNotJudge=>"could not judge"},"detail":check.detail})).collect::<Vec<_>>(),"findings":findings.iter().map(|finding|finding.json()).collect::<Vec<_>>(),"notAsked":not_asked,"heldElapsedNsUpperBound":elapsed.map(|value|value.to_string()),"timingBasis":"program arrival of old page-end log line","seconds":{"heldCase":started.elapsed().as_secs_f64()},"sizes":sizes,"links":link_rows,"pages":page_records,"pinVersions":versions,"processTypes":types,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+    let mut file = fs::File::create_new(media.join("result.json"))
+        .map_err(|error| cleanup.os("CreateFileW held result", error))?;
+    file.write_all(
+        serde_json::to_string_pretty(&result)
+            .map_err(|_| cleanup.fail("encode held result"))?
+            .as_bytes(),
+    )
+    .map_err(|error| cleanup.os("WriteFile held result", error))?;
+    desktop
+        .close()
+        .map_err(|error| cleanup.fail(error.to_string()))?;
+    Ok(crate::application::Outcome {
+        exit_code,
+        result,
+        media,
+        root_empty: remaining.is_empty(),
+    })
+}
