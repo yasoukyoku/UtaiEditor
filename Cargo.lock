@@ -3625,6 +3625,7 @@ dependencies = [
  "rubato",
  "serde",
  "serde_json",
+ "static_vcruntime",
  "utai-audio-decode",
  "utai-audio-device",
  "utai-audio-wav",
@@ -3645,6 +3646,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "static_vcruntime",
  "utai-doc",
  "utai-errors",
  "utai-ipc",
@@ -3686,6 +3688,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "static_vcruntime",
  "utai-errors",
  "utai-ipc",
  "utai-log",

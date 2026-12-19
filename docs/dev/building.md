@@ -58,6 +58,27 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 Every build uses `--locked`, so a build never changes `Cargo.lock` (ADR-0019 item 3). Clippy warnings fail the check (`-D warnings`). After changing a dependency in a `Cargo.toml`, update the lock with `cargo update --workspace`, which leaves the existing entries alone, and commit `Cargo.lock`.
 
+## How the programs link the C runtime
+
+A clean Windows 10 or 11 has the Universal CRT (`ucrtbase.dll`), which is a part of Windows, but not the Visual C++ runtime (`vcruntime140.dll` and the other DLLs of the Visual C++ Redistributable). A Rust program for `x86_64-pc-windows-msvc` imports `vcruntime140.dll` unless told otherwise, and on a clean Windows it does not start (0xC0000135: a DLL was not found). So the shipped programs link the C startup files and the VC runtime statically and the Universal CRT dynamically, the hybrid CRT (ADR-0025):
+
+- The guardian, core and the audio engine each have a build script (`build.rs` in `crates/utai-guardian`, `crates/utai-core` and `crates/utai-audio-engine`) that calls `static_vcruntime::metabuild()`. That crate is a build dependency of the three, pinned in `[workspace.dependencies]` of the root `Cargo.toml`. It gives the linker arguments to the programs and tests of its package, and returns at once for a target other than MSVC.
+- Shell A gets the same from `tauri_build::build()`, which calls `static_vcruntime::metabuild()` unless something sets `build.windows.staticVCRuntime` to `false` (the default is `true`): `tauri.conf.json`, a platform file such as `tauri.windows.conf.json`, or the variable `TAURI_CONFIG`, which the Tauri command line sets for `--config`. The deprecated variable `STATIC_VCRUNTIME`, when it is set, decides instead, and only `false` turns the call off. Set none of them. tauri-build does not run again when `STATIC_VCRUNTIME` changes, so after changing it run `cargo clean -p utai-shell-tauri` before the next build.
+- Shell B is Electron's own program, renamed, which imports and delay-loads no Visual C++ runtime DLL. CI checks the assembled program in the `ui` job ([ci.md](ci.md)).
+- Every other binary that ships follows ADR-0025 item 1: it ships the Visual C++ runtime DLLs that it imports app-local, or imports none. A new Rust program that imports none gets the same build script and build dependency; name it in `tools/dev/app_root.py`, as `GUARDIAN`, `CORE`, `AUDIO` and `SHELL` are, and add the name of that variable to `PROGRAMS` in `tools/ci/check_crt_imports.py`, so that the check below covers it.
+- The workspace does not set `-C target-feature=+crt-static`, in `.cargo/config.toml` or in `RUSTFLAGS`: it would link the Universal CRT statically too, it would change how `cc` compiles every C dependency of the workspace, and a `RUSTFLAGS` in the environment replaces the `rustflags` of a configuration file, so the setting could silently go missing.
+- Rust links the release libraries of the C runtime in the debug profile too, so a debug build imports the same runtime DLLs as a release build.
+
+To see what a build imports, build the programs and run the check that CI runs ([ci.md](ci.md)):
+
+```
+cargo build --locked -p utai-shell-tauri
+cargo build --locked -p utai-guardian -p utai-core -p utai-audio-engine
+python -I -B tools/ci/check_crt_imports.py --programs <CARGO_TARGET_DIR>/debug
+```
+
+It prints the DLLs that each program imports and delay-loads, and fails on a DLL of the Visual C++ runtime.
+
 ## Application drill workspace
 
 `tools/drill-kit` has its own Cargo workspace, lock and cargo-deny policy. Run
