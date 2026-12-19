@@ -248,8 +248,9 @@ python -I -B tools/ci/run_ipc_smoke.py --work ../ipc-smoke-work
 ```
 
 This always builds diagnostic guardian/core/audio, test-child and harness;
-builds only leaking audio in a separate `leak-control` target; runs harness
-tests with `diag-programs`; then runs ordinary and leaking smoke checks with
+builds only leaking audio in a separate `leak-control` target; builds the
+harness tests with `diag-programs` under the build deadline and runs them
+under the test deadline; then runs ordinary and leaking smoke checks with
 retention. Only the expected leaking ceiling findings (and optional budgets on
 those links) count as a successful control. Exit codes are 0 for success, 1 for
 findings, and 2 when a step cannot run. Each step has a new output file and a
@@ -260,7 +261,8 @@ look for them. Only a completely successful command removes its two run trees.
 
 The runner's findings (exit 1):
 
-- `SMOKE_HARNESS_TESTS`: the harness tests with `diag-programs` failed.
+- `SMOKE_HARNESS_TESTS`: the harness tests with `diag-programs` did not build
+  or failed; when they do not build, they are not run.
 - `SMOKE_GREEN_EXIT`, `SMOKE_GREEN_FINDINGS`: the run with the ordinary engine
   did not exit 0, or recorded findings; its `result.json` names them.
 - `SMOKE_GREEN_LEAK`: that run recorded `leakSamples`, which only the leaking

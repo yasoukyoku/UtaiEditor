@@ -502,15 +502,17 @@ python -I -B tools/ci/run_ipc_smoke.py --work ../ipc-smoke-work
 ```
 
 It always builds the diagnostic guardian, core and audio with the harness and
-test child, builds a separate leaking audio control, runs `utai-harness` with
-`diag-programs`, and checks both complete real runs. Its work folder must be
+test child, builds a separate leaking audio control, builds the `utai-harness`
+tests with `diag-programs` under the build limit and then runs them, and
+checks both complete real runs. Its work folder must be
 outside the repository and carry its own marker. Steps have deadlines and new
 output files; timed-out steps are ended through held process objects, without
 a pid scan. Step output is printed with placeholders for local paths, and a
 `result.json` that holds one of those paths is a finding. See `harness.md` for
-verdict rules, controls and limitations. The command belongs after the
+verdict rules, controls and limitations. The `baseline` job runs it after the
 diagnostic audio tests, preceded by Clippy of the harness with `diag-programs`
-and of audio with `diag,leak-samples`.
+and of audio with `diag,leak-samples`, with its work folder in the runner's
+temporary folder.
 
 ```sh
 python -I -B -m unittest discover -s tools/ci/tests -v
@@ -589,12 +591,14 @@ job:
 
 1. checks out the full history without keeping the token;
 2. installs Python 3.13.15;
-3. downloads the cargo-deny 0.20.2 and cargo-about 0.9.2 release archives and
+3. sets `CARGO_TARGET_DIR`, `UTAI_NOTICES` and `UTAI_TOOLS` to folders in the
+   runner's temporary folder;
+4. downloads the cargo-deny 0.20.2 and cargo-about 0.9.2 release archives and
    compares their SHA-256 with the values in the workflow before using them;
-4. installs the channel of `rust-toolchain.toml` with rustup;
-5. prints runner session facts: whether the process is interactive, its session
+5. installs the channel of `rust-toolchain.toml` with rustup;
+6. prints runner session facts: whether the process is interactive, its session
    id and whether a desktop shell is running;
-6. runs `cargo fetch --locked`, then `run_all.py --range HEAD` (including
+7. runs `cargo fetch --locked`, then `run_all.py --range HEAD` (including
    locked, offline resolution, test counts and cargo-deny for every listed
    workspace), format, Clippy,
    Clippy and the tests of the shell with its `diag` feature, Clippy of the
@@ -602,7 +606,9 @@ job:
    the guardian with its `diag` feature, Clippy of core with its `diag`
    feature, the build of the guardian and the stand-in audio, the tests of core
    with its `diag` feature, Clippy and the tests of the audio engine with its
-   `diag` feature, the build of the shipped programs (shell A, then the
+   `diag` feature, Clippy of the harness with `diag-programs` and of the audio
+   engine with `diag,leak-samples`, the headless smoke and its leaking control
+   (`run_ipc_smoke.py`), the build of the shipped programs (shell A, then the
    guardian, core and the audio engine) and the check of their C runtime
    imports, and the advisories check.
 
@@ -662,8 +668,6 @@ screenshots with a headless browser, and the generated `docs/design/shots/states
 folder is not tracked, so `check_sources.py` reports missing screenshots on a
 clean checkout. They run by hand when the design changes. The one exception is
 the variable generator of `build_kit.py`, which `gen_ui_tokens.py --check` calls.
-
-A headless smoke test of the native processes joins this workflow when it lands.
 
 The real-time lint is a list-based tripwire, not a proof that arbitrary Rust code
 cannot allocate or free. The separate sixty-second real-time allocation/free

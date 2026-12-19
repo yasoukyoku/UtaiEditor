@@ -489,8 +489,9 @@ core-shell method ceilings. Product core-shell still requires core's own end;
 that harness rule is unchanged. Page ends and the guardian-test link retain
 their normal roles. The absent budget is not asked. Pure controls change the
 reload action, remove a replaced/closed page, change the drop count, add a new
-connection command or exceed the four-second interval. Actual renderer and held
-flows have compiled but await a machine that permits the hidden desktop.
+connection command or exceed the four-second interval. The real renderer and
+held cases need a machine that permits the hidden desktop and do not run in CI;
+they ran on a real machine (see Application runs).
 
 ## Start expectations and durable results
 
