@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import Report, entries, exempt_test, files, parser, read, run
 from _policy import HAN_KANA
 
-EXTENSIONS = set('.rs .ts .tsx .mts .cts .js .jsx .mjs .cjs .py .html .css .json .toml'.split())
+EXTENSIONS = set('.rs .ts .tsx .mts .cts .js .jsx .mjs .cjs .py .ps1 .html .css .json .toml'.split())
 
 
 def check(root, use_allow=True):

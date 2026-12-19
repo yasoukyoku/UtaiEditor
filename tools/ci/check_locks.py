@@ -4,7 +4,7 @@ import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import CouldNotRun, ROOT, Report, command, entries, exempt_test, files, json_file, parser, run, toml
+from _common import CouldNotRun, ROOT, Report, command, entries, exempt_test, files, json_file, parser, run, toml, workspaces
 
 MAPS = ('dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies')
 EXACT = re.compile(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?')
@@ -96,16 +96,29 @@ def check(root):
                 prerelease(path, kind, package.get('name', ''), str(package.get('version', '')))
         elif path.name == 'pyproject.toml' and not (root / path.with_name('uv.lock')).is_file():
             report.add(path, 1, 'LOCK_MISSING', 'uv.lock is missing')
-    if (root / 'Cargo.toml').is_file():
-        if not (root / 'Cargo.lock').is_file():
-            report.add('Cargo.toml', 1, 'LOCK_MISSING', 'Cargo.lock is missing')
+    for relative, directory in workspaces(root):
+        if not (directory / 'Cargo.toml').is_file():
+            # The workspace-list check owns missing listed workspaces. Small
+            # isolated policy fixtures need not reproduce the whole repository.
+            continue
+        if not (directory / 'Cargo.lock').is_file():
+            report.add(relative / 'Cargo.toml', 1, 'LOCK_MISSING', 'Cargo.lock is missing')
+            print(f'locks[{relative.as_posix()}]: FAIL')
         else:
-            result = command(['cargo', 'metadata', '--format-version', '1', '--locked', '--offline'], root, ok=(0, 101))
-            if result.returncode:
-                if 'lock file' in result.stderr.lower() or 'lockfile' in result.stderr.lower():
-                    report.add('Cargo.lock', 1, 'LOCK_SYNC', 'cargo metadata rejected the locked dependency resolution')
+            try:
+                result = command(['cargo', 'metadata', '--format-version', '1', '--locked', '--offline'], directory, ok=(0, 101))
+                if result.returncode and ('lock file' in result.stderr.lower() or 'lockfile' in result.stderr.lower()):
+                    report.add(relative / 'Cargo.lock', 1, 'LOCK_SYNC', 'cargo metadata rejected the locked dependency resolution')
+                    state = 'FAIL'
+                elif result.returncode:
+                    report.error(f'cargo metadata [{relative.as_posix()}] could not run: ' + result.stderr.strip())
+                    state = 'NOT RUN'
                 else:
-                    report.error('cargo metadata could not run: ' + result.stderr.strip())
+                    state = 'PASS'
+            except CouldNotRun as error:
+                report.error(f'cargo metadata [{relative.as_posix()}]: {error}')
+                state = 'NOT RUN'
+            print(f'locks[{relative.as_posix()}]: {state}')
     return report
 
 

@@ -43,6 +43,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | --- | --- | --- |
 | `check_han_kana.py` | Han and kana are absent from the listed source extensions, including comments; test and fixture folders and language catalogues are exempt; exact allowances must still have hits | ADR-0023 item 3; ADR-0018 item 4 |
 | `check_locks.py` | npm dependency maps use exact versions, package locks match all four maps and both root versions, Cargo metadata accepts the locked offline resolution, Python projects have uv locks, unapproved prereleases, npm updater packages and the audio and media packages of `ui/lint/audio-packages.json` (also as transitive entries) fail | ADR-0019 items 4, 7, 8; UI audio lint rules 6, 7 and 14 |
+| `check_workspaces.py` | Workspace discovery equals the shared list; each workspace has a lock and deny policy, matching package metadata and parsed licence/source rules; registry locks agree with the root; independent workspaces use only their permitted direct dependencies; root members cannot reach another workspace on any dependency edge | ADR-0019; the drill workspace is test-only |
 | `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates or ONNX Runtime bindings; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies; no workspace member, copyleft programs included, reaches `utai-harness` through normal or build dependencies (`GRAPH_HARNESS`); no workspace member has `diag` or `leak-samples` enabled by default or through any member's dependency, development dependencies included (`GRAPH_DEFAULT_DIAGNOSTICS`) | UI audio lint rule 13; ADR-0002 (core loads no ML runtime); ADR-0017 item 2a; the harness and diagnostic features are never part of a release |
 | `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
 | `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0024 item 2 |
@@ -480,6 +481,30 @@ guardian's tests start `test-child.exe` from the same target folder, so it is
 built first. One test of core starts the guardian with the stand-in audio
 process, so both are built before core's tests.
 
+The single workspace list is `WORKSPACES` in `tools/ci/_common.py`. Locked,
+offline resolution and cargo-deny run separately for every listed workspace,
+with a result line for each. `check_han_kana.py` scans PowerShell `.ps1` files
+as well as the other source extensions.
+
+`run_tests.py --workspace tools/drill-kit` runs only that workspace's Rust
+tests and keeps the rule against packages with zero executed tests. Each
+entry of `no-tests.txt` belongs to the listed workspace containing that package.
+Root testing knows the other workspaces' package names, so a kit exception is
+not stale at the root. The selected workspace judges its zero-test exception;
+the baseline also runs the kit's tests with this option. Unknown names are
+stale. Without the option, root Rust tests and the Python suite run as before.
+
+`run_drill_kit.py --work WORK` checks the format of and lints the kit (all targets and both
+test features), always builds diagnostic guardian/core/audio, test-child and
+stand-in-core from the root, builds the exact plain and `programs` test
+configurations in separate steps under a 900-second build limit, and
+compile-checks `machine` in its own named step before running plain tests
+and `programs` under their 180-second
+limits, then runs cargo-deny bans, licences and sources. Cargo runs in the workspace it checks. It shares
+the smoke runner's bounded step runner, redaction and folder preparation,
+using its own marker. New `step.<id>.<name>.log` files remain in WORK. A failed
+step is a finding; a deadline is NOT RUN. Machine tests are never run here.
+
 `run_tests.py` uses Cargo metadata target names to attribute unit and doc-test
 results to packages, including binary targets whose name differs from their
 package. Missing results fail separately from zero results. Ignored and filtered
@@ -499,8 +524,8 @@ in a future packaged application, including empty folders, without ignore rules.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs two jobs, `baseline` and `ui`, on GitHub's
-hosted `windows-2025` runner for every push, pull request and manual start. A
+`.github/workflows/ci.yml` runs three jobs, `baseline`, `ui` and `drill-kit`,
+on GitHub's hosted `windows-2025` runner for every push, pull request and manual start. A
 pull request checks out its head commit rather than GitHub's merge commit, so
 the identity check sees only commits written for the change. The `baseline`
 job:
@@ -512,7 +537,9 @@ job:
 4. installs the channel of `rust-toolchain.toml` with rustup;
 5. prints runner session facts: whether the process is interactive, its session
    id and whether a desktop shell is running;
-6. runs `cargo fetch --locked`, then `run_all.py --range HEAD`, format, Clippy,
+6. runs `cargo fetch --locked`, then `run_all.py --range HEAD` (including
+   locked, offline resolution, test counts and cargo-deny for every listed
+   workspace), format, Clippy,
    Clippy and the tests of the shell with its `diag` feature, Clippy of the
    guardian with its `diag` feature, the build of the test child, the tests of
    the guardian with its `diag` feature, Clippy of core with its `diag`
@@ -536,6 +563,13 @@ downloads the locked packages from the npm registry and checks them against the
 integrity hashes of the lock. Both scripts run with `python -X utf8`, because the
 Node tools print non-ASCII symbols; the scripts escape them only on a console
 that cannot encode them.
+
+The `drill-kit` job installs the pinned Python and Rust tools and the same
+checksum-verified cargo-deny archive as baseline, fetches both Cargo locks,
+and runs `run_drill_kit.py` with external build/work folders. It runs pure
+judges, real-file watches and diagnostic process rehearsals, including the
+PowerShell protocol tests. It never runs the `machine` target or drives a
+real WebView2 page in CI.
 
 Actions are pinned by full commit SHA with the release tag in a comment. A new
 action, runner label, Python or tool version is a reviewed change of the SHA or
@@ -576,3 +610,33 @@ cannot allocate or free. The separate sixty-second real-time allocation/free
 test is the backstop for allocations and frees. Removing whole crates is outside
 the lint's file-based scope; an existing engine or output crate must keep its
 real-time root module.
+
+The drill runner prints `rustc -V` from the kit directory and compares it
+with the root pin. Intermediate and workspace-local toolchain or Cargo
+configuration overrides are refused; the root's pinned rust-toolchain.toml
+is the inherited authority. Shared deny tables must equal the root policy
+except bans and advisories; graph may be absent or equal. Lock comparisons
+include registry, sparse and Git sources, with the source itself in the key.
+A direct dependency may not select another registry.
+
+The kit's plain test output is counted by run_tests.py's parser. The programs
+target has its own zero-executed rule, even when the package ran other tests.
+Ignored and filtered tests never satisfy either rule. Baseline job rows carry
+their working directories explicitly, including one cargo-deny row per
+workspace. The output table sizes its name column to the longest job name.
+
+Before running either drill test step under its 180-second test limit, the
+runner builds that exact Cargo test configuration under the 900-second
+build limit: cargo test --locked --offline --no-run, then the same with
+--features diag-programs --test programs. A separately named machine-build
+compile-checks only the machine target with its machine feature and never
+executes it. Cargo features belong to the compilation hash, so a build with
+both features does not prepare either test step. Controls require an
+identical preceding no-run command for each test command; retained runner
+logs must show no Compiling utai-drill-kit inside tests or programs.
+
+Diagnostic rehearsals additionally cover persistent attach/poll driver
+lifetimes, missing readings, first-stopped observer duration and whole-start
+control judgement. Pure startup and run-sequence controls use made-up log
+times and starts, with no 45-second wait. Skipped starts remain exit-4
+missing evidence in run.json; a diagnostic-build refusal stops later starts.
