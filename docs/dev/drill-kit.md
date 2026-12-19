@@ -30,9 +30,10 @@ data with bounded waits and preserve the failed call's numeric error.
 
 ## Sound evidence
 
-The pure judge in `sound.rs` implements these numbered rules. They are
-candidates checked on one real machine so far, not new product audio
-requirements.
+The pure judge in `sound.rs` implements these numbered rules. The tail limit
+of rule 5 is fixed (see [audio.md](audio.md)); the other values are candidates
+checked on one real machine so far. None of them is a new product audio
+requirement.
 
 1. Frame level is the largest absolute sample over all channels. Windows are
    10 ms, with their largest frame level. Quiet is below 0.001 (-60 dBFS),
@@ -54,12 +55,16 @@ requirements.
    windows or high tail windows mean could not judge. The result records peak,
    its time and `stream.open.effects`. The factor needs real-device evidence.
 5. Tail ends at the last loud frame, including sound returning after silence.
-   Its candidate limit is `(bufferFrames + 512) / sampleRateHz + 50 ms`, from
+   Its limit is `(bufferFrames + 512) / sampleRateHz + 50 ms`, from
    the buffer/chunk discussion in [audio.md](audio.md), with allowance for
    downstream device latency. Equality passes. Tail, limit, buffer, rate and
-   period are recorded.
-   A foreign tail frame makes the tail unattributable: `SOUND_FOREIGN`
-   records tail and limit, and `SOUND_TAIL` is omitted.
+   period are recorded. The limit is derived, not fitted: on one real machine
+   (1056-frame buffer, 480-frame period, 48 kHz, limit 82.67 ms) 18 tails
+   measured 34.4 to 41.7 ms, and a bound fitted to them would misjudge devices
+   with longer downstream latency.
+   A foreign tail frame makes the tail unattributable: the level check
+   (`SOUND_FOREIGN`, or `SOUND_LEVEL` when most Play windows are high) records
+   tail and limit, and `SOUND_TAIL` is omitted.
 6. No packet is not silence. A judged interval needs packets without holes
    longer than 10 ms or timestamp/discontinuity flags, from one second before
    the press through `stopped + max(1 s, limit + 500 ms)`. Coverage records
@@ -387,9 +392,9 @@ with exact shell log shapes tests the full shell/page verdict and its controls.
 
 On a real machine the assembled application ran every start and case of this
 document on a hidden desktop, with real page invocation and audible playback,
-and each ended as expected. The tail limit, the 100 ms and one-second timing
-candidates, the level factor and the page and core-shell ceilings are still
-candidates from that one machine.
+and each ended as expected. The 100 ms and one-second timing candidates, the
+level factor and the page and core-shell ceilings are still candidates from
+that one machine; the tail limit of rule 5 is fixed.
 
 Persisted window evidence includes only job members. It preserves the product
 title `UtaiEditor` and replaces other titles with `<other-title>`; unrelated

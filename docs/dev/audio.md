@@ -671,7 +671,7 @@ recoverable regions are not exercised by these tests.
 | Phase maximum absolute error 1e-4; stopband attenuation at least 80 dB | Golden signal corpus and filter review. |
 | Device content tests use track gain -40 dB, except silence, constant-source allocation and the explicit tone test | Console listening safety and test audibility. |
 | Fifty open/start/stop cycles allow handle growth at most 16 | Repeated device runs. |
-| Loopback stop-tail tolerance (B + 512) / rate + 50 ms, threshold -60 dBFS | First local device measurement; the lead then sets the acceptance bound. |
+| Loopback stop-tail threshold -60 dBFS (the tail limit (B + 512) / rate + 50 ms is fixed, see Known gaps) | Measurements on further output devices. |
 | Manual process loss-drill watchdog 240 s; Play every 2 s for at most 120 s on restoration | Owner-attended loss drills. |
 | Device consumption within 0.2% of stream rate over 60 s | QPC/device-clock measurements. |
 | Release converter throughput at least 5 times real time | Optimized throughput test; its result decides the sinc base length. |
@@ -726,9 +726,13 @@ recoverable regions are not exercised by these tests.
 - Item 19 reads driver provider/version from the endpoint property store,
   not the parent device node; they may be absent. Spatial sound is represented
   only by maximum dynamic object count, not its enabled state.
-- The audible stop tail has been measured once, on one desktop output (48000 Hz,
-  B 1056, P 480): 41.5 ms by packet timestamps, against a tolerance of 82.7 ms.
-  The acceptance bound is set after more runs and devices.
+- The stop-tail limit (B + 512) / rate + 50 ms is the acceptance bound of the
+  loopback stop-tail test and of the drill kit's tail rule
+  ([drill-kit.md](drill-kit.md), rule 5). It is derived from the buffer and the
+  rate with an allowance for downstream latency, not fitted to measurements. On
+  one desktop output (48000 Hz, B 1056, P 480) this test measured 41.5 ms by
+  packet timestamps and the drill kit 18 tails of 34.4 to 41.7 ms, against
+  82.7 ms; no other output device has been measured.
 - Removing or disabling an output in use has not been tried on a real device:
   the two loss drills are written but not run. Loss handling is tested only
   with fakes and the diagnostic null form.
