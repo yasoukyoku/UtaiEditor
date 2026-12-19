@@ -128,6 +128,18 @@ jobs:
       - name: Tests of the audio engine with its diagnostics
         run: cargo test --locked --offline -p utai-audio-engine --features diag
 
+      # The steps above have compiled what these programs use, so this one mostly compiles and links the programs
+      # themselves. Shell A builds on its own, so that its dependencies have the features of its tests and are reused.
+      - name: Build the shipped programs
+        run: |
+          cargo build --locked --offline -p utai-shell-tauri
+          if ($LASTEXITCODE -ne 0) { throw 'building shell A failed' }
+          cargo build --locked --offline -p utai-guardian -p utai-core -p utai-audio-engine
+          if ($LASTEXITCODE -ne 0) { throw 'building the guardian, core and the audio engine failed' }
+
+      - name: Check that the shipped Rust programs import no Visual C++ runtime DLL
+        run: python -X utf8 -I -B tools/ci/check_crt_imports.py --programs (Join-Path $env:CARGO_TARGET_DIR 'debug')
+
       - name: Security advisories
         run: cargo deny --locked check advisories
 
@@ -202,6 +214,9 @@ jobs:
           python -X utf8 -I -B tools/ci/run_shell_electron.py --work (Join-Path $env:RUNNER_TEMP 'utai-shell-electron')
           --programs (Join-Path $env:CARGO_TARGET_DIR 'debug')
           --electron (Join-Path $env:UTAI_ELECTRON "electron-v$($env:SHELL_ELECTRON_VERSION)-win32-x64.zip")
+
+      - name: Check that the program of shell B imports no Visual C++ runtime DLL
+        run: python -X utf8 -I -B tools/ci/check_crt_imports.py (Join-Path $env:RUNNER_TEMP 'utai-shell-electron\assembled\utai-ui.exe')
 
   drill-kit:
     runs-on: windows-2025

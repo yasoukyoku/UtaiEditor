@@ -24,6 +24,9 @@ utai-protocol = { path = "../utai-protocol" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Performance", "Win32_System_Threading"] }
 
+[build-dependencies]
+static_vcruntime.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 utai-ipc = { path = "../utai-ipc" }

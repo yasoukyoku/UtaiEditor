@@ -46,7 +46,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `check_workspaces.py` | Workspace discovery equals the shared list; each workspace has a lock and deny policy, matching package metadata and parsed licence/source rules; registry locks agree with the root; independent workspaces use only their permitted direct dependencies; root members cannot reach another workspace on any dependency edge | ADR-0019; the drill workspace is test-only |
 | `check_crate_graph.py` | Shell, core and guardian cannot reach audio crates or ONNX Runtime bindings; Windows cannot reach cpal; guardian dependencies need review; permissive workspace crates cannot reach copyleft or unlicensed normal or build dependencies; no workspace member, copyleft programs included, reaches `utai-harness` through normal or build dependencies (`GRAPH_HARNESS`); no workspace member has `diag` or `leak-samples` enabled by default or through any member's dependency, development dependencies included (`GRAPH_DEFAULT_DIAGNOSTICS`) | UI audio lint rule 13; ADR-0002 (core loads no ML runtime); ADR-0017 item 2a; the harness and diagnostic features are never part of a release |
 | `gen_notices.py --out DIR` | Generate Rust dependency notices offline outside the repository; a destination inside it is refused | ADR-0017 items 1, 6; ADR-0018 item 3 |
-| `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0024 item 2 |
+| `check_toolchain.py` | Rust compiler and Cargo equal the file's channel; override variables are absent; native versions are reported and compared when pinned | ADR-0019 item 3; ADR-0025 item 1 |
 | `check_version.py` | Every workspace member inherits its version; UI, shell and Tauri JSON copies equal `workspace.package.version` | ADR-0018 items 9, 10 |
 | `build_id.py [--label LABEL]` | Use the single version plus an optional public label, rejecting a run of seven hex characters | ADR-0018 items 9, 10 |
 | `commit_msg.py FILE` | Conventional English subjects, length and body separation, no internal identifiers or session links | ADR-0018 items 7, 8, 11 |
@@ -62,6 +62,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `gen_ui_tokens.py --check` | `ui/src/generated/tokens.css` equals the output of the design kit's own variable generator for the current tokens | ADR-0016 item 2; ADR-0023 item 3 |
 | `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside their top-level `tests` folders, or every page of a build output, carries the Content Security Policy of UI lint rule 9 as a direct child of `<head>`, before anything that ends the head and before any script, style or link, with only the directives of that policy; a page that the parser cannot read as browsers do (tags in svg or math content, CDATA) fails | UI audio lint rule 9; ADR-0015 items 12, 13 |
 | `check_ui_tripwire.py` | The first statement of every module entry of a UI page and of every worker imports the tripwire module, and no entry uses `import.meta`; classic scripts, worker paths that do not resolve to exactly one file, and pages that the parser cannot read as browsers do fail here. Other ways of starting a worker are rejected by `utai/worker-form` in `run_ui.py` | UI audio lint rule 11 |
+| `check_crt_imports.py --programs DIR [FILE...]` | The shipped Rust programs of a cargo build, named as in `tools/dev/app_root.py`, and any named file import and delay-load no DLL of the Visual C++ runtime (`CRT_IMPORT`, `CRT_DELAY_IMPORT`). It needs built programs, so `run_all.py` does not run it and CI runs it in a step of its own (see "C runtime imports" below) | ADR-0025 |
 
 The dependency configuration is checked separately:
 
@@ -321,6 +322,62 @@ except that the one for rule 8 imports
 `electron` and leaves out `src/plain/`. Every line must be reported exactly as its
 `@expect` says.
 
+## C runtime imports
+
+A clean Windows 10 or 11 has no Visual C++ runtime, so the shipped Rust programs
+link it statically ([building.md](building.md), ADR-0025). After a build, one
+command checks that they do:
+
+```sh
+python -I -B tools/ci/check_crt_imports.py --programs <target folder>/debug [FILE...]
+```
+
+`--programs` is the folder of a cargo build with the guardian, core, the audio
+engine and shell A. The check takes their file names from `GUARDIAN`, `CORE`,
+`AUDIO` and `SHELL` in `tools/dev/app_root.py` of the tree that `--root` names,
+so it keeps no list of programs of its own. Files named after it are checked as
+well, and either may be given alone. It reads the import table and the
+delay-load import table of each file, PE32 or PE32+, with Python's standard
+library, and reports there, in any case, the debug Universal CRT
+`ucrtbased.dll` and every DLL of a Visual C++ runtime: a family name
+(`vcruntime`, `msvcp`, `msvcr`, `msvcrt`, `msvcm`, `concrt`, `vccorlib`,
+`vcamp`, `mfc`, `mfcm`, `mfcmifc` or `atl`) followed by a version and any
+suffix, such as `vcruntime140_1.dll` or `msvcp140d.dll`, or `vcomp` followed
+by a version and any suffix, and `vcomp.dll` and `vcompd.dll`, which have no
+version. DLLs of that form that belong to Windows are not reported: names
+ending in `_win` (its own C++ library) or `_clr0400` (the runtimes of the .NET
+Framework), and `msvcp60.dll`, `mfc42.dll` and `mfc42u.dll`, as found in
+System32 of clean Windows 10 and 11 installations. Older
+runtimes that only the 32-bit SysWOW64 folder holds, such as `msvcrt40.dll`,
+are reported, because the programs are 64-bit. The code is
+`CRT_IMPORT` for the import table and `CRT_DELAY_IMPORT` for the delay-load
+table. The Universal CRT itself (`ucrtbase.dll` and the `api-ms-win-crt-*` sets)
+is a part of Windows and passes. A missing file, a file that is not a PE image
+and one that ends inside its headers, its tables or a DLL name cannot be
+checked: that is NOT RUN (exit 2), never a pass. For each file that it read, the
+check prints the format and the DLLs of both tables, so the log shows what it
+looked at. It reads the tables only: it does not see a DLL that a program loads
+by name at run time, nor the DLLs that an imported DLL needs in turn.
+
+The unit tests (`tests/test_crt_imports.py`) build small PE images of both
+formats, with and without the tables, damaged ones among them, and need no built
+program. One more test reads the running Python on Windows, a program that a
+real linker made.
+
+In CI, the `baseline` job builds the programs and runs the check after the tests
+of the audio engine. The steps before it have compiled what the four programs
+use, so the build mostly compiles and links the programs themselves, in the
+debug profile, which links the same release runtime as a release build. Shell A
+builds in a command of its own,
+`cargo build --locked --offline -p utai-shell-tauri`: with the same package
+selected as in its test step, its dependencies get the same features and are
+reused, which a build together with the other three programs could change. The
+other jobs have not compiled Tauri, so there the check would cost a build of it.
+
+The `ui` job runs the check on the program of shell B that
+`run_shell_electron.py` assembled, Electron's own program, renamed. The DLLs
+beside it are not checked.
+
 ## Version and error code generation
 
 ```sh
@@ -545,7 +602,9 @@ job:
    the guardian with its `diag` feature, Clippy of core with its `diag`
    feature, the build of the guardian and the stand-in audio, the tests of core
    with its `diag` feature, Clippy and the tests of the audio engine with its
-   `diag` feature, and the advisories check.
+   `diag` feature, the build of the shipped programs (shell A, then the
+   guardian, core and the audio engine) and the check of their C runtime
+   imports, and the advisories check.
 
 The `ui` job checks out the commit, installs Python 3.13.15, the Node.js
 version of `.node-version` (without setup-node's package cache) and the channel
@@ -556,7 +615,8 @@ runner's temporary folder, takes Electron's release archive of the version in
 the workflow's `SHELL_ELECTRON_VERSION` from the Actions cache, whose key is the
 archive's file name, or downloads it from Electron's release on GitHub when the
 cache has none, and runs `run_shell_electron.py` with another work folder, the
-folder of the programs and the archive. The workflow keeps no hash of the
+folder of the programs and the archive, and then `check_crt_imports.py` on the
+assembled program of shell B. The workflow keeps no hash of the
 archive: `electron_package.py` compares it with the one that the locked npm
 package names. `npm ci`
 downloads the locked packages from the npm registry and checks them against the
