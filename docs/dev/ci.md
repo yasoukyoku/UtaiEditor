@@ -258,7 +258,7 @@ python -I -B tools/ci/run_shell_electron.py --work <folder outside the repositor
 
 `--programs` is the folder of a cargo build with `stand-in-core.exe`,
 `UtaiEditor.exe` and `utai-core.exe`
-(`cargo build --locked -p utai-guardian -p utai-core -p utai-stand-in-core`), and
+(`cargo build --locked -p utai-guardian -p utai-core -p utai-stand-in-core -p utai-pipe-node`), and
 `--electron` is Electron's release archive `electron-v<version>-win32-x64.zip` of
 the version that the package's lock names. Both are inputs: when one is missing,
 the script ends with code 2 before it runs anything.
@@ -616,7 +616,8 @@ The `ui` job checks out the commit, installs Python 3.13.15, the Node.js
 version of `.node-version` (without setup-node's package cache) and the channel
 of `rust-toolchain.toml`, prints the tool versions and runs `run_ui.py` with its
 work folder in the runner's temporary folder. It then runs `cargo fetch --locked`,
-builds the guardian, core and `stand-in-core` (debug) into a target folder in the
+builds, in debug, the guardian, core, `stand-in-core` and the pipe module of
+shell B (`utai-pipe-node`) into a target folder in the
 runner's temporary folder, takes Electron's release archive of the version in
 the workflow's `SHELL_ELECTRON_VERSION` from the Actions cache, whose key is the
 archive's file name, or downloads it from Electron's release on GitHub when the
