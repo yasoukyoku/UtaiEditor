@@ -325,6 +325,43 @@ impl RealPage {
             .as_mut()
             .ok_or_else(|| wait.fail("page driver is not attached"))
     }
+    /// Whether the driver is attached and still answers.
+    pub fn answers(&self) -> bool {
+        self.driver.as_ref().is_some_and(|driver| !driver.is_lost())
+    }
+    /// Whether the attached driver went unanswered and was given up.
+    pub fn lost(&self) -> bool {
+        self.driver.as_ref().is_some_and(Driver::is_lost)
+    }
+    /// The margin that the attached driver adds to each command limit while it waits for the answer; zero without a
+    /// driver.
+    pub fn answer_margin(&self) -> Duration {
+        self.driver
+            .as_ref()
+            .map_or(Duration::ZERO, |driver| driver.answer_margin)
+    }
+    /// One read with its own command limit through `Driver::request`: a read that the driver refuses (`ok` false, for
+    /// example `timeout` or `notFound`) is an answer, not an error. After an error, `lost` tells a driver that did not
+    /// answer and is lost from any other error: the deadline (when it had already passed), the transcript, no driver
+    /// attached, or a driver that ended between two commands, so that the command could not be written.
+    pub fn request_read(
+        &mut self,
+        window: &str,
+        id: &str,
+        limit: Duration,
+        wait: &Deadline,
+    ) -> Result<Value> {
+        let pid = self.shell_pid;
+        Ok(self
+            .driver(wait)?
+            .request(
+                "read",
+                json!({"pid":pid,"window":window,"idOfControl":id}),
+                limit,
+                wait,
+            )?
+            .value)
+    }
     pub fn refresh_windows(
         &mut self,
         shell: u32,
@@ -758,7 +795,8 @@ pub fn sound_checks(
     }
     checks
 }
-fn retain<T>(value: Result<T>, code: &str, findings: &mut Vec<Finding>) -> Option<T> {
+/// The value of a step, or `None` with the step's error kept as a finding under `code`; the stacked case uses it too.
+pub(crate) fn retain<T>(value: Result<T>, code: &str, findings: &mut Vec<Finding>) -> Option<T> {
     match value {
         Ok(value) => Some(value),
         Err(error) => {

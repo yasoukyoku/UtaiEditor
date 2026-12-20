@@ -135,7 +135,7 @@ pub fn answered(failure: &str, read_ns: i128) -> Option<Check> {
     })
 }
 
-fn clock(
+pub(crate) fn clock(
     page: &mut dyn crate::application::Page,
     window: &str,
     wait: &utai_harness::Deadline,
@@ -158,28 +158,52 @@ pub fn run(
     layout: &Layout,
     reload: bool,
 ) -> utai_harness::Result<crate::application::Outcome> {
+    keep_evidence(
+        root,
+        layout,
+        ("held", "held-page case"),
+        serde_json::json!({"case":if reload{"held-reload"}else{"held-close"}}),
+        |started, media| run_inner(root, stand_in, layout, reload, started, media),
+    )
+}
+/// Runs a case's own function and keeps its evidence when it fails or panics after the start: a `STEP_FAILED`
+/// result with the processes that remain below ROOT, written to the media folder unless the case wrote one there.
+/// `prefix` begins the names of the deadline steps and `subject` names the case in the messages; `identity` holds the
+/// keys that name the case in the result. The held and stacked cases share it.
+pub(crate) fn keep_evidence(
+    root: &std::path::Path,
+    layout: &Layout,
+    (prefix, subject): (&str, &str),
+    identity: serde_json::Value,
+    inner: impl FnOnce(
+        &mut bool,
+        &mut Option<std::path::PathBuf>,
+    ) -> utai_harness::Result<crate::application::Outcome>,
+) -> utai_harness::Result<crate::application::Outcome> {
     use serde_json::json;
     use std::{fs, io::Write, time::Duration};
     let mut started = false;
     let mut media = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_inner(root, stand_in, layout, reload, &mut started, &mut media)
+        inner(&mut started, &mut media)
     }))
     .unwrap_or_else(|_| {
-        Err(
-            utai_harness::Deadline::after("held panic", "safe cleanup", Duration::from_secs(1))
-                .fail("held-page case panicked"),
+        Err(utai_harness::Deadline::after(
+            &format!("{prefix} panic"),
+            "safe cleanup",
+            Duration::from_secs(1),
         )
+        .fail(format!("{subject} panicked")))
     });
     match result {
         Err(error) if started => {
             let wait = utai_harness::Deadline::after(
-                "held failure",
+                &format!("{prefix} failure"),
                 "final evidence",
                 Duration::from_secs(10),
             );
             let media =
-                media.ok_or_else(|| wait.fail("started held-page case has no media folder"))?;
+                media.ok_or_else(|| wait.fail(format!("started {subject} has no media folder")))?;
             let root_text = media.parent().unwrap_or(root).to_string_lossy();
             let snapshot = crate::processes::snapshot();
             let scan_ok = snapshot.is_ok();
@@ -196,7 +220,13 @@ pub fn run(
                     })
                 })
                 .collect::<Vec<_>>();
-            let mut result = json!({"case":if reload{"held-reload"}else{"held-close"},"exitCode":1,"checks":[],"findings":[utai_harness::finding::Finding::new("STEP_FAILED",error.to_string()).json()],"scanError":scan_error,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+            let mut result = identity;
+            result["exitCode"] = json!(1);
+            result["checks"] = json!([]);
+            let failure = utai_harness::finding::Finding::new("STEP_FAILED", error.to_string());
+            result["findings"] = json!([failure.json()]);
+            result["scanError"] = json!(scan_error);
+            result["survivors"] = remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect();
             crate::app_judge::record_shell(&mut result, layout.description.name);
             if !media.join("result.json").exists()
                 && let Ok(mut file) = fs::File::create_new(media.join("result.json"))
@@ -236,14 +266,13 @@ fn run_inner(
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use utai_harness::{
-        Deadline, audit,
+        Deadline,
         client::{self, Client},
         end::{self, ManagedProcess},
         members::HeldMembers,
         plan::Program,
         process::{PreparedStart, command_line, filtered_environment},
         run::{PreparedRun, RunFolder},
-        verdict::{self, ExpectedEnd, Pair},
     };
     use utai_ipc::pipe::PipeSuffix;
     let overall = Deadline::after(
@@ -581,12 +610,11 @@ fn run_inner(
                 let losses_before = losses(&app.logs("shell", &overall)?);
                 for (ended, process) in renderers.iter().enumerate() {
                     if ended > 0 {
-                        // On shell B two renderers that ended within a few hundred milliseconds could leave the window
-                        // that lost its renderer first without its UI Automation tree, until the shell turned off the
-                        // engine's native occlusion tracking ("Start" in shell-electron.md). The next one ends after
-                        // as many new loss lines as renderers ended so far, and one second more. Without them
-                        // after five seconds (a renderer that serves no window, or a slow shell) the ends go on, and
-                        // the old w2 page's end is judged below as before.
+                        // One at a time, so that this case tests held requests and nothing else: renderers of
+                        // covered windows that end close together are the stacked-reload case's (drill-kit.md). The
+                        // next one ends after as many new loss lines as renderers ended so far, and one second more.
+                        // Without them after five seconds (a renderer that serves no window, or a slow shell) the
+                        // ends go on, and the old w2 page's end is judged below as before.
                         let reported = overall.capped(
                             "renderer ends",
                             "shell.rendererGone for each ended renderer",
@@ -802,39 +830,7 @@ fn run_inner(
             .map_err(|error| cleanup.fail(error.to_string()))?,
     );
     let lines = app.all_logs(&cleanup)?;
-    let mut process_logs = Vec::new();
-    for (name, event) in [
-        ("guardian", "guardian.started"),
-        ("shell", "shell.policies"),
-    ] {
-        let own = utai_harness::logs::read(
-            &root.join("logs"),
-            name,
-            &app.folder.run,
-            app.final_completion(name),
-            &cleanup,
-        )?;
-        process_logs.push(audit::process_log(
-            &root,
-            name,
-            event,
-            &app.folder.run,
-            own,
-            &cleanup,
-        )?);
-    }
-    let streams = vec![
-        audit::guardian_stream(&root, "stdout", &app.folder.run, &cleanup)?,
-        audit::guardian_stream(&root, "stderr", &app.folder.run, &cleanup)?,
-        audit::child_stream(
-            &root,
-            "shell",
-            &app.folder.run,
-            audit::StreamPolicy::Shell,
-            &cleanup,
-        )?,
-    ];
-    findings.extend(audit::check(&process_logs, &streams));
+    findings.extend(shell_only_audit(&root, &app, &cleanup)?);
     let filtered: Vec<_> = lines
         .iter()
         .filter(|line| {
@@ -863,31 +859,6 @@ fn run_inner(
     ];
     let reached = !checks.iter().any(|check| check.code == "HELD_REQUEST_SENT");
     if completed && reached && elapsed.is_some_and(|elapsed| elapsed <= 4_000_000_000) {
-        let pair = Pair::new("shell", "stand-in-core");
-        let mut table = page_links::table();
-        let rule = table[&Pair::new("core", "shell")].clone();
-        table.insert(pair.clone(), rule);
-        let mut expected = Vec::new();
-        for (index, helper) in helpers.iter().enumerate() {
-            let mut end = ExpectedEnd::new("shell", "stand-in-core", "shell", helper.process().pid);
-            end.required = Some(page_links::required(if index == 0 {
-                &["session.hello"]
-            } else {
-                &[
-                    "session.hello",
-                    "transport.command",
-                    "transport.stateChanged",
-                ]
-            }));
-            expected.push(end);
-        }
-        let mut guardian_end = ExpectedEnd::new("guardian", "test", "guardian", std::process::id());
-        guardian_end.required = Some(page_links::required(if reload {
-            &["session.hello", "diag.jobMembers", "diag.kill"]
-        } else {
-            &["session.hello", "diag.jobMembers"]
-        }));
-        expected.push(guardian_end);
         let pages = if reload {
             vec![
                 page_links::PageExpected::new("main", 1, 1, &["shell.qpcSync", "shell.openWindow"]),
@@ -920,51 +891,38 @@ fn run_inner(
                 page_links::PageExpected::new("w2", 1, 1, &["shell.qpcSync", "transport.command"]),
             ]
         };
-        let pages =
-            page_links::read(&lines, &pages).map_err(|error| cleanup.fail(error.to_string()))?;
-        let mut ends = verdict::read(&lines, &expected);
-        for end in &mut ends {
-            if end.pair.as_ref() == Some(&Pair::new("core", "shell")) {
-                if helpers
-                    .iter()
-                    .any(|helper| end.peer_pid == Some(helper.process().pid))
-                {
-                    end.pair = Some(pair.clone());
+        let judged = stand_in_verdict(
+            &lines,
+            &helpers,
+            StandInExpected {
+                first_helper: &["session.hello"],
+                later_helpers: &[
+                    "session.hello",
+                    "transport.command",
+                    "transport.stateChanged",
+                ],
+                guardian: if reload {
+                    &["session.hello", "diag.jobMembers", "diag.kill"]
                 } else {
-                    findings.push(utai_harness::finding::Finding::new(
-                        "HELD_UNEXPECTED_PEER",
-                        "shell counts name neither owned stand-in identity",
-                    ));
-                }
-            }
-        }
-        expected.extend(pages.expected);
-        ends.extend(pages.ends);
-        page_records = pages.records;
-        findings.extend(pages.findings);
-        let verdict = verdict::judge(
-            &ends,
-            &expected,
-            &table,
-            &verdict::Context {
-                tap_frames: 0,
-                path_json_bytes: 0,
-                members: held_sets
-                    .iter()
-                    .map(|held| held.members.len())
-                    .max()
-                    .unwrap_or(0) as u64,
+                    &["session.hello", "diag.jobMembers"]
+                },
+                pages,
+                unexpected_peer: (
+                    "HELD_UNEXPECTED_PEER",
+                    "shell counts name neither owned stand-in identity",
+                ),
             },
+            held_sets
+                .iter()
+                .map(|held| held.members.len())
+                .max()
+                .unwrap_or(0) as u64,
             &cleanup,
         )?;
-        sizes = verdict.rows;
-        link_rows = verdict.links;
-        findings.extend(
-            verdict
-                .findings
-                .into_iter()
-                .filter(|finding| finding.code != "LINK_BUDGET_INPUT"),
-        );
+        sizes = judged.sizes;
+        link_rows = judged.links;
+        page_records = judged.pages;
+        findings.extend(judged.findings);
     } else {
         not_asked.push(if reached {
             "final link/page verdict: held interval could not be established"
@@ -1006,5 +964,144 @@ fn run_inner(
         result,
         media,
         root_empty: remaining.is_empty(),
+    })
+}
+
+/// The log audit of a shell-only start: the guardian's and the shell's own logs, and the guardian's and the shell's
+/// streams. The held and stacked cases share it.
+pub(crate) fn shell_only_audit(
+    root: &std::path::Path,
+    app: &utai_harness::run::App,
+    wait: &utai_harness::Deadline,
+) -> utai_harness::Result<Vec<utai_harness::finding::Finding>> {
+    use utai_harness::audit;
+    let mut process_logs = Vec::new();
+    for (name, event) in [
+        ("guardian", "guardian.started"),
+        ("shell", "shell.policies"),
+    ] {
+        let own = utai_harness::logs::read(
+            &root.join("logs"),
+            name,
+            &app.folder.run,
+            app.final_completion(name),
+            wait,
+        )?;
+        process_logs.push(audit::process_log(
+            root,
+            name,
+            event,
+            &app.folder.run,
+            own,
+            wait,
+        )?);
+    }
+    let streams = vec![
+        audit::guardian_stream(root, "stdout", &app.folder.run, wait)?,
+        audit::guardian_stream(root, "stderr", &app.folder.run, wait)?,
+        audit::child_stream(
+            root,
+            "shell",
+            &app.folder.run,
+            audit::StreamPolicy::Shell,
+            wait,
+        )?,
+    ];
+    Ok(audit::check(&process_logs, &streams))
+}
+
+/// What the final link and page verdict of a start with the stand-in core expects.
+pub(crate) struct StandInExpected<'a> {
+    /// The methods that the first stand-in link must carry.
+    pub first_helper: &'a [&'a str],
+    /// The methods that each later stand-in link must carry.
+    pub later_helpers: &'a [&'a str],
+    /// The methods of the guardian-test link.
+    pub guardian: &'a [&'a str],
+    pub pages: Vec<crate::page_links::PageExpected>,
+    /// The code and detail of a shell count that names no owned stand-in identity.
+    pub unexpected_peer: (&'static str, &'static str),
+}
+/// The size rows, link rows, page records and findings of that verdict.
+pub(crate) struct StandInVerdict {
+    pub sizes: Vec<serde_json::Value>,
+    pub links: Vec<serde_json::Value>,
+    pub pages: Vec<serde_json::Value>,
+    pub findings: Vec<utai_harness::finding::Finding>,
+}
+/// The final link and page verdict of a start whose core is the stand-in: the shell's core link is judged as the
+/// `shell<->stand-in-core` pair under the core-shell rule. `members` is the largest held member count. The held and
+/// stacked cases share it.
+pub(crate) fn stand_in_verdict(
+    lines: &[Line],
+    helpers: &[utai_harness::end::ManagedProcess],
+    expected: StandInExpected,
+    members: u64,
+    wait: &utai_harness::Deadline,
+) -> utai_harness::Result<StandInVerdict> {
+    use crate::page_links;
+    use utai_harness::{
+        finding::Finding,
+        verdict::{self, ExpectedEnd, Pair},
+    };
+    let pair = Pair::new("shell", "stand-in-core");
+    let mut table = page_links::table();
+    let rule = table[&Pair::new("core", "shell")].clone();
+    table.insert(pair.clone(), rule);
+    let mut ends_expected = Vec::new();
+    for (index, helper) in helpers.iter().enumerate() {
+        let mut end = ExpectedEnd::new("shell", "stand-in-core", "shell", helper.process().pid);
+        end.required = Some(page_links::required(if index == 0 {
+            expected.first_helper
+        } else {
+            expected.later_helpers
+        }));
+        ends_expected.push(end);
+    }
+    let mut guardian_end = ExpectedEnd::new("guardian", "test", "guardian", std::process::id());
+    guardian_end.required = Some(page_links::required(expected.guardian));
+    ends_expected.push(guardian_end);
+    let pages =
+        page_links::read(lines, &expected.pages).map_err(|error| wait.fail(error.to_string()))?;
+    let mut ends = verdict::read(lines, &ends_expected);
+    let mut findings = Vec::new();
+    for end in &mut ends {
+        if end.pair.as_ref() == Some(&Pair::new("core", "shell")) {
+            if helpers
+                .iter()
+                .any(|helper| end.peer_pid == Some(helper.process().pid))
+            {
+                end.pair = Some(pair.clone());
+            } else {
+                let (code, detail) = expected.unexpected_peer;
+                findings.push(Finding::new(code, detail));
+            }
+        }
+    }
+    ends_expected.extend(pages.expected);
+    ends.extend(pages.ends);
+    findings.extend(pages.findings);
+    let judged = verdict::judge(
+        &ends,
+        &ends_expected,
+        &table,
+        &verdict::Context {
+            tap_frames: 0,
+            path_json_bytes: 0,
+            members,
+        },
+        wait,
+    )?;
+    findings.extend(
+        judged
+            .findings
+            .into_iter()
+            .filter(|finding| finding.code != "LINK_BUDGET_INPUT"),
+    );
+    Ok(StandInVerdict {
+        sizes: judged.rows,
+        links: judged.links,
+        pages: pages.records,
+        findings,
     })
 }

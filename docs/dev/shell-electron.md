@@ -39,11 +39,11 @@ shell A; the guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which she
 - Then the crash reporter (dumps in `webview/electron-45/Crashpad`, nothing uploaded), the switches that leave the
   engine without a network, `disable-features=CalculateNativeWinOcclusion` (logged as `shell.engineFeatures`), the
   sandbox for every renderer, the scheme of the pages and no application menu. The engine's native occlusion tracking
-  takes a window that another one covers completely for a hidden one; with it, such a window that lost its renderer
-  close to another window's loss reloaded a page that worked and talked to main, but UI Automation found only empty
-  panes in it. A second shell on the same data folder ends with code 1. The main window opens once `index.html` could
-  be read; the link to core starts after its `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the
-  first page has loaded.
+  takes a window that another one covers completely for a hidden one; with it, of two windows stacked exactly, the one
+  whose renderer was lost first, close to the other's loss, reloaded a page that worked and talked to main, but UI
+  Automation found only empty panes in it, the covered window and the one above alike. A second shell on the same data
+  folder ends with code 1. The main window opens once `index.html` could be read; the link to core starts after its
+  `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the first page has loaded.
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ python tools/dev/app_root.py --shell electron --out ROOT --programs TARGET/relea
 
 For the [drill kit](drill-kit.md), assemble ROOT with diagnostic guardian, core and audio in PROGRAMS and the
 slice page in place of the ordinary pages. FILE is the separate debug audio build with `diag,leak-samples`.
-The held cases need `stand-in-core.exe` beside the kit, outside ROOT.
+The held and stacked cases need `stand-in-core.exe` beside the kit, outside ROOT.
 
 ```sh
 python tools/dev/app_root.py --shell electron --out ROOT --programs PROGRAMS --runtime ASSEMBLED --ui WORK/slice-page
@@ -142,7 +142,14 @@ slice-e2e engine --shell electron --case browser --app-root ROOT
 slice-e2e engine --shell electron --case renderer --app-root ROOT
 slice-e2e engine --shell electron --case held-reload --app-root ROOT
 slice-e2e engine --shell electron --case held-close --app-root ROOT
+slice-e2e engine --shell electron --case stacked-reload --app-root ROOT
 ```
+
+`stacked-reload` lays w2 exactly over main and ends the renderers of both windows close together. It re-checks on every
+Electron upgrade the engine's defect that `disable-features=CalculateNativeWinOcclusion` avoids (see "Start"): of two
+windows stacked exactly, the one whose renderer is lost first, close to the other's loss, reloads without a UI
+Automation tree. Run it on a machine whose display scale is 100 %: at another scale the placement can pass without an
+exact cover, and the case then tests nothing (see "Stacked reload" in [drill-kit.md](drill-kit.md)).
 
 `tools/ci/run_shell_electron.py --work WORK --programs TARGET/debug --electron ZIP` runs, as CI does, the package's
 lint, lint controls, type check and unit tests, the pipe tests, the build of the two scripts, the assembly and the

@@ -152,3 +152,151 @@ fn hidden_minimized_console_is_found() {
 fn visible_console_handoff_is_found() {
     console_case(utai_drill_kit::launch::Mode::VisibleConsole, true);
 }
+
+/// The stacked case's placement on a real hidden desktop, with two plain windows of a thread of this test.
+#[test]
+fn stacked_placement_covers_one_window_with_another() {
+    use std::{
+        ffi::OsStr,
+        os::windows::ffi::OsStrExt,
+        ptr,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+    use utai_drill_kit::desktop::{self, Desktop};
+    use windows_sys::Win32::{
+        Foundation::GetLastError,
+        System::{
+            StationsAndDesktops::{
+                CloseDesktop, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS,
+                GetThreadDesktop, OpenDesktopW, SetThreadDesktop,
+            },
+            Threading::GetCurrentThreadId,
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+            TranslateMessage, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        },
+    };
+    let run = utai_ipc::RunId::generate().unwrap();
+    let mut desktop = Desktop::create(run.as_str()).unwrap_or_else(|error| panic!("{error}"));
+    let name: Vec<u16> = OsStr::new(&desktop.hidden_name)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (send, receive) = mpsc::channel();
+    let ending = stop.clone();
+    // The windows' own thread serves the messages that the placement thread's calls send to them.
+    let owner = thread::spawn(move || {
+        let last = |call: &'static str| {
+            // SAFETY: Read this thread's immediately preceding error.
+            (call, unsafe { GetLastError() })
+        };
+        // SAFETY: Read the id of this new thread.
+        let id = unsafe { GetCurrentThreadId() };
+        // SAFETY: Borrow this thread's desktop before attaching it to another one.
+        let own = unsafe { GetThreadDesktop(id) };
+        // SAFETY: A terminated desktop name on this window station; the rights are named.
+        let hidden = unsafe {
+            OpenDesktopW(
+                name.as_ptr(),
+                0,
+                0,
+                DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS,
+            )
+        };
+        if own.is_null() || hidden.is_null() {
+            let _ = send.send(Err(last("GetThreadDesktop or OpenDesktopW")));
+            return;
+        }
+        // SAFETY: This thread owns no window yet.
+        if unsafe { SetThreadDesktop(hidden) } == 0 {
+            let _ = send.send(Err(last("SetThreadDesktop hidden")));
+            return;
+        }
+        let class: Vec<u16> = OsStr::new("STATIC").encode_wide().chain(Some(0)).collect();
+        let mut windows = Vec::new();
+        for (x, y) in [(40, 60), (600, 420)] {
+            // SAFETY: A system class with null parent, menu and instance; the window belongs to this thread.
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    x,
+                    y,
+                    480,
+                    320,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            };
+            if window.is_null() {
+                let _ = send.send(Err(last("CreateWindowExW")));
+                return;
+            }
+            windows.push(window);
+        }
+        // A new window goes to the top of the z-order, so the one created first lies below: it becomes the covering
+        // window, which the placement must raise.
+        let _ = send.send(Ok([windows[1] as isize, windows[0] as isize]));
+        let mut message = MSG::default();
+        while !ending.load(Ordering::SeqCst) {
+            // SAFETY: A writable message record; any window of this thread.
+            while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                // SAFETY: The message just removed from this thread's queue.
+                unsafe { TranslateMessage(&message) };
+                // SAFETY: The same message, for a window of this thread.
+                unsafe { DispatchMessageW(&message) };
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        for window in windows {
+            // SAFETY: A window that this thread created.
+            unsafe { DestroyWindow(window) };
+        }
+        // SAFETY: The thread has no window left, so it may return to its own desktop.
+        unsafe { SetThreadDesktop(own) };
+        // SAFETY: The handle opened above, which no thread uses any longer.
+        unsafe { CloseDesktop(hidden) };
+    });
+    let [lower, upper] = receive
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap_or_else(|(call, number)| panic!("{call}: Win32 {number}"));
+    let limit = Duration::from_secs(5);
+    // At the start the covering window lies below the other one, and the two do not overlap.
+    let start = desktop::place(&desktop.hidden_name, lower, upper, false, limit);
+    println!("start {}", start.json());
+    assert_eq!(start.failed, None);
+    assert_eq!(start.upper_above, Some(false));
+    let placed = desktop::place(&desktop.hidden_name, lower, upper, true, limit);
+    println!("placed {}", placed.json());
+    assert_eq!(placed.problem(), None);
+    // The move raised it and laid it exactly on the lower window's rectangle, which did not move.
+    assert_eq!(placed.upper_above, Some(true));
+    assert_eq!(placed.lower, Some([600, 420, 1080, 740]));
+    assert_eq!(placed.upper, placed.lower);
+    let checked = desktop::place(&desktop.hidden_name, lower, upper, false, limit);
+    assert_eq!(checked.problem(), None);
+    assert_eq!(checked.lower, placed.lower);
+    // The other way round the covering window lies below: not covered.
+    let swapped = desktop::place(&desktop.hidden_name, upper, lower, false, limit);
+    assert_eq!(swapped.upper_above, Some(false));
+    assert!(swapped.problem().is_some());
+    stop.store(true, Ordering::SeqCst);
+    owner.join().unwrap();
+    // Windows that ended give the stale-handle error.
+    let gone = desktop::place(&desktop.hidden_name, lower, upper, false, limit);
+    assert_eq!(gone.failed, Some(("GetWindowRect lower", 1400)));
+    desktop.close().unwrap_or_else(|error| panic!("{error}"));
+}

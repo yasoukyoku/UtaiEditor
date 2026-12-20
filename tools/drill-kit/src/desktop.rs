@@ -87,16 +87,79 @@ pub fn judge(
 pub fn stale_window(number: Option<u32>, gone: bool) -> bool {
     number == Some(1400) && gone
 }
+
+/// Two top-level windows as one thread on their desktop read them: the upper one must cover the lower one exactly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// Whether the upper window was moved onto the lower one's rectangle before the read-back.
+    pub moved: bool,
+    /// Left, top, right and bottom, read by the same thread after any move.
+    pub lower: Option<[i32; 4]>,
+    pub upper: Option<[i32; 4]>,
+    /// Whether walking up the z-order from the lower window met the upper one.
+    pub upper_above: Option<bool>,
+    /// The first call that failed, with its error number; 0 when the failure has none (a placement thread that
+    /// ended without a result).
+    pub failed: Option<(&'static str, u32)>,
+}
+impl Placement {
+    /// Why the upper window does not cover the lower one, or `None` when it does.
+    pub fn problem(&self) -> Option<String> {
+        match self.failed {
+            Some((call, 0)) => return Some(call.into()),
+            Some((call, number)) => return Some(format!("{call}: Win32 {number}")),
+            None => {}
+        }
+        match (self.lower, self.upper) {
+            (Some(lower), Some(upper))
+                if lower == upper && lower[2] > lower[0] && lower[3] > lower[1] => {}
+            (lower, upper) => {
+                return Some(format!(
+                    "the rectangles differ or are empty: lower {lower:?}, upper {upper:?}"
+                ));
+            }
+        }
+        if self.upper_above != Some(true) {
+            return Some("the upper window is not above the lower one in the z-order".into());
+        }
+        None
+    }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"moved":self.moved,"lower":self.lower,"upper":self.upper,"upperAbove":self.upper_above,"failedCall":self.failed.map(|(call,_)|call),"errorNumber":self.failed.and_then(|(_,number)|(number != 0).then_some(number)),"holds":self.problem().is_none()})
+    }
+}
+/// The placement thread's result as the caller receives it. No result within the limit fails with error 1460
+/// (ERROR_TIMEOUT), and the thread may then stay attached to the hidden desktop until its call returns; a thread
+/// that ended without a result (it panicked) is a failure of its own, without an error number.
+pub fn placement_received(
+    received: Result<Placement, std::sync::mpsc::RecvTimeoutError>,
+    moved: bool,
+) -> Placement {
+    let failed = match received {
+        Ok(placement) => return placement,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => ("placement thread result", 1460),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            ("placement thread ended without a result", 0)
+        }
+    };
+    Placement {
+        moved,
+        failed: Some(failed),
+        ..Placement::default()
+    }
+}
 #[cfg(windows)]
 mod windows {
     use super::*;
     use crate::Error;
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr, sync::mpsc, thread, time::Duration};
     use windows_sys::Win32::{
-        Foundation::{GetLastError, HWND, LPARAM, SetLastError},
+        Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
         System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
         UI::WindowsAndMessaging::{
-            GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+            GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId, HWND_TOP, IsWindow, IsWindowVisible, SWP_NOACTIVATE,
+            SWP_NOOWNERZORDER, SetWindowPos,
         },
     };
     fn last(call: &'static str) -> Error {
@@ -141,6 +204,8 @@ mod windows {
         pub callbacks: usize,
         pub stale_skipped: usize,
         pub windows: Vec<Window>,
+        /// The top-level handle of each entry of `windows`, at the same index.
+        pub handles: Vec<isize>,
     }
     impl Desktop {
         pub fn create(run: &str) -> Result<Self, Error> {
@@ -224,6 +289,7 @@ mod windows {
     struct Capture {
         name: String,
         windows: Vec<Window>,
+        handles: Vec<isize>,
         error: Option<Error>,
         callbacks: usize,
         stale_skipped: usize,
@@ -274,6 +340,7 @@ mod windows {
         match result {
             Ok(window) => {
                 capture.windows.push(window);
+                capture.handles.push(handle as isize);
                 1
             }
             Err(error) => {
@@ -293,6 +360,7 @@ mod windows {
         let mut capture = Capture {
             name: name.into(),
             windows: Vec::new(),
+            handles: Vec::new(),
             error: None,
             callbacks: 0,
             stale_skipped: 0,
@@ -322,8 +390,155 @@ mod windows {
             callbacks: capture.callbacks,
             stale_skipped: capture.stale_skipped,
             windows: capture.windows,
+            handles: capture.handles,
         })
+    }
+
+    /// Covers `lower` with `upper` (when `move_upper`) and reads both back, on a short-lived thread of its own that
+    /// attaches itself to the named desktop: window messages do not cross desktops, and the kit's other threads stay on
+    /// the caller's desktop. The thread returns to its own desktop and closes the opened handle before it ends. If
+    /// that return fails, the thread ends while still attached and the opened handle stays open until the kit's
+    /// process ends; the failed call is recorded. It never switches the visible desktop and never activates a window.
+    /// Without a result within `limit` the placement fails with error 1460 (ERROR_TIMEOUT), and the round goes on
+    /// while the thread may stay attached until its call returns; a thread that ended without a result (it panicked)
+    /// is recorded as such (`placement_received`).
+    pub fn place(
+        desktop: &str,
+        lower: isize,
+        upper: isize,
+        move_upper: bool,
+        limit: Duration,
+    ) -> Placement {
+        let name: Vec<u16> = OsStr::new(desktop).encode_wide().chain(Some(0)).collect();
+        let failed = |call, number| Placement {
+            moved: move_upper,
+            failed: Some((call, number)),
+            ..Placement::default()
+        };
+        let (send, receive) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("stacked-placement".into())
+            .spawn(move || {
+                let _ = send.send(place_here(&name, lower, upper, move_upper));
+            });
+        if let Err(error) = spawned {
+            return failed(
+                "CreateThread placement",
+                error.raw_os_error().unwrap_or(0) as u32,
+            );
+        }
+        placement_received(receive.recv_timeout(limit), move_upper)
+    }
+    fn last_number() -> u32 {
+        // SAFETY: Read this thread's immediately preceding error.
+        unsafe { GetLastError() }
+    }
+    fn place_here(name: &[u16], lower: isize, upper: isize, move_upper: bool) -> Placement {
+        let mut placement = Placement {
+            moved: move_upper,
+            ..Placement::default()
+        };
+        // SAFETY: Read the id of this new, windowless thread.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: Borrow this thread's own desktop before attaching it to another one.
+        let own = unsafe { GetThreadDesktop(thread) };
+        if own.is_null() {
+            placement.failed = Some(("GetThreadDesktop", last_number()));
+            return placement;
+        }
+        // SAFETY: A terminated desktop name on this process's window station; the rights are named, not generic.
+        let hidden = unsafe {
+            OpenDesktopW(
+                name.as_ptr(),
+                0,
+                0,
+                DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS,
+            )
+        };
+        if hidden.is_null() {
+            placement.failed = Some(("OpenDesktopW", last_number()));
+            return placement;
+        }
+        // SAFETY: This thread owns no window and no hook, so it may change its desktop; no desktop is activated.
+        if unsafe { SetThreadDesktop(hidden) } == 0 {
+            placement.failed = Some(("SetThreadDesktop hidden", last_number()));
+        } else {
+            read_placement(&mut placement, lower as HWND, upper as HWND, move_upper);
+            // SAFETY: Return to the borrowed original desktop; the thread still owns no window.
+            if unsafe { SetThreadDesktop(own) } == 0 {
+                // The thread still uses the opened handle, so it cannot be closed here. The handle belongs to the
+                // process, not to the thread: it stays open until the kit's process ends.
+                placement
+                    .failed
+                    .get_or_insert(("SetThreadDesktop original", last_number()));
+                return placement;
+            }
+        }
+        // SAFETY: The handle opened above, which no thread uses any longer.
+        if unsafe { CloseDesktop(hidden) } == 0 {
+            placement
+                .failed
+                .get_or_insert(("CloseDesktop opened", last_number()));
+        }
+        placement
+    }
+    fn rectangle(window: HWND, call: &'static str) -> Result<[i32; 4], (&'static str, u32)> {
+        let mut rect = RECT::default();
+        // SAFETY: A window handle and a writable rectangle; a stale handle fails with its error number.
+        if unsafe { GetWindowRect(window, &mut rect) } == 0 {
+            return Err((call, last_number()));
+        }
+        Ok([rect.left, rect.top, rect.right, rect.bottom])
+    }
+    fn read_placement(placement: &mut Placement, lower: HWND, upper: HWND, move_upper: bool) {
+        let result = (|| {
+            if move_upper {
+                let [left, top, right, bottom] = rectangle(lower, "GetWindowRect lower")?;
+                // SAFETY: Moves a top-level window of this desktop to the top of the z-order without activating it.
+                if unsafe {
+                    SetWindowPos(
+                        upper,
+                        HWND_TOP,
+                        left,
+                        top,
+                        right - left,
+                        bottom - top,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    )
+                } == 0
+                {
+                    return Err(("SetWindowPos", last_number()));
+                }
+            }
+            placement.lower = Some(rectangle(lower, "GetWindowRect lower")?);
+            placement.upper = Some(rectangle(upper, "GetWindowRect upper")?);
+            let mut current = lower;
+            let mut above = false;
+            for _ in 0..4096 {
+                // SAFETY: Clear this thread's error so that a null answer tells the top from a failure.
+                unsafe { SetLastError(0) };
+                // SAFETY: A window handle; the answer is the window above it, or null at the top.
+                let previous = unsafe { GetWindow(current, GW_HWNDPREV) };
+                if previous.is_null() {
+                    let number = last_number();
+                    if number != 0 {
+                        return Err(("GetWindow GW_HWNDPREV", number));
+                    }
+                    break;
+                }
+                if previous == upper {
+                    above = true;
+                    break;
+                }
+                current = previous;
+            }
+            placement.upper_above = Some(above);
+            Ok(())
+        })();
+        if let Err(failed) = result {
+            placement.failed = Some(failed);
+        }
     }
 }
 #[cfg(windows)]
-pub use windows::{Desktop, Enumeration};
+pub use windows::{Desktop, Enumeration, place};

@@ -11,7 +11,8 @@ use utai_drill_kit::{
 };
 
 const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
-const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|held-reload|held-close --app-root ROOT [--shell tauri|electron]";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|held-reload|held-close|stacked-reload --app-root ROOT [--shell tauri|electron]";
+const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, held-reload, held-close or stacked-reload";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
     use std::{collections::BTreeMap, fs, io::Write};
@@ -185,38 +186,40 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
             _ => return Err(ENGINE_USAGE.into()),
         }
     }
+    // The case is known before the layout is read, so that a wrong case is refused the same way in every root.
+    let case = match case {
+        Some(case @ ("browser" | "renderer" | "held-reload" | "held-close" | "stacked-reload")) => {
+            case
+        }
+        _ => return Err(ENGINE_CASES.into()),
+    };
     let root = root.ok_or("arguments: engine requires --app-root ROOT")?;
     let layout = shell_layout::read(
         &root,
         env!("CARGO_PKG_VERSION"),
         kind.unwrap_or(ShellKind::Tauri),
     )?;
-    let outcome =
-        match case {
-            Some("browser") => utai_drill_kit::engine::run_browser(&root, &layout),
-            Some("renderer") => utai_drill_kit::engine::run_renderer(&root, &layout),
-            Some("held-reload" | "held-close") => {
-                let executable = std::env::current_exe().map_err(|error| {
-                    format!(
-                        "GetModuleFileNameW OS {}",
-                        error.raw_os_error().unwrap_or(0)
-                    )
-                })?;
-                let helper = executable
-                    .parent()
-                    .ok_or("program folder missing")?
-                    .join("stand-in-core.exe");
-                utai_drill_kit::held::run(&root, &helper, &layout, case == Some("held-reload"))
-            }
-            _ => return Err(
-                "arguments: engine requires --case browser, renderer, held-reload or held-close"
-                    .into(),
-            ),
-        }
-        .map_err(|error| error.to_string())?;
+    let stand_in = || -> Result<PathBuf, String> {
+        let executable = std::env::current_exe().map_err(|error| {
+            format!(
+                "GetModuleFileNameW OS {}",
+                error.raw_os_error().unwrap_or(0)
+            )
+        })?;
+        Ok(executable
+            .parent()
+            .ok_or("program folder missing")?
+            .join("stand-in-core.exe"))
+    };
+    let outcome = match case {
+        "browser" => utai_drill_kit::engine::run_browser(&root, &layout),
+        "renderer" => utai_drill_kit::engine::run_renderer(&root, &layout),
+        "stacked-reload" => utai_drill_kit::stacked::run(&root, &stand_in()?, &layout),
+        _ => utai_drill_kit::held::run(&root, &stand_in()?, &layout, case == "held-reload"),
+    }
+    .map_err(|error| error.to_string())?;
     println!(
-        "{} {}",
-        case.unwrap_or("engine"),
+        "{case} {}",
         outcome
             .media
             .file_name()
@@ -225,11 +228,8 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     );
     if let Some(checks) = outcome.result["checks"].as_array() {
         for check in checks {
-            println!(
-                "{} {}",
-                check["result"].as_str().unwrap_or("could not judge"),
-                check["code"].as_str().unwrap_or("UNKNOWN")
-            );
+            // The stacked case names the round, its order and the window of each check.
+            println!("{}", utai_drill_kit::check_line(check));
         }
     }
     if let Some(items) = outcome.result["notAsked"].as_array() {

@@ -61,6 +61,13 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
         ],
         vec![
             "engine".into(),
+            "--case".into(),
+            "stacked-reload".into(),
+            "--app-root".into(),
+            electron.to_string_lossy().into(),
+        ],
+        vec![
+            "engine".into(),
             "--shell".into(),
             "electron".into(),
             "--shell".into(),
@@ -98,4 +105,32 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
         assert!(!text.contains(&root.to_string_lossy().replace('\\', "/")));
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_stacked_reload() {
+    let absent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli-case-{}", std::process::id()))
+        .join("absent");
+    let absent_text = absent.to_string_lossy().into_owned();
+    for args in [
+        vec!["engine", "--case", "stacked", "--app-root", &absent_text],
+        vec!["engine", "--app-root", &absent_text, "--shell", "electron"],
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_slice-e2e"));
+        command.args(&args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("could not begin"), "{text}");
+        assert!(text.contains("stacked-reload"), "{text}");
+        assert!(!text.contains("app root"), "{text}");
+        assert!(!text.contains(&absent_text));
+        assert!(!text.contains(&absent_text.replace('\\', "/")));
+    }
 }
