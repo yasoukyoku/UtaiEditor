@@ -37,9 +37,13 @@ shell A; the guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which she
   version with the one that was built in, and the data folder with `<app root>/webview/electron-45`; `policies` is
   always empty and `shell.policies` says that this engine reads none.
 - Then the crash reporter (dumps in `webview/electron-45/Crashpad`, nothing uploaded), the switches that leave the
-  engine without a network, the sandbox for every renderer, the scheme of the pages and no application menu. A second
-  shell on the same data folder ends with code 1. The main window opens once `index.html` could be read; the link to
-  core starts after its `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the first page has loaded.
+  engine without a network, `disable-features=CalculateNativeWinOcclusion` (logged as `shell.engineFeatures`), the
+  sandbox for every renderer, the scheme of the pages and no application menu. The engine's native occlusion tracking
+  takes a window that another one covers completely for a hidden one; with it, such a window that lost its renderer
+  close to another window's loss reloaded a page that worked and talked to main, but UI Automation found only empty
+  panes in it. A second shell on the same data folder ends with code 1. The main window opens once `index.html` could
+  be read; the link to core starts after its `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the
+  first page has loaded.
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
@@ -60,6 +64,9 @@ same as for the other processes. A write to a pipe returns on Windows when it is
 end arrives; the price is that main waits when the guardian does not read.
 
 - `tid` is 0: Node knows no id of its thread.
+- `shell.engineFeatures` (info) is shell B's own: it follows `shell.pinCheck` and lists in `disabled` the features of
+  the engine that the shell turns off, today `CalculateNativeWinOcclusion`. The first lines of a start without a link to
+  core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`, `core.disabled` and `window.opened`.
 - `shell.policies` and `shell.panic` have sentences of their own. Nine of shell A's events cannot occur here:
   `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`, `relay.reentered`,
   `core.linkNotStarted`, `core.linkFailed`, and `window.notClosed`: Electron itself closes a window whose page calls
@@ -164,13 +171,12 @@ Two scripts start the assembled program and need Windows:
 - Main has no watch over itself: the start limit is a timer of the thread that may hang.
 - Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
   the shell again; an error in the link's own code ends it in the same way, where shell A keeps its windows.
-- Without the switch above, the engine turns its accessibility on only for the assistive programs that it detects.
-  On a test machine a System.Windows.Automation client was detected; which programs find empty windows is not settled.
-- Two renderers that end close together can leave the window that lost its renderer first without a working UI
-  Automation tree, with or without the switch: its new page works and talks to main, but UI Automation finds only empty
-  panes, or in one run the new page's first state, which no longer changed; a read soon after the losses may not
-  return. On a test machine this happened whenever the shell saw the two losses 1 to 168 ms apart, and not at 310 ms or
-  more. Loading the page again, at once or 1.5 s later, does not bring the tree back; that window's next loss of its
-  renderer on its own does. The drill kit's held reload ends renderers one at a time for this reason.
+- Without the accessibility switch above, the engine turns its accessibility on only for the assistive programs that it
+  detects. On a test machine a System.Windows.Automation client was detected; which programs find empty windows is not
+  settled.
+- With the occlusion tracking off, a window that another one covers completely, and that is not minimized, is no longer
+  taken for a hidden one, so a page that draws every frame keeps drawing. A test app that drew a full-window canvas
+  every frame cost, in two stacked windows, 19.4 % of one core with the switch and 12.2 % without it, about as much as
+  in two windows side by side (17.2 %). A minimized window still stops drawing.
 - Main does not know the pid of the pipe's server (the hello's is logged), its own exact start time, the window of a
   lost helper, or why a fail-fast end happened, since such an end leaves no dump.

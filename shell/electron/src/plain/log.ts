@@ -18,6 +18,7 @@ const EVENTS = {
   "shell.failed": ["error", "The shell ends because a window or the engine failed."],
   [SHELL_REFUSED]: ["error", "The shell refused to start."],
   [SHELL_PIN_CHECK]: ["info", "The web engine was compared with the bundled one."],
+  "shell.engineFeatures": ["info", "The web engine starts with these features turned off."],
   [SHELL_RENDERER_GONE]: ["warn", "A process of the web engine ended or stopped."],
   [SHELL_UI_AUDIO_EMITTED]: ["error", "A page of the UI plays audio."],
   "window.opened": ["info", "A window was opened."],

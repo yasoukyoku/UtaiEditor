@@ -581,9 +581,10 @@ fn run_inner(
                 let losses_before = losses(&app.logs("shell", &overall)?);
                 for (ended, process) in renderers.iter().enumerate() {
                     if ended > 0 {
-                        // On shell B two renderers that end within a few hundred milliseconds can leave the window that
-                        // lost its renderer first without its UI Automation tree (shell-electron.md). The next one ends
-                        // after as many new loss lines as renderers ended so far, and one second more. Without them
+                        // On shell B two renderers that ended within a few hundred milliseconds could leave the window
+                        // that lost its renderer first without its UI Automation tree, until the shell turned off the
+                        // engine's native occlusion tracking ("Start" in shell-electron.md). The next one ends after
+                        // as many new loss lines as renderers ended so far, and one second more. Without them
                         // after five seconds (a renderer that serves no window, or a slow shell) the ends go on, and
                         // the old w2 page's end is judged below as before.
                         let reported = overall.capped(
