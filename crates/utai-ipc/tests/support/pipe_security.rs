@@ -484,6 +484,16 @@ fn low_integrity_token() -> OwnedHandle {
     assert_ne!(result, 0, "SetTokenInformation: {:?}", io::Error::last_os_error());
     duplicate
 }
+/// A product listener of `name` that this thread creates while it impersonates a token at low
+/// integrity, so that its pipe carries a low mandatory label.
+fn low_integrity_listener(name: &PipeName) -> PipeListener {
+    let low = low_integrity_token();
+    // SAFETY: This thread owns the token until after the guarded reversion.
+    let result = unsafe { ImpersonateLoggedOnUser(low.as_raw_handle()) };
+    assert_ne!(result, 0, "ImpersonateLoggedOnUser: {:?}", io::Error::last_os_error());
+    let _revert = Revert;
+    PipeListener::new(name.clone(), "core", None).unwrap()
+}
 /// A product listener that a thread at low integrity creates stands in for a squatter that
 /// runs sandboxed as the same user: its pipe is owned by the user like any other, but it
 /// carries a low mandatory label, which a client at medium integrity refuses.
@@ -498,14 +508,7 @@ fn client_refuses_a_pipe_below_its_integrity() {
     }
     let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
     let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Core);
-    let low = low_integrity_token();
-    let listener = {
-        // SAFETY: This thread owns the token until after the guarded reversion.
-        let result = unsafe { ImpersonateLoggedOnUser(low.as_raw_handle()) };
-        assert_ne!(result, 0, "ImpersonateLoggedOnUser: {:?}", io::Error::last_os_error());
-        let _revert = Revert;
-        PipeListener::new(name.clone(), "core", None).unwrap()
-    };
+    let listener = low_integrity_listener(&name);
     let refused = connect(&name, "shell", Some("core"), deadline())
         .err()
         .expect("a pipe below this process's integrity was accepted");
@@ -518,6 +521,56 @@ fn client_refuses_a_pipe_below_its_integrity() {
     );
     drop(listener);
     println!("pipe label check: low-integrity pipe refused=1");
+}
+/// The same squatter, refused by the call that gives the handle instead of a stream.
+#[test]
+fn connect_handle_refuses_a_pipe_below_its_integrity() {
+    let _watchdog = support::Watchdog::new(
+        "pipe label check of connect_handle",
+        std::time::Duration::from_secs(20),
+    );
+    if app_container() {
+        println!(
+            "not checked: AppContainer: pipe::tests::connect_handle_refuses_a_pipe_below_its_integrity: the process runs at low integrity itself"
+        );
+        return;
+    }
+    let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Core);
+    let listener = low_integrity_listener(&name);
+    let refused = connect_handle(&name, "shell", Some("core"), deadline())
+        .expect_err("connect_handle accepted a pipe below this process's integrity");
+    assert_eq!(refused.code, "IPC_CONNECTION_FAILED");
+    assert_eq!(refused.params["component"], "core");
+    assert_eq!(refused.params["os_error"], ERROR_ACCESS_DENIED);
+    assert_eq!(
+        refused.english_detail,
+        "pipe integrity is below this process: Win32 5"
+    );
+    drop(listener);
+    println!("pipe label check of connect_handle: low-integrity pipe refused=1");
+}
+/// An accepted pipe gives the handle and the pid of its server, which is this process here; the
+/// handle is a working client of the listener and is not inheritable. In one process the server's
+/// pid equals the client's: `tests/pipe_process.rs` checks it with a listener in a child process.
+#[test]
+fn connect_handle_gives_the_server_pid_and_the_handle() {
+    let _watchdog = support::Watchdog::new(
+        "connect_handle server pid",
+        std::time::Duration::from_secs(20),
+    );
+    let deadline = || Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Core);
+    let mut listener = PipeListener::new(name.clone(), "core", None).unwrap();
+    let (handle, server) = connect_handle(&name, "shell", Some("core"), deadline()).unwrap();
+    assert_eq!(server, std::process::id());
+    assert_not_inheritable(&handle, "connect_handle");
+    let accepted = listener.accept(deadline()).unwrap().unwrap();
+    let (_, mut writer, _) = PipeStream::from_handle(handle, false).unwrap().split();
+    writer.write_all(b"x", deadline()).unwrap();
+    let (mut reader, _, _) = accepted.split();
+    assert_eq!(reader.read(&mut [0], deadline()).unwrap(), 1);
+    println!("connect_handle: server pid of an accepted pipe=1, handle carried a byte=1");
 }
 /// The listener of this test stands in for a squatter: the client is told to expect
 /// LocalSystem as owner, so the pipe, owned by the current user, belongs to another
@@ -537,8 +590,7 @@ fn client_refuses_and_closes_a_pipe_of_another_owner() {
     }
     assert!(!foreign.same(&UserSid::current().unwrap()));
     let refused = open_owned_by(&name, "core", &foreign, deadline())
-        .err()
-        .expect("a pipe of another owner was accepted");
+        .expect_err("a pipe of another owner was accepted");
     assert_eq!(refused.code, "IPC_CONNECTION_FAILED");
     assert_eq!(refused.params["component"], "core");
     assert_eq!(refused.params["os_error"], ERROR_ACCESS_DENIED);

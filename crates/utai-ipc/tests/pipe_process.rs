@@ -123,3 +123,22 @@ fn killed_server_releases_name_with_old_client_alive() {
     drop((old_client, client));
     println!("server killed with old client held=1, replacement listener accepted=1");
 }
+/// In one process the server's pid cannot be told from the client's; here the listener is a
+/// child process, so only the pid of the pipe's server passes.
+#[test]
+fn connect_handle_gives_the_pid_of_a_server_in_another_process() {
+    let _watchdog = support::Watchdog::new(
+        "connect_handle pid of a child server",
+        Duration::from_secs(20),
+    );
+    let run = RunId::generate().unwrap();
+    let name = PipeName::new(&run, PipeSuffix::Guardian);
+    let (server, mut output) = child("listener", &run);
+    ready(&mut output);
+    let deadline = Some(Instant::now() + Duration::from_secs(5));
+    let (handle, pid) = connect_handle(&name, "test", Some("guardian"), deadline).unwrap();
+    assert_eq!(pid, server.0.id());
+    assert_ne!(pid, std::process::id());
+    drop((handle, server));
+    println!("connect_handle: pid of a server in a child process=1");
+}

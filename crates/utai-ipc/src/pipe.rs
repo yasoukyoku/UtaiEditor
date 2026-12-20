@@ -208,6 +208,23 @@ fn write_error(error: io::Error) -> io::Error {
         _ => error,
     }
 }
+/// The pid of the process at the other end of a connected pipe: the client's on the server's handle, the
+/// server's on a client's handle.
+fn peer_process_id(handle: &OwnedHandle, server_side: bool) -> io::Result<u32> {
+    let mut peer = 0;
+    // SAFETY: The handle is a live named pipe; peer points to writable storage.
+    let result = unsafe {
+        if server_side {
+            GetNamedPipeClientProcessId(handle.as_raw_handle(), &mut peer)
+        } else {
+            GetNamedPipeServerProcessId(handle.as_raw_handle(), &mut peer)
+        }
+    };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(peer)
+}
 
 pub struct PipeStream {
     handle: Arc<Handle>,
@@ -223,18 +240,11 @@ impl PipeStream {
     /// belongs to a named pipe. Ownership transfers even if setup fails.
     pub fn from_handle(handle: OwnedHandle, server_side: bool) -> io::Result<Self> {
         let created_at = Instant::now();
-        let mut peer = 0;
-        // SAFETY: The handle is a live named pipe; peer points to writable storage.
-        let result = unsafe {
-            if server_side {
-                GetNamedPipeClientProcessId(handle.as_raw_handle(), &mut peer)
-            } else {
-                GetNamedPipeServerProcessId(handle.as_raw_handle(), &mut peer)
-            }
-        };
-        if result == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let peer = peer_process_id(&handle, server_side)?;
+        Self::with_peer(handle, peer, created_at)
+    }
+    /// Wrap a handle whose peer's pid has already been read.
+    fn with_peer(handle: OwnedHandle, peer: u32, created_at: Instant) -> io::Result<Self> {
         Ok(Self {
             handle: Arc::new(Handle {
                 pipe: handle,
@@ -508,19 +518,36 @@ pub fn connect(
     deadline: Option<Instant>,
 ) -> Result<PipeStream, ErrorObject> {
     let peer = expected_peer.unwrap_or("unknown");
+    let (handle, server) = connect_handle(name, local_role, expected_peer, deadline)?;
+    PipeStream::with_peer(handle, server, Instant::now())
+        .map_err(|e| failed(peer, "client pipe setup", e))
+}
+/// Open a pipe as [`connect`] does, with the same checks, refusals and error objects, and give
+/// the checked handle and the pid of the pipe's server instead of a [`PipeStream`].
+///
+/// The handle is a duplex client handle opened with `FILE_FLAG_OVERLAPPED` and identification
+/// level only, not inheritable, for a caller that does its own I/O on it.
+pub fn connect_handle(
+    name: &PipeName,
+    local_role: &str,
+    expected_peer: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<(OwnedHandle, u32), ErrorObject> {
+    let peer = expected_peer.unwrap_or("unknown");
     if local_role.is_empty() {
         return Err(malformed(local_role, "local role must not be empty"));
     }
     let user = UserSid::current().map_err(|e| failed(peer, "pipe owner check", e))?;
     open_owned_by(name, peer, &user, deadline)
 }
-/// Open the name and keep the handle only when `owner` owns the pipe.
+/// Open the name and keep the handle only when `owner` owns the pipe; give it with the
+/// server's pid.
 fn open_owned_by(
     name: &PipeName,
     peer: &str,
     owner: &UserSid,
     deadline: Option<Instant>,
-) -> Result<PipeStream, ErrorObject> {
+) -> Result<(OwnedHandle, u32), ErrorObject> {
     let started = Instant::now();
     loop {
         // SAFETY: The name is checked at construction. Identification prevents server impersonation at higher privilege.
@@ -555,8 +582,9 @@ fn open_owned_by(
                     "pipe integrity is below this process: Win32 5",
                 ));
             }
-            return PipeStream::from_handle(handle, false)
-                .map_err(|e| failed(peer, "client pipe setup", e));
+            let server = peer_process_id(&handle, false)
+                .map_err(|e| failed(peer, "client pipe setup", e))?;
+            return Ok((handle, server));
         }
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) {
