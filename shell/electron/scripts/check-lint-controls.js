@@ -26,6 +26,12 @@ const CASES = [
   [OWN, "plain-imports.ts", [PLAIN]],
   [OWN, "test-imports.ts", ["tests/control.test.ts", "tests/pipes/control.test.ts"]],
   [OWN, "pipe-imports.ts", ["tests/pipes/control.test.ts"]],
+  [OWN, "native-loads.ts", [MAIN, PLAIN, PRELOAD, "tests/control.test.ts", "tests/pipes/control.test.ts"]],
+  [OWN, "native-globals.ts", [MAIN, PLAIN, PRELOAD, "tests/control.test.ts", "tests/pipes/control.test.ts"]],
+  // The two loaders, each at its own path: their native loads have no expectation, so they show that only these files
+  // may load native code, and one other line shows that the rest of the configuration reaches them.
+  [OWN, "native-loader.ts", ["src/main/native.ts"]],
+  [OWN, "native-pipe-loader.ts", ["tests/pipes/native.ts"]],
 ];
 
 function expectations(text) {
@@ -36,7 +42,7 @@ function expectations(text) {
 }
 
 function reported(message) {
-  const tag = /UI lint (rule) (\d+):|Shell lint (electron):/.exec(message.message);
+  const tag = /UI lint (rule) (\d+):|Shell lint (electron|native):/.exec(message.message);
   return `${message.line}: ${tag ? tag.slice(1).join("") : `${message.ruleId} ${message.message}`}`;
 }
 

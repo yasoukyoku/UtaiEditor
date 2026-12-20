@@ -454,10 +454,9 @@ integrity is below this process". A sandbox at low integrity, an AppContainer
 included, cannot stand in for a server of a client outside it. A process of the
 same user at the same level, also one with a restricted token, passes both checks
 (measured for a restricted token). Shell B (docs/dev/shell-electron.md) opens the
-pipe through Node, which offers none of this: it checks neither the owner nor the
-label, and it lets the server impersonate it, so a server under an account that
-may impersonate clients can act as the user once it has read the hello. This is
-accepted for the prototype and must be closed before a release with that shell.
+pipe through its Node-API module (crates/utai-pipe-node), which uses the same
+open: SECURITY_IDENTIFICATION, the owner check and the label check, with the same
+errors. Node then reads and writes the handle that the module gives it.
 
 Each I/O operation owns an OVERLAPPED and a manual-reset event. Waits put its
 completion event before the close event, cancel on deadline or local close, then

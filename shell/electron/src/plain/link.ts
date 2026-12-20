@@ -2,7 +2,6 @@
 // The shell's link to core: it connects, checks that the peer is core, hands over what core sends, and connects again
 // when core is gone. It sends nothing itself: who hears that the link is up gets the sender (docs/dev/protocol.md,
 // "Relays").
-import type { Duplex } from "node:stream";
 import {
   IPC_CONNECTION_FAILED,
   IPC_FRAME_MALFORMED,
@@ -14,6 +13,7 @@ import type { QpcClock } from "./clock.ts";
 import { Connection, CORE } from "./connection.ts";
 import type { ConnectionEvent, CoreEvent, CoreSender, EndReason } from "./connection.ts";
 import { errorObject } from "./errors.ts";
+import type { PipeOpen } from "./pipeOpen.ts";
 
 /** The pauses after failed attempts and lost connections; after these it is always the longest one. */
 const PAUSES_MS = [100, 250, 500];
@@ -28,8 +28,9 @@ const TICK_MS = 250;
 /** `generation` counts the connections that came up, from 1. */
 export type LinkEvent =
   /**
-   * The sender may be used from now on. `peer` is what core says of itself, for the log; `attempts` counts the tries
-   * since the last connection, with this one.
+   * The sender may be used from now on. `peer` is what core says of itself, for the log, with the pid of the pipe's
+   * server, which the handle gives, in place of the one that its hello claims; `attempts` counts the tries since the last
+   * connection, with this one.
    */
   | {
       readonly kind: "up";
@@ -79,7 +80,7 @@ interface Up {
 }
 
 export class Link {
-  readonly #open: () => Duplex;
+  readonly #open: () => PipeOpen;
   readonly #hello: Hello;
   readonly #run: string;
   readonly #clock: QpcClock;
@@ -99,12 +100,14 @@ export class Link {
   #pause: NodeJS.Timeout | undefined;
 
   /**
-   * `open` gives a new stream to the pipe of core, as Connection takes it. `run` is the run that core must belong to.
-   * `report` gets the fields of link.stats for each connection that came up, once, as soon as it is closed and before its
-   * end is told.
+   * `open` makes one attempt to open the pipe of core: a new stream, as Connection takes it, with the pid of the pipe's
+   * server, or the error with which the pipe could not be opened. An error is told as `unreachable` at once, from
+   * `start()` or from the pause after which the attempt was made. `run` is the run that core must belong to. `report`
+   * gets the fields of link.stats for each connection that came up, once, as soon as it is closed and before its end is
+   * told.
    */
   constructor(
-    open: () => Duplex,
+    open: () => PipeOpen,
     hello: Hello,
     run: string,
     clock: QpcClock,
@@ -154,18 +157,26 @@ export class Link {
 
   #attempt(): void {
     this.#attempts += 1;
+    const opened = this.#open();
+    if ("error" in opened) {
+      // No connection: the error is told as the pipe's opener gave it, so that its cause decides the pause.
+      this.#connection = undefined;
+      this.#unreachable(opened.error);
+      return;
+    }
+    const { stream, serverPid } = opened;
     // Once core has told the real frequency of the counter, our hello states that one too.
     const hello = { ...this.#hello, qpcFrequency: this.#clock.frequency };
-    const connection = new Connection(this.#open(), hello, this.#run, this.#clock, (event) =>
-      this.#take(connection, event),
+    const connection = new Connection(stream, hello, this.#run, this.#clock, (event) =>
+      this.#take(connection, serverPid, event),
     );
     this.#connection = connection;
   }
 
-  #take(connection: Connection, event: ConnectionEvent): void {
+  #take(connection: Connection, serverPid: number, event: ConnectionEvent): void {
     switch (event.kind) {
       case "ready":
-        this.#ready(connection, event.peer);
+        this.#ready(connection, serverPid, event.peer);
         break;
       case "core":
       case "waited":
@@ -178,8 +189,8 @@ export class Link {
     }
   }
 
-  #ready(connection: Connection, peer: HelloResult): void {
-    const { role, instance, buildId, protocol, pid } = peer;
+  #ready(connection: Connection, serverPid: number, peer: HelloResult): void {
+    const { role, instance, buildId, protocol } = peer;
     const generation = this.#generation + 1;
     const now = performance.now();
     this.#up = { connection, generation, peer, since: now, due: now + TICK_MS, longestDelay: 0 };
@@ -196,7 +207,9 @@ export class Link {
     const attempts = this.#attempts;
     this.#attempts = 0;
     this.#generation = generation;
-    const said = { role, instance, buildId, protocol, pid };
+    // As in shell A, the log names the process that serves the pipe; the hello's pid is not compared with it and stays
+    // the peer's pid of link.stats.
+    const said = { role, instance, buildId, protocol, pid: serverPid };
     this.#onEvent({ kind: "up", generation, sender: connection, peer: said, attempts });
   }
 
@@ -242,7 +255,8 @@ export class Link {
 
 /**
  * A cause that the next attempt will meet again: another protocol version or a missing capability, a peer that says it is
- * not core or belongs to another run, a malformed handshake, or a pipe that this user may not open.
+ * not core or belongs to another run, a malformed handshake or run id, or a pipe that this user may not open or that
+ * utai-ipc refuses for its owner or its integrity label (Win32 5). A busy pipe (`IPC_TIMEOUT`) and a missing one are not.
  */
 function isPermanent({ code, params }: ErrorObject): boolean {
   switch (code) {

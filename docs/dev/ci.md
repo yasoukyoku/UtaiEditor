@@ -289,7 +289,8 @@ show what they looked at:
 6. The pipe tests (`tests/pipes`, `node --test`), with the folder of the programs in
    the variable `UTAI_TEST_PROGRAMS`; without it every test fails at its start.
    They count as the unit tests do. The link to core and the relay of `src/plain`
-   connect over real pipes, first to `stand-in-core` (an answer; a core that ends
+   connect over real pipes, which they open through the module `utai_pipe_node.dll`
+   of the same folder, first to `stand-in-core` (an answer; a core that ends
    each connection, with a request that was sent; a peer that says it is audio, and
    one of another major version; a stop while an answer is awaited), then to the
    real core, which the real guardian starts from a plan that holds only core, in
@@ -304,7 +305,8 @@ show what they looked at:
    archive of another SHA-256, prints the module's SHA-256 that it writes into the
    archive as `native.json`, and names the scripts and fuses that it packed.
 9. The refused starts of `tools/dev/electron_checks.py` in `<folder>/checks`, with
-   the same module and their number of cases; none of them opens a window.
+   the same module and their number of cases, one of them with a changed module;
+   none of them opens a window.
 
 Steps 8 and 9 need the build and are reported as not run without it. They run the
 scripts of `tools/dev` of the tree that `--root` names, with paths as arguments,
@@ -313,16 +315,23 @@ so not through npm.
 The lint configuration applies the rules of [ui-audio-lint.md](ui-audio-lint.md)
 that cover shell code (1, 2 and 5 to 8) to everything in `src/`, from the lists
 and local rules of `ui/lint/`; rule 16 comes with these lists. In `src/plain/`,
-in the unit tests and in the pipe tests, which run in plain Node.js, an import of
-`electron`, of `src/main/` or of `src/preload.ts` is an error as well: there it
-would download the program of Electron. The controls are the files of
-`ui/tests/lint-controls/` for these rules and three files of the shell's own: one
-for `src/plain/`, one for the tests, linted as a unit test and as a pipe test, and
-one with the paths two folders up, linted as a pipe test. The shared files are
-linted as if they lay in `src/main/`, in `src/plain/` and at `src/preload.ts`,
-except that the one for rule 8 imports
-`electron` and leaves out `src/plain/`. Every line must be reported exactly as its
-`@expect` says.
+in the unit tests and in the pipe tests, which run in plain Node.js, an import
+of `electron`, of `src/main/` or of `src/preload.ts` is an error as well: there
+it would download the program of Electron. Native code (`dlopen` of `process` or
+of any other object, `createRequire`, also by a computed name, `require()` of a
+`.node` file, the free `require` and `module` of CommonJS) is an error in
+`src/`, in the unit tests and in the pipe tests, except in its two loaders,
+`src/main/native.ts` and `tests/pipes/native.ts`. The controls are the files of
+`ui/tests/lint-controls/` for these rules and seven files of the shell's own:
+one for `src/plain/`, one for the tests, linted as a unit test and as a pipe
+test, one with the paths two folders up, linted as a pipe test, one with native
+loads, linted in `src/main/`, in `src/plain/`, at `src/preload.ts`, as a unit
+test and as a pipe test, one with the free `require` and `module` and a computed
+`createRequire`, linted at the same five places, and one for each loader, linted
+at its path, where the native loads pass and one other line is refused. The
+shared files are linted as if they lay in `src/main/`, in `src/plain/` and at
+`src/preload.ts`, except that the one for rule 8 imports `electron` and leaves
+out `src/plain/`. Every line must be reported exactly as its `@expect` says.
 
 ## C runtime imports
 

@@ -8,19 +8,24 @@ what differs from shell A; everything that it does not mention is as `docs/dev/s
 
 | Folder | Task |
 | --- | --- |
-| `src/plain` | Everything that decides something: frames, messages, the connection to core and the link, the relay between pages and core, the pages of a window, the checks of the start, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
-| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers), `windows.ts`, `messages.ts` (messages of the pages and the link) |
+| `src/plain` | Everything that decides something: frames, messages, the connection to core and the link, what the pipe module's answer gives the link (`pipeOpen.ts`), the relay between pages and core, the pages of a window, the checks of the start, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
+| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages and the link) |
 | `src/preload.ts` | Gives a page one object, `utaiShell`, with `send` and `receive`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
 | `scripts/pack.js` | The steps of the assembly that need Node: the archive with `native.json`, its integrity entry, the resources and the fuses |
 
 The Node-API module of shell B is the Rust crate `crates/utai-pipe-node`, which Cargo builds as `utai_pipe_node.dll`.
 The assembly puts it beside the archive as `resources/utai-pipe.node`, and `native.json` in the archive holds its
-SHA-256.
+SHA-256. Main opens core's pipe through it: the module opens the pipe with the checks of `utai_ipc::pipe` and gives the
+handle to the program's C runtime, and a `net.Socket` of that descriptor does all reading and writing.
 
 Lint keeps the split: an import of `electron` in `src/plain` is an error, and so are `fs`, `original-fs`,
-`child_process`, `autoUpdater` and `setAudioMuted` with anything but `true` anywhere in `src`. Vite bundles `main.ts`
-and `preload.ts` into one file each, `main.cjs` and `preload.cjs`; a sandboxed preload cannot load a second file, so the
-two share types only. The package has only development dependencies; nothing from npm is shipped.
+`child_process`, `autoUpdater` and `setAudioMuted` with anything but `true` anywhere in `src`. Native code is an error
+(`Shell lint native:`) in `src`, in the unit tests and in the pipe tests: `process.dlopen` (the rule refuses a `dlopen`
+of any object), `createRequire`, also by a computed name, `require()` of a `.node` file, and the free `require` and
+`module` of CommonJS, through which any file loads under any name (`module.require`, `require.call`, an alias), except
+in the two loaders, `src/main/native.ts` and the pipe tests' `tests/pipes/native.ts`. Vite bundles `main.ts` and
+`preload.ts` into one file each, `main.cjs` and `preload.cjs`; a sandboxed preload cannot load a second file, so the two
+share types only. The package has only development dependencies; nothing from npm is shipped.
 
 ## Start
 
@@ -40,7 +45,9 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   `--remote-debugging-port`, `--proxy-server`).
 - **The pin**: the program is the engine, so there is no foreign runtime to load. `shell.pinCheck` compares Electron's
   version with the one that was built in, and the data folder with `<app root>/webview/electron-45`; `policies` is
-  always empty and `shell.policies` says that this engine reads none.
+  always empty and `shell.policies` says that this engine reads none. The pipe module is not part of the report: it is
+  checked once the engine is ready, after the report, so a refused module shows `shell.pinCheck` with `ok: true`
+  followed by `shell.refused` with `check: module`.
 - Then the crash reporter (dumps in `webview/electron-45/Crashpad`, nothing uploaded), the switches that leave the
   engine without a network, `disable-features=CalculateNativeWinOcclusion` (logged as `shell.engineFeatures`), the
   sandbox for every renderer, the scheme of the pages and no application menu. The engine's native occlusion tracking
@@ -49,13 +56,25 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   Automation found only empty panes in it, the covered window and the one above alike. A second shell on the same data
   folder ends with code 1. The main window opens once `index.html` could be read; the link to core starts after its
   `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the first page has loaded.
+- **The pipe module**: once the engine is ready, on every start, also one without a link to core, and before the pages
+  are looked for, `src/main/native.ts` reads `native.json` from the archive and `resources/utai-pipe.node` with
+  `net.fetch`, as the engine reads the pages, and loads the module with `process.dlopen` only when its SHA-256 is the
+  one in `native.json`; it must then have `connect` and `processStartTime`. Anything else, a file that is missing or
+  cannot be read, another hash, a module that does not load or lacks a function, is a pin refusal of the check `module`,
+  whose detail names `resources/utai-pipe.node` and no path of the machine. A module that does not load is named only as
+  `Error ERR_DLOPEN_FAILED`: the log keeps no text of the system, and Node gives no number. To see why, load the same
+  file with `process.dlopen` in plain Node and run `tools/ci/check_crt_imports.py` on it. There is no other way to
+  core's pipe. The windows and the link are made only after the check, so nothing uses the module before it, and a
+  refused module opens no window; the loss of a helper process is logged from before the engine is ready, during the
+  check as well. The hello's `processStartTime` is the module's `processStartTime()`, the exact FILETIME, as shell A
+  sends it.
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
 | `0` | The main window was closed | `window.closed`, `link.stats`, `core.closed` |
 | `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, the start limit, a second shell, a preload that throws | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
-| `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version or the data folder | `shell.refused` |
+| `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
 | `9` | Node refused a variable before our script ran | stderr only |
 | a status code | A missing library, a changed archive (`0x80000003`), a GPU that fails in every mode, a crash | stderr, and a dump after a crash |
 
@@ -76,6 +95,9 @@ end arrives; the price is that main waits when the guardian does not read.
   `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`, `relay.reentered`,
   `core.linkNotStarted`, `core.linkFailed`, and `window.notClosed`: Electron itself closes a window whose page calls
   `window.close()`.
+- `core.connected` gives in `peer.pid` the pid of the pipe's server, which the pipe module reads from the handle, as
+  shell A does; `link.stats` gives in `peerPid` the pid that core's hello claims, as shell A and the other processes do.
+  The two are not compared.
 - In `link.stats`, `inboundWaits` and `panickedThreads` are always 0. `core.lost` has one more field, `longestDelayMs`,
   the greatest lateness of a 250 ms timer during the connection, which tells a blocked shell from an ended core.
 - `shell.rendererGone` of a helper process has an empty `windowId` and no `pid`, and carries `serviceName` and `name`
@@ -168,8 +190,9 @@ and core ([ci.md](ci.md)), and the assembly and the refused starts take the modu
 
 The pipe tests (`tests/pipes`) run the link to core and the relay of `src/plain`, wired as `src/main/messages.ts` wires
 them, over real pipes, in plain Node and with real time: with `stand-in-core` and its options, and with the real core
-that the real guardian starts. In the copy of the package, `npm run test:pipes` runs them with the folder of the
-programs in `UTAI_TEST_PROGRAMS`; without it each test fails at once.
+that the real guardian starts. They open each pipe through the module `utai_pipe_node.dll` of the same folder, which
+`tests/pipes/native.ts` loads without a hash. In the copy of the package, `npm run test:pipes` runs them with the folder
+of the programs in `UTAI_TEST_PROGRAMS`; without it each test fails at once.
 
 Two scripts start the assembled program and need Windows. Both assemble it themselves, from the options of
 `electron_package.py`, `--module` included, with a new folder `--work` in place of `--out`:
@@ -181,10 +204,11 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
 
 - `tools/dev/electron_checks.py` starts it in ways that it must refuse: variables, no arguments or wrong ones, another
   folder or version, an error while the scripts load, three fuses turned over, a changed archive and a folder in its
-  place. For most guards a second start without the guard shows the difference. It also reads all nine fuses from the
-  program and compares them with a list of its own, and assembles the program a second time, which must give the same
-  bytes. No start opens a window, the job that holds the starts keeps a crash from showing a dialog, and
-  `run_shell_electron.py` runs it.
+  place, a pipe module with one byte changed (check `module`; the program as assembled goes on to the pages that its
+  folder lacks, with `SHELL_WINDOW_FAILED`). For most guards a second start without the guard shows the difference. It
+  also reads all nine fuses from the program and compares them with a list of its own, and assembles the program a
+  second time, which must give the same bytes. No start opens a window, the job that holds the starts keeps a crash from
+  showing a dialog, and `run_shell_electron.py` runs it.
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
   `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the pages' guards, the network,
   sound, lost renderers, a lost GPU process and the name of its service, two windows sharing core, a page that sends
@@ -192,8 +216,10 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
 
 ## What shell B cannot do
 
-- The pipe's owner and integrity are not checked, and its server may impersonate the user. This must be closed before a
-  release with this shell.
+- The pipe module checks the pipe as shell A does: a pipe of another owner or with a lower label is refused, and its
+  server can impersonate the shell only at identification level. A process of the same user at the same label still
+  passes, as it does for shell A. `native.json` catches a wrong or damaged module, not someone who can write the
+  program's folder: such a person can change the archive and the program as well.
 - Main has no watch over itself: the start limit is a timer of the thread that may hang.
 - Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
   the shell again; an error in the link's own code ends it in the same way, where shell A keeps its windows.
@@ -204,6 +230,5 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   taken for a hidden one, so a page that draws every frame keeps drawing. A test app that drew a full-window canvas
   every frame cost, in two stacked windows, 19.4 % of one core with the switch and 12.2 % without it, about as much as
   in two windows side by side (17.2 %). A minimized window still stops drawing.
-- Main does not know the pid of the pipe's server (the hello's is logged), its own exact start time, the window or the
-  pid of a lost helper (it knows its service name, and its name when Electron gives one), or why a fail-fast end
-  happened, since such an end leaves no dump.
+- Main does not know the window or the pid of a lost helper (it knows its service name, and its name when Electron gives
+  one), or why a fail-fast end happened, since such an end leaves no dump.

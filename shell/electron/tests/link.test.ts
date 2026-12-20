@@ -26,6 +26,7 @@ import { errorObject } from "../src/plain/errors.ts";
 import { encodeFrame } from "../src/plain/framing.ts";
 import { Link } from "../src/plain/link.ts";
 import type { LinkEvent } from "../src/plain/link.ts";
+import type { PipeOpen } from "../src/plain/pipeOpen.ts";
 
 const REFUSED_MS = 5000;
 const STABLE_MS = 5000;
@@ -49,6 +50,17 @@ const HELLO: Hello = {
 
 /** The date when a test starts; performance.now() starts at 0, as it does with a process. */
 const DATE = 1_700_000_000_000;
+
+/** The pid of the pipe's server that comes with each stream; core's hello says 2. */
+const SERVER_PID = 7;
+/** What the pipe module gives, as utai-ipc makes them, when the pipe cannot be opened. */
+const DENIED = { component: "core", os_error: 5 };
+const OWNER = errorObject("IPC_CONNECTION_FAILED", DENIED, "pipe owner is not the current user: Win32 5");
+const LABEL = errorObject("IPC_CONNECTION_FAILED", DENIED, "pipe integrity is below this process: Win32 5");
+const MISSING = errorObject("IPC_CONNECTION_FAILED", { component: "core", os_error: 2 }, "CreateFileW: Win32 2");
+const BUSY = errorObject("IPC_TIMEOUT", { component: "core", timeout_ms: 0 }, "pipe connect deadline exceeded");
+const BAD_RUN_TEXT = "run id must be 32 lowercase hexadecimal digits";
+const BAD_RUN = errorObject("IPC_FRAME_MALFORMED", { component: "shell" }, BAD_RUN_TEXT);
 
 beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: DATE });
@@ -97,7 +109,7 @@ class Wire extends Duplex {
     if (this.reading) done();
   }
 
-  /** The pipe cannot be opened, and this is Node's code for the reason. */
+  /** The stream fails before core has answered, and this is Node's code for the reason. */
   fail(code: string): Promise<void> {
     this.destroy(Object.assign(new Error("quotes the path"), { code }));
     return turns();
@@ -121,8 +133,12 @@ type Stats = { stats: SessionStatsResult; generation: number } & Record<string, 
 interface Started<S> {
   readonly link: Link;
   readonly clock: QpcClock;
-  /** One for each attempt. */
+  /** One for each attempt that opened the pipe. */
   readonly streams: S[];
+  /** The errors with which the next attempts cannot open the pipe, in their order; after them the pipe opens. */
+  readonly refusals: ErrorObject[];
+  /** The attempts so far, also those that could not open the pipe. */
+  attempts: number;
   readonly events: LinkEvent[];
   readonly reports: Stats[];
   /** Events and reports in a few words, in their order. */
@@ -132,13 +148,19 @@ interface Started<S> {
   onReport?: () => void;
 }
 
-/** A link that has started, and everything that it tells. */
-function start<S extends Duplex>(open: () => S): Started<S> {
+/**
+ * A link that has started, and everything that it tells. Its attempts fail with `refusals` first, as the pipe module
+ * tells them, and then each gets a stream of `open` with the pid SERVER_PID.
+ */
+function start<S extends Duplex>(open: () => S, refusals: ErrorObject[] = []): Started<S> {
   const streams: S[] = [];
-  const opens = () => {
+  const opens = (): PipeOpen => {
+    started.attempts += 1;
+    const error = started.refusals.shift();
+    if (error !== undefined) return { error };
     const stream = open();
     streams.push(stream);
-    return stream;
+    return { stream, serverPid: SERVER_PID };
   };
   const clock = new QpcClock(process.hrtime.bigint);
   const onEvent = (event: LinkEvent) => {
@@ -152,11 +174,11 @@ function start<S extends Duplex>(open: () => S): Started<S> {
     started.onReport?.();
   };
   const link = new Link(opens, HELLO, RUN, clock, onEvent, report);
-  const started: Started<S> = { link, clock, streams, events: [], reports: [], heard: [] };
+  const started: Started<S> = { link, clock, streams, refusals, attempts: 0, events: [], reports: [], heard: [] };
   link.start();
   return started;
 }
-const inMemory = () => start(() => new Wire());
+const inMemory = (...refusals: ErrorObject[]) => start(() => new Wire(), refusals);
 /** A link that is up, on a stream in memory. */
 async function up(): Promise<Started<Wire>> {
   const started = inMemory();
@@ -220,10 +242,10 @@ async function pass(ms: number): Promise<void> {
   await turns();
 }
 /** Waits for the next attempt and tells how long that took. */
-async function pause({ streams }: Started<unknown>): Promise<number> {
+async function pause(started: Started<unknown>): Promise<number> {
   const before = Date.now();
-  const attempts = streams.length;
-  while (streams.length === attempts && Date.now() < before + LONG_MS) mock.timers.tick(1);
+  const attempts = started.attempts;
+  while (started.attempts === attempts && Date.now() < before + LONG_MS) mock.timers.tick(1);
   await turns();
   return Date.now() - before;
 }
@@ -269,7 +291,8 @@ test("the link hands core s messages over and connects again after a loss", asyn
 
 test("a connection is told with its peer and its sender, and its end with the cause and the counts", async () => {
   const started = await up();
-  const peer = { role: "core", instance: "c1", buildId: "test", protocol: HELLO.protocol, pid: 2 };
+  // The pid is that of the pipe's server; the counts keep the one of core's hello.
+  const peer = { role: "core", instance: "c1", buildId: "test", protocol: HELLO.protocol, pid: SERVER_PID };
   const core = sender(started);
   assert.deepEqual(started.events.splice(0), [{ kind: "up", generation: 1, sender: core, peer, attempts: 1 }]);
   assert.deepEqual(core.request(TASK_LIST, {}), { id: 1, sending: { kind: "sent" } });
@@ -356,7 +379,7 @@ test("core s hello gives the frequency of the counter, which the next hello then
   assert.equal(started.clock.frequency, 24_000_000);
   await last(started).core(null);
   await pause(started);
-  // Also after an attempt that found no pipe and so sent no hello.
+  // Also after an attempt whose stream failed before it was open, and so sent no hello.
   await last(started).fail("ENOENT");
   await pause(started);
   await last(started).greet();
@@ -412,20 +435,66 @@ test("a peer of another protocol version is refused for good", async () => {
   assert.equal(await pause(started), REFUSED_MS);
 });
 
-test("a pipe of another owner is permanent and a missing pipe is not", async () => {
-  for (const [code, number, permanent] of [
-    ["EPERM", 5, true],
-    ["ENOENT", 2, false],
-    ["EBUSY", 231, false],
-    ["EMFILE", 0, false],
+test("another owner, a lower label and a bad run id are permanent, a missing or busy pipe is not", async () => {
+  for (const [error, permanent] of [
+    [OWNER, true],
+    [LABEL, true],
+    [BAD_RUN, true],
+    [MISSING, false],
+    [BUSY, false],
   ] as const) {
+    const started = inMemory(error);
+    // Told by start() itself, with the error object as the pipe module gave it, and without a stream.
+    assert.deepEqual([started.events, started.streams], [[{ kind: "unreachable", error, permanent, attempts: 1 }], []]);
+    assert.equal(await pause(started), permanent ? REFUSED_MS : 100, error.englishDetail);
+    started.link.stop();
+  }
+});
+
+test("a stream that fails before core has answered ends as a stream does, and is not permanent", async () => {
+  for (const code of ["EPERM", "ENOENT", "EMFILE"]) {
     const started = inMemory();
     await last(started).fail(code);
-    const [event] = started.events;
-    assert.ok(event?.kind === "unreachable" && started.events.length === 1);
-    assert.deepEqual([event.error.params.os_error, event.permanent], [number, permanent]);
-    assert.equal(await pause(started), permanent ? REFUSED_MS : 100);
+    const error = errorObject("IPC_PEER_GONE", { component: "core" }, `stream read failed: ${code}`);
+    assert.deepEqual(started.events, [{ kind: "unreachable", error, permanent: false, attempts: 1 }]);
+    assert.equal(await pause(started), 100);
+    started.link.stop();
   }
+});
+
+test("a pipe that cannot be opened is told from start() or after the pause, also to a handler that stops", async () => {
+  // A handler that is there before the start: the first attempt is told before start() returns.
+  const heard: string[] = [];
+  let opened = 0;
+  const link: Link = new Link(
+    () => {
+      opened += 1;
+      return { error: MISSING };
+    },
+    HELLO,
+    RUN,
+    new QpcClock(process.hrtime.bigint),
+    (event) => {
+      heard.push(words(event));
+      if (event.kind === "unreachable") heard.push(`stopped ${link.stop()}`);
+    },
+    () => heard.push("stats"),
+  );
+  link.start();
+  assert.deepEqual([opened, heard], [1, ["unreachable IPC_CONNECTION_FAILED false", "stopped false"]]);
+  await pass(LONG_MS);
+  assert.deepEqual([opened, heard.length], [1, 2]);
+  // An attempt after the pause, here after a stream that failed: the stop from its handler is the last thing too.
+  const started = inMemory();
+  const stopped: boolean[] = [];
+  started.react = (event) => {
+    if (event.kind === "unreachable" && event.error.code === MISSING.code) stopped.push(started.link.stop());
+  };
+  started.refusals.push(MISSING);
+  await last(started).fail("ENOENT");
+  await pass(LONG_MS);
+  const told = ["unreachable IPC_PEER_GONE false", "unreachable IPC_CONNECTION_FAILED false"];
+  assert.deepEqual([stopped, news(started), started.attempts, started.streams.length], [[false], told, 2, 1]);
 });
 
 test("a hello that fails is told once, by its cause", async () => {
@@ -473,14 +542,8 @@ test("the pauses grow to the last step and start over after a stable connection"
 });
 
 test("a permanent cause has a pause of its own and counts as a failure", async () => {
-  const started = inMemory();
-  for (const [code, expected] of [
-    ["EPERM", REFUSED_MS],
-    ["ENOENT", 250],
-  ] as const) {
-    await last(started).fail(code);
-    assert.equal(await pause(started), expected);
-  }
+  const started = inMemory(OWNER, MISSING);
+  for (const expected of [REFUSED_MS, 250]) assert.equal(await pause(started), expected);
 });
 
 test("after a connection that was up the pause is a short one, whatever ended it", async () => {
@@ -490,24 +553,21 @@ test("after a connection that was up the pause is a short one, whatever ended it
   assert.equal(await pause(started), 100);
 });
 
-test("the pipe of core is found when it is there and again after it was gone", async (t) => {
-  const name = pipeName();
-  const started = start(() => net.connect(name));
-  const error = errorObject("IPC_CONNECTION_FAILED", { component: "core", os_error: 2 }, "CreateFileW: Win32 2");
-  const told = (kind: LinkEvent["kind"]) => until(() => started.events.at(-1)?.kind === kind);
+test("the pipe of core is found when it is there and again after it was gone", async () => {
+  // Missing, as the pipe module tells it with utai-ipc's error object.
+  const started = inMemory(MISSING);
   for (const generation of [1, 2]) {
-    await told("unreachable");
-    assert.deepEqual(started.events.at(-1), { kind: "unreachable", error, permanent: false, attempts: 1 });
+    assert.deepEqual(started.events.at(-1), { kind: "unreachable", error: MISSING, permanent: false, attempts: 1 });
     news(started);
-    const core = await pipe(t, name, greet);
     await pause(started);
-    await told("up");
-    await core.close();
-    await told("down");
+    await last(started).greet();
+    await last(started).core(null);
     assert.deepEqual(news(started), [`up ${generation}`, `stats ${generation}`, `down ${generation} peerClosed`]);
+    started.refusals.push(MISSING);
     await pause(started);
   }
   started.link.stop();
+  assert.deepEqual([started.attempts, started.streams.length], [5, 2]);
 });
 
 test("without core the link keeps trying and the main thread hears from it", async () => {
@@ -532,10 +592,10 @@ test("without core the link keeps trying and the main thread hears from it", asy
   assert.equal(ticks(), 1);
 });
 
-test("as long as a busy pipe is waited for there is no second attempt", async () => {
+test("as long as a stream that was given up has not closed there is no second attempt", async () => {
   const started = inMemory();
   let close = () => {};
-  // Windows goes on waiting after the socket was given up.
+  // The stream does not say that it is open, and its close takes long.
   last(started)._destroy = (_error, done) => (close = () => done(null));
   await pass(30_000);
   assert.ok(last(started).destroyed);
@@ -641,7 +701,7 @@ test("a link that was stopped does not start again", async () => {
     () => {
       const wire = new Wire();
       opened.push(wire);
-      return wire;
+      return { stream: wire, serverPid: SERVER_PID };
     },
     HELLO,
     RUN,
@@ -784,7 +844,7 @@ test("a stop wakes a link that waits for the main thread", async (t) => {
   }
 });
 
-test("a stop ends the attempts in a pause and while a busy pipe is waited for", async () => {
+test("a stop ends the attempts in a pause and while a stream that was given up closes", async () => {
   const paused = inMemory();
   await last(paused).fail("ENOENT");
   const busy = inMemory();
@@ -829,7 +889,7 @@ test("a stop from a handler is the last thing that is heard of the link", async 
         await last(started).core(null);
       },
     ],
-    ["unreachable", false, ["unreachable IPC_CONNECTION_FAILED false"], (started) => last(started).fail("ENOENT")],
+    ["unreachable", false, ["unreachable IPC_PEER_GONE false"], (started) => last(started).fail("ENOENT")],
     [
       "unreachable",
       false,

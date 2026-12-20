@@ -4,7 +4,6 @@
 import type { Duplex } from "node:stream";
 import {
   HANDSHAKE_TIMEOUT_MS,
-  IPC_CONNECTION_FAILED,
   IPC_FRAME_MALFORMED,
   IPC_PEER_GONE,
   IPC_TIMEOUT,
@@ -22,7 +21,10 @@ import { encodeFrame } from "./framing.ts";
 /** What core is called in errors and log lines, and the role that it states in its hello. */
 export const CORE = "core";
 
-/** How long a busy pipe is waited for; a missing one fails at once. */
+/**
+ * How long the stream may take to say that it is open. The pipe is opened before the stream is made, in one attempt that
+ * does not wait for a busy pipe, and the stream says so on the next turn; so this is a bound and no wait.
+ */
 const OPEN_TIMEOUT_MS = 250;
 /** How long a message waits for room in the queue before it is given up. */
 const SEND_WAIT_MS = 100;
@@ -37,14 +39,6 @@ const DRAIN_MS = 1000;
 const QUEUED_MESSAGES = 4;
 /** After so many events the event loop gets a turn, in which the windows are served. */
 const EVENTS_PER_TURN = 64;
-
-/** The numbers of Windows behind Node's codes, as the Rust processes report them. */
-const WIN32 = new Map([
-  ["ENOENT", 2],
-  ["EPERM", 5],
-  ["ETIMEDOUT", 121],
-  ["EBUSY", 231],
-]);
 
 /** What became of a message at once. */
 export type Sending =
@@ -78,7 +72,7 @@ export type ConnectionEvent =
   | { readonly kind: "core"; readonly event: CoreEvent }
   /** What became of a message that had to wait; without an error it was sent after all. */
   | { readonly kind: "waited"; readonly ticket: number; readonly error: ErrorObject | null }
-  /** The last event. The stream is closed, which takes libuv up to 30 s if the pipe was busy. */
+  /** The last event. The stream is closed. */
   | { readonly kind: "ended"; readonly reason: EndReason };
 
 type Outgoing =
@@ -129,9 +123,10 @@ export class Connection implements CoreSender {
   #discardedEvents = 0;
 
   /**
-   * `stream` is a net.Socket that is still connecting, or another stream that emits "connect"; it must not use its
-   * buffers again, as a socket with `onread` does. `run` is the run that core must belong to. The clock dates the start
-   * of the connection in its counts.
+   * `stream` is a stream to a pipe that is open, which emits "connect" when it may be written to, as the socket that
+   * pipeOpen.ts makes of the module's descriptor does on the next turn; it must not use its buffers again, as a socket
+   * with `onread` does. `run` is the run that core must belong to. The clock dates the start of the connection in its
+   * counts.
    */
   constructor(
     stream: Duplex,
@@ -225,16 +220,12 @@ export class Connection implements CoreSender {
     else this.#finish("truncatedFrame", this.#peerGone(cut.englishDetail));
   }
 
-  /** The message of such an error has the path of the pipe in it, so only its code is used. */
+  /**
+   * The message of such an error can have the path of the pipe in it, so only its code is used. The pipe was open before
+   * the stream was made, so an error before "connect" is one of the stream too.
+   */
   #streamFailed({ code = "unknown error" }: NodeJS.ErrnoException): void {
-    if (this.#state !== "opening") {
-      this.#finish("io", this.#peerGone(`stream read failed: ${code}`));
-      return;
-    }
-    const number = WIN32.get(code);
-    const params = { component: CORE, os_error: number ?? 0 };
-    const detail = `CreateFileW: ${number === undefined ? code : `Win32 ${number}`}`;
-    this.#finish("io", errorObject(IPC_CONNECTION_FAILED, params, detail));
+    this.#finish("io", this.#peerGone(`stream read failed: ${code}`));
   }
 
   /** The first reason is the one that is told. A message that still waits was not sent. */

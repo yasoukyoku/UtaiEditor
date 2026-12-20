@@ -23,10 +23,11 @@ PACKAGE = 'shell/electron'
 INPUTS = ('shell/electron/', 'ui/', 'protocol/')
 TEST_CONTROLS = 'tests/controls'
 KINDS = {'fail', 'cancelled', 'skipped', 'todo', 'suites', 'files'}
-# Shell B's Node-API module, as cargo names it; the assembly and the refused starts take it from the folder of PROGRAMS.
+# Shell B's Node-API module, as cargo names it; the pipe tests load it, and the assembly and the refused starts take it,
+# from the folder of PROGRAMS.
 MODULE = 'utai_pipe_node.dll'
-# What the run needs from a cargo build: the programs that the pipe tests start, which find the folder in this variable
-# (shell/electron/tests/pipes), and the module.
+# What the run needs from a cargo build: the programs that the pipe tests start and the module through which they open
+# the pipes, which they find through the folder in this variable (shell/electron/tests/pipes).
 PROGRAMS = ('stand-in-core.exe', 'UtaiEditor.exe', 'utai-core.exe', MODULE)
 PROGRAMS_VARIABLE = 'UTAI_TEST_PROGRAMS'
 # What the scripts of tools/dev print at their end.
