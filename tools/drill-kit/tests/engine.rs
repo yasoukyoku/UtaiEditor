@@ -245,3 +245,114 @@ fn renderer_closed_exit_and_counts_have_one_change_controls() {
         );
     }
 }
+
+fn good_main() -> Vec<Line> {
+    vec![
+        line(
+            "guardian",
+            "proc.started",
+            json!({"instance":"shell","pid":20}),
+        ),
+        line("shell", "shell.policies", json!({})),
+        line(
+            "shell",
+            "window.opened",
+            json!({"window":"main","engine":1}),
+        ),
+        line("shell", "core.connected", json!({})),
+        line(
+            "guardian",
+            "proc.ended",
+            json!({"pid":20,"exitCode":"0x00000001"}),
+        ),
+        line("core", "link.stats", json!({"peer":"shell","peerPid":20})),
+    ]
+}
+
+fn main_failures(lines: &[Line], helpers: Option<&[(u32, String)]>) -> Vec<(&'static str, Status)> {
+    let checks = engine::judge_browser_main(lines, 20, 10, helpers);
+    assert_eq!(
+        checks.iter().map(|check| check.code).collect::<Vec<_>>(),
+        [
+            "ENGINE_MAIN_EXIT",
+            "ENGINE_MAIN_SILENT",
+            "ENGINE_HELPERS_ENDED",
+            "ENGINE_CORE_STATS"
+        ]
+    );
+    checks
+        .into_iter()
+        .filter(|check| check.status != Status::Pass)
+        .map(|check| (check.code, check.status))
+        .collect()
+}
+
+#[test]
+fn browser_main_requires_exit_one_and_core_stats() {
+    assert!(main_failures(&good_main(), Some(&[])).is_empty());
+    let mut lines = good_main();
+    lines[4].value["f"]["exitCode"] = json!("0x00000000");
+    assert_eq!(
+        main_failures(&lines, Some(&[])),
+        [("ENGINE_MAIN_EXIT", Status::Finding)]
+    );
+    let mut lines = good_main();
+    lines.pop();
+    assert_eq!(
+        main_failures(&lines, Some(&[])),
+        [("ENGINE_CORE_STATS", Status::Finding)]
+    );
+}
+
+#[test]
+fn browser_main_rejects_restart_loss_report_or_second_engine() {
+    for extra in [
+        line(
+            "guardian",
+            "proc.started",
+            json!({"instance":"shell","pid":21}),
+        ),
+        line(
+            "shell",
+            "shell.rendererGone",
+            json!({"kind":"browserProcessExited"}),
+        ),
+        line("shell", "window.opened", json!({"engine":2})),
+    ] {
+        let mut lines = good_main();
+        lines.push(extra);
+        assert_eq!(
+            main_failures(&lines, Some(&[])),
+            [("ENGINE_MAIN_SILENT", Status::Finding)]
+        );
+    }
+}
+
+#[test]
+fn browser_main_distinguishes_survivors_from_missing_handles() {
+    let lines = good_main();
+    let helpers = [(31, "crashpad-handler".into())];
+    assert_eq!(
+        main_failures(&lines, Some(&helpers)),
+        [("ENGINE_HELPERS_ENDED", Status::Finding)]
+    );
+    let checks = engine::judge_browser_main(&lines, 20, 10, Some(&helpers));
+    assert!(checks[2].detail.contains("crashpad-handler"));
+    assert!(checks[2].detail.contains("31"));
+    assert_eq!(
+        main_failures(&lines, None),
+        [("ENGINE_HELPERS_ENDED", Status::CouldNotJudge)]
+    );
+}
+
+#[test]
+fn electron_renderer_termination_reloads_main() {
+    let mut lines = renderer();
+    lines[0].value["f"]["reason"] = json!("terminated");
+    lines[0].value["f"]["exitCode"] = json!("0x00000001");
+    assert!(
+        engine::judge_renderer(&lines, 20, 10)
+            .iter()
+            .all(|check| check.status == Status::Pass)
+    );
+}

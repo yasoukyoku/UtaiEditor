@@ -8,6 +8,16 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
     let absent = root.join("absent");
     let missing = root.join("missing-programs");
     fs::create_dir(&missing).unwrap();
+    let tauri = root.join("tauri");
+    let electron = root.join("electron");
+    for (folder, shell) in [(&tauri, "utai-ui.exe"), (&electron, "electron/utai-ui.exe")] {
+        let programs = folder.join("app").join(env!("CARGO_PKG_VERSION"));
+        fs::create_dir_all(programs.join(shell).parent().unwrap()).unwrap();
+        fs::write(folder.join("UtaiEditor.exe"), []).unwrap();
+        for file in ["utai-core.exe", "audio.exe", shell] {
+            fs::write(programs.join(file), []).unwrap();
+        }
+    }
     let cases = vec![
         vec![],
         vec![
@@ -24,10 +34,49 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
             "--leak-audio".into(),
             "absent-audio.exe".into(),
         ],
+        vec![
+            "run".into(),
+            "--shell".into(),
+            "nonsense".into(),
+            "--app-root".into(),
+            tauri.to_string_lossy().into(),
+            "--leak-audio".into(),
+            "absent-audio.exe".into(),
+        ],
+        vec![
+            "run".into(),
+            "--app-root".into(),
+            electron.to_string_lossy().into(),
+            "--leak-audio".into(),
+            "absent-audio.exe".into(),
+        ],
+        vec![
+            "engine".into(),
+            "--case".into(),
+            "browser".into(),
+            "--shell".into(),
+            "electron".into(),
+            "--app-root".into(),
+            tauri.to_string_lossy().into(),
+        ],
+        vec![
+            "engine".into(),
+            "--shell".into(),
+            "electron".into(),
+            "--shell".into(),
+            "electron".into(),
+        ],
+        vec![
+            "run".into(),
+            "--shell".into(),
+            "tauri".into(),
+            "--shell".into(),
+            "tauri".into(),
+        ],
     ];
     for args in cases {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slice-e2e"));
-        command.args(args);
+        command.args(&args);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -37,6 +86,14 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
         assert_eq!(output.status.code(), Some(3));
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.contains("could not begin"));
+        if args.iter().any(|arg| arg == &electron.to_string_lossy()) {
+            assert!(text.contains("--shell electron"));
+        } else if args.iter().any(|arg| arg == "browser") {
+            assert!(text.contains("app root holds shell tauri; pass --shell tauri"));
+            assert!(!text.contains("arguments:"));
+        } else if args.iter().any(|arg| arg == "--shell") {
+            assert!(text.contains("--shell tauri|electron"));
+        }
         assert!(!text.contains(root.to_str().unwrap()));
         assert!(!text.contains(&root.to_string_lossy().replace('\\', "/")));
     }

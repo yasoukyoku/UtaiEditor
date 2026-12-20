@@ -432,6 +432,7 @@ fn independent_scan_finds_an_outside_child_and_proves_descendant_end() {
         guardian: guardian_identity,
         shell,
         required: &required,
+        engine: "",
         engine_minimum: 0,
     };
     let before = processes::snapshot().unwrap();
@@ -1124,7 +1125,9 @@ fn complete_saved_rehearsal_folder_judges_shell_lines_and_five_leaking_ends() {
             root.to_str().unwrap(),
             env!("CARGO_PKG_VERSION"),
             i64::MAX,
-            true,
+            utai_drill_kit::application::ShellDescription::tauri()
+                .engine
+                .as_ref(),
         );
         let mut codes: Vec<_> = logs
             .findings

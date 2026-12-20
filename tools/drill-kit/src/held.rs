@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A held request must disappear with its page before core reconnects.
-use crate::{Check, Status};
+use crate::{Check, Status, shell_layout::Layout};
 use utai_harness::logs::Line;
 pub fn judge(lines: &[Line], reload: bool, elapsed_ns: Option<i128>) -> Vec<Check> {
     if elapsed_ns.is_none_or(|elapsed| !(0..=4_000_000_000).contains(&elapsed)) {
@@ -155,6 +155,7 @@ fn clock(
 pub fn run(
     root: &std::path::Path,
     stand_in: &std::path::Path,
+    layout: &Layout,
     reload: bool,
 ) -> utai_harness::Result<crate::application::Outcome> {
     use serde_json::json;
@@ -162,7 +163,7 @@ pub fn run(
     let mut started = false;
     let mut media = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_inner(root, stand_in, reload, &mut started, &mut media)
+        run_inner(root, stand_in, layout, reload, &mut started, &mut media)
     }))
     .unwrap_or_else(|_| {
         Err(
@@ -195,7 +196,8 @@ pub fn run(
                     })
                 })
                 .collect::<Vec<_>>();
-            let result = json!({"case":if reload{"held-reload"}else{"held-close"},"exitCode":1,"checks":[],"findings":[utai_harness::finding::Finding::new("STEP_FAILED",error.to_string()).json()],"scanError":scan_error,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+            let mut result = json!({"case":if reload{"held-reload"}else{"held-close"},"exitCode":1,"checks":[],"findings":[utai_harness::finding::Finding::new("STEP_FAILED",error.to_string()).json()],"scanError":scan_error,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+            crate::app_judge::record_shell(&mut result, layout.description.name);
             if !media.join("result.json").exists()
                 && let Ok(mut file) = fs::File::create_new(media.join("result.json"))
             {
@@ -214,13 +216,14 @@ pub fn run(
 fn run_inner(
     root: &std::path::Path,
     stand_in: &std::path::Path,
+    layout: &Layout,
     reload: bool,
     did_start: &mut bool,
     media_out: &mut Option<std::path::PathBuf>,
 ) -> utai_harness::Result<crate::application::Outcome> {
     use crate::{
         app_judge,
-        application::{Page, RealPage},
+        application::{Page, RealPage, shell_members, shell_required},
         desktop::Desktop,
         engine, page_links,
         processes::{self, Identity, Required},
@@ -236,7 +239,7 @@ fn run_inner(
         Deadline, audit,
         client::{self, Client},
         end::{self, ManagedProcess},
-        members::{ExpectedProgram, HeldMembers},
+        members::HeldMembers,
         plan::Program,
         process::{PreparedStart, command_line, filtered_environment},
         run::{PreparedRun, RunFolder},
@@ -268,30 +271,18 @@ fn run_inner(
     let media = folder.media.clone();
     *media_out = Some(media.clone());
     let run = folder.run.as_str().to_string();
-    let shell_program = root
-        .join("app")
-        .join(env!("CARGO_PKG_VERSION"))
-        .join("utai-ui.exe");
+    let description = &layout.description;
+    let engine = description
+        .engine
+        .as_ref()
+        .ok_or_else(|| overall.fail("shell engine missing"))?;
+    let shell_program = layout.exe_path(&root);
     let guardian_program = root.join("UtaiEditor.exe");
-    if !shell_program.is_file() || !guardian_program.is_file() {
-        return Err(overall.fail(
-            "guardian or shell missing; assemble ROOT with diagnostic guardian and ordinary shell",
-        ));
-    }
-    let required = vec![
-        Required {
-            name: "UtaiEditor.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "utai-ui.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "msedgewebview2.exe".into(),
-            minimum: 5,
-        },
-    ];
+    let mut required = vec![Required {
+        name: "UtaiEditor.exe".into(),
+        minimum: 1,
+    }];
+    required.extend(shell_required(description));
     for process in processes::snapshot().map_err(|error| overall.fail(error.to_string()))? {
         if process.image.as_ref().is_ok_and(|image| {
             processes::relative(image, root_text, root_text)
@@ -304,6 +295,8 @@ fn run_inner(
     }
     let mut desktop = Desktop::create(&run).map_err(|error| overall.fail(error.to_string()))?;
     let mut shell = Program::new(shell_program, "shell", "shell");
+    shell.args = layout.args.clone();
+    shell.stdout = layout.stdout;
     shell.connects = false;
     shell.start_event = "shell.policies".into();
     shell.ready_event = Some("window.opened".into());
@@ -430,10 +423,7 @@ fn run_inner(
             clock(&mut page, &second, &sync)?;
             let held = HeldMembers::capture(
                 &mut guardian,
-                &[
-                    ExpectedProgram::new("utai-ui.exe", 1),
-                    ExpectedProgram::at_least("msedgewebview2.exe", 5),
-                ],
+                &shell_members(description, engine.floor),
                 &overall,
             )?;
             held_sets.push(held);
@@ -463,7 +453,8 @@ fn run_inner(
                     start: shell_start,
                 },
                 required: &required,
-                engine_minimum: 5,
+                engine: engine.image,
+                engine_minimum: engine.floor,
             };
             checks.extend(
                 processes::judge(
@@ -489,7 +480,7 @@ fn run_inner(
                 for process in lists
                     .tree
                     .iter()
-                    .filter(|process| process.name.eq_ignore_ascii_case("msedgewebview2.exe"))
+                    .filter(|process| process.name.eq_ignore_ascii_case(engine.image))
                 {
                     let start = process.start.map_err(|error| {
                         overall.fail(format!("{} OS {}", error.call, error.number))
@@ -572,8 +563,51 @@ fn run_inner(
                 checks.push(check);
                 return Ok(());
             }
+            // When the kit first saw the old w2 page's end, if that was before the last renderer end.
+            let mut seen_end = None;
             if reload {
-                for process in renderers {
+                // Newest first: w2 opened after main, so its renderer is the newer one and the held page ends at once.
+                renderers.sort_by_key(|identity| std::cmp::Reverse(identity.start));
+                // The shell writes one loss line per window; lines from before the first end do not count.
+                let losses = |lines: &[Line]| {
+                    lines
+                        .iter()
+                        .filter(|line| {
+                            line.value["evt"] == "shell.rendererGone"
+                                && line.value["f"]["kind"] == "renderProcessExited"
+                        })
+                        .count()
+                };
+                let losses_before = losses(&app.logs("shell", &overall)?);
+                for (ended, process) in renderers.iter().enumerate() {
+                    if ended > 0 {
+                        // On shell B two renderers that end within a few hundred milliseconds can leave the window that
+                        // lost its renderer first without its UI Automation tree (shell-electron.md). The next one ends
+                        // after as many new loss lines as renderers ended so far, and one second more. Without them
+                        // after five seconds (a renderer that serves no window, or a slow shell) the ends go on, and
+                        // the old w2 page's end is judged below as before.
+                        let reported = overall.capped(
+                            "renderer ends",
+                            "shell.rendererGone for each ended renderer",
+                            Duration::from_secs(5),
+                        );
+                        while !reported.remaining().is_zero() {
+                            let lines = app.logs("shell", &reported)?;
+                            if seen_end.is_none()
+                                && lines.iter().any(|line| {
+                                    line.value["evt"] == "page.replaced"
+                                        && line.value["f"]["view"] == "w2:1"
+                                })
+                            {
+                                seen_end = Some(client::qpc(&reported)?);
+                            }
+                            if losses(&lines) >= losses_before + ended {
+                                break;
+                            }
+                            let _ = reported.pause();
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
                     end::by_guardian(
                         &mut guardian,
                         process.pid,
@@ -613,7 +647,10 @@ fn run_inner(
                     &drop_wait,
                 )
             };
-            let arrival = client::qpc(&overall)?;
+            let arrival = match seen_end {
+                Some(arrival) => arrival,
+                None => client::qpc(&overall)?,
+            };
             elapsed = Some(
                 sound::counter_ns(arrival as u64, freq)
                     .map_err(|error| overall.fail(error.to_string()))?
@@ -659,10 +696,7 @@ fn run_inner(
             }
             held_sets.push(HeldMembers::capture(
                 &mut guardian,
-                &[
-                    ExpectedProgram::new("utai-ui.exe", 1),
-                    ExpectedProgram::at_least("msedgewebview2.exe", 2),
-                ],
+                &shell_members(description, 2),
                 &overall,
             )?);
             pre_end = processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
@@ -759,6 +793,7 @@ fn run_inner(
             start: shell_start,
         },
         required: &required,
+        engine: engine.image,
         engine_minimum: 0,
     };
     checks.push(
@@ -810,7 +845,8 @@ fn run_inner(
         .cloned()
         .collect();
     findings.extend(app_judge::events(&filtered, ending));
-    let (pins, versions) = app_judge::pins(&lines, root_text, env!("CARGO_PKG_VERSION"));
+    let (pins, versions) =
+        app_judge::pins(&lines, root_text, env!("CARGO_PKG_VERSION"), &engine.pins);
     checks.extend(pins);
     if completed {
         checks.extend(judge(&lines, reload, elapsed));
@@ -951,7 +987,8 @@ fn run_inner(
     } else {
         0
     };
-    let result = json!({"runId":run,"case":if reload{"held-reload"}else{"held-close"},"exitCode":exit_code,"checks":checks.iter().map(|check|json!({"code":check.code,"result":match check.status{Status::Pass=>"pass",Status::Finding=>"finding",Status::CouldNotJudge=>"could not judge"},"detail":check.detail})).collect::<Vec<_>>(),"findings":findings.iter().map(|finding|finding.json()).collect::<Vec<_>>(),"notAsked":not_asked,"heldElapsedNsUpperBound":elapsed.map(|value|value.to_string()),"timingBasis":"program arrival of old page-end log line","seconds":{"heldCase":started.elapsed().as_secs_f64()},"sizes":sizes,"links":link_rows,"pages":page_records,"pinVersions":versions,"processTypes":types,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+    let mut result = json!({"runId":run,"case":if reload{"held-reload"}else{"held-close"},"exitCode":exit_code,"checks":checks.iter().map(|check|json!({"code":check.code,"result":match check.status{Status::Pass=>"pass",Status::Finding=>"finding",Status::CouldNotJudge=>"could not judge"},"detail":check.detail})).collect::<Vec<_>>(),"findings":findings.iter().map(|finding|finding.json()).collect::<Vec<_>>(),"notAsked":not_asked,"heldElapsedNsUpperBound":elapsed.map(|value|value.to_string()),"timingBasis":"program arrival of old page-end log line","seconds":{"heldCase":started.elapsed().as_secs_f64()},"sizes":sizes,"links":link_rows,"pages":page_records,"pinVersions":versions,"processTypes":types,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
+    app_judge::record_shell(&mut result, description.name);
     let mut file = fs::File::create_new(media.join("result.json"))
         .map_err(|error| cleanup.os("CreateFileW held result", error))?;
     file.write_all(

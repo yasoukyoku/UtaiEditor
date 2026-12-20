@@ -140,10 +140,9 @@ pub fn relative(image: &str, root: &str, base: &str) -> Result<Option<String>, E
     Ok(image.strip_prefix(&(root + "\\")).map(str::to_string))
 }
 fn ours(process: &Process, required: &[Required]) -> bool {
-    process.name.eq_ignore_ascii_case("msedgewebview2.exe")
-        || required
-            .iter()
-            .any(|item| item.name.eq_ignore_ascii_case(&process.name))
+    required
+        .iter()
+        .any(|item| item.name.eq_ignore_ascii_case(&process.name))
 }
 pub struct Prestart {
     pub below_root: Vec<Process>,
@@ -183,6 +182,36 @@ fn stable(before: &[Process], after: &[Process]) -> Vec<Process> {
         .cloned()
         .collect()
 }
+/// Same-image helpers can precede their shell in a snapshot.
+pub fn find_shell(
+    before: &[Process],
+    after: &[Process],
+    root: &str,
+    base: &str,
+) -> Option<Identity> {
+    let below_root = |process: &Process| {
+        process
+            .image
+            .as_ref()
+            .is_ok_and(|image| relative(image, root, base).ok().flatten().is_some())
+    };
+    stable(before, after).into_iter().find_map(|process| {
+        let start = process.start.ok()?;
+        (process.name.eq_ignore_ascii_case("utai-ui.exe")
+            && below_root(&process)
+            && before.iter().any(|parent| {
+                parent.pid == process.parent
+                    && parent.name.eq_ignore_ascii_case("UtaiEditor.exe")
+                    && parent.start.is_ok_and(|time| time <= start)
+                    && below_root(parent)
+            }))
+        .then_some(Identity {
+            pid: process.pid,
+            start,
+        })
+    })
+}
+
 pub fn lists(
     before: &[Process],
     after: &[Process],
@@ -249,7 +278,12 @@ pub struct Request<'a> {
     pub guardian: Identity,
     pub shell: Identity,
     pub required: &'a [Required],
+    pub engine: &'a str,
     pub engine_minimum: usize,
+}
+pub(crate) fn engine_process(process: &Process, shell: Identity, image: &str) -> bool {
+    process.name.eq_ignore_ascii_case(image)
+        && !(process.pid == shell.pid && process.start == Ok(shell.start))
 }
 pub fn judge(
     before: &[Process],
@@ -324,7 +358,7 @@ pub fn judge(
     let engine_count = data
         .tree
         .iter()
-        .filter(|process| process.name.eq_ignore_ascii_case("msedgewebview2.exe"))
+        .filter(|process| engine_process(process, request.shell, request.engine))
         .count();
     checks.push(Check::new(
         "PROCESS_TREE",

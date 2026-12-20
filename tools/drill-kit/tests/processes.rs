@@ -75,6 +75,7 @@ impl Good {
             guardian: Identity { pid: 1, start: 10 },
             shell: Identity { pid: 4, start: 13 },
             required: &self.required,
+            engine: "msedgewebview2.exe",
             engine_minimum: 2,
         }
     }
@@ -589,4 +590,101 @@ fn ended_process_kept_open_by_a_handle_is_left_out() {
     let own = processes::query(std::process::id(), 0, "own.exe".into()).unwrap();
     assert!(own.start.is_ok() && own.image.is_ok());
     drop(child);
+}
+
+struct GoodB(Good);
+
+impl GoodB {
+    fn new() -> Self {
+        let mut data = Good::new();
+        data.processes.truncate(4);
+        data.answer.members.truncate(3);
+        data.required.truncate(4);
+        data.required[3].minimum = 5;
+        for pid in 5..=8 {
+            let start = u64::from(pid) + 9;
+            data.processes.push(Process {
+                pid,
+                parent: 4,
+                start: Ok(start),
+                name: "utai-ui.exe".into(),
+                image: Ok(format!("{}/electron/utai-ui.exe", data.root)),
+            });
+            data.answer.members.push(Member {
+                pid,
+                start,
+                image: Some("utai-ui.exe".into()),
+            });
+        }
+        Self(data)
+    }
+
+    fn failures(&self, minimum: usize) -> Vec<(&'static str, Status)> {
+        let data = &self.0;
+        let request = Request {
+            engine: "utai-ui.exe",
+            engine_minimum: minimum,
+            ..data.request()
+        };
+        processes::judge(&data.processes, &data.processes, &data.answer, &request)
+            .unwrap()
+            .into_iter()
+            .filter(|check| check.status != Status::Pass)
+            .map(|check| (check.code, check.status))
+            .collect()
+    }
+}
+
+#[test]
+fn electron_tree_counts_only_descendant_helpers() {
+    let mut good = GoodB::new();
+    assert!(good.failures(4).is_empty());
+    assert_eq!(good.failures(5), [("PROCESS_TREE", Status::Finding)]);
+    good.0.processes[4].parent = 99;
+    assert_eq!(good.failures(4), [("PROCESS_TREE", Status::Finding)]);
+}
+
+#[test]
+fn electron_unreadable_rows_follow_required_names() {
+    for name in ["utai-ui.exe", "msedgewebview2.exe"] {
+        let mut good = GoodB::new();
+        good.0.processes.push(Process {
+            pid: 9,
+            parent: 99,
+            start: Ok(18),
+            name: name.into(),
+            image: Err(CallError {
+                call: "QueryFullProcessImageNameW",
+                number: 5,
+            }),
+        });
+        if name == "utai-ui.exe" {
+            assert_eq!(
+                good.failures(4),
+                [("PROCESS_UNREADABLE", Status::CouldNotJudge)]
+            );
+        } else {
+            assert!(good.failures(4).is_empty());
+        }
+    }
+}
+
+#[test]
+fn list_selects_a_stable_child_of_the_root_guardian() {
+    let mut data = GoodB::new().0;
+    data.processes.reverse();
+    let rows = &data.processes;
+    let find = |before: &[Process], after: &[Process]| {
+        processes::find_shell(before, after, &data.root, &data.base)
+    };
+    assert_eq!(find(rows, rows), Some(data.request().shell));
+    let mut changed = rows.clone();
+    changed[4].start = Ok(100);
+    assert_eq!(find(rows, &changed), None);
+    let mut changed = rows.clone();
+    changed[7].start = Ok(100);
+    assert_eq!(find(&changed, &changed), None);
+    let mut changed = rows.clone();
+    changed[7].image = Ok(format!("{}/other/UtaiEditor.exe", data.base));
+    assert_eq!(find(&changed, &changed), None);
 }

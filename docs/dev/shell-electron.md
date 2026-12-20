@@ -30,8 +30,8 @@ shell A; the guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which she
   `SSLKEYLOGFILE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF`, `UV_THREADPOOL_SIZE` and `TZ`, compared without
   case.
 - **Arguments**: exactly `--user-data-dir=webview/electron-45`, relative to the app root, which is the guardian's
-  working folder for its children; test plans add `--force-renderer-accessibility=complete`, without which UI Automation
-  finds no element of a page. Any other list is refused, because no fuse covers Chromium's switches (`--no-sandbox`,
+  working folder for its children. The drill kit adds `--force-renderer-accessibility=complete` to its own plan so
+  UI Automation can find the page elements. The assembled `plan.json` stays unchanged. Any other list is refused, because no fuse covers Chromium's switches (`--no-sandbox`,
   `--remote-debugging-port`, `--proxy-server`).
 - **The pin**: the program is the engine, so there is no foreign runtime to load. `shell.pinCheck` compares Electron's
   version with the one that was built in, and the data folder with `<app root>/webview/electron-45`; `policies` is
@@ -122,6 +122,19 @@ describes, and lay it into an app root:
 python tools/dev/app_root.py --shell electron --out ROOT --programs TARGET/release --runtime ASSEMBLED --ui WORK/dist
 ```
 
+For the [drill kit](drill-kit.md), assemble ROOT with diagnostic guardian, core and audio in PROGRAMS and the
+slice page in place of the ordinary pages. FILE is the separate debug audio build with `diag,leak-samples`.
+The held cases need `stand-in-core.exe` beside the kit, outside ROOT.
+
+```sh
+python tools/dev/app_root.py --shell electron --out ROOT --programs PROGRAMS --runtime ASSEMBLED --ui WORK/slice-page
+slice-e2e run --shell electron --app-root ROOT --leak-audio FILE
+slice-e2e engine --shell electron --case browser --app-root ROOT
+slice-e2e engine --shell electron --case renderer --app-root ROOT
+slice-e2e engine --shell electron --case held-reload --app-root ROOT
+slice-e2e engine --shell electron --case held-close --app-root ROOT
+```
+
 `tools/ci/run_shell_electron.py --work WORK --programs TARGET/debug --electron ZIP` runs, as CI does, the package's
 lint, lint controls, type check and unit tests, the pipe tests, the build of the two scripts, the assembly and the
 refused starts below; `TARGET/debug` needs `stand-in-core.exe` besides the guardian and core ([ci.md](ci.md)).
@@ -151,7 +164,13 @@ Two scripts start the assembled program and need Windows:
 - Main has no watch over itself: the start limit is a timer of the thread that may hang.
 - Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
   the shell again; an error in the link's own code ends it in the same way, where shell A keeps its windows.
-- UI Automation answers only known screen readers, or with the switch above; other assistive programs find empty
-  windows.
+- Without the switch above, the engine turns its accessibility on only for the assistive programs that it detects.
+  On a test machine a System.Windows.Automation client was detected; which programs find empty windows is not settled.
+- Two renderers that end close together can leave the window that lost its renderer first without a working UI
+  Automation tree, with or without the switch: its new page works and talks to main, but UI Automation finds only empty
+  panes, or in one run the new page's first state, which no longer changed; a read soon after the losses may not
+  return. On a test machine this happened whenever the shell saw the two losses 1 to 168 ms apart, and not at 310 ms or
+  more. Loading the page again, at once or 1.5 s later, does not bring the tree back; that window's next loss of its
+  renderer on its own does. The drill kit's held reload ends renderers one at a time for this reason.
 - Main does not know the pid of the pipe's server (the hello's is logged), its own exact start time, the window of a
   lost helper, or why a fail-fast end happened, since such an end leaves no dump.

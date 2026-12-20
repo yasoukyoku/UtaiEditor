@@ -145,3 +145,20 @@ fn request_absent_from_the_old_page_end_cannot_be_judged() {
         }
     }
 }
+
+#[test]
+fn electron_held_pages_drop_the_old_request() {
+    for reload in [false, true] {
+        let mut lines = good(reload);
+        if reload {
+            lines[2].value["f"]["reason"] = json!("terminated");
+            lines[2].value["f"]["exitCode"] = json!("0x00000001");
+        }
+        lines.insert(0, line("window.opened", json!({"window":"w2","engine":1})));
+        assert!(
+            held::judge(&lines, reload, Some(1_000_000_000))
+                .iter()
+                .all(|check| check.status == Status::Pass)
+        );
+    }
+}

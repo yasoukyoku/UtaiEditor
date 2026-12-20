@@ -18,6 +18,8 @@ pub mod page_links;
 pub mod processes;
 pub mod readings;
 pub mod recorder;
+#[cfg(windows)]
+pub mod shell_layout;
 pub mod sound;
 pub mod watch;
 

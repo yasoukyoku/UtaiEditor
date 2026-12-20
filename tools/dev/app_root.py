@@ -8,6 +8,8 @@ engine is hard-linked when OUT is on its volume and copied otherwise; the progra
 under OUT/app/<version> is replaced, the rest of OUT (logs and the user data of the web engine among it) is kept.
 Hard-linked files share one access list with the unpacked runtime and with every other root linked to it, so to see the
 guardian give shell A's runtime access, use another volume.
+
+The drill kit reads the shell entry of plan.json. Its exe, args and stdout fields are an interface shared with the kit.
 """
 import argparse
 import json

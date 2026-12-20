@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pure rules over application log evidence, shared by live and saved runs.
-use crate::{Check, Status, processes};
+use crate::{
+    Check, Status,
+    application::{Engine, PinRule},
+    processes,
+};
 use serde_json::{Value, json};
 use utai_harness::{finding::Finding, logs::Line, smoke, verdict};
 pub struct LogJudgement {
@@ -28,14 +32,14 @@ pub fn logs(
     root: &str,
     version: &str,
     ending: i64,
-    engine: bool,
+    engine: Option<&Engine>,
 ) -> LogJudgement {
     let mut findings = utai_harness::audit::check(processes, streams);
     findings.extend(events(lines, ending));
     let mut checks = vec![startup(lines, &["core", "audio", "shell"])];
     let mut versions = Vec::new();
-    if engine {
-        let (pins, pin_versions) = pins(lines, root, version);
+    if let Some(engine) = engine {
+        let (pins, pin_versions) = pins(lines, root, version, &engine.pins);
         checks.extend(pins);
         versions = pin_versions;
     }
@@ -84,7 +88,46 @@ pub fn startup(lines: &[Line], instances: &[&str]) -> Check {
         "guardian starts each planned program only after the preceding program is ready",
     )
 }
-pub fn pins(lines: &[Line], root: &str, version: &str) -> (Vec<Check>, Vec<Value>) {
+fn data_folders(fields: &Value, root: &str, user_data: &str) -> Check {
+    let detail = "electron pin: engine, versions and data folders match the plan";
+    let [
+        Some(engine),
+        Some(loaded),
+        Some(bundled),
+        Some(actual),
+        Some(expected),
+        Some(crash),
+    ] = [
+        "engine",
+        "loadedVersion",
+        "bundledVersion",
+        "userDataFolder",
+        "expectedUserDataFolder",
+        "crashDumpFolder",
+    ]
+    .map(|key| fields[key].as_str())
+    else {
+        return Check::new("SHELL_PIN_FOLDERS", Status::CouldNotJudge, detail);
+    };
+    let planned = format!("{root}/{user_data}");
+    let relative = |path| processes::relative(path, root, root).ok().flatten();
+    let folder = relative(&planned);
+    check(
+        "SHELL_PIN_FOLDERS",
+        engine == "electron"
+            && loaded == bundled
+            && folder.is_some()
+            && relative(actual) == folder
+            && relative(expected) == folder
+            && processes::relative(crash, &planned, root)
+                .ok()
+                .flatten()
+                .is_some(),
+        detail,
+    )
+}
+
+pub fn pins(lines: &[Line], root: &str, version: &str, rule: &PinRule) -> (Vec<Check>, Vec<Value>) {
     let reports: Vec<_> = lines
         .iter()
         .filter(|line| line.value["evt"] == "shell.pinCheck")
@@ -113,29 +156,34 @@ pub fn pins(lines: &[Line], root: &str, version: &str) -> (Vec<Check>, Vec<Value
             },
             "shell.pinCheck ok must be true",
         ));
-        let paths = fields["loadedModulePaths"].as_array();
-        let good = paths.is_some_and(|paths| {
-            !paths.is_empty()
-                && paths.iter().all(|path| {
-                    path.as_str().is_some_and(|path| {
-                        processes::relative(path, &runtime, root)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    })
-                })
-        });
-        checks.push(Check::new(
-            "SHELL_PIN_PATHS",
-            if good {
-                Status::Pass
-            } else if paths.is_none() {
-                Status::CouldNotJudge
-            } else {
-                Status::Finding
-            },
-            "engine module images lie in app/version/webview2",
-        ));
+        match rule {
+            PinRule::DataFolder { user_data } => checks.push(data_folders(fields, root, user_data)),
+            PinRule::ModulePaths => {
+                let paths = fields["loadedModulePaths"].as_array();
+                let good = paths.is_some_and(|paths| {
+                    !paths.is_empty()
+                        && paths.iter().all(|path| {
+                            path.as_str().is_some_and(|path| {
+                                processes::relative(path, &runtime, root)
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                            })
+                        })
+                });
+                checks.push(Check::new(
+                    "SHELL_PIN_PATHS",
+                    if good {
+                        Status::Pass
+                    } else if paths.is_none() {
+                        Status::CouldNotJudge
+                    } else {
+                        Status::Finding
+                    },
+                    "engine module images lie in app/version/webview2",
+                ));
+            }
+        }
         versions.push(json!({"engine":fields["engine"],"loadedVersion":fields["loadedVersion"],"bundledVersion":fields["bundledVersion"]}));
     }
     (checks, versions)
@@ -330,7 +378,13 @@ pub fn start_expectation(mode: &str, result: &Value) -> bool {
             .as_array()
             .is_some_and(|checks| checks.iter().any(|check| check["result"] == "finding"))
 }
-pub fn run_summary(starts: &[Value]) -> Value {
+pub fn record_shell(result: &mut Value, name: &str) {
+    result["shell"] = json!(name);
+    if name == "electron" {
+        result["accessibilitySwitch"] = json!(true);
+    }
+}
+pub fn run_summary(starts: &[Value], shell: &str) -> Value {
     let exits: Vec<_> = starts
         .iter()
         .map(|start| start["exitCode"].as_u64().unwrap_or(4))
@@ -344,7 +398,9 @@ pub fn run_summary(starts: &[Value]) -> Value {
     } else {
         0
     };
-    json!({"starts":starts,"expectationMet":!starts.is_empty() && starts.iter().all(|start|start["expectationMet"]==true),"exitCode":exit})
+    let mut summary = json!({"starts":starts,"expectationMet":!starts.is_empty() && starts.iter().all(|start|start["expectationMet"]==true),"exitCode":exit});
+    record_shell(&mut summary, shell);
+    summary
 }
 
 fn check(code: &'static str, good: bool, detail: &str) -> Check {
@@ -361,20 +417,31 @@ pub fn page_windows(ids: &std::collections::BTreeSet<String>) -> Check {
         "three pages identify main, w2 and w3",
     )
 }
-pub fn engine_images(tree: &[processes::Process], runtime: &str, root: &str) -> Check {
+pub fn engine_images(
+    tree: &[processes::Process],
+    shell: processes::Identity,
+    image: &str,
+    runtime: &str,
+    root: &str,
+) -> Check {
+    let mut count = 0;
+    let mut inside = true;
+    for process in tree
+        .iter()
+        .filter(|p| processes::engine_process(p, shell, image))
+    {
+        count += 1;
+        inside &= process.image.as_ref().is_ok_and(|path| {
+            processes::relative(path, runtime, root)
+                .ok()
+                .flatten()
+                .is_some()
+        });
+    }
     check(
         "ENGINE_IMAGES",
-        tree.iter()
-            .filter(|process| process.name.eq_ignore_ascii_case("msedgewebview2.exe"))
-            .all(|process| {
-                process.image.as_ref().is_ok_and(|image| {
-                    processes::relative(image, runtime, root)
-                        .ok()
-                        .flatten()
-                        .is_some()
-                })
-            }),
-        "all engine images lie in bundled runtime",
+        count > 0 && inside,
+        &format!("all engine images must lie in bundled runtime (count {count})"),
     )
 }
 pub fn page_reading(code: &'static str, text: &str) -> Check {

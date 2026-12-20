@@ -25,7 +25,7 @@ use utai_harness::{
     finding::Finding,
     logs,
     members::{ExpectedProgram, HeldMembers},
-    plan::Program,
+    plan::{Program, Stdout},
     run::{App, PreparedRun, RunFolder},
     smoke, verdict,
     wav::{self, Wav},
@@ -49,33 +49,92 @@ impl Mode {
     }
 }
 #[derive(Clone, Debug)]
+pub enum PinRule {
+    ModulePaths,
+    DataFolder { user_data: String },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserRule {
+    Separate,
+    IsShell,
+}
+#[derive(Clone, Debug)]
+pub struct Engine {
+    pub image: &'static str,
+    pub folder: &'static str,
+    pub floor: usize,
+    pub pins: PinRule,
+    pub browser: BrowserRule,
+    pub test_args: &'static [&'static str],
+}
+#[derive(Clone, Debug)]
 pub struct ShellDescription {
+    pub name: &'static str,
     pub image: String,
     pub log: bool,
     pub ready: bool,
-    pub engine: bool,
+    pub engine: Option<Engine>,
     pub pages: bool,
     pub core_link: bool,
+    pub args: Vec<String>,
+    pub stdout: Stdout,
 }
 impl ShellDescription {
     pub fn real() -> Self {
+        Self::tauri()
+    }
+    pub fn tauri() -> Self {
         Self {
+            name: "tauri",
             image: "utai-ui.exe".into(),
             log: true,
             ready: true,
-            engine: true,
+            engine: Some(Engine {
+                image: "msedgewebview2.exe",
+                folder: "webview2",
+                floor: 5,
+                pins: PinRule::ModulePaths,
+                browser: BrowserRule::Separate,
+                test_args: &[],
+            }),
             pages: true,
             core_link: true,
+            args: vec![],
+            stdout: Stdout::Text,
+        }
+    }
+    pub fn electron(user_data: String) -> Self {
+        let engine = Engine {
+            image: "utai-ui.exe",
+            folder: "electron",
+            floor: 4,
+            pins: PinRule::DataFolder {
+                user_data: user_data.clone(),
+            },
+            browser: BrowserRule::IsShell,
+            test_args: &["--force-renderer-accessibility=complete"],
+        };
+        let mut args = vec![format!("--user-data-dir={user_data}")];
+        args.extend(engine.test_args.iter().map(|arg| arg.to_string()));
+        Self {
+            name: "electron",
+            engine: Some(engine),
+            args,
+            stdout: Stdout::JsonLines,
+            ..Self::tauri()
         }
     }
     pub fn rehearsal() -> Self {
         Self {
+            name: "rehearsal",
             image: "test-child.exe".into(),
             log: false,
             ready: false,
-            engine: false,
+            engine: None,
             pages: false,
             core_link: false,
+            args: vec![],
+            stdout: Stdout::Text,
         }
     }
 }
@@ -100,6 +159,7 @@ pub struct Outcome {
 pub fn run_starts(
     modes: &[Mode],
     run_folder: &Path,
+    shell: &str,
     mut start: impl FnMut(Mode) -> std::result::Result<Outcome, String>,
 ) -> Value {
     let mut starts = Vec::new();
@@ -123,7 +183,7 @@ pub fn run_starts(
             }
         }
     }
-    let mut summary = app_judge::run_summary(&starts);
+    let mut summary = app_judge::run_summary(&starts, shell);
     if let Err(error) = fs::write(run_folder.join("run.json"), summary.to_string()) {
         summary["exitCode"] = json!(1);
         summary["expectationMet"] = json!(false);
@@ -832,44 +892,52 @@ fn memory(
         json!({"stage":stage,"qpc":client::qpc(wait)?.to_string(),"members":answer.members,"skipped":answer.skipped,"guardian":{"privateBytes":own.as_ref().ok().map(|value|value.to_string()),"error":own.err().map(|error|error.to_string())}}),
     )
 }
-fn expected_members(description: &ShellDescription, engines: usize) -> Vec<ExpectedProgram> {
+pub fn shell_members(description: &ShellDescription, engines: usize) -> Vec<ExpectedProgram> {
+    let shell = &description.image;
+    match &description.engine {
+        None => vec![ExpectedProgram::new(shell, 1)],
+        Some(engine) if engine.image.eq_ignore_ascii_case(shell) => {
+            vec![ExpectedProgram::at_least(shell, 1 + engines)]
+        }
+        Some(engine) => vec![
+            ExpectedProgram::new(shell, 1),
+            ExpectedProgram::at_least(engine.image, engines),
+        ],
+    }
+}
+
+pub fn expected_members(description: &ShellDescription, engines: usize) -> Vec<ExpectedProgram> {
     let mut expected = vec![
         ExpectedProgram::new("utai-core.exe", 1),
         ExpectedProgram::new("audio.exe", 1),
-        ExpectedProgram::new(&description.image, 1),
     ];
-    if description.engine {
-        expected.push(ExpectedProgram::at_least("msedgewebview2.exe", engines));
-    }
+    expected.extend(shell_members(description, engines));
     expected
 }
-fn required_programs(description: &ShellDescription) -> Vec<Required> {
-    let mut required = vec![
-        Required {
-            name: "UtaiEditor.exe".into(),
+
+pub fn shell_required(description: &ShellDescription) -> Vec<Required> {
+    let floor = description.engine.as_ref().map_or(0, |engine| engine.floor);
+    shell_members(description, floor)
+        .into_iter()
+        .map(|program| Required {
+            name: program.image,
+            minimum: program.count,
+        })
+        .collect()
+}
+
+pub fn required_programs(description: &ShellDescription) -> Vec<Required> {
+    let mut required: Vec<_> = ["UtaiEditor.exe", "utai-core.exe", "audio.exe"]
+        .into_iter()
+        .map(|name| Required {
+            name: name.into(),
             minimum: 1,
-        },
-        Required {
-            name: "utai-core.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "audio.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: description.image.clone(),
-            minimum: 1,
-        },
-    ];
-    if description.engine {
-        required.push(Required {
-            name: "msedgewebview2.exe".into(),
-            minimum: 5,
-        });
-    }
+        })
+        .collect();
+    required.extend(shell_required(description));
     required
 }
+
 fn wait_transport(
     core: &mut Client,
     app: &App,
@@ -933,6 +1001,14 @@ fn execute_inner(
         .to_string();
     let run = folder.run.as_str().to_string();
     let required = required_programs(&options.description);
+    let engine = options.description.engine.as_ref();
+    let engine_minimum = engine.map_or(0, |engine| {
+        if options.mode == Mode::Plain {
+            engine.floor
+        } else {
+            1
+        }
+    });
     let initial = processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
     let prestart = processes::prestart(&initial, &root_text, &root_text, &required)
         .map_err(|error| overall.fail(error.to_string()))?;
@@ -940,7 +1016,7 @@ fn execute_inner(
         return Err(overall.fail("app root contains a live process before start"));
     }
     let notes:Vec<_>=prestart.unreadable.iter().map(|process|json!({"code":"PROCESS_PRESTART_UNREADABLE","detail":"matching name unreadable; no evidence it is below this root","process":process_json(process,&root_text)})).collect();
-    let mut desktop = if options.description.engine {
+    let mut desktop = if options.description.engine.is_some() {
         Some(Desktop::create(&run).map_err(|error| overall.fail(error.to_string()))?)
     } else {
         None
@@ -972,6 +1048,8 @@ fn execute_inner(
         ]);
     }
     let mut shell_program = Program::new(&options.shell, "shell", "shell");
+    shell_program.args = options.description.args.clone();
+    shell_program.stdout = options.description.stdout;
     shell_program.connects = false;
     shell_program.ready_timeout_ms = 45_000;
     if options.description.log {
@@ -1035,7 +1113,7 @@ fn execute_inner(
             for (asked, name) in [
                 (options.description.log, "shell log"),
                 (options.description.ready, "shell ready event"),
-                (options.description.engine, "shell engine check"),
+                (options.description.engine.is_some(), "shell engine check"),
                 (options.description.pages, "shell page counts"),
                 (options.description.core_link, "shell core link"),
             ] {
@@ -1176,10 +1254,7 @@ fn execute_inner(
                     stage(&mut phase, "process evidence", &mut step_at, &mut seconds);
                     let held = HeldMembers::capture(
                         guardian,
-                        &expected_members(
-                            &options.description,
-                            if options.mode == Mode::Plain { 5 } else { 1 },
-                        ),
+                        &expected_members(&options.description, engine_minimum),
                         &overall.capped(
                             "members",
                             "complete stable members",
@@ -1208,11 +1283,8 @@ fn execute_inner(
                         guardian: guardian_identity,
                         shell,
                         required: &required,
-                        engine_minimum: if options.description.engine {
-                            if options.mode == Mode::Plain { 5 } else { 1 }
-                        } else {
-                            0
-                        },
+                        engine: engine.map_or("", |engine| engine.image),
+                        engine_minimum,
                     };
                     checks.extend(
                         processes::judge(
@@ -1233,10 +1305,19 @@ fn execute_inner(
                         &json!({"before":before.iter().map(|process|process_json(process,&root_text)).collect::<Vec<_>>(),"after":after.iter().map(|process|process_json(process,&root_text)).collect::<Vec<_>>(),"root":lists.root.iter().map(|process|process_json(process,&root_text)).collect::<Vec<_>>(),"tree":lists.tree.iter().map(|process|process_json(process,&root_text)).collect::<Vec<_>>(),"job":answer}),
                         &overall,
                     )?;
-                    if options.description.engine {
-                        let runtime =
-                            format!("{root_text}/app/{}/webview2", env!("CARGO_PKG_VERSION"));
-                        checks.push(app_judge::engine_images(&lists.tree, &runtime, &root_text));
+                    if let Some(engine) = engine {
+                        let runtime = format!(
+                            "{root_text}/app/{}/{}",
+                            env!("CARGO_PKG_VERSION"),
+                            engine.folder
+                        );
+                        checks.push(app_judge::engine_images(
+                            &lists.tree,
+                            shell,
+                            engine.image,
+                            &runtime,
+                            &root_text,
+                        ));
                     }
                     let expected_windows = if options.mode == Mode::Plain { 3 } else { 1 };
                     let (windows, hidden, own, enumerations): (
@@ -1291,7 +1372,7 @@ fn execute_inner(
                     save(
                         &media,
                         "windows.json",
-                        &json!({"source":if options.description.engine{"EnumDesktopWindows"}else{"made up"},"ownDesktop":own,"hiddenDesktop":hidden,"enumerations":enumerations,"windows":desktop::records(&windows,&members)}),
+                        &json!({"source":if options.description.engine.is_some(){"EnumDesktopWindows"}else{"made up"},"ownDesktop":own,"hiddenDesktop":hidden,"enumerations":enumerations,"windows":desktop::records(&windows,&members)}),
                         &overall,
                     )?;
                     all_held.push(held);
@@ -1629,7 +1710,10 @@ fn execute_inner(
                         loop {
                             remaining.clear();
                             for member in &all_held[0].members {
-                                if member.image.eq_ignore_ascii_case("msedgewebview2.exe")
+                                if member.pid != shell.pid
+                                    && engine.is_some_and(|engine| {
+                                        member.image.eq_ignore_ascii_case(engine.image)
+                                    })
                                     && !member.ended(&engine_wait)?
                                 {
                                     remaining.push(json!({"pid":member.pid,"start":member.start}));
@@ -1860,6 +1944,7 @@ fn execute_inner(
                 guardian: guardian_identity,
                 shell: shell_identity,
                 required: &required,
+                engine: engine.map_or("", |engine| engine.image),
                 engine_minimum: 0,
             };
             if guardian_start.is_some()
@@ -2014,7 +2099,7 @@ fn execute_inner(
                 &root_text,
                 env!("CARGO_PKG_VERSION"),
                 ending,
-                options.description.engine,
+                engine,
             );
             findings.extend(log_judgement.findings);
             checks.extend(log_judgement.checks);
@@ -2161,6 +2246,7 @@ fn execute_inner(
             let exit_code = app_judge::start_exit(&checks, &findings);
             let result = json!({"runId":run,"mode":options.mode.name(),"exitCode":exit_code,"checks":checks.iter().map(check_json).collect::<Vec<_>>(),"findings":findings.iter().map(Finding::json).collect::<Vec<_>>(),"notAsked":not_asked,"notes":notes,"seconds":seconds,"sizes":sizes,"links":links,"pages":page_records,"skippedEnds":skipped_ends,"memory":memories,"pinVersions":versions,"roundTripUs":round_trip,"tapFrames":tap_frames,"moments":moments.iter().map(|moments|json!({"pressQpc":moments.press.to_string(),"playingQpc":moments.playing.to_string(),"stoppedQpc":moments.stopped.to_string()})).collect::<Vec<_>>(),"survivors":remaining.iter().map(|process|process_json(process,&root_text)).collect::<Vec<_>>()});
             let mut result = result;
+            app_judge::record_shell(&mut result, options.description.name);
             if let Some(leak) = smoke::leak_samples(&all_lines) {
                 result["leakSamples"] = leak;
             }
@@ -2253,6 +2339,7 @@ fn execute_inner(
             );
             app_judge::deduplicate(&mut findings);
             let mut result = json!({"mode":options.mode.name(),"exitCode":1,"checks":checks.iter().map(check_json).collect::<Vec<_>>(),"findings":findings.iter().map(Finding::json).collect::<Vec<_>>()});
+            app_judge::record_shell(&mut result, options.description.name);
             if let Err(error) = fs::write(media.join("result.json"), result.to_string()) {
                 findings.push(Finding::new(
                     "RESULT_WRITE",
@@ -2275,4 +2362,62 @@ fn audit_guardian(
     wait: &Deadline,
 ) -> Result<utai_harness::audit::Streams> {
     utai_harness::audit::guardian_stream(&app.folder.root, stream, &app.folder.run, wait)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_and_helper_counts_share_one_entry_for_the_same_image() {
+        let electron = ShellDescription::electron("webview/electron-45".into());
+        for (description, count, expected) in [
+            (
+                ShellDescription::tauri(),
+                5,
+                vec![
+                    ExpectedProgram::new("utai-ui.exe", 1),
+                    ExpectedProgram::at_least("msedgewebview2.exe", 5),
+                ],
+            ),
+            (
+                electron.clone(),
+                4,
+                vec![ExpectedProgram::at_least("utai-ui.exe", 5)],
+            ),
+            (
+                electron.clone(),
+                1,
+                vec![ExpectedProgram::at_least("utai-ui.exe", 2)],
+            ),
+            (
+                electron.clone(),
+                2,
+                vec![ExpectedProgram::at_least("utai-ui.exe", 3)],
+            ),
+            (
+                ShellDescription::rehearsal(),
+                0,
+                vec![ExpectedProgram::new("test-child.exe", 1)],
+            ),
+        ] {
+            assert_eq!(
+                format!("{:?}", shell_members(&description, count)),
+                format!("{expected:?}")
+            );
+        }
+        let required = required_programs(&electron);
+        assert_eq!(
+            required
+                .iter()
+                .map(|p| (p.name.as_str(), p.minimum))
+                .collect::<Vec<_>>(),
+            [
+                ("UtaiEditor.exe", 1),
+                ("utai-core.exe", 1),
+                ("audio.exe", 1),
+                ("utai-ui.exe", 5)
+            ]
+        );
+    }
 }

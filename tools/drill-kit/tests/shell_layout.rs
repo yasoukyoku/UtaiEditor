@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use serde_json::json;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use utai_drill_kit::shell_layout::{
+    self,
+    ShellKind::{self, Electron, Tauri},
+};
+use utai_harness::plan::Stdout;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn rejected(root: &Path, kind: ShellKind) -> String {
+    let error = shell_layout::read(root, VERSION, kind).unwrap_err();
+    assert!(!error.contains(root.to_str().unwrap()));
+    assert!(!error.contains(&root.to_string_lossy().replace('\\', "/")));
+    error
+}
+
+#[test]
+fn assembled_shell_entries_and_single_change_refusals() {
+    let base =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("layout-{}", std::process::id()));
+    fs::create_dir(&base).unwrap();
+    let folder = format!("app/{VERSION}");
+    let child = |role: &str, program: &str| {
+        json!({
+            "role":role, "instance":role, "exe": format!("{folder}/{program}"), "connects":role != "shell"
+        })
+    };
+    for kind in [Tauri, Electron] {
+        let root = base.join(kind.name());
+        let programs = root.join(&folder);
+        fs::create_dir_all(&programs).unwrap();
+        fs::write(root.join("UtaiEditor.exe"), []).unwrap();
+        let (exe, marker) = match kind {
+            Tauri => ("utai-ui.exe", "webview2/msedgewebview2.exe"),
+            Electron => ("electron/utai-ui.exe", "electron/resources/app.asar"),
+        };
+        let marker = programs.join(marker);
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, []).unwrap();
+        for name in ["utai-core.exe", "audio.exe", exe] {
+            fs::write(programs.join(name), []).unwrap();
+        }
+        let mut shell = child("shell", exe);
+        if kind == Electron {
+            shell["args"] = json!(["--user-data-dir=webview/electron-45"]);
+            shell["stdout"] = json!("jsonLines");
+        }
+        let plan =
+            json!({"children":[child("core","utai-core.exe"),child("audio","audio.exe"),shell]});
+        let file = programs.join("plan.json");
+        let write = |plan: &serde_json::Value| fs::write(&file, plan.to_string()).unwrap();
+        write(&plan);
+        let canonical = fs::canonicalize(&root).unwrap();
+        let layout = shell_layout::read(&canonical, VERSION, kind).unwrap();
+        assert_eq!(layout.exe, format!("{folder}/{exe}"));
+        assert!(layout.exe_path(&canonical).is_file());
+        assert_eq!(layout.description.args, layout.args);
+        assert_eq!(layout.description.stdout, layout.stdout);
+        assert_eq!(layout.description.name, kind.name());
+        let other = if kind == Tauri { Electron } else { Tauri };
+        assert_eq!(
+            rejected(&root, other),
+            format!(
+                "app root holds shell {}; pass --shell {}",
+                kind.name(),
+                kind.name()
+            )
+        );
+        let refuse = || {
+            assert!(
+                rejected(&root, kind)
+                    .ends_with(&format!("tools/dev/app_root.py --shell {}", kind.name()))
+            )
+        };
+        for children in [json!([]), json!([shell, shell])] {
+            write(&json!({"children":children}));
+            refuse();
+        }
+        if kind == Tauri {
+            assert!(layout.args.is_empty());
+            assert_eq!(layout.stdout, Stdout::Text);
+            assert_eq!(layout.user_data, None);
+            let mut explicit = plan.clone();
+            explicit["children"][2]["args"] = json!([]);
+            explicit["children"][2]["stdout"] = json!("text");
+            write(&explicit);
+            assert!(shell_layout::read(&root, VERSION, Tauri).is_ok());
+            for (field, value) in [("args", json!(["extra"])), ("stdout", json!("jsonLines"))] {
+                let mut bad = plan.clone();
+                bad["children"][2][field] = value;
+                write(&bad);
+                refuse();
+            }
+        } else {
+            assert_eq!(
+                layout.args,
+                [
+                    "--user-data-dir=webview/electron-45",
+                    "--force-renderer-accessibility=complete"
+                ]
+            );
+            assert_eq!(layout.stdout, Stdout::JsonLines);
+            assert_eq!(layout.user_data.as_deref(), Some("webview/electron-45"));
+            for (field, value) in [
+                ("args", json!(layout.args)),
+                ("stdout", json!("text")),
+                ("exe", json!(format!("{folder}/utai-ui.exe"))),
+                ("args", json!(["--user-data-dir=elsewhere"])),
+                ("args", json!(["--user-data-dir=webview/electron-"])),
+                ("args", json!(["--user-data-dir=webview/electron-45x"])),
+            ] {
+                let mut bad = plan.clone();
+                bad["children"][2][field] = value;
+                write(&bad);
+                refuse();
+            }
+            write(&plan);
+            fs::remove_file(marker).unwrap();
+            refuse();
+        }
+    }
+    fs::remove_dir_all(base).unwrap();
+}

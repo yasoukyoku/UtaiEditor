@@ -370,21 +370,30 @@ fn run_expectations_keep_control_exit_one_and_later_begin_failures() {
     let control = json!({"exitCode":1,"checks":[{"code":"CONTROL_LEAK","result":"pass"}],"findings":[{"code":"LINK_CEILING"}]});
     assert!(start_expectation("control", &control));
     assert!(!start_expectation("plain", &control));
-    let summary = run_summary(&[json!({"mode":"control","exitCode":1,"expectationMet":true})]);
+    let summary = run_summary(
+        &[json!({"mode":"control","exitCode":1,"expectationMet":true})],
+        "tauri",
+    );
     assert_eq!(summary["expectationMet"], true);
     assert_eq!(summary["exitCode"], 1);
     for (first, expected) in [(0, 3), (4, 3), (1, 1)] {
-        let summary = run_summary(&[
-            json!({"exitCode":first,"expectationMet":true}),
-            json!({"exitCode":3,"expectationMet":false}),
-        ]);
+        let summary = run_summary(
+            &[
+                json!({"exitCode":first,"expectationMet":true}),
+                json!({"exitCode":3,"expectationMet":false}),
+            ],
+            "tauri",
+        );
         assert_eq!(summary["exitCode"], expected);
         assert_eq!(summary["expectationMet"], false);
     }
-    let skipped = run_summary(&[
-        json!({"exitCode":1,"expectationMet":false}),
-        json!({"exitCode":null,"expectationMet":false,"checks":[{"code":"START_SKIPPED","result":"could not judge"}]}),
-    ]);
+    let skipped = run_summary(
+        &[
+            json!({"exitCode":1,"expectationMet":false}),
+            json!({"exitCode":null,"expectationMet":false,"checks":[{"code":"START_SKIPPED","result":"could not judge"}]}),
+        ],
+        "tauri",
+    );
     assert_eq!(skipped["starts"].as_array().unwrap().len(), 2);
     assert_eq!(skipped["expectationMet"], false);
 }
@@ -475,7 +484,10 @@ fn a_start_without_a_numeric_exit_is_missing_evidence() {
         json!({}),
         json!({"exitCode":"missing"}),
     ] {
-        let summary = run_summary(&[json!({"exitCode":0,"expectationMet":true}), skipped]);
+        let summary = run_summary(
+            &[json!({"exitCode":0,"expectationMet":true}), skipped],
+            "tauri",
+        );
         assert_eq!(summary["exitCode"], 4);
         assert_eq!(summary["expectationMet"], false);
     }
@@ -490,7 +502,7 @@ fn run_sequence_persists_skips_and_stops_after_a_build_refusal() {
     for case in ["root occupied", "prelaunch refusal", "build refusal"] {
         let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap();
         let mut called = Vec::new();
-        let summary = run_starts(&modes, &folder.media, |mode| {
+        let summary = run_starts(&modes, &folder.media, "tauri", |mode| {
             called.push(mode);
             if case == "prelaunch refusal" && mode == Mode::Tapped {
                 return Err("missing program".into());

@@ -154,16 +154,16 @@ make it slow, drop the connection, or announce a peer that the shell refuses.
 
 ## Driving the windows in tests
 
-The independent [drill kit](drill-kit.md) drives shell A's slice page with Windows UI Automation: Play, Stop, extra
+The independent [drill kit](drill-kit.md) drives the slice page with Windows UI Automation, covering Play, Stop, extra
 windows, export and main-window close. It checks page readings and counters, engine pins, process containment and
 desktop isolation. Its pure controls and real-process rehearsals run without WebView2; the assembled windowed run still
 needs a real machine. Engine-loss recovery, policy configurations and navigation/permission behavior continue to need
 their named machine cases or hand checks. Unit tests cover the decisions about accepted engines, addresses, messages and
 policies. On each new runtime, check by hand that a navigation to a foreign host fails as a name that does not resolve
 and that no query reaches the resolver of the machine: the engine's arguments map every name to `^NOTFOUND`, and
-Chromium has already renamed that marker once (it was `~NOTFOUND`). The kit does not judge shell B, which has its own
-checks: `tools/dev/electron_checks.py` for the starts it must refuse and `tools/dev/electron_windows.py` for its
-windows.
+Chromium has already renamed that marker once (it was `~NOTFOUND`). The kit judges both shells. Select one with
+`--shell tauri` (default) or `--shell electron`. Shell B also has `tools/dev/electron_checks.py` for the starts it must
+refuse and `tools/dev/electron_windows.py` for its windows.
 
 The drill kit driver finds and reads controls with Windows UI Automation. WebView2 158 answers it without any switch, and an
 element's `id` is its automation id. No second program of the runtime's version is needed, and the shell has no test-only
