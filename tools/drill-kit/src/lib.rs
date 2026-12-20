@@ -21,6 +21,8 @@ pub mod recorder;
 #[cfg(windows)]
 pub mod shell_layout;
 pub mod sound;
+#[cfg(windows)]
+pub mod stacked;
 pub mod watch;
 
 use std::fmt;
@@ -49,6 +51,21 @@ impl Check {
             numbers: serde_json::Value::Null,
         }
     }
+}
+
+/// How `slice-e2e engine` prints one check of a result: its result, its code and, when the check says where it
+/// applies (the stacked case: round, order, wait and window), that place.
+pub fn check_line(check: &serde_json::Value) -> String {
+    let mut line = format!(
+        "{} {}",
+        check["result"].as_str().unwrap_or("could not judge"),
+        check["code"].as_str().unwrap_or("UNKNOWN")
+    );
+    if let Some(place) = check["where"].as_str() {
+        line.push(' ');
+        line.push_str(place);
+    }
+    line
 }
 
 #[derive(Clone, Debug)]

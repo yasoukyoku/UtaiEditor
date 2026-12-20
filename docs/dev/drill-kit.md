@@ -202,6 +202,19 @@ handle before proving that the root scan is empty.
    association with `SetThreadDesktop`, so the kit itself cannot keep the hidden
    desktop busy or change which desktop a later run regards as its own. This
    does not activate a desktop. Keep the new handle until the run has ended.
+   One exception: the `stacked-reload` case places one shell window over
+   another, and window messages do not cross desktops. A short-lived kit thread
+   opens the hidden desktop by name with
+   `DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS`, attaches itself with
+   `SetThreadDesktop`, moves and reads the two windows, returns to its own
+   desktop, closes the opened handle and ends. It activates no window and no
+   desktop, and the kit's other threads stay on the caller's desktop. Two
+   cases are left open. If the return to its own desktop fails, the thread
+   ends while still attached, and the opened handle, which belongs to the
+   process, stays open until the kit's process ends; the failed call is
+   recorded. If the thread gives no result within five seconds, the round goes
+   on, and the thread may stay attached to the hidden desktop until its call
+   returns.
 2. `launch::prepared` consumes the harness's complete `PreparedStart`, opens
    NUL stdin, duplicates only the three stream handles for inheritance and
    supplies an explicit handle list, Unicode environment and optional desktop
@@ -225,7 +238,11 @@ checks quoted paths, Unicode environment values, stream capture, restricted
 memory querying and held-handle shutdown without a desktop name.
 
 The `machine` tests separately attempt an empty hidden desktop, a windowless
-child and a deliberately minimized console. `visible_console_handoff_is_found`
+child, a deliberately minimized console and the stacked case's placement: a
+test thread creates two plain windows on a hidden desktop, the covering one
+first, so that it starts below the other; the placement must raise it and lay
+it exactly on the other's rectangle, and the swapped check and a check after
+the windows have ended must not hold. `visible_console_handoff_is_found`
 is ignored by default and must be started explicitly by hand: it can open
 a terminal briefly on the visible desktop on Windows 11. It proves that the
 child's pseudo-console window is still found even when a terminal outside the
@@ -406,14 +423,18 @@ a long tail fails. Ignored Stop, wrong export path and a guardian deliberately
 left alive are red controls, followed by safe cleanup. A saved rehearsal folder
 with exact shell log shapes tests the full shell/page verdict and its controls.
 
-On a real machine the assembled application with shell A ran every shell-A
-start and case of this document on a hidden desktop, with real page invocation
-and audible playback, and each ended as expected. With shell B it ran the
-tapped, control and plain starts with null output, audible plain starts and
-the four engine cases, and each ended as expected once the held reload ended
-its renderers one at a time. The 100 ms and one-second timing candidates, the
-level factor and the page and core-shell ceilings are still candidates from
-that one machine; the tail limit of rule 5 is fixed.
+On a real machine the assembled application with shell A ran every shell-A start
+and case of this document on a hidden desktop, with real page invocation and
+audible playback, and each ended as expected. With shell B it ran the tapped,
+control and plain starts with null output, audible plain starts and the browser,
+renderer and held cases, and each ended as expected. The held reload ends its
+renderers one at a time so that it tests held requests; close-together ends of
+stacked windows are tested by `stacked-reload`, which passed three runs with
+shell A and eight with shell B and failed every round with shell B's package
+from before the switch that avoids the engine's defect (below). The 100 ms and
+one-second timing candidates, the level factor and the page and core-shell
+ceilings are still candidates from that one machine; the tail limit of rule 5 is
+fixed.
 
 Persisted window evidence includes only job members. It preserves the product
 title `UtaiEditor` and replaces other titles with `<other-title>`; unrelated
@@ -502,10 +523,9 @@ leaves the case `HELD_REQUEST_SENT`, could not judge.
 Then w2 is closed, or all current renderer identities are ended one at a time,
 newest first. Before each next end the kit waits until the shell has written as
 many new loss lines (one per window) as renderers were ended, at most five
-seconds, and then one second more, because on shell B two renderers that ended
-close together could leave a window without its UI Automation tree until the
-shell turned off the engine's native occlusion tracking ("Start" in
-[shell-electron.md](shell-electron.md)). Without the lines it goes on, and the
+seconds, and then one second more. They end one at a time so that held-reload
+tests held requests; close-together ends of stacked windows are tested by
+`stacked-reload` (below). Without the lines it goes on, and the
 old page's end is judged as below. The old page
 must write `page.heldDropped` for `w2:1` with count one. Reload also requires
 its replaced-page end and reload actions. The old page's end (`page.replaced`
@@ -538,6 +558,172 @@ connection command or exceed the four-second interval. The real renderer and
 held cases need a machine that permits the hidden desktop and real shell
 windows, and do not run in CI; they ran on a real machine with both shells
 (see Application runs).
+
+## Stacked reload
+
+```sh
+slice-e2e engine --case stacked-reload --app-root ROOT [--shell tauri|electron]
+```
+
+The engine can treat a window that another window covers completely as hidden.
+On shell B, when the renderers of two stacked windows ended close together, the
+window whose loss came first reloaded a page that worked and talked to main, but
+UI Automation found only empty panes in it
+([shell-electron.md](shell-electron.md)). This case stacks the two windows on
+purpose, on either shell, so that both the fix and a regression after an engine
+upgrade show. On one machine at a display scale of 100 %, shell B read both
+windows after the losses in every round of eight runs, and shell A passed three
+runs. Shell B's package from before
+`disable-features=CalculateNativeWinOcclusion` failed every round of four runs:
+in each, the window whose loss the shell logged first stayed empty, whichever of
+the two it was, and the other one read. Without a wait between the ends the
+shell logged the second end's loss first in 8 of 24 rounds.
+
+It has four rounds, each with its own start: (1) main's renderer ends first and
+w2's at once after it; (2) w2's first, main's at once; (3) main's first, w2's
+50 ms later; (4) w2's first, main's 50 ms later. Each round:
+
+1. Starts as the held cases do: the same preflight, the shell-only plan (with
+   the accessibility switch for shell B), its own media folder, hidden desktop
+   and driver, and `stand-in-core.exe` beside the kit as core. Main's control
+   opens w2, and both pages must show a measured clock. The driver lists the
+   two windows; each handle's own `window` reading tells main's from w2's.
+2. Places w2 exactly over main. Both top-level windows are taken from the
+   hidden desktop's window list (`EnumDesktopWindows`, as rule 3 of the window
+   evidence): the visible windows of the shell process titled `UtaiEditor`,
+   exactly two. The one whose handle equals the driver's main handle (in the
+   low 32 bits that window handles use) is main's. A short-lived thread on the
+   hidden desktop (rule 1 of the window evidence) calls `SetWindowPos` on w2
+   with `HWND_TOP`, main's rectangle and
+   `SWP_NOACTIVATE | SWP_NOOWNERZORDER`, reads both rectangles with
+   `GetWindowRect` and walks up the z-order from main with
+   `GetWindow(GW_HWNDPREV)`. The rectangles must be equal and not empty and w2
+   must lie above main. Otherwise, when a call fails (its name and error
+   number are recorded), when the two windows cannot be found or told apart,
+   when the thread gives no result within five seconds (recorded as 1460) or
+   when it ends without one, the round cannot be judged (`STACKED_PLACE`).
+   Both rectangles are read by the same thread. The kit makes no DPI call and
+   declares no DPI awareness, so at a display scale other than 100 % Windows
+   scales the coordinates that the thread reads and sets, and two rectangles
+   that read as equal can lie a pixel apart: the placement would then pass
+   without an exact cover, and the round would test nothing. Run the case on
+   a machine whose display scale is 100 %.
+3. Reads both windows as in step 6, but without an earlier clock to differ
+   from, for at most ten seconds. A window that does not give `read` leaves the
+   round unjudged (`STACKED_BEFORE`).
+4. Collects the renderer identities as held-reload does. Exactly two are
+   required (`STACKED_RENDERERS`); the older is main's and the newer w2's. The
+   placement is checked once more, without moving, immediately before the
+   first end (`STACKED_PLACE` again, `before the ends` on stdout). The two
+   renderers are then ended through the guardian's `diag.kill` method in the
+   round's order, with the round's wait between the two calls. Each end is
+   recorded before its call, because a call that returns an error may still
+   have ended the renderer, and the time its call returned is added after it.
+5. Waits at most ten seconds for one new `shell.rendererGone` line with
+   `renderProcessExited` per window, counted against the lines from before the
+   ends, and records the logged order (their `windowId`s) and the logged gap
+   (between their `t` stamps). After a wait of 50 ms a first line of the other
+   window cannot be judged (`STACKED_ORDER`). Without a wait the two ends are
+   sent well under a millisecond apart, so the round does not decide which
+   renderer is lost first, and either order passes: the defect hit whichever
+   window lost its renderer first. A gap of 300 ms or more cannot be judged
+   (`STACKED_GAP`): the defect was seen with the shell's two losses 1 to 168 ms
+   apart and not at 310 ms or more; the gaps between were not measured. A
+   missing line leaves both unjudged.
+6. Once both lines are there, or the ten seconds are over, reads each window's
+   `sync` and then `window` control through `Driver::request` in passes 100 ms
+   apart, for ten seconds. Each read has a command limit of four seconds, and
+   the driver adds its answer margin. The time is checked before each
+   window's read: a read begun within the ten seconds counts, and a read that
+   would begin later is not started. W2, which is not covered, is read first,
+   so that a lost driver costs the covered window's result only. Each window
+   gets one result. `read`: in one pass `sync` is a measured clock that
+   differs from the one the window showed in step 3, and `window` names the
+   window itself. Only a page that runs and talks to main writes a measured
+   clock, so a static control or a frozen first state (`not measured`) does
+   not count. A page loaded after the loss is a new document with a new time
+   origin, so its clock prints another offset; the text from step 3 is the
+   old page, whose tree might still be read, and does not count either.
+   `empty`: the driver kept answering, but the window never gave `read` (a
+   `timeout` answer, a control not found, a control without text, the clock
+   from step 3, any other value, or no read begun within the ten seconds); the
+   last answer is recorded. `noAnswer`: the driver gave no answer within its
+   limit and is lost; a window not read after that has no answer either. A
+   read is begun only while the round's deadline leaves its command limit and
+   the driver's answer margin, so the deadline cannot cut a read short. Any
+   other error of a read is no answer of a window: the round's deadline, the
+   driver's transcript, or a driver that ended between two commands, so that
+   the command could not be written. The reads then stop and the round fails
+   with `STEP_FAILED`; the windows that had already given `read` keep their
+   result. The others are left out of the round's result and not judged, and
+   their answers stay only in the driver's transcript. `STACKED_READ` passes
+   only with `read`, and its finding stands whatever the logged order or gap;
+   a last answer that is the clock from step 3 is named so in its detail. A
+   window that still shows the clock from step 3 while no new loss line names
+   it cannot be judged instead: its renderer may not have been lost, and its
+   old page may simply still run. Each window's result records the clock from
+   step 3 (`syncBefore`) and the clock of its `read` (`readSync`).
+7. Closes main through the driver if it still answers; shell and guardian must
+   then exit zero within 30 seconds. Otherwise the guardian is ended through its
+   handle. After a round that failed or cannot be judged, this end adds no
+   finding of its own: not the close's `STEP_FAILED` or `STEP_PANIC`, nor
+   `GUARDIAN_STATUS`, `GUARDIAN_END`, `STAND_IN_END` or `DRIVER_END` from the
+   forced end (the guardian's status and its end through its handle, the
+   stand-in's end and the driver's finish). A close that fails, or a process
+   snapshot just before it that fails, is the round's failure, and the forced
+   end after it adds no finding either. A driver that was already lost adds no
+   `DRIVER_END`, because the step that lost it already reported it.
+
+Of the held cases' checks each round keeps the preflight, the pins, the log
+audit, the judgement of process ends (held members and the root scan) and the
+rule on unexpected events. From the events, for each window whose renderer the
+round tried to end, its first loss line and the `page.replaced` end of its
+first page (`main:1`, `w2:1`) are filtered first. Containment is judged by the
+held cases and is not asked here. The final link and page verdict is held's,
+with the `shell<->stand-in-core` pair (requiring `session.hello`), the
+guardian-test link (`session.hello`, `diag.jobMembers`, `diag.kill`) and four
+page ends: `main:1` and `w2:1` replaced, `main:2` and `w2:2` closed, each
+requiring `shell.qpcSync`, and `main:1` also `shell.openWindow`. It is asked
+only when main's close ended the round in order and both loss lines were
+logged.
+
+After the judging, an error of a later step is a finding of the round under
+the code of its step, next to its judged checks, and the steps that do not
+need the failed one still run: `MEMBER_WAIT`, `PROCESS_SCAN`,
+`PROCESS_IDENTITY` (the guardian's), `PROCESS_END_JUDGEMENT`, `FINAL_LOGS`,
+`LOG_AUDIT`, `LINK_JUDGEMENT`, `DESKTOP_CLOSE` and `RESULT_WRITE`. They are
+reported whatever the round's result, because each removes evidence that the
+round must keep; only the forced end of step 7 stays quiet. Without the final
+logs the events, the pins and the link verdict are not judged; without the
+root scan or the guardian's identity the process ends are not. The desktop is
+closed before `result.json` is written, so the file holds a failure to close
+it. Only a panic after the start that the round's steps did not catch leaves
+the round with the evidence of a failed start, as the held cases keep it (one
+`STEP_FAILED` and no checks).
+
+A root that is not empty after a round (the final scan, or a scan that
+failed) makes the remaining rounds `STACKED_SKIPPED`, could not judge. After
+a round that kept only the evidence of a failed start, a full root scan of ten
+seconds decides this, not the one snapshot of that evidence. A round that
+cannot begin is `COULD_NOT_BEGIN` and skips the remaining rounds as well. The
+case fails (exit 1) if any round fails; otherwise a round that could not begin
+gives 3, and one that cannot be judged 4. Arguments and a missing stand-in
+remain exit 3 before any round, and `--case` is checked before the root is
+read.
+
+The case folder `stacked.<run8>` below ROOT holds `case.json`: `shell`, the exit
+code and one entry per round with its order, asked wait, media folder, logged
+order and gap, both placement checks, the two ends, each window's result, last
+answer and clocks before and after the ends (after a read that failed, only
+the windows that had given `read`), its checks and its findings. Each round's
+media folder holds its own `result.json`. On stdout every check names its
+round, order and wait, and every `STACKED_*` check the window that it concerns
+(`main,w2` when both, as for `STACKED_GAP`); the placement checked again adds
+`before the ends`. Every finding starts with its round. The pure judge's
+controls, with made-up logs and driver answers, cover every result and
+`STACKED_*` code above, the reads that a window repeats until it gives `read`,
+the loss lines that count, the deadline before a read and the form of these
+stdout lines.
 
 ## Start expectations and durable results
 

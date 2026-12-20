@@ -188,6 +188,10 @@ impl Driver {
             answer_margin: Duration::from_secs(10),
         })
     }
+    /// Whether a command went unanswered and the driver was given up.
+    pub fn is_lost(&self) -> bool {
+        self.lost.is_some()
+    }
     fn log(&mut self, value: Value, wait: &Deadline) -> Result<()> {
         writeln!(self.transcript, "{value}")
             .map_err(|error| wait.os("WriteFile driver transcript", error))
