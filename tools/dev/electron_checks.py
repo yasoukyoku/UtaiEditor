@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from electron_package import assemble
+from electron_package import MODULE, assemble, module_fault
 
 PROGRAM = 'utai-ui.exe'
 REFUSED = 0x20550001
@@ -109,14 +109,15 @@ class Checks:
             assert after != before, name
             (build / script).write_text(after, encoding='utf-8', newline='\n')
         root = self.work / name
-        assemble(self.args.electron.resolve(), self.args.package.resolve(), build, electron(root))
+        assemble(self.args.electron.resolve(), self.args.package.resolve(), build, electron(root),
+                 self.args.module.resolve())
         return root
 
     def copy(self, name):
-        """An app root like the first one. Its files are links, except the two that a check may change."""
+        """An app root like the first one. Its files are links, except the three that a check may change."""
         root = self.work / name
         shutil.copytree(self.shell / 'app', root / 'app', copy_function=os.link)
-        for changed in (PROGRAM, 'resources/app.asar'):
+        for changed in (PROGRAM, 'resources/app.asar', MODULE):
             file = electron(root) / changed
             file.unlink()
             shutil.copyfile(electron(self.shell) / changed, file)
@@ -267,11 +268,22 @@ class Checks:
                      self.start(unpacked(self.turned('any', ONLY_ASAR)), refused))
 
 
+def module_file(text):
+    """--module as argparse takes it: refused before WORK, or the copy of the script on a hidden desktop, exists.
+    assemble() looks at it again, for electron_package.py."""
+    fault = module_fault(Path(text))
+    if fault:
+        raise argparse.ArgumentTypeError(f'the module {text} {fault}')
+    return Path(text)
+
+
 def parser(description):
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--electron', type=Path, required=True, help="Electron's release archive for win32-x64")
     parser.add_argument('--package', type=Path, required=True, help='shell/electron with its packages installed')
     parser.add_argument('--build', type=Path, required=True, help='the folder with main.cjs and preload.cjs')
+    parser.add_argument('--module', type=module_file, required=True,
+                        help='utai_pipe_node.dll, the Node-API module that cargo builds from crates/utai-pipe-node')
     parser.add_argument('--work', type=Path, required=True, help='a folder to write; it must not exist')
     return parser
 

@@ -11,7 +11,11 @@ what differs from shell A; everything that it does not mention is as `docs/dev/s
 | `src/plain` | Everything that decides something: frames, messages, the connection to core and the link, the relay between pages and core, the pages of a window, the checks of the start, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
 | `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers), `windows.ts`, `messages.ts` (messages of the pages and the link) |
 | `src/preload.ts` | Gives a page one object, `utaiShell`, with `send` and `receive`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
-| `scripts/pack.js` | The steps of the assembly that need Node: the archive, its integrity entry, the resources and the fuses |
+| `scripts/pack.js` | The steps of the assembly that need Node: the archive with `native.json`, its integrity entry, the resources and the fuses |
+
+The Node-API module of shell B is the Rust crate `crates/utai-pipe-node`, which Cargo builds as `utai_pipe_node.dll`.
+The assembly puts it beside the archive as `resources/utai-pipe.node`, and `native.json` in the archive holds its
+SHA-256.
 
 Lint keeps the split: an import of `electron` in `src/plain` is an error, and so are `fs`, `original-fs`,
 `child_process`, `autoUpdater` and `setAudioMuted` with anything but `true` anywhere in `src`. Vite bundles `main.ts`
@@ -21,9 +25,10 @@ two share types only. The package has only development dependencies; nothing fro
 ## Start
 
 The guardian starts `app/<version>/electron/utai-ui.exe`, Electron renamed, whose `resources/app.asar` holds
-`package.json`, `main.cjs` and `preload.cjs`. `ui/` lies next to `electron/`, as for shell A. The variables are those of
-shell A; the guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not read. The plan sets
-`stdout` to `jsonLines` for this child (`docs/dev/guardian.md`).
+`package.json`, `main.cjs`, `preload.cjs` and `native.json`, with the pipe module beside it as
+`resources/utai-pipe.node`. `ui/` lies next to `electron/`, as for shell A. The variables are those of shell A; the
+guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not read. The plan sets `stdout` to
+`jsonLines` for this child (`docs/dev/guardian.md`).
 
 - **Variables that move the engine** are removed by the guardian for every child and refused in a plan; shell B refuses
   to start if one is still there: `ELECTRON_*`, `NODE_*`, `CHROME_*`, `GOOGLE_*`, `BREAKPAD_DUMP_LOCATION`,
@@ -108,8 +113,12 @@ goes on.
 
 `tools/dev/electron_package.py` assembles the program from Electron's release archive, whose SHA-256 the installed npm
 package names; nothing is downloaded, and the same input gives the same bytes. It renames `electron.exe`, writes the
-icon, the names and the version, puts our scripts into `resources/app.asar` with its integrity entry, leaves out
-`electron_wer.dll` (it would leave a value in the user's registry), and sets the fuses last, reading them back:
+icon, the names and the version, copies the module of `--module` (Cargo's `utai_pipe_node.dll`) to
+`resources/utai-pipe.node`, puts our scripts and `native.json`, the module's SHA-256 as `{"utai-pipe.node": "<hex>"}`,
+into `resources/app.asar` with its integrity entry, leaves out `electron_wer.dll` (it would leave a value in the user's
+registry), and sets the fuses last, reading them back. Before it looks at the archive it refuses a module that is
+missing or is not a Windows DLL for x64 (another DLL of that form is refused at the start, which finds our functions
+missing), and `scripts/pack.js` refuses a folder without the module. The fuses:
 
 | Fuse | Value |
 | --- | --- |
@@ -123,9 +132,10 @@ signature is gone too. Only the app's own list of hashes can tell damage.
 
 ## Running it
 
-Build the guardian and core as for shell A and the pages with `tools/ci/run_ui.py`, bundle the scripts and assemble the
-program from the work copy of `tools/ci/run_shell_electron.py` as `docs/dev/building.md` ("Shell B (Electron)")
-describes, and lay it into an app root:
+Build the guardian and core as for shell A, the module with `cargo build --locked -p utai-pipe-node`, and the pages with
+`tools/ci/run_ui.py`, bundle the scripts and assemble the program with `--module TARGET/debug/utai_pipe_node.dll` (or
+the release build's) from the work copy of `tools/ci/run_shell_electron.py` as `docs/dev/building.md` ("Shell B
+(Electron)") describes, and lay it into an app root:
 
 ```sh
 python tools/dev/app_root.py --shell electron --out ROOT --programs TARGET/release --runtime ASSEMBLED --ui WORK/dist
@@ -153,14 +163,21 @@ exact cover, and the case then tests nothing (see "Stacked reload" in [drill-kit
 
 `tools/ci/run_shell_electron.py --work WORK --programs TARGET/debug --electron ZIP` runs, as CI does, the package's
 lint, lint controls, type check and unit tests, the pipe tests, the build of the two scripts, the assembly and the
-refused starts below; `TARGET/debug` needs `stand-in-core.exe` besides the guardian and core ([ci.md](ci.md)).
+refused starts below; `TARGET/debug` needs `stand-in-core.exe` and the module `utai_pipe_node.dll` besides the guardian
+and core ([ci.md](ci.md)), and the assembly and the refused starts take the module from there.
 
 The pipe tests (`tests/pipes`) run the link to core and the relay of `src/plain`, wired as `src/main/messages.ts` wires
 them, over real pipes, in plain Node and with real time: with `stand-in-core` and its options, and with the real core
 that the real guardian starts. In the copy of the package, `npm run test:pipes` runs them with the folder of the
 programs in `UTAI_TEST_PROGRAMS`; without it each test fails at once.
 
-Two scripts start the assembled program and need Windows:
+Two scripts start the assembled program and need Windows. Both assemble it themselves, from the options of
+`electron_package.py`, `--module` included, with a new folder `--work` in place of `--out`:
+
+```sh
+python tools/dev/electron_checks.py --electron ZIP --package PACKAGE --build BUILD --module TARGET/debug/utai_pipe_node.dll --work NEW
+python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BUILD --module TARGET/debug/utai_pipe_node.dll --work NEW --programs TARGET/debug
+```
 
 - `tools/dev/electron_checks.py` starts it in ways that it must refuse: variables, no arguments or wrong ones, another
   folder or version, an error while the scripts load, three fuses turned over, a changed archive and a folder in its

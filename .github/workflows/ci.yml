@@ -226,8 +226,11 @@ jobs:
           --programs (Join-Path $env:CARGO_TARGET_DIR 'debug')
           --electron (Join-Path $env:UTAI_ELECTRON "electron-v$($env:SHELL_ELECTRON_VERSION)-win32-x64.zip")
 
-      - name: Check that the program of shell B imports no Visual C++ runtime DLL
-        run: python -X utf8 -I -B tools/ci/check_crt_imports.py (Join-Path $env:RUNNER_TEMP 'utai-shell-electron\assembled\utai-ui.exe')
+      - name: Check that the program of shell B and its pipe module import no Visual C++ runtime DLL
+        run: >-
+          python -X utf8 -I -B tools/ci/check_crt_imports.py
+          (Join-Path $env:RUNNER_TEMP 'utai-shell-electron\assembled\utai-ui.exe')
+          (Join-Path $env:RUNNER_TEMP 'utai-shell-electron\assembled\resources\utai-pipe.node')
 
   drill-kit:
     runs-on: windows-2025

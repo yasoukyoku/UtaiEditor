@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Turns an unpacked Electron into the shell: our code as resources/app.asar, our icon, names and version in the program,
-// the hash that binds the program to the archive, and the fuses. tools/dev/electron_package.py calls it.
+// the hash that binds the program to the archive, and the fuses. The archive also holds native.json, the SHA-256 of the
+// Node-API module that tools/dev/electron_package.py has put into FOLDER as resources/utai-pipe.node.
+// tools/dev/electron_package.py calls it.
 //
 //   node scripts/pack.js BUILD FOLDER ICON
 import { Buffer } from "node:buffer";
@@ -17,6 +19,9 @@ const PRODUCT = "UtaiEditor";
 const PROGRAM = "utai-ui.exe";
 const ARCHIVE = "resources\\app.asar";
 const CODE = ["main.cjs", "preload.cjs"];
+/** The module in the resources of the program, and the file of the archive that holds its hash. */
+const MODULE = "utai-pipe.node";
+const NATIVE = "native.json";
 
 /** Every fuse of this version has a value here; flipFuses refuses a version of Electron that has more. */
 export const FUSES = {
@@ -36,14 +41,22 @@ export const FUSES = {
   WasmTrapHandlers: true,
 };
 
-async function writeArchive(build, archive) {
+/**
+ * Writes FOLDER/resources/app.asar from the two scripts of BUILD, with package.json and with native.json, which holds the
+ * SHA-256 of FOLDER/resources/utai-pipe.node. Refuses before it writes anything when either is not there. Gives the hash.
+ */
+export async function writeArchive(build, folder) {
   const found = fs.readdirSync(build).sort();
   if (found.join() !== CODE.join()) throw new Error(`the build holds ${found.join(", ")}, not ${CODE.join(", ")}`);
+  const native = path.join(folder, "resources", MODULE);
+  if (!fs.statSync(native, { throwIfNoEntry: false })?.isFile()) throw new Error(`the folder has no resources/${MODULE}`);
+  const hash = createHash("sha256").update(fs.readFileSync(native)).digest("hex");
   const description = { name: PRODUCT, version: packageFile.version, main: CODE[0] };
   const contents = { "package.json": Buffer.from(JSON.stringify(description)) };
   for (const name of CODE) contents[name] = fs.readFileSync(path.join(build, name));
+  contents[NATIVE] = Buffer.from(JSON.stringify({ [MODULE]: hash }));
   await createPackageFromStreams(
-    archive,
+    path.join(folder, ARCHIVE),
     Object.entries(contents).map(([name, bytes]) => ({
       type: "file",
       path: name,
@@ -52,6 +65,7 @@ async function writeArchive(build, archive) {
       streamGenerator: () => Readable.from(bytes),
     })),
   );
+  return hash;
 }
 
 /** The only element of a list. */
@@ -122,11 +136,12 @@ async function setFuses(program, wanted) {
 async function pack(build, folder, iconFile) {
   const archive = path.join(folder, ARCHIVE);
   const program = path.join(folder, PROGRAM);
-  await writeArchive(build, archive);
+  const hash = await writeArchive(build, folder);
   fs.renameSync(path.join(folder, "electron.exe"), program);
   describeProgram(program, archive, iconFile);
   // Last, because writing the resources rebuilds the program.
   await setFuses(program, FUSES);
+  console.log(`${NATIVE}: ${MODULE} ${hash}`);
   console.log(`packed: ${PROGRAM} ${packageFile.version} with ${CODE.length} scripts and ${Object.keys(FUSES).length} fuses`);
 }
 

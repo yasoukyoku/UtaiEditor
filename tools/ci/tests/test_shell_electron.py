@@ -44,7 +44,8 @@ INSTALL, ESLINT, CONTROLS = 'npm ci', 'eslint.js', 'check-lint-controls.js'
 TYPES, TESTS, TEST_CONTROL = 'npm run typecheck', 'npm test', 'not-passed.ts'
 PIPES, BUILD, ASSEMBLY, CHECKS = 'npm run test:pipes', 'vite.js build', 'electron_package.py', 'electron_checks.py'
 EVERY_STEP = [INSTALL, ESLINT, CONTROLS, TYPES, TESTS, TEST_CONTROL, PIPES, BUILD, ASSEMBLY, CHECKS]
-PROGRAMS = ('stand-in-core.exe', 'UtaiEditor.exe', 'utai-core.exe')
+MODULE = 'utai_pipe_node.dll'
+PROGRAMS = ('stand-in-core.exe', 'UtaiEditor.exe', 'utai-core.exe', MODULE)
 ARCHIVE = 'electron-v1.2.3-win32-x64.zip'
 
 
@@ -142,7 +143,9 @@ class ShellElectronTests(CheckTest):
                          [f'npm run test:pipes | programs {self.programs.resolve()}'], self.shown)
         build, assembled, checks = (str(self.work.resolve() / name) for name in ('build', 'assembled', 'checks'))
         package = str(self.work.resolve() / 'tree' / 'shell' / 'electron')
-        archive = ['--electron', str(self.archive.resolve()), '--package', package, '--build', build]
+        # The assembly and the refused starts get the module from the folder of the programs.
+        archive = ['--electron', str(self.archive.resolve()), '--package', package, '--build', build,
+                   '--module', str(self.programs.resolve() / MODULE)]
         self.assertTrue(calls[7].endswith(' '.join(['build', '--outDir', build, '--emptyOutDir'])), self.shown)
         self.assertEqual(calls[8], ' '.join([ASSEMBLY, *archive, '--out', assembled]), self.shown)
         self.assertEqual(calls[9], ' '.join([CHECKS, *archive, '--work', checks]), self.shown)

@@ -1,15 +1,18 @@
+import contextlib
+import io
 import os
 import re
 import subprocess
 import sys
 import unittest
 import zipfile
+from pathlib import Path
 from support import CheckTest, ROOT
 
 DEV = ROOT / 'tools/dev'
 sys.path.insert(0, str(DEV))
-from electron_checks import refused_variables
-from electron_package import unpack
+from electron_checks import parser, refused_variables
+from electron_package import assemble, module_fault, unpack
 
 # The drive of a path of no machine. It stands apart so that the privacy check does not take the text for a path.
 DRIVE = 'X:'
@@ -56,6 +59,55 @@ class UnpackTests(CheckTest):
         unpack(base / 'electron.zip', base / 'out')
         for name in ('electron.exe', *names):
             self.assertEqual((base / 'out' / name).read_text(encoding='utf-8'), name)
+
+
+class AssembleTests(CheckTest):
+    """electron_package.py looks for the Node-API module before anything else."""
+
+    def test_a_missing_module_stops_it_before_the_archive_is_looked_at(self):
+        base = self.scratch()
+        module = base / 'utai_pipe_node.dll'
+        # Neither the archive nor the package is there: a look at either would end in another error.
+        for what, make in (('missing', lambda: None), ('a folder', module.mkdir)):
+            with self.subTest(what):
+                make()
+                with self.assertRaises(SystemExit) as raised:
+                    assemble(base / 'electron.zip', base / 'package', base / 'build', base / 'out', module)
+                self.assertEqual(str(raised.exception), f'electron package: the module {module} is not a file')
+                self.assertFalse((base / 'out').exists())
+
+    def test_a_file_that_is_no_dll_for_x64_is_not_taken_for_the_module(self):
+        base = self.scratch()
+        system = Path(os.environ['SystemRoot']) / 'System32'
+        pe = (system / 'kernel32.dll').read_bytes()
+        header = int.from_bytes(pe[0x3C:0x40], 'little')
+        # The same DLL marked as a program, and as one for 32-bit x86.
+        program = pe[:header + 22] + (int.from_bytes(pe[header + 22:header + 24], 'little') & ~0x2000).to_bytes(
+            2, 'little') + pe[header + 24:]
+        x86 = pe[:header + 4] + (0x14C).to_bytes(2, 'little') + pe[header + 6:]
+        no_dll, no_x64 = 'is not a Windows DLL', 'is not a Windows DLL for x64'
+        for name, data, fault in (('empty', b'', no_dll), ('text', b'MZ' + b' ' * 100, no_dll),
+                                  ('program', program, no_x64), ('x86', x86, no_x64), ('dll', pe, None)):
+            with self.subTest(name):
+                module = base / f'{name}.dll'
+                module.write_bytes(data)
+                self.assertEqual(module_fault(module), fault)
+                if fault:
+                    with self.assertRaises(SystemExit) as raised:
+                        assemble(base / 'electron.zip', base / 'package', base / 'build', base / 'out', module)
+                    self.assertEqual(str(raised.exception), f'electron package: the module {module} {fault}')
+                    self.assertFalse((base / 'out').exists())
+
+    def test_the_check_scripts_refuse_a_wrong_module_before_they_write(self):
+        base = self.scratch()
+        options = ['--electron', 'e.zip', '--package', 'p', '--build', 'b', '--work', str(base / 'work'), '--module']
+        for module in (base / 'missing.dll', base):
+            with self.subTest(module.name), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as raised:
+                    parser('checks').parse_args([*options, str(module)])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(f'the module {module} is not a file', errors.getvalue())
+                self.assertFalse((base / 'work').exists())
 
 
 class VariablesTests(unittest.TestCase):
