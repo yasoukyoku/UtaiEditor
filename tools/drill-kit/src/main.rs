@@ -3,8 +3,15 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use utai_drill_kit::application::{self, Mode, Options, RealPage, ShellDescription};
-use utai_drill_kit::{Error, processes, recorder, sound};
+use utai_drill_kit::application::{self, Mode, Options, RealPage};
+use utai_drill_kit::{
+    Error, processes, recorder,
+    shell_layout::{self, ShellKind},
+    sound,
+};
+
+const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|held-reload|held-close --app-root ROOT [--shell tauri|electron]";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
     use std::{collections::BTreeMap, fs, io::Write};
@@ -14,13 +21,15 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
         if pair.len() != 2
             || !matches!(
                 pair[0].as_str(),
-                "--app-root" | "--leak-audio" | "--only" | "--output"
+                "--app-root" | "--leak-audio" | "--only" | "--output" | "--shell"
             )
             || values.insert(pair[0].as_str(), pair[1].as_str()).is_some()
         {
-            return Err("arguments: run --app-root ROOT --leak-audio FILE [--only plain|tapped|control] [--output default|null]".into());
+            return Err(RUN_USAGE.into());
         }
     }
+    let kind =
+        ShellKind::parse(values.get("--shell").copied().unwrap_or("tauri")).ok_or(RUN_USAGE)?;
     let root = values
         .get("--app-root")
         .ok_or("arguments: --app-root ROOT is required")?;
@@ -45,18 +54,7 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
         )
     })?;
     let programs = root.join("app").join(env!("CARGO_PKG_VERSION"));
-    for (path, name) in [
-        (root.join("UtaiEditor.exe"), "guardian"),
-        (programs.join("utai-core.exe"), "core"),
-        (programs.join("audio.exe"), "audio"),
-        (programs.join("utai-ui.exe"), "shell"),
-    ] {
-        if !path.is_file() {
-            return Err(format!(
-                "app root: required {name} program is missing; assemble diagnostic guardian/core/audio and ordinary shell with tools/dev/app_root.py"
-            ));
-        }
-    }
+    let layout = shell_layout::read(&root, env!("CARGO_PKG_VERSION"), kind)?;
     if modes.contains(&Mode::Control) && !std::path::Path::new(leak).is_file() {
         return Err("control audio is missing; build audio with diag,leak-samples in a separate debug target".into());
     }
@@ -75,7 +73,7 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
             .map_err(|_| "run folder is outside app root")?
             .display()
     );
-    let summary = application::run_starts(&modes, &run_folder, |mode| {
+    let summary = application::run_starts(&modes, &run_folder, layout.description.name, |mode| {
         let wait = Deadline::after(
             "run preparation",
             "new media folder",
@@ -101,8 +99,8 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
                 } else {
                     programs.join("audio.exe")
                 },
-                shell: programs.join("utai-ui.exe"),
-                description: ShellDescription::real(),
+                shell: layout.exe_path(&root),
+                description: layout.description.clone(),
                 leave_guardian: false,
             };
             let mut page = RealPage::default();
@@ -119,7 +117,8 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(error) => {
-                let recorded = serde_json::json!({"mode":mode.name(),"exitCode":3,"checks":[{"code":"COULD_NOT_BEGIN","result":"could not judge","detail":error}],"findings":[]});
+                let mut recorded = serde_json::json!({"mode":mode.name(),"exitCode":3,"checks":[{"code":"COULD_NOT_BEGIN","result":"could not judge","detail":error}],"findings":[]});
+                utai_drill_kit::app_judge::record_shell(&mut recorded, layout.description.name);
                 if let Ok(mut file) = fs::File::create_new(media.join("result.json")) {
                     let _ = file.write_all(recorded.to_string().as_bytes());
                 }
@@ -172,21 +171,30 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
 fn engine_case(arguments: &[String]) -> Result<u8, String> {
     let mut root = None;
     let mut case = None;
+    let mut kind = None;
     for pair in arguments.chunks(2) {
         if pair.len() != 2 {
-            return Err("arguments: engine --case browser --app-root ROOT".into());
+            return Err(ENGINE_USAGE.into());
         }
         match pair[0].as_str() {
             "--app-root" if root.is_none() => root = Some(PathBuf::from(&pair[1])),
+            "--shell" if kind.is_none() => {
+                kind = Some(ShellKind::parse(&pair[1]).ok_or(ENGINE_USAGE)?)
+            }
             "--case" if case.is_none() => case = Some(pair[1].as_str()),
-            _ => return Err("arguments: engine --case browser --app-root ROOT".into()),
+            _ => return Err(ENGINE_USAGE.into()),
         }
     }
     let root = root.ok_or("arguments: engine requires --app-root ROOT")?;
+    let layout = shell_layout::read(
+        &root,
+        env!("CARGO_PKG_VERSION"),
+        kind.unwrap_or(ShellKind::Tauri),
+    )?;
     let outcome =
         match case {
-            Some("browser") => utai_drill_kit::engine::run_browser(&root),
-            Some("renderer") => utai_drill_kit::engine::run_renderer(&root),
+            Some("browser") => utai_drill_kit::engine::run_browser(&root, &layout),
+            Some("renderer") => utai_drill_kit::engine::run_renderer(&root, &layout),
             Some("held-reload" | "held-close") => {
                 let executable = std::env::current_exe().map_err(|error| {
                     format!(
@@ -198,7 +206,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
                     .parent()
                     .ok_or("program folder missing")?
                     .join("stand-in-core.exe");
-                utai_drill_kit::held::run(&root, &helper, case == Some("held-reload"))
+                utai_drill_kit::held::run(&root, &helper, &layout, case == Some("held-reload"))
             }
             _ => return Err(
                 "arguments: engine requires --case browser, renderer, held-reload or held-close"
@@ -259,25 +267,13 @@ fn list(arguments: &[String]) -> Result<(), Error> {
     let base = base.to_string_lossy();
     let before = processes::snapshot()?;
     let after = processes::snapshot()?;
-    let shell = before
-        .iter()
-        .find(|process| {
-            process.name.eq_ignore_ascii_case("utai-ui.exe")
-                && process.image.as_ref().is_ok_and(|image| {
-                    processes::relative(image, root, &base)
-                        .ok()
-                        .flatten()
-                        .is_some()
-                })
-        })
-        .and_then(|process| {
-            process.start.ok().map(|start| processes::Identity {
-                pid: process.pid,
-                start,
-            })
-        })
+    let shell = processes::find_shell(&before, &after, root, &base)
         .unwrap_or(processes::Identity { pid: 0, start: 0 });
-    let lists = processes::lists(&before, &after, root, &base, shell, &[])?;
+    let required = ["msedgewebview2.exe", "utai-ui.exe"].map(|name| processes::Required {
+        name: name.into(),
+        minimum: 0,
+    });
+    let lists = processes::lists(&before, &after, root, &base, shell, &required)?;
     for (name, rows) in [("tree", lists.tree), ("root", lists.root)] {
         println!("{name}: {} processes", rows.len());
         for process in rows {
@@ -349,7 +345,7 @@ fn main() {
             .map_err(|error| error.to_string()),
         Some((command, arguments)) if command == "run" => run_application(arguments),
         Some((command, arguments)) if command == "engine" => engine_case(arguments),
-        _ => Err("arguments: slice-e2e record, list or run is required".to_string()),
+        _ => Err("arguments: slice-e2e record, list, run or engine is required".to_string()),
     };
     match result {
         Ok(code) => std::process::exit(i32::from(code)),

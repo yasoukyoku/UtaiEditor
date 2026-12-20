@@ -39,6 +39,7 @@ fn page_window_ids_and_engine_image_location_have_isolated_controls() {
     assert_eq!(app_judge::page_windows(&ids).status, Status::Finding);
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).to_string_lossy();
     let runtime = format!("{root}/app/runtime");
+    let shell = utai_drill_kit::processes::Identity { pid: 4, start: 10 };
     let mut tree = vec![Process {
         pid: 8,
         parent: 4,
@@ -47,12 +48,12 @@ fn page_window_ids_and_engine_image_location_have_isolated_controls() {
         image: Ok(format!("{runtime}/msedgewebview2.exe")),
     }];
     assert_eq!(
-        app_judge::engine_images(&tree, &runtime, &root).status,
+        app_judge::engine_images(&tree, shell, "msedgewebview2.exe", &runtime, &root).status,
         Status::Pass
     );
     tree[0].image = Ok(format!("{root}/elsewhere/msedgewebview2.exe"));
     assert_eq!(
-        app_judge::engine_images(&tree, &runtime, &root).status,
+        app_judge::engine_images(&tree, shell, "msedgewebview2.exe", &runtime, &root).status,
         Status::Finding
     );
 }
@@ -134,5 +135,120 @@ fn shell_loss_events_are_findings_only_before_the_ending() {
         );
         line.value["t"] = json!("2026-01-01T00:00:03.000+00:00");
         assert!(app_judge::events(&[line], ending).is_empty());
+    }
+}
+
+#[test]
+fn engine_images_require_helpers_in_the_bundled_folder() {
+    let root = env!("CARGO_TARGET_TMPDIR");
+    let runtime = format!("{root}/app/{}/electron", env!("CARGO_PKG_VERSION"));
+    let shell = utai_drill_kit::processes::Identity { pid: 4, start: 14 };
+    let mut tree: Vec<_> = (4..=8)
+        .map(|pid| Process {
+            pid,
+            parent: if pid == 4 { 1 } else { 4 },
+            start: Ok(10 + u64::from(pid)),
+            name: "utai-ui.exe".into(),
+            image: Ok(format!("{runtime}/utai-ui.exe")),
+        })
+        .collect();
+    let judge = |tree: &[Process], image: &str| {
+        app_judge::engine_images(tree, shell, image, &runtime, root)
+    };
+    let pass = judge(&tree, "utai-ui.exe");
+    assert_eq!((pass.code, pass.status), ("ENGINE_IMAGES", Status::Pass));
+    assert!(pass.detail.contains('4'));
+    for image in ["utai-ui.exe", "msedgewebview2.exe"] {
+        let empty = judge(&tree[..1], image);
+        assert_eq!(
+            (empty.code, empty.status),
+            ("ENGINE_IMAGES", Status::Finding)
+        );
+    }
+    tree[1].image = Ok(format!("{root}/elsewhere/utai-ui.exe"));
+    let misplaced = judge(&tree, "utai-ui.exe");
+    assert_eq!(
+        (misplaced.code, misplaced.status),
+        ("ENGINE_IMAGES", Status::Finding)
+    );
+}
+
+#[test]
+fn electron_pins_require_matching_engine_versions_and_folders() {
+    use utai_drill_kit::application::PinRule;
+    let root = env!("CARGO_TARGET_TMPDIR");
+    let data = "webview/electron-45";
+    let rule = PinRule::DataFolder {
+        user_data: data.into(),
+    };
+    let report = Line {
+        file: "shell.0.jsonl".into(),
+        number: 1,
+        value: json!({"role":"shell","evt":"shell.pinCheck","f":{
+            "ok":true,"engine":"electron","loadedVersion":"45.0.1","bundledVersion":"45.0.1",
+            "userDataFolder":format!("{root}/{data}"),
+            "expectedUserDataFolder":format!("{root}/WEBVIEW/ELECTRON-45").replace('/',"\\"),
+            "crashDumpFolder":format!("{root}/{data}/Crashpad"),"policies":[]
+        }}),
+    };
+    let check = |line: &Line, rule: &PinRule, code, expected| {
+        let (checks, versions) = app_judge::pins(
+            std::slice::from_ref(line),
+            root,
+            env!("CARGO_PKG_VERSION"),
+            rule,
+        );
+        assert_eq!(versions.len(), 1);
+        assert_eq!(
+            versions[0]["loadedVersion"],
+            line.value["f"]["loadedVersion"]
+        );
+        assert_eq!(
+            checks
+                .iter()
+                .map(|c| (c.code, c.status))
+                .collect::<Vec<_>>(),
+            [("SHELL_PIN_OK", Status::Pass), (code, expected)]
+        );
+    };
+    check(&report, &rule, "SHELL_PIN_FOLDERS", Status::Pass);
+    check(
+        &report,
+        &PinRule::ModulePaths,
+        "SHELL_PIN_PATHS",
+        Status::CouldNotJudge,
+    );
+    for (field, value) in [
+        ("userDataFolder", json!(format!("{root}/elsewhere"))),
+        ("expectedUserDataFolder", json!(format!("{root}/elsewhere"))),
+        ("engine", json!("webview2")),
+        ("loadedVersion", json!("45.0.2")),
+        ("crashDumpFolder", json!(format!("{root}/{data}0/Crashpad"))),
+        ("crashDumpFolder", json!(format!("{root}/{data}"))),
+    ] {
+        let mut bad = report.clone();
+        bad.value["f"][field] = value;
+        check(&bad, &rule, "SHELL_PIN_FOLDERS", Status::Finding);
+    }
+    let mut bad = report.clone();
+    bad.value["f"]
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedUserDataFolder");
+    check(&bad, &rule, "SHELL_PIN_FOLDERS", Status::CouldNotJudge);
+    let mut bad = report;
+    bad.value["f"]["engine"] = json!(42);
+    check(&bad, &rule, "SHELL_PIN_FOLDERS", Status::CouldNotJudge);
+}
+
+#[test]
+fn summaries_identify_the_shell_and_accessibility_switch() {
+    for name in ["tauri", "electron", "rehearsal"] {
+        let summary = app_judge::run_summary(&[], name);
+        assert_eq!(summary["shell"], name);
+        assert_eq!(
+            summary.get("accessibilitySwitch").map(|v| v.as_bool()),
+            (name == "electron").then_some(Some(true))
+        );
     }
 }

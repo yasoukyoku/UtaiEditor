@@ -165,10 +165,10 @@ export continues. Native status 1022 is lost notification evidence, hence
    caller-named programs at their required minimum counts. Empty is a finding.
 3. Every stable tree/root identity except guardian must be in `diag.jobMembers`
    with its creation time. Unexplained extra members are findings; children of
-   the plan and `conhost.exe` are explainable. Skipped identities or unreadable
-   images of a named program or WebView2 mean could not judge, retaining the
-   failed call and number. The tree must include the shell and the requested
-   minimum engine count, even if the root list otherwise looks complete.
+   the plan and `conhost.exe` are explainable. Skipped identities or trouble
+   reading a named program's image or the engine's images mean could not judge.
+   The kit retains the failed call and number. The tree must include the shell
+   and the requested minimum engine count, even if the root list looks complete.
 4. Independent scanning continues until the root list is empty or the supplied
    deadline expires (the application runner uses ten seconds). The caller keeps
    the last list. An empty post-end list proves containment only when the same
@@ -307,30 +307,36 @@ text is an error. Protocol tests initially ran under `machine`; ping, bad
 JSON recovery, unknown command, missing field, escaped Unicode round trip,
 missing-window press, quit and EOF all passed in the sandbox, so those tests
 now run under `programs`. Real control invocation on a hidden application
-window still requires a machine with WebView2.
+window still requires a machine with WebView2 or shell B.
 
 ## Application runs
 
 ```sh
-slice-e2e run --app-root ROOT --leak-audio FILE [--only plain|tapped|control] [--output default|null]
+slice-e2e run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]
 ```
 
-Assemble ROOT using `tools/dev/app_root.py --out ROOT --programs PROGRAMS
---runtime RUNTIME --ui WORK/slice-page`. Build diagnostic guardian, core and
-audio, then the ordinary shell into PROGRAMS, and build the slice page with
-`run_ui.py`. FILE is a separate debug `audio.exe` built with
-`diag,leak-samples`; release intentionally refuses that feature. The control
-copies FILE into its new media folder so its image remains below ROOT for the
-independent scan. No installed program is replaced.
+Build diagnostic guardian, core and audio into PROGRAMS and the slice page
+with `run_ui.py`. For shell A, build the ordinary Tauri shell into PROGRAMS
+and use the unpacked WebView2 runtime. For shell B, use the folder ASSEMBLED
+from [the Electron package](shell-electron.md). Choose one command per ROOT.
 
-The kit judges shell A only: ROOT comes from `app_root.py` with its default
-`--shell tauri`. A root of shell B has no `app/<version>/utai-ui.exe`, so a
-run cannot begin (exit 3); shell B has its own checks, the starts it must
-refuse in `tools/dev/electron_checks.py` and its windows with misbehaving
-pages in `tools/dev/electron_windows.py`. The harness treats every
-`guardian.failed` before readiness as a failed start, so a guardian that
-reports `SHELL_RUNTIME_ACL_FAILED` for the engine's folder ends each start
-before it is ready; its log names the failure.
+```sh
+python tools/dev/app_root.py --shell tauri --out ROOT --programs PROGRAMS --runtime RUNTIME --ui WORK/slice-page
+python tools/dev/app_root.py --shell electron --out ROOT --programs PROGRAMS --runtime ASSEMBLED --ui WORK/slice-page
+```
+
+FILE is a separate debug `audio.exe` built with `diag,leak-samples`. Release
+intentionally refuses that feature. The control copies FILE into its new media
+folder so its image remains below ROOT for the independent scan.
+
+For both `run` and `engine`, `--shell` selects the shell description. The
+default is `tauri`. The kit reads the shell entry in `app/<version>/plan.json`
+and checks the program, arguments and stdout mode against that description.
+For `electron` the kit appends `--force-renderer-accessibility=complete` to
+its own plan so UI Automation can reach the page. The assembled plan stays
+unchanged. A root containing the other shell gives exit 3 and names the
+`--shell` value to use. A `guardian.failed` before readiness, including
+`SHELL_RUNTIME_ACL_FAILED` for the engine folder, fails the start.
 
 Each start has an exclusive media folder and a 240-second deadline. Before
 starting, the root must have no live process. The harness starts core, audio
@@ -340,6 +346,13 @@ check. The test client creates the default noise project and receives notices;
 all Play, Stop and export requests go through page controls. The page's clock
 must be measured before commands. Startup order, engine pins, logs, streams,
 unexpected link/page losses and any UI sound event are judged independently.
+
+In the shell tree, shell A counts every `msedgewebview2.exe` as an engine
+process. Shell B counts every `utai-ui.exe` except the shell itself, identified
+by pid and creation time. `ENGINE_IMAGES` requires at least one such process
+and checks every image against the bundled runtime folder. For shell B,
+`SHELL_PIN_FOLDERS` also checks the engine name, matching versions, both
+reported data folders against the plan and the crash folder below them.
 
 The plain start records loopback before guardian starts, samples job/guardian
 private bytes five seconds after readiness and loading before reading the page,
@@ -374,7 +387,10 @@ cleanup path. A nonempty final root scan prevents another start.
 Stdout contains check codes, results and numbers, then findings, and media
 folder names relative to ROOT. `result.json` keeps checks, findings, explicit
 not-asked checks, step seconds, measured message sizes, memory, pin versions,
-sync round trip, QPC moments and survivors. Packet/WAV files, raw logs, process
+sync round trip, QPC moments and survivors. It records `shell` and, for shell B,
+`accessibilitySwitch: true`. Shell B has no diagnostic build and answers
+`shell.qpcSync` itself, so `roundTripUs` measures the release shell's round trip.
+Packet/WAV files, raw logs, process
 and window lists, watch events, engine-exit observations and the driver
 transcript remain locally. Nothing is removed or uploaded. Reports do not copy
 device identities or local absolute paths to stdout.
@@ -390,9 +406,12 @@ a long tail fails. Ignored Stop, wrong export path and a guardian deliberately
 left alive are red controls, followed by safe cleanup. A saved rehearsal folder
 with exact shell log shapes tests the full shell/page verdict and its controls.
 
-On a real machine the assembled application ran every start and case of this
-document on a hidden desktop, with real page invocation and audible playback,
-and each ended as expected. The 100 ms and one-second timing candidates, the
+On a real machine the assembled application with shell A ran every shell-A
+start and case of this document on a hidden desktop, with real page invocation
+and audible playback, and each ended as expected. With shell B it ran the
+tapped, control and plain starts with null output, audible plain starts and
+the four engine cases, and each ended as expected once the held reload ended
+its renderers one at a time. The 100 ms and one-second timing candidates, the
 level factor and the page and core-shell ceilings are still candidates from
 that one machine; the tail limit of rule 5 is fixed.
 
@@ -401,14 +420,14 @@ title `UtaiEditor` and replaces other titles with `<other-title>`; unrelated
 desktop application content is never copied into the evidence folder. The pure
 window judge receives the complete collected list before that filtering.
 
-## Browser-loss refusal
+## Browser loss
 
 ```sh
-slice-e2e engine --case browser --app-root ROOT
+slice-e2e engine --case browser --app-root ROOT [--shell tauri|electron]
 ```
 
-This uses null output and the hidden desktop, so it needs windows and WebView2
-but plays no sound. It selects the engine process below shell whose command
+Both shells use null output and the hidden desktop. For shell A, the kit
+selects the WebView2 process below the shell whose command
 line has no `--type=` and ends that identity through guardian diagnostics four
 times. After each of the first three it waits for `browserProcessExited` with
 `recreate`, another successful pin report, the next engine's `window.opened`,
@@ -432,16 +451,29 @@ four losses, actions, final stats ordering, exit and core counts. Its controls
 remove or move stats, change the exit, remove a loss, allow another recreation,
 remove core's line or exceed the restart window. The query call itself passed
 against a known creation-time identity in `programs`; the browser drill has
-passed on a real machine with the assembled application.
+passed on a real machine with both shells.
+
+For shell B the browser process is the shell. The single process without
+`--type=` must match the shell pid and creation time from `proc.started`.
+The kit calls `diag.kill` once with exit code 1. `ENGINE_MAIN_EXIT` checks
+that guardian observed this exit. `ENGINE_MAIN_SILENT` requires one shell
+start, no browser loss report and no window with a new engine. There is
+no recreation. `ENGINE_HELPERS_ENDED` waits up to ten seconds on the held
+helper handles and names survivors by pid and type. A missing handle means
+could not judge. `ENGINE_CORE_STATS` requires core's counted end for the shell.
+The killed shell cannot report its own link or page ends.
 
 ## Renderer and held-page loss
 
 ```sh
-slice-e2e engine --case renderer --app-root ROOT
-slice-e2e engine --case held-reload --app-root ROOT
-slice-e2e engine --case held-close --app-root ROOT
+slice-e2e engine --case renderer --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case held-reload --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case held-close --app-root ROOT [--shell tauri|electron]
 ```
 
+The renderer and held cases use the same steps on both shells; the pin check
+follows the shell (`SHELL_PIN_PATHS` on A, `SHELL_PIN_FOLDERS` on B) and the
+engine counts use the shell's engine image.
 Renderer loss ends every collected `--type=renderer` identity below shell with
 only main open. It requires `renderProcessExited` with action `reload`, a
 replaced old page, the same window handle, a new measured page clock, a Play
@@ -467,7 +499,13 @@ only after five seconds, so a failure read within four seconds of writing the
 press means the request was answered while core was away (`HELD_ANSWERED`, a
 finding); a later failure, or none when the reading never showed one request,
 leaves the case `HELD_REQUEST_SENT`, could not judge.
-Then w2 is closed or all current renderer identities are ended. The old page
+Then w2 is closed, or all current renderer identities are ended one at a time,
+newest first. Before each next end the kit waits until the shell has written as
+many new loss lines (one per window) as renderers were ended, at most five
+seconds, and then one second more, because on shell B two renderers that end
+close together can leave a window without its UI Automation tree
+([shell-electron.md](shell-electron.md)). Without the lines it goes on, and the
+old page's end is judged as below. The old page
 must write `page.heldDropped` for `w2:1` with count one. Reload also requires
 its replaced-page end and reload actions. The old page's end (`page.replaced`
 or `window.closed`) must count the request among the `transport.command`
@@ -481,8 +519,9 @@ The second shell-core connection must count one outbound transport command and
 one inbound answer: the request from the gone page was never sent. Both
 stand-ins are ended through their own handles even on failure.
 
-The interval from writing the held press to receiving the old page's independent
-end log is a conservative upper bound, using QPC conversion. Above four seconds
+`HELD_TIME` starts when the kit writes the press and ends when it receives
+the old page's independent end log. QPC conversion gives a conservative upper
+bound. Above four seconds
 or without evidence the case cannot be judged; no driver return time supplies
 the end. The result names this timing basis. Outside that interval final link
 expectations are explicitly not asked, since the request could have expired
@@ -495,10 +534,15 @@ that harness rule is unchanged. Page ends and the guardian-test link retain
 their normal roles. The absent budget is not asked. Pure controls change the
 reload action, remove a replaced/closed page, change the drop count, add a new
 connection command or exceed the four-second interval. The real renderer and
-held cases need a machine that permits the hidden desktop and do not run in CI;
-they ran on a real machine (see Application runs).
+held cases need a machine that permits the hidden desktop and real shell
+windows, and do not run in CI; they ran on a real machine with both shells
+(see Application runs).
 
 ## Start expectations and durable results
+
+Each start's `result.json` and the invocation's `run.json` identify the
+selected `shell`. Only Electron records `accessibilitySwitch: true`.
+Its `roundTripUs` comes from the release shell.
 
 After the guardian is launched, a planned child that fails readiness is
 APP_NOT_READY, including a shell engine or pin refusal, a missing

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Engine-loss decisions and query-only process command-line collection.
-use crate::{Check, Error, Status};
+use crate::{
+    Check, Error, Status, application::BrowserRule, processes::Identity, shell_layout::Layout,
+};
 use utai_harness::{logs::Line, verdict};
 
 pub fn command_type(command: &str) -> Option<String> {
@@ -93,24 +95,33 @@ pub fn judge_browser(lines: &[Line], shell: u32, core: u32) -> Vec<Check> {
         },
         "fourth loss precedes shell.failed, followed by core link.stats",
     ));
-    let ended = lines.iter().any(|line| {
-        line.value["role"] == "guardian"
-            && line.value["evt"] == "proc.ended"
-            && line.value["f"]["pid"].as_u64() == Some(u64::from(shell))
-            && line.value["f"]["exitCode"] == "0x00000001"
-    });
+    let ended = exited_one(lines, shell);
     checks.push(Check::new(
         "ENGINE_REFUSAL_EXIT",
         if ended { Status::Pass } else { Status::Finding },
         "guardian observes the refused shell exit with code one",
     ));
+    checks.push(core_stats(lines, shell));
+    checks
+}
+
+fn exited_one(lines: &[Line], shell: u32) -> bool {
+    lines.iter().any(|line| {
+        line.value["role"] == "guardian"
+            && line.value["evt"] == "proc.ended"
+            && line.value["f"]["pid"].as_u64() == Some(u64::from(shell))
+            && line.value["f"]["exitCode"] == "0x00000001"
+    })
+}
+
+fn core_stats(lines: &[Line], shell: u32) -> Check {
     let core_stats = lines.iter().any(|line| {
         line.value["role"] == "core"
             && line.value["evt"] == "link.stats"
             && line.value["f"]["peer"] == "shell"
             && line.value["f"]["peerPid"].as_u64() == Some(u64::from(shell))
     });
-    checks.push(Check::new(
+    Check::new(
         "ENGINE_CORE_STATS",
         if core_stats {
             Status::Pass
@@ -118,8 +129,101 @@ pub fn judge_browser(lines: &[Line], shell: u32, core: u32) -> Vec<Check> {
             Status::Finding
         },
         "core writes its counted end for the shell pid",
-    ));
-    checks
+    )
+}
+
+pub fn judge_browser_main(
+    lines: &[Line],
+    shell: u32,
+    _core: u32,
+    helpers_left: Option<&[(u32, String)]>,
+) -> Vec<Check> {
+    let starts = lines
+        .iter()
+        .filter(|line| {
+            line.value["role"] == "guardian"
+                && line.value["evt"] == "proc.started"
+                && line.value["f"]["instance"] == "shell"
+        })
+        .count();
+    let recovery = lines.iter().any(|line| {
+        line.value["role"] == "shell"
+            && ((line.value["evt"] == "shell.rendererGone"
+                && line.value["f"]["kind"] == "browserProcessExited")
+                || (line.value["evt"] == "window.opened"
+                    && line.value["f"]["engine"]
+                        .as_u64()
+                        .is_some_and(|engine| engine >= 2)))
+    });
+    let (status, detail) = match helpers_left {
+        None => (
+            Status::CouldNotJudge,
+            "missing held identity for a helper".into(),
+        ),
+        Some([]) => (Status::Pass, "all browser helpers ended".into()),
+        Some(left) => (
+            Status::Finding,
+            format!(
+                "surviving helpers: {}",
+                left.iter()
+                    .map(|(pid, kind)| format!("{kind} pid {pid}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
+    };
+    vec![
+        Check::new(
+            "ENGINE_MAIN_EXIT",
+            if exited_one(lines, shell) {
+                Status::Pass
+            } else {
+                Status::Finding
+            },
+            "guardian observes the shell exit with code one",
+        ),
+        Check::new(
+            "ENGINE_MAIN_SILENT",
+            if starts == 1 && !recovery {
+                Status::Pass
+            } else {
+                Status::Finding
+            },
+            "one shell start and no browser loss report or recreation",
+        ),
+        Check::new("ENGINE_HELPERS_ENDED", status, detail),
+        core_stats(lines, shell),
+    ]
+}
+
+/// `limit` starts at the guardian's `proc.ended` for the shell, not when this is called.
+fn wait_helpers(
+    held: &utai_harness::members::HeldMembers,
+    helpers: &[(Identity, String)],
+    limit: &utai_harness::Deadline,
+) -> utai_harness::Result<Option<Vec<(u32, String)>>> {
+    let mut handles = Vec::new();
+    for (identity, kind) in helpers {
+        let Some(member) = held.members.iter().find(|member| {
+            member.pid == identity.pid && member.start == identity.start.to_string()
+        }) else {
+            return Ok(None);
+        };
+        handles.push((member, kind));
+    }
+    let mut left = Vec::new();
+    loop {
+        left.clear();
+        for (member, kind) in &handles {
+            if !member.ended(limit)? {
+                left.push((member.pid, (*kind).clone()));
+            }
+        }
+        if left.is_empty() || limit.remaining().is_zero() {
+            return Ok(Some(left));
+        }
+        let _ = limit.pause();
+    }
 }
 
 /// The command line is held only inside this call; only a sanitized --type
@@ -301,14 +405,28 @@ pub fn judge_renderer(lines: &[Line], shell: u32, core: u32) -> Vec<Check> {
     })
     .collect()
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Variant {
+    Browser,
+    Renderer,
+    BrowserMain,
+}
+
 fn expected_links(
     core: u32,
     audio: u32,
     shell: u32,
     test: u32,
-    renderer: bool,
+    variant: Variant,
 ) -> Vec<verdict::ExpectedEnd> {
     let mut expected = crate::page_links::expected_process_links(core, audio, shell, test);
+    if variant == Variant::BrowserMain {
+        expected.retain(|end| {
+            !(end.pair == verdict::Pair::new("core", "shell")
+                && end.end == "shell"
+                && end.peer_pid == core)
+        });
+    }
     for end in &mut expected {
         let methods = if end.pair == verdict::Pair::new("guardian", "test") {
             vec!["session.hello", "diag.jobMembers", "diag.kill"]
@@ -320,7 +438,7 @@ fn expected_links(
             vec!["session.hello"]
         };
         end.required = Some(crate::page_links::required(&methods));
-        if renderer
+        if variant == Variant::Renderer
             && matches!(
                 end.pair.name().as_str(),
                 "audio<->core" | "core<->shell" | "core<->test"
@@ -338,22 +456,29 @@ fn expected_links(
 
 /// Real browser-loss run; the pure judge above decides the case. This opens
 /// only the hidden desktop and uses null audio output.
-pub fn run_browser(root: &std::path::Path) -> utai_harness::Result<crate::application::Outcome> {
-    run_case(root, false)
+pub fn run_browser(
+    root: &std::path::Path,
+    layout: &Layout,
+) -> utai_harness::Result<crate::application::Outcome> {
+    run_case(root, false, layout)
 }
-pub fn run_renderer(root: &std::path::Path) -> utai_harness::Result<crate::application::Outcome> {
-    run_case(root, true)
+pub fn run_renderer(
+    root: &std::path::Path,
+    layout: &Layout,
+) -> utai_harness::Result<crate::application::Outcome> {
+    run_case(root, true, layout)
 }
 fn run_case(
     root: &std::path::Path,
     renderer: bool,
+    layout: &Layout,
 ) -> utai_harness::Result<crate::application::Outcome> {
     use serde_json::json;
     use std::{fs, io::Write, time::Duration};
     let mut started = false;
     let mut media = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_browser_inner(root, &mut started, &mut media, renderer)
+        run_browser_inner(root, &mut started, &mut media, renderer, layout)
     }))
     .unwrap_or_else(|_| {
         Err(
@@ -391,6 +516,7 @@ fn run_case(
                 .collect::<Vec<_>>();
             let result = json!({"case":"browser","exitCode":1,"checks":[],"findings":[utai_harness::finding::Finding::new("STEP_FAILED",error.to_string()).json()],"scanError":scan_error,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string())})).collect::<Vec<_>>()});
             let mut result = result;
+            crate::app_judge::record_shell(&mut result, layout.description.name);
             result["case"] = json!(if renderer { "renderer" } else { "browser" });
             if !media.join("result.json").exists()
                 && let Ok(mut file) = fs::File::create_new(media.join("result.json"))
@@ -412,14 +538,13 @@ fn run_browser_inner(
     did_start: &mut bool,
     media_out: &mut Option<std::path::PathBuf>,
     renderer: bool,
+    layout: &Layout,
 ) -> utai_harness::Result<crate::application::Outcome> {
     use crate::{
         app_judge,
-        application::{Page, RealPage},
+        application::{Page, RealPage, expected_members, required_programs},
         desktop::Desktop,
-        page_links,
-        processes::{self, Identity, Required},
-        readings,
+        page_links, processes, readings,
     };
     use serde_json::json;
     use std::{
@@ -452,38 +577,20 @@ fn run_browser_inner(
     *media_out = Some(media.clone());
     let run = folder.run.as_str().to_string();
     let programs = root.join("app").join(env!("CARGO_PKG_VERSION"));
-    for (path, name) in [
-        (root.join("UtaiEditor.exe"), "guardian"),
-        (programs.join("utai-core.exe"), "core"),
-        (programs.join("audio.exe"), "audio"),
-        (programs.join("utai-ui.exe"), "shell"),
-    ] {
-        if !path.is_file() {
-            return Err(overall.fail(format!("required {name} program missing; assemble diagnostic guardian/core/audio and ordinary shell")));
-        }
-    }
-    let required = vec![
-        Required {
-            name: "UtaiEditor.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "utai-core.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "audio.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "utai-ui.exe".into(),
-            minimum: 1,
-        },
-        Required {
-            name: "msedgewebview2.exe".into(),
-            minimum: 5,
-        },
-    ];
+    let description = &layout.description;
+    let engine = description
+        .engine
+        .as_ref()
+        .ok_or_else(|| overall.fail("shell engine missing"))?;
+    let variant = if renderer {
+        Variant::Renderer
+    } else if engine.browser == BrowserRule::IsShell {
+        Variant::BrowserMain
+    } else {
+        Variant::Browser
+    };
+    let mut helpers_left = None;
+    let required = required_programs(description);
     for process in processes::snapshot().map_err(|error| overall.fail(error.to_string()))? {
         if process.image.as_ref().is_ok_and(|image| {
             processes::relative(image, root_text, root_text)
@@ -500,7 +607,9 @@ fn run_browser_inner(
     let mut audio = Program::new(programs.join("audio.exe"), "audio", "audio");
     audio.ready_event = Some("audio.started".into());
     audio.args = vec!["--output".into(), "null".into()];
-    let mut shell = Program::new(programs.join("utai-ui.exe"), "shell", "shell");
+    let mut shell = Program::new(layout.exe_path(&root), "shell", "shell");
+    shell.args = layout.args.clone();
+    shell.stdout = layout.stdout;
     shell.connects = false;
     shell.start_event = "shell.policies".into();
     shell.ready_event = Some("core.connected".into());
@@ -572,7 +681,8 @@ fn run_browser_inner(
             };
             let mut handles =
                 page.attach(&media, shell_pid, Some(&desktop.hidden_name), &overall)?;
-            for attempt in 0..if renderer { 1 } else { 4 } {
+            let mut helpers = Vec::new();
+            for attempt in 0..if variant == Variant::Browser { 4 } else { 1 } {
                 let main = handles
                     .first()
                     .ok_or_else(|| overall.fail("main window handle missing"))?;
@@ -601,12 +711,7 @@ fn run_browser_inner(
                 before_window = Some(reading);
                 held_sets.push(HeldMembers::capture(
                     &mut guardian,
-                    &[
-                        ExpectedProgram::new("utai-core.exe", 1),
-                        ExpectedProgram::new("audio.exe", 1),
-                        ExpectedProgram::new("utai-ui.exe", 1),
-                        ExpectedProgram::at_least("msedgewebview2.exe", 5),
-                    ],
+                    &expected_members(description, engine.floor),
                     &overall,
                 )?);
                 let before =
@@ -634,7 +739,8 @@ fn run_browser_inner(
                     guardian: guardian_identity,
                     shell,
                     required: &required,
-                    engine_minimum: 5,
+                    engine: engine.image,
+                    engine_minimum: engine.floor,
                 };
                 checks.extend(
                     processes::judge(
@@ -653,7 +759,7 @@ fn run_browser_inner(
                 for process in lists
                     .tree
                     .iter()
-                    .filter(|process| process.name.eq_ignore_ascii_case("msedgewebview2.exe"))
+                    .filter(|process| process.name.eq_ignore_ascii_case(engine.image))
                 {
                     let start = process.start.map_err(|error| {
                         overall.fail(format!("{} OS {}", error.call, error.number))
@@ -678,9 +784,22 @@ fn run_browser_inner(
                             pid: process.pid,
                             start,
                         });
+                    } else if variant == Variant::BrowserMain
+                        && let Some(kind) = kind
+                    {
+                        helpers.push((
+                            Identity {
+                                pid: process.pid,
+                                start,
+                            },
+                            kind,
+                        ));
                     }
                 }
-                if (!renderer && browsers.len() != 1) || (renderer && browsers.is_empty()) {
+                if (!renderer && browsers.len() != 1)
+                    || (renderer && browsers.is_empty())
+                    || (variant == Variant::BrowserMain && browsers.as_slice() != [shell])
+                {
                     checks.push(Check::new(
                         "ENGINE_TARGET_IDENTITY",
                         Status::CouldNotJudge,
@@ -693,6 +812,17 @@ fn run_browser_inner(
                     return Ok(());
                 }
                 pre_end = after;
+                if variant == Variant::BrowserMain {
+                    app.mark_external("shell");
+                    end::by_guardian(
+                        &mut guardian,
+                        shell.pid,
+                        &shell.start.to_string(),
+                        1,
+                        &overall,
+                    )?;
+                    break;
+                }
                 if started.elapsed() > Duration::from_secs(300) {
                     checks.push(Check::new(
                         "ENGINE_LOSS_WINDOW",
@@ -827,25 +957,29 @@ fn run_browser_inner(
                 )?);
                 held_sets.push(HeldMembers::capture(
                     &mut guardian,
-                    &[
-                        ExpectedProgram::new("utai-core.exe", 1),
-                        ExpectedProgram::new("audio.exe", 1),
-                        ExpectedProgram::new("utai-ui.exe", 1),
-                        ExpectedProgram::at_least("msedgewebview2.exe", 5),
-                    ],
+                    &expected_members(description, engine.floor),
                     &overall,
                 )?);
                 pre_end = processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
                 page.close(main, shell, &mut guardian, &overall)?;
-            } else {
+            } else if variant == Variant::Browser {
                 app.wait_event("shell", "shell.failed", |_| true, &overall)?;
             }
-            app.wait_event(
-                "shell",
-                "link.stats",
-                |line| line["f"]["peerPid"].as_u64() == Some(u64::from(core_pid)),
-                &overall,
-            )?;
+            let exit_wait = if variant == Variant::BrowserMain {
+                overall.capped(
+                    "browser loss",
+                    "shell exit and core link end",
+                    Duration::from_secs(45),
+                )
+            } else {
+                app.wait_event(
+                    "shell",
+                    "link.stats",
+                    |line| line["f"]["peerPid"].as_u64() == Some(u64::from(core_pid)),
+                    &overall,
+                )?;
+                overall.clone()
+            };
             app.wait_event(
                 "guardian",
                 "proc.ended",
@@ -854,13 +988,25 @@ fn run_browser_inner(
                         && line["f"]["exitCode"]
                             == if renderer { "0x00000000" } else { "0x00000001" }
                 },
-                &overall,
+                &exit_wait,
             )?;
+            // The helpers' ten seconds count from the guardian's proc.ended for the shell,
+            // not from after core's link wait, which has its own limit.
+            let helper_limit = (variant == Variant::BrowserMain).then(|| {
+                utai_harness::Deadline::after(
+                    "browser helpers",
+                    "all helpers ended",
+                    Duration::from_secs(10),
+                )
+            });
             smoke::wait_link(
                 &app,
                 &verdict::ExpectedEnd::new("core", "shell", "core", shell_pid),
-                &overall,
+                &exit_wait,
             )?;
+            if let Some(limit) = &helper_limit {
+                helpers_left = wait_helpers(&held_sets[0], &helpers, limit)?;
+            }
             let held = HeldMembers::capture(
                 &mut guardian,
                 &[
@@ -875,7 +1021,7 @@ fn run_browser_inner(
                 &mut guardian,
                 &mut core,
                 &held,
-                &expected_links(core_pid, audio_pid, shell_pid, std::process::id(), renderer),
+                &expected_links(core_pid, audio_pid, shell_pid, std::process::id(), variant),
                 &overall,
             )?;
             findings.extend(smoke::survivor_findings(&ended.survivors));
@@ -952,6 +1098,7 @@ fn run_browser_inner(
             start: 0,
         },
         required: &required,
+        engine: engine.image,
         engine_minimum: 0,
     };
     checks.push(
@@ -1022,7 +1169,7 @@ fn run_browser_inner(
         root_text,
         env!("CARGO_PKG_VERSION"),
         ending,
-        true,
+        Some(engine),
     );
     checks.extend(logs.checks);
     findings.extend(logs.findings);
@@ -1030,13 +1177,18 @@ fn run_browser_inner(
     let mut link_rows = Vec::new();
     let mut pages = Vec::new();
     let mut not_asked = vec!["sound: null output", "byte budget: no tap played"];
+    if variant == Variant::BrowserMain {
+        not_asked.push("browser recreation: the browser process is the shell");
+    }
     if collected {
         checks.extend(if renderer {
             judge_renderer(&lines, shell_pid, core_pid)
+        } else if variant == Variant::BrowserMain {
+            judge_browser_main(&lines, shell_pid, core_pid, helpers_left.as_deref())
         } else {
             judge_browser(&lines, shell_pid, core_pid)
         });
-        let expected = expected_links(core_pid, audio_pid, shell_pid, std::process::id(), renderer);
+        let expected = expected_links(core_pid, audio_pid, shell_pid, std::process::id(), variant);
         let expected_pages = if renderer {
             vec![
                 page_links::PageExpected::new("main", 1, 1, &["shell.qpcSync"]),
@@ -1051,6 +1203,8 @@ fn run_browser_inner(
                     ],
                 ),
             ]
+        } else if variant == Variant::BrowserMain {
+            vec![]
         } else {
             (1..=4)
                 .map(|engine| page_links::PageExpected::new("main", engine, 1, &["shell.qpcSync"]))
@@ -1101,6 +1255,7 @@ fn run_browser_inner(
     };
     let result = json!({"runId":run,"case":"browser","exitCode":exit_code,"checks":checks.iter().map(|check|json!({"code":check.code,"result":match check.status{Status::Pass=>"pass",Status::Finding=>"finding",Status::CouldNotJudge=>"could not judge"},"detail":check.detail,"numbers":check.numbers})).collect::<Vec<_>>(),"findings":findings.iter().map(|finding|finding.json()).collect::<Vec<_>>(),"notAsked":not_asked,"seconds":{"engineCase":started.elapsed().as_secs_f64()},"sizes":sizes,"links":link_rows,"pages":pages,"pinVersions":logs.versions,"roundTripUs":round_trip,"processTypes":scans,"windowReadings":window_readings,"skippedEnds":skipped_ends,"survivors":remaining.iter().map(|process|json!({"pid":process.pid,"start":process.start.ok().map(|value|value.to_string()),"image":process.image.as_ref().ok().and_then(|image|processes::relative(image,root_text,root_text).ok().flatten())})).collect::<Vec<_>>()});
     let mut result = result;
+    crate::app_judge::record_shell(&mut result, layout.description.name);
     result["case"] = json!(if renderer { "renderer" } else { "browser" });
     for (name, value) in [
         ("result.json", &result),
@@ -1124,4 +1279,62 @@ fn run_browser_inner(
         media,
         root_empty: remaining.is_empty(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page_links::required;
+
+    #[test]
+    fn only_browser_main_omits_the_shell_end() {
+        for variant in [Variant::Browser, Variant::Renderer, Variant::BrowserMain] {
+            let ends = expected_links(10, 11, 20, 30, variant);
+            let mut expected = vec![
+                ("audio<->core", "core", 11, vec!["session.hello"]),
+                (
+                    "core<->test",
+                    "core",
+                    30,
+                    vec!["session.hello", "engine.status"],
+                ),
+                ("audio<->guardian", "guardian", 11, vec!["session.hello"]),
+                ("core<->guardian", "guardian", 10, vec!["session.hello"]),
+                (
+                    "guardian<->test",
+                    "guardian",
+                    30,
+                    vec!["session.hello", "diag.jobMembers", "diag.kill"],
+                ),
+                (
+                    "core<->shell",
+                    "core",
+                    20,
+                    vec!["session.hello", "engine.status"],
+                ),
+            ];
+            if variant != Variant::BrowserMain {
+                expected.push((
+                    "core<->shell",
+                    "shell",
+                    10,
+                    vec!["session.hello", "engine.status"],
+                ));
+            }
+            if variant == Variant::Renderer {
+                for index in [0, 5, 6] {
+                    expected[index]
+                        .3
+                        .extend(["transport.stateChanged", "transport.command"]);
+                }
+                expected[1].3.push("transport.stateChanged");
+            }
+            assert_eq!(ends.len(), expected.len());
+            for (end, (pair, role, pid, methods)) in ends.iter().zip(expected) {
+                assert_eq!(end.pair.name(), pair);
+                assert_eq!((end.end.as_str(), end.peer_pid), (role, pid));
+                assert_eq!(end.required, Some(required(&methods)));
+            }
+        }
+    }
 }
