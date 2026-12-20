@@ -3,10 +3,10 @@
 The script copies the tracked files of shell/electron, and those of ui/ and protocol/ that it imports or reads, into
 WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, the lint controls,
 the type check, the unit tests, the pipe tests with the programs of PROGRAMS, the build of the two scripts into
-WORK/build, the assembly of the program from ARCHIVE into WORK/assembled, and the starts that the program must refuse,
-in WORK/checks. Every step runs even when an earlier one fails; only a failed install stops the run, and a step that
-needs the build is not run without it. Each step must show what it looked at. A missing program or archive ends the run
-with code 2 before anything runs.
+WORK/build, the assembly of the program from ARCHIVE and the Node-API module in PROGRAMS into WORK/assembled, and the
+starts that the program must refuse, in WORK/checks. Every step runs even when an earlier one fails; only a failed
+install stops the run, and a step that needs the build is not run without it. Each step must show what it looked at. A
+missing program, module or archive ends the run with code 2 before anything runs.
 
 WORK follows the rules of run_ui.py, whose functions this script uses. Give each of the two a folder of its own, because
 a run clears the packages that the other one installed.
@@ -23,8 +23,11 @@ PACKAGE = 'shell/electron'
 INPUTS = ('shell/electron/', 'ui/', 'protocol/')
 TEST_CONTROLS = 'tests/controls'
 KINDS = {'fail', 'cancelled', 'skipped', 'todo', 'suites', 'files'}
-# What the pipe tests start, from a cargo build; they find the folder in this variable (shell/electron/tests/pipes).
-PROGRAMS = ('stand-in-core.exe', 'UtaiEditor.exe', 'utai-core.exe')
+# Shell B's Node-API module, as cargo names it; the assembly and the refused starts take it from the folder of PROGRAMS.
+MODULE = 'utai_pipe_node.dll'
+# What the run needs from a cargo build: the programs that the pipe tests start, which find the folder in this variable
+# (shell/electron/tests/pipes), and the module.
+PROGRAMS = ('stand-in-core.exe', 'UtaiEditor.exe', 'utai-core.exe', MODULE)
 PROGRAMS_VARIABLE = 'UTAI_TEST_PROGRAMS'
 # What the scripts of tools/dev print at their end.
 PACKED = r'^packed: \S+ \S+ with [1-9]\d* scripts and [1-9]\d* fuses$'
@@ -33,7 +36,8 @@ REFUSED_STARTS = r'^electron checks: [1-9]\d* cases, 0 failed$'
 
 def more_options(ap):
     ap.add_argument('--programs', type=Path, required=True,
-                    help=f'the folder of a cargo build with {", ".join(PROGRAMS)}, for the pipe tests')
+                    help=f'the folder of a cargo build with {", ".join(PROGRAMS)}, for the pipe tests and the '
+                         'assembly')
     ap.add_argument('--electron', type=Path, required=True,
                     help="Electron's release archive for win32-x64, of the version in the package's lock")
 
@@ -107,7 +111,8 @@ def build_and_assemble(report, args, node, shell, env):
     if build.is_dir():
         print(f'build: {", ".join(sorted(path.name for path in build.iterdir()))}', flush=True)
     python = [sys.executable, '-X', 'utf8', '-I', '-B']
-    archive = ['--electron', str(args.electron), '--package', str(shell), '--build', str(build)]
+    archive = ['--electron', str(args.electron), '--package', str(shell), '--build', str(build),
+               '--module', str(args.programs / MODULE)]
     steps = [
         ('SHELL_ELECTRON_ASSEMBLY', 'assembly', [*python, str(dev / 'electron_package.py'), *archive,
                                                  '--out', str(assembled)], (PACKED,)),

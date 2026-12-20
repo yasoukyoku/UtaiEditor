@@ -257,7 +257,8 @@ python -I -B tools/ci/run_shell_electron.py --work <folder outside the repositor
 ```
 
 `--programs` is the folder of a cargo build with `stand-in-core.exe`,
-`UtaiEditor.exe` and `utai-core.exe`
+`UtaiEditor.exe`, `utai-core.exe` and shell B's Node-API module
+`utai_pipe_node.dll`
 (`cargo build --locked -p utai-guardian -p utai-core -p utai-stand-in-core -p utai-pipe-node`), and
 `--electron` is Electron's release archive `electron-v<version>-win32-x64.zip` of
 the version that the package's lock names. Both are inputs: when one is missing,
@@ -299,10 +300,11 @@ show what they looked at:
 7. The build of `main.cjs` and `preload.cjs` with Vite into `<folder>/build`, with
    Vite's time and the names of the files.
 8. The assembly with `tools/dev/electron_package.py` into `<folder>/assembled`,
-   which refuses an archive of another SHA-256 and names the scripts and fuses that
-   it packed.
+   with the module of `--programs` as `resources/utai-pipe.node`, which refuses an
+   archive of another SHA-256, prints the module's SHA-256 that it writes into the
+   archive as `native.json`, and names the scripts and fuses that it packed.
 9. The refused starts of `tools/dev/electron_checks.py` in `<folder>/checks`, with
-   their number of cases; none of them opens a window.
+   the same module and their number of cases; none of them opens a window.
 
 Steps 8 and 9 need the build and are reported as not run without it. They run the
 scripts of `tools/dev` of the tree that `--root` names, with paths as arguments,
@@ -375,8 +377,10 @@ reused, which a build together with the other three programs could change. The
 other jobs have not compiled Tauri, so there the check would cost a build of it.
 
 The `ui` job runs the check on the program of shell B that
-`run_shell_electron.py` assembled, Electron's own program, renamed. The DLLs
-beside it are not checked.
+`run_shell_electron.py` assembled, Electron's own program, renamed, and on the
+Node-API module beside it, `resources/utai-pipe.node`, which `utai-pipe-node`
+builds with the build script of the programs above and which the check takes as
+a file argument. Electron's DLLs beside the program are not checked.
 
 ## Version and error code generation
 
@@ -623,7 +627,8 @@ the workflow's `SHELL_ELECTRON_VERSION` from the Actions cache, whose key is the
 archive's file name, or downloads it from Electron's release on GitHub when the
 cache has none, and runs `run_shell_electron.py` with another work folder, the
 folder of the programs and the archive, and then `check_crt_imports.py` on the
-assembled program of shell B. The workflow keeps no hash of the
+assembled program of shell B and its module `resources/utai-pipe.node`. The
+workflow keeps no hash of the
 archive: `electron_package.py` compares it with the one that the locked npm
 package names. `npm ci`
 downloads the locked packages from the npm registry and checks them against the
