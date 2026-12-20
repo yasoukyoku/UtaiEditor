@@ -189,6 +189,8 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
             (None, true) => RendererAction::Recreate,
             (None, false) => RendererAction::None,
         },
+        service_name: None,
+        name: None,
     };
     log::event(SHELL_RENDERER_GONE, json!(report));
     if browser && !recreated {

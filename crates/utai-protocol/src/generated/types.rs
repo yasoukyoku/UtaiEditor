@@ -918,6 +918,14 @@ pub struct RendererGone {
     pub exit_code: Option<String>,
     #[serde(rename = "action")]
     pub action: RendererAction,
+    #[serde(
+        rename = "serviceName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub service_name: Option<String>,
+    #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 /// Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

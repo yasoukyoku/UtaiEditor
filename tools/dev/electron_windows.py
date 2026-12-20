@@ -492,6 +492,11 @@ const ticking = setInterval(async () => {
                                                             > run.where('shell.rendererGone', kind='gpuProcessExited'))
             self.case('the GPU process ended: a line, and the page goes on', run, went_on
                       and run.count('page.replaced') == 0 and run.count('page.messageDropped', **told('there')) == 1)
+            # Electron gives every helper the name of its service; main passes it on, and a name only when there is one.
+            names = gone[0] if gone else {}
+            print(f"  the GPU process's line: serviceName {names.get('serviceName')!r}, name {names.get('name')!r}")
+            self.case("the GPU process's line names its service", run, isinstance(names.get('serviceName'), str)
+                      and names['serviceName'] != '' and names.get('name', 'absent') != '')
 
     def windows_and_core(self):
         page = """(async () => {

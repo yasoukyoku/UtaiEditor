@@ -1,6 +1,6 @@
-# Protocol contract 0.2
+# Protocol contract 0.3
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 2.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 3.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -529,6 +529,13 @@ failure is distinct from main-shell failure. A main-shell failure leaves audio
 and export running while guardian reports it and restarts UI. Runtime environment
 cleanup, ACL checks, fatal refusal classification, report-window presentation,
 dump placement and shutdown ordering remain shell integration responsibilities.
+
+`shell.rendererGone` (`RendererGone`) names the window, the kind and the
+action; reason, pid and exit code are optional. Shell A names the window whose
+webview reported the loss, for a helper process too, and sets neither of the
+optional `serviceName` and `name`. Shell B leaves the window empty for a helper
+process of the engine, which no window owns, and adds the helper's
+`serviceName` and `name` when the engine gives them as text that is not empty.
 
 Audio opens files itself and never receives blocks of PCM from core. Loading a
 project replaces all prior voices. Graph includes tracks and clips and reserved

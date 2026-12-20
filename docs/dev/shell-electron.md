@@ -73,6 +73,8 @@ end arrives; the price is that main waits when the guardian does not read.
   `window.close()`.
 - In `link.stats`, `inboundWaits` and `panickedThreads` are always 0. `core.lost` has one more field, `longestDelayMs`,
   the greatest lateness of a 250 ms timer during the connection, which tells a blocked shell from an ended core.
+- `shell.rendererGone` of a helper process has an empty `windowId` and no `pid`, and carries `serviceName` and `name`
+  when Electron gives them as texts that are not empty; shell A sets neither.
 - Texts from outside are cut after 2048 characters; a line over 256 KiB keeps its event and code and only says how much
   it lost (`{"cutBytes": n}`).
 
@@ -161,8 +163,8 @@ Two scripts start the assembled program and need Windows:
   `run_shell_electron.py` runs it.
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
   `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the pages' guards, the network,
-  sound, lost renderers and GPU, two windows sharing core, a page that sends without a pause, a second shell, faults and
-  the sandbox.
+  sound, lost renderers, a lost GPU process and the name of its service, two windows sharing core, a page that sends
+  without a pause, a second shell, faults and the sandbox.
 
 ## What shell B cannot do
 
@@ -178,5 +180,6 @@ Two scripts start the assembled program and need Windows:
   taken for a hidden one, so a page that draws every frame keeps drawing. A test app that drew a full-window canvas
   every frame cost, in two stacked windows, 19.4 % of one core with the switch and 12.2 % without it, about as much as
   in two windows side by side (17.2 %). A minimized window still stops drawing.
-- Main does not know the pid of the pipe's server (the hello's is logged), its own exact start time, the window of a
-  lost helper, or why a fail-fast end happened, since such an end leaves no dump.
+- Main does not know the pid of the pipe's server (the hello's is logged), its own exact start time, the window or the
+  pid of a lost helper (it knows its service name, and its name when Electron gives one), or why a fail-fast end
+  happened, since such an end leaves no dump.
