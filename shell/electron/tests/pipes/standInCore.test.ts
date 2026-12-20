@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The link of the shell and its relay with stand-in-core over a real pipe: an answer, a core that ends each connection, a
-// peer that must be refused, and a stop while an answer is awaited.
+// The link of the shell and its relay with stand-in-core over a real pipe, which the pipe module opens: an answer, a core
+// that ends each connection, a peer that must be refused, and a stop while an answer is awaited.
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -37,7 +37,8 @@ test("a connection comes up and a request is answered", async (t) => {
   const shell = linkTo(end, run);
   await until(isUp(shell, 1), () => shell.heard);
   const up = shell.events.find((event) => event.kind === "up");
-  assert.equal((up?.peer as { pid: number } | undefined)?.pid, core.pid, "the hello names the stand-in's process");
+  // The pid of the pipe's server, which the pipe module read from the handle.
+  assert.equal((up?.peer as { pid: number } | undefined)?.pid, core.pid, "the pipe's server is the stand-in's process");
   shell.ask(ASKED, TRANSPORT_COMMAND, PLAY);
   await until(() => shell.heard.includes(`notification ${TRANSPORT_STATE_CHANGED}`), () => shell.heard);
   assert.deepEqual(shell.answers.get(ASKED), {

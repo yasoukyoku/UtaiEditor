@@ -477,43 +477,27 @@ test("ready connections outlive the handshake deadline", async () => {
   assert.deepEqual([told(events), stream.got.map(about)], [beatNames(1, 1), beatNames(2, 1)]);
 });
 
-test("a missing pipe is told by its number and without its name", async () => {
-  const name = `${PIPE_PREFIX}${RUN}-${randomUUID()}`;
-  const { stream, events } = open(net.connect(name));
-  let message = "";
-  stream.on("error", (error) => (message = error.message));
-  await until(() => ended(events));
-  assert.ok(message.includes(name), "what Node says has the path of the pipe");
-  const params = { component: "core", os_error: 2 };
-  const error = errorObject("IPC_CONNECTION_FAILED", params, "CreateFileW: Win32 2");
-  assert.deepEqual(events, [{ kind: "ended", reason: { name: "io", error } }]);
-});
-
-test("a pipe that cannot be opened is told by the number of Windows, if there is one", async () => {
-  for (const [code, number, detail] of [
-    ["EPERM", 5, "CreateFileW: Win32 5"],
-    ["ETIMEDOUT", 121, "CreateFileW: Win32 121"],
-    ["EBUSY", 231, "CreateFileW: Win32 231"],
-    ["EMFILE", 0, "CreateFileW: EMFILE"],
+test("an error of the stream is told by its code and without what Node says, also before it is open", async () => {
+  // The pipe module has opened the pipe before the stream was made, so an error before "connect" is one of the stream as
+  // well, as is one during the hello.
+  for (const [code, opened] of [
+    ["ECONNRESET", false],
+    ["EPERM", false],
+    ["ECONNRESET", true],
+    ["EPERM", true],
   ] as const) {
     const { stream, events } = open(new Wire());
-    stream.destroy(Object.assign(new Error("quotes the path"), { code }));
-    await turns();
-    const error = errorObject("IPC_CONNECTION_FAILED", { component: "core", os_error: number }, detail);
-    assert.deepEqual(events, [{ kind: "ended", reason: { name: "io", error } }]);
-  }
-  // Once the pipe is open, an error is one of the stream, also during the hello.
-  for (const code of ["ECONNRESET", "EPERM"]) {
-    const { stream, events } = open(new Wire());
-    stream.emit("connect");
+    if (opened) stream.emit("connect");
     stream.destroy(Object.assign(new Error("quotes the path"), { code }));
     await turns();
     assert.deepEqual(events, [{ kind: "ended", reason: { name: "io", error: gone(`stream read failed: ${code}`) } }]);
   }
 });
 
-test("busy connect deadline is a distinct numeric timeout", async (t) => {
-  // A server whose thread stands still gives its waiting instances away and makes no new ones.
+test("a stream that is not open within the bound ends with a numeric timeout once it has closed", async (t) => {
+  // A socket that net.connect is still opening to a busy pipe stands in for a stream that does not say it is open in
+  // time and whose close takes long. Shell B opens no pipe this way: its module does not wait for a busy pipe. A server
+  // whose thread stands still gives its waiting instances away and makes no new ones.
   const name = `${PIPE_PREFIX}test-${randomUUID()}`;
   const gate = new Int32Array(new SharedArrayBuffer(4));
   const source = `
@@ -538,7 +522,8 @@ test("busy connect deadline is a distinct numeric timeout", async (t) => {
   mock.timers.tick(1);
   await turns();
   assert.ok(stream.destroyed);
-  // Windows still waits for the pipe in a thread of its own. Only when that has ended may another attempt start.
+  // The socket closes only when Windows' wait for the pipe, in a thread of its own, has ended, and the end is told only
+  // once the stream has closed: only then may another attempt start.
   assert.deepEqual(events, []);
   Atomics.store(gate, 0, 1);
   Atomics.notify(gate, 0);

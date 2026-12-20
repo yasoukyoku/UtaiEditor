@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What the tests with real pipes share: the programs of a cargo build, processes that end with their test, and the link
-// to core wired to the relay as src/main/messages.ts wires them, with everything that the two tell. Times are real here.
+// What the tests with real pipes share: the programs and the pipe module of a cargo build, processes that end with their
+// test, and the link to core, which opens the pipe through the module, wired to the relay as src/main/messages.ts wires
+// them, with everything that the two tell. Times are real here.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -18,12 +19,16 @@ import type { Reply } from "../../src/plain/endpoint.ts";
 import type { Id } from "../../src/plain/envelope.ts";
 import { Link } from "../../src/plain/link.ts";
 import type { LinkEvent } from "../../src/plain/link.ts";
+import { pipeOpen } from "../../src/plain/pipeOpen.ts";
 import { config } from "../../src/plain/settings.ts";
+import { pipeModule } from "./native.ts";
 
 export { sleep };
 
 /** The variable that names the folder of the programs; tools/ci/run_shell_electron.py sets it from --programs. */
 export const PROGRAMS = "UTAI_TEST_PROGRAMS";
+/** The pipe module as cargo names it. */
+const MODULE = "utai_pipe_node.dll";
 /** How long anything is waited for: far longer than it takes. */
 const LIMIT_MS = 20_000;
 /** The window and the page that the requests come from. */
@@ -38,8 +43,8 @@ export function program(name: string): string {
   const folder = process.env[PROGRAMS];
   if (folder === undefined || folder === "") {
     assert.fail(
-      `${PROGRAMS} is not set; it names the folder of a cargo build with stand-in-core.exe, UtaiEditor.exe and ` +
-        "utai-core.exe (tools/ci/run_shell_electron.py --programs FOLDER sets it)",
+      `${PROGRAMS} is not set; it names the folder of a cargo build with stand-in-core.exe, UtaiEditor.exe, ` +
+        `utai-core.exe and the pipe module ${MODULE} (tools/ci/run_shell_electron.py --programs FOLDER sets it)`,
     );
   }
   const file = path.join(folder, name);
@@ -141,11 +146,17 @@ export interface Shell {
   ask(id: number, method: string, params: unknown): void;
 }
 
-/** The shell's link to the core pipe of this run, started; it stops with the test. */
+/**
+ * The shell's link to the core pipe of this run, started; it stops with the test. It opens the pipe through the pipe
+ * module and gives the hello the module's start time, as main does.
+ */
 export function linkTo(end: ReturnType<typeof atEnd>, run: string): Shell {
+  const pipe = pipeModule(program(MODULE));
   const clock = new QpcClock(() => process.hrtime.bigint());
-  const core = config({ UTAI_RUN_ID: run }, { pid: process.pid, buildId: "pipe-test", qpcFrequency: clock.frequency });
+  const own = { pid: process.pid, buildId: "pipe-test", qpcFrequency: clock.frequency };
+  const core = config({ UTAI_RUN_ID: run }, { ...own, processStartTime: pipe.processStartTime() });
   if (core.kind !== "pipe") assert.fail(core.reason);
+  const makeSocket = (fd: number) => new net.Socket({ fd, readable: true, writable: true });
   const relay = new CoreRelay(null);
   const heard: string[] = [];
   const events: LinkEvent[] = [];
@@ -166,7 +177,7 @@ export function linkTo(end: ReturnType<typeof atEnd>, run: string): Shell {
     }
   };
   const link = new Link(
-    () => net.connect(core.pipe),
+    () => pipeOpen(pipe.connect(core.run), makeSocket),
     core.hello,
     core.run,
     clock,

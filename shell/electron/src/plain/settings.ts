@@ -20,10 +20,13 @@ export type CoreConfig =
   | { readonly kind: "off"; readonly reason: string; readonly given: string | null }
   | { readonly kind: "pipe"; readonly run: string; readonly pipe: string; readonly hello: Hello };
 
-/** Reads the variables of the link. `own` is the part of the hello that this process knows by itself. */
+/**
+ * Reads the variables of the link. `own` is the part of the hello that this process knows by itself; its start time is
+ * the exact one that the pipe module reads, as shell A sends it.
+ */
 export function config(
   environment: NodeJS.ProcessEnv,
-  own: Pick<Hello, "pid" | "buildId" | "qpcFrequency">,
+  own: Pick<Hello, "pid" | "buildId" | "qpcFrequency" | "processStartTime">,
 ): CoreConfig {
   const off = (reason: string, given: string | null): CoreConfig => ({ kind: "off", reason, given });
   const run = environment.UTAI_RUN_ID;
@@ -40,8 +43,6 @@ export function config(
     protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
     role: SHELL,
     instance: environment.UTAI_INSTANCE ?? SHELL,
-    // Node does not give it exactly. "0" means unknown; core does not look at it.
-    processStartTime: "0",
     capabilities: [],
     maxMessageBytes: MAX_MESSAGE_BYTES,
     ...own,

@@ -10,7 +10,8 @@ import { open } from "../plain/opening.ts";
 import { checkAppRoot, checkArguments, checkEnvironment, judge, windowRefusal } from "../plain/pins.ts";
 import * as engine from "./engine.ts";
 import { connect } from "./messages.ts";
-import { MAIN_ADDRESS } from "./windows.ts";
+import * as native from "./native.ts";
+import { MAIN_ADDRESS, watchHelpers } from "./windows.ts";
 
 const BUNDLED = packageFile.devDependencies.electron;
 
@@ -30,16 +31,23 @@ function start(): void {
   if (refusal) return refuse(refusal);
   engine.prepare();
   if (!app.requestSingleInstanceLock()) return refuse(windowRefusal("another shell uses this data folder"));
-  const { windows, startLink } = connect(packageFile.version);
-  void app.whenReady().then(() =>
-    open({
+  watchHelpers();
+  void app.whenReady().then(async () => {
+    // First, also without a link to core: the module is read with the engine, so it can only be checked once the engine
+    // is ready. The windows and the link are made only after the check, so that nothing uses the module before it, and
+    // before the pages are looked for, so that a refused module opens no window.
+    const loaded = await native.load();
+    if (ended()) return;
+    if ("refusal" in loaded) return refuse(loaded.refusal);
+    const { windows, startLink } = connect(packageFile.version, loaded.module);
+    await open({
       find: () => engine.open(MAIN_ADDRESS),
       ended,
       openMain: () => windows.openMain(() => clearTimeout(limit)),
       startLink,
       refuse,
-    }),
-  );
+    });
+  });
 }
 
 start();

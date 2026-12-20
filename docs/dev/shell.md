@@ -103,7 +103,7 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
 | --- | --- |
 | `core.disabled` | At the start, when the variables give no link: the reason, and the value that was refused (`given`) |
 | `core.linkNotStarted` | The link thread could not be started: the kind of error and its system number |
-| `core.connected` | A connection is up: its generation, the attempts it took, and the peer's hello (role, instance, build, protocol, process id) |
+| `core.connected` | A connection is up: its generation, the attempts it took, and as `peer` the role, instance, build and protocol of its hello with, as `pid`, the process id of the pipe's server, read from the handle |
 | `core.unreachable` | An attempt failed: at the first failure, when the cause changes (its code, its parameters, or whether the next attempt would meet it too), and otherwise at most every 10 s |
 | `core.lost` | A connection ended: the reason, the requests that ended with it, answers that found no request, and protocol errors |
 | `core.closed` | The shell closed the connection because its main window was closed: the connection's generation, or null if the shell had not yet taken the connection into use |

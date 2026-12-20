@@ -26,6 +26,18 @@ interface View {
   readonly spec: WindowSpec;
 }
 
+/**
+ * Logs the loss of a helper process, such as the GPU process. main.ts calls it before the engine is ready, and not with
+ * the windows, which are made only after the pipe module was checked, so that a loss while the module is read and
+ * checked is logged too.
+ */
+export function watchHelpers(): void {
+  app.on("child-process-gone", (_event, { type, reason, exitCode, serviceName, name }) => {
+    const gone = helperGone(type, reason, exitCode, { serviceName, name });
+    if (gone) log(SHELL_RENDERER_GONE, gone);
+  });
+}
+
 export class Windows {
   readonly #hop: Hop;
   readonly #act: (effects: Effect[]) => void;
@@ -39,10 +51,6 @@ export class Windows {
     this.#hop = hop;
     this.#act = act;
     this.#mainClosed = mainClosed;
-    app.on("child-process-gone", (_event, { type, reason, exitCode, serviceName, name }) => {
-      const gone = helperGone(type, reason, exitCode, { serviceName, name });
-      if (gone) log(SHELL_RENDERER_GONE, gone);
-    });
     // Without a listener Electron would end the process with the last window, before the link has written its counts.
     app.on("window-all-closed", () => {});
   }

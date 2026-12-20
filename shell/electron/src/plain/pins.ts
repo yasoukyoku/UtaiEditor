@@ -6,6 +6,7 @@ import { win32 as path } from "node:path";
 import { SHELL_PIN_REFUSED_EXIT } from "../../../../ui/src/generated/protocol/constants.ts";
 import type { ErrorObject, PinCheck } from "../../../../ui/src/generated/protocol/types.ts";
 import { errorObject } from "./errors.ts";
+import { english } from "./log.ts";
 
 /** The shell does not start or cannot go on. The guardian reads the exit code; the error goes to the log. */
 export interface Refusal {
@@ -66,6 +67,41 @@ export function checkAppRoot(appRoot: string | undefined): Refusal | null {
   return appRoot !== undefined && /^(?:[a-z]:|[\\/])[\\/]/i.test(appRoot)
     ? null
     : pinRefusal("environment", "UTAI_APP_ROOT is not set");
+}
+
+/** The Node-API module, relative to the folder of the program, as the refusal names it; the assembly puts it there. */
+export const MODULE = "resources/utai-pipe.node";
+/** Its name in native.json of the archive. */
+const MODULE_NAME = "utai-pipe.node";
+/** The functions that main uses; a module without one of them is not ours. */
+const MODULE_FUNCTIONS = ["connect", "processStartTime"];
+
+/** The module is not loaded, and the shell does not start: `detail` says why, without an absolute path. */
+export function moduleRefusal(detail: string): Refusal {
+  return pinRefusal("module", `${MODULE}: ${detail}`);
+}
+
+/**
+ * Compares the module with the hash that the archive holds for it, before it is loaded: `listed` is the text of
+ * native.json, `found` the SHA-256 of the file in hexadecimal.
+ */
+export function checkModule(listed: string, found: string): Refusal | null {
+  let hashes: unknown;
+  try {
+    hashes = JSON.parse(listed);
+  } catch (error) {
+    return moduleRefusal(`native.json of the archive: ${english(error)}`);
+  }
+  const hash = typeof hashes === "object" && hashes !== null ? (hashes as Record<string, unknown>)[MODULE_NAME] : null;
+  if (typeof hash !== "string") return moduleRefusal(`native.json of the archive gives no hash for ${MODULE_NAME}`);
+  return hash === found ? null : moduleRefusal(`its SHA-256 is ${found}, and native.json of the archive gives ${hash}`);
+}
+
+/** What loading the module gave must have the functions that main uses. */
+export function checkModuleExports(exports: unknown): Refusal | null {
+  const found = typeof exports === "object" && exports !== null ? (exports as Record<string, unknown>) : {};
+  const missing = MODULE_FUNCTIONS.filter((name) => typeof found[name] !== "function");
+  return missing.length === 0 ? null : moduleRefusal(`it has no function ${missing.join(" and no function ")}`);
 }
 
 /** What the running engine says about itself. */

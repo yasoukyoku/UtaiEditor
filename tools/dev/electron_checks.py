@@ -2,11 +2,10 @@
 """Start the assembled shell B in ways that it must refuse, and see why it ends (docs/dev/shell-electron.md).
 
 The script assembles the shell from the same input as electron_package.py into WORK, and a few variants of it: with
-changed code, with one fuse turned over, with a changed or missing archive. For each guard there is a start that the
-guard must stop, and for most of them one without the guard that shows the difference. The fuses of the program are
-also read and compared with values of the script's own, and a second assembly of the same input must give the same
-bytes. No start here opens a window. Every process that the script
-starts ends with it.
+changed code, with one fuse turned over, with a changed or missing archive, with a changed pipe module. For each guard
+there is a start that the guard must stop, and for most of them one without the guard that shows the difference. The
+fuses of the program are also read and compared with values of the script's own, and a second assembly of the same
+input must give the same bytes. No start here opens a window. Every process that the script starts ends with it.
 """
 import argparse
 import ctypes
@@ -216,6 +215,25 @@ class Checks:
         other = self.variant('other-version', change=lambda text: text.replace('45.6.1', '45.6.0'))
         self.refused('another version', 'version', self.start(other))
 
+    def module(self):
+        """The pipe module loads only with the hash that the archive holds for it, before the pages are looked for."""
+        root = self.copy('module')
+        file = electron(root) / MODULE
+        data = bytearray(file.read_bytes())
+        # One byte in the middle; the program has its own copy, so the others keep theirs.
+        data[len(data) // 2] ^= 1
+        file.write_bytes(data)
+        # The detail of the hash comparison (src/plain/pins.ts), not that of any other refusal of the module.
+        self.refused('a changed module is not loaded', 'module', self.start(root), detail=f'{MODULE}: its SHA-256 is ')
+        # Without the damage the start goes past the check, to the pages, which an app root here does not have.
+        result = code, out, _ = self.start(self.shell)
+        last = last_event(out)
+        error = last.get('f', {}).get('error', {})
+        self.expect('the module that the archive names is loaded, and the start goes on to the pages',
+                    code == 1 and last.get('evt') == 'shell.failed' and error.get('code') == 'SHELL_WINDOW_FAILED'
+                    and error.get('englishDetail') == 'the pages of the UI are missing'
+                    and 'shell.refused' not in out, result)
+
     def faults(self):
         thrown = f'\nthrow new Error("cannot open {DRIVE}/folder/song");\n'
         broken = self.variant('broken', change=lambda text: text + thrown)
@@ -292,8 +310,8 @@ def main():
     args = parser(__doc__).parse_args()
     end_children_with_this_process()
     checks = Checks(args)
-    for part in (checks.same_bytes, checks.variables, checks.arguments, checks.engine, checks.faults, checks.fuses,
-                 checks.archive):
+    for part in (checks.same_bytes, checks.variables, checks.arguments, checks.engine, checks.module, checks.faults,
+                 checks.fuses, checks.archive):
         part()
     print(f'electron checks: {checks.count} cases, {checks.failed} failed')
     return 1 if checks.failed else 0

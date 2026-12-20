@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkAppRoot, checkArguments, checkEnvironment, judge, windowRefusal } from "../src/plain/pins.ts";
+import {
+  checkAppRoot,
+  checkArguments,
+  checkEnvironment,
+  checkModule,
+  checkModuleExports,
+  judge,
+  MODULE,
+  moduleRefusal,
+  windowRefusal,
+} from "../src/plain/pins.ts";
 import type { Engine, Refusal } from "../src/plain/pins.ts";
 import { project } from "../../../ui/src/generated/protocol/runtime.ts";
 
@@ -145,6 +155,44 @@ test("the app root must be an absolute path", () => {
   for (const root of [undefined, "", "app", "X:app", ".\\app", "\\app", "/app", `app${DRIVE}\\`]) {
     assert.deepEqual(pin(checkAppRoot(root)), ["environment", "UTAI_APP_ROOT is not set"], root);
   }
+});
+
+const HASH = "ab".repeat(32);
+const LISTED = JSON.stringify({ "utai-pipe.node": HASH });
+
+test("the pipe module passes only with the hash that native.json of the archive gives", () => {
+  assert.equal(checkModule(LISTED, HASH), null);
+  const other = "cd".repeat(32);
+  for (const [listed, found, detail] of [
+    [LISTED, other, `its SHA-256 is ${other}, and native.json of the archive gives ${HASH}`],
+    [JSON.stringify({ "other.node": HASH }), HASH, "native.json of the archive gives no hash for utai-pipe.node"],
+    [JSON.stringify({ "utai-pipe.node": 1 }), HASH, "native.json of the archive gives no hash for utai-pipe.node"],
+    ["null", HASH, "native.json of the archive gives no hash for utai-pipe.node"],
+    ["{", HASH, "native.json of the archive: SyntaxError: "],
+  ] as const) {
+    const [check, text] = pin(checkModule(listed, found));
+    assert.equal(check, "module");
+    assert.ok(text.startsWith(`resources/utai-pipe.node: ${detail}`), text);
+  }
+});
+
+test("a pipe module without its two functions is refused, and a refusal names it without a path", () => {
+  const exports = { connect: () => "", processStartTime: () => "0" };
+  assert.equal(checkModuleExports(exports), null);
+  for (const [loaded, detail] of [
+    [{ connect: exports.connect }, "it has no function processStartTime"],
+    [{ connect: "x", processStartTime: exports.processStartTime }, "it has no function connect"],
+    [{}, "it has no function connect and no function processStartTime"],
+    [undefined, "it has no function connect and no function processStartTime"],
+  ] as const) {
+    assert.deepEqual(pin(checkModuleExports(loaded)), ["module", `resources/utai-pipe.node: ${detail}`]);
+  }
+  assert.equal(MODULE, "resources/utai-pipe.node");
+  assert.deepEqual(pin(moduleRefusal("the module could not be read: Error: net::ERR_FILE_NOT_FOUND")), [
+    "module",
+    "resources/utai-pipe.node: the module could not be read: Error: net::ERR_FILE_NOT_FOUND",
+  ]);
+  assert.deepEqual(project("ErrorObject", moduleRefusal("x").error), moduleRefusal("x").error);
 });
 
 test("a failure after the checks ends the shell with code 1", () => {

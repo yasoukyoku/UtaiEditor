@@ -13,6 +13,8 @@ import type { Effect } from "../plain/hop.ts";
 import { Link } from "../plain/link.ts";
 import { english } from "../plain/log.ts";
 import { windowRefusal } from "../plain/pins.ts";
+import { pipeOpen } from "../plain/pipeOpen.ts";
+import type { PipeModule } from "../plain/pipeOpen.ts";
 import { config } from "../plain/settings.ts";
 import { atEnd, end, later, log, panic } from "./ending.ts";
 import { CHANNEL, Windows } from "./windows.ts";
@@ -23,17 +25,23 @@ export interface Messages {
   startLink(): void;
 }
 
-export function connect(buildId: string): Messages {
+/**
+ * `pipe` is the Node-API module that src/main/native.ts has checked and loaded: it gives the hello its start time and
+ * opens core's pipe with the checks of utai-ipc, and a socket of Node does the reading and writing.
+ */
+export function connect(buildId: string, pipe: PipeModule): Messages {
   const clock = new QpcClock(() => process.hrtime.bigint());
-  const core = config(process.env, { pid: process.pid, buildId, qpcFrequency: clock.frequency });
+  const own = { pid: process.pid, buildId, qpcFrequency: clock.frequency, processStartTime: pipe.processStartTime() };
+  const core = config(process.env, own);
   if (core.kind === "off") log("core.disabled", { reason: core.reason, given: core.given });
   const relay = new CoreRelay(core.kind === "off" ? core.reason : null);
   const hop = new Hop(relay, clock);
+  const makeSocket = (fd: number) => new net.Socket({ fd, readable: true, writable: true });
   const link =
     core.kind === "off"
       ? null
       : new Link(
-          () => net.connect(core.pipe),
+          () => pipeOpen(pipe.connect(core.run), makeSocket),
           core.hello,
           core.run,
           clock,
