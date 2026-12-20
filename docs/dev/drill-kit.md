@@ -502,9 +502,10 @@ leaves the case `HELD_REQUEST_SENT`, could not judge.
 Then w2 is closed, or all current renderer identities are ended one at a time,
 newest first. Before each next end the kit waits until the shell has written as
 many new loss lines (one per window) as renderers were ended, at most five
-seconds, and then one second more, because on shell B two renderers that end
-close together can leave a window without its UI Automation tree
-([shell-electron.md](shell-electron.md)). Without the lines it goes on, and the
+seconds, and then one second more, because on shell B two renderers that ended
+close together could leave a window without its UI Automation tree until the
+shell turned off the engine's native occlusion tracking ("Start" in
+[shell-electron.md](shell-electron.md)). Without the lines it goes on, and the
 old page's end is judged as below. The old page
 must write `page.heldDropped` for `w2:1` with count one. Reload also requires
 its replaced-page end and reload actions. The old page's end (`page.replaced`

@@ -102,6 +102,7 @@ test("every event has the level of its weight", () => {
     info: [
       "shell.policies",
       "shell.pinCheck",
+      "shell.engineFeatures",
       "window.opened",
       "window.closed",
       "page.replaced",

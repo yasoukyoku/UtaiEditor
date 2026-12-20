@@ -333,8 +333,8 @@ class WindowChecks(Checks):
                       run.wait('core.disabled') and run.saw('clock true'))
             self.case('a window is visible and has our title', run,
                       [(kind, title) for kind, title, _ in run.shown()] == [('Chrome_WidgetWin_1', TITLE)])
-            self.case('the first lines', run, [line['evt'] for line in run.lines[:4]]
-                      == ['shell.policies', 'shell.pinCheck', 'core.disabled', 'window.opened'])
+            self.case('the first lines', run, [line['evt'] for line in run.lines[:5]]
+                      == ['shell.policies', 'shell.pinCheck', 'shell.engineFeatures', 'core.disabled', 'window.opened'])
 
     def guards(self):
         """What a page must not do."""

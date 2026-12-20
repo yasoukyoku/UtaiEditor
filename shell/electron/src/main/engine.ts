@@ -10,6 +10,9 @@ import { log } from "./ending.ts";
 /** Beside the folder of this program. */
 const UI = path.resolve(process.execPath, "../../ui");
 
+/** The features of the engine that are turned off; Chromium takes them as one value of `disable-features`. */
+const DISABLED_FEATURES = ["CalculateNativeWinOcclusion"];
+
 export function describe(): Engine {
   return {
     version: process.versions.electron,
@@ -26,6 +29,11 @@ export function prepare(): void {
   // answered before any name is looked up.
   app.commandLine.appendSwitch("host-resolver-rules", "MAP * ^NOTFOUND");
   app.commandLine.appendSwitch("no-proxy-server");
+  // The native occlusion tracking takes a window that another one covers completely for a hidden one. When such a
+  // window lost its renderer close to another window's loss, its new page worked and talked to main, but UI Automation
+  // found no tree in it. Without the tracking a covered window keeps drawing; a minimized one still stops.
+  app.commandLine.appendSwitch("disable-features", DISABLED_FEATURES.join(","));
+  log("shell.engineFeatures", { disabled: DISABLED_FEATURES });
   // For every window, whatever its options say.
   app.enableSandbox();
   // Electron has a menu of its own, whose shortcuts reload pages and zoom.
