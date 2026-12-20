@@ -1,0 +1,20 @@
+[package]
+name = "utai-pipe-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json.workspace = true
+utai-ipc = { path = "../utai-ipc" }
+utai-protocol = { path = "../utai-protocol" }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+
+[build-dependencies]
+static_vcruntime.workspace = true

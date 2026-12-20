@@ -16,6 +16,7 @@ members = [
     "crates/utai-jobs",
     "crates/utai-log",
     "crates/utai-ort-sys",
+    "crates/utai-pipe-node",
     "crates/utai-protocol",
     "crates/utai-storage",
     "crates/utai-supervise",

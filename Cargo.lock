@@ -3741,6 +3741,17 @@ name = "utai-ort-sys"
 version = "0.0.0"
 
 [[package]]
+name = "utai-pipe-node"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "static_vcruntime",
+ "utai-ipc",
+ "utai-protocol",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "utai-probe"
 version = "0.0.0"
 

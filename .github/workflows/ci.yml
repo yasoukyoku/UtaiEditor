@@ -204,8 +204,8 @@ jobs:
       - name: Fetch crates
         run: cargo fetch --locked
 
-      - name: Build the guardian, core and the stand-in core for the pipe tests
-        run: cargo build --locked --offline -p utai-guardian -p utai-core -p utai-stand-in-core
+      - name: Build the guardian, core, the stand-in core and the pipe module of shell B
+        run: cargo build --locked --offline -p utai-guardian -p utai-core -p utai-stand-in-core -p utai-pipe-node
 
       - name: Restore Electron's release archive from the cache
         id: electron-archive
