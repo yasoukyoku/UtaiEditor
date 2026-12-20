@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
+import { line } from "../src/plain/log.ts";
+import type { Head } from "../src/plain/log.ts";
 import { RendererLosses, exitCodeText, helperGone, rendererUnresponsive } from "../src/plain/losses.ts";
 import type { Reason } from "../src/plain/losses.ts";
+import { SHELL_RENDERER_GONE } from "../../../ui/src/generated/protocol/methods.ts";
 import { project } from "../../../ui/src/generated/protocol/runtime.ts";
+
+const HEAD: Head = { time: 0, pid: 7, run: "0123456789abcdef0123456789abcdef", role: "shell" };
+
+/** The fields of the line that the shell writes for this report. */
+function logged(report: object | null): Record<string, unknown> {
+  assert.ok(report);
+  return JSON.parse(line(HEAD, SHELL_RENDERER_GONE, report)).f;
+}
 
 test("a budget allows three failures within five minutes", () => {
   const losses = new RendererLosses("main");
@@ -74,6 +85,38 @@ test("a report has the fields of shell.rendererGone", () => {
     action: "none",
   });
   for (const report of [renderer, helper, silent]) assert.deepEqual(project("RendererGone", report), report);
+});
+
+test("a utility helper with a service name and a name logs both", () => {
+  const names = { serviceName: "network.mojom.NetworkService", name: "Network Service" };
+  const helper = helperGone("Utility", "crashed", -1073741819, names);
+  const expected = {
+    windowId: "",
+    kind: "utilityProcessExited",
+    reason: "crashed",
+    exitCode: "0xC0000005",
+    action: "none",
+    ...names,
+  };
+  assert.deepEqual(helper, expected);
+  assert.deepEqual(project("RendererGone", helper), expected);
+  assert.deepEqual(logged(helper), expected);
+});
+
+test("a utility helper with empty names logs neither field", () => {
+  const kind = "utilityProcessExited";
+  const bare = { windowId: "", kind, reason: "crashed", exitCode: "0x00000001", action: "none" };
+  for (const names of [{ serviceName: "", name: "" }, {}]) {
+    const helper = helperGone("Utility", "crashed", 1, names);
+    assert.deepEqual(helper, bare);
+    assert.deepEqual(logged(helper), bare);
+  }
+  // Each of them on its own: an empty one is absent, and the other one stays.
+  const serviceName = "network.mojom.NetworkService";
+  const service = helperGone("Utility", "crashed", 1, { serviceName, name: "" });
+  assert.deepEqual(logged(service), { ...bare, serviceName });
+  const named = helperGone("Utility", "crashed", 1, { serviceName: "", name: "Network Service" });
+  assert.deepEqual(logged(named), { ...bare, name: "Network Service" });
 });
 
 test("a helper that ended in order is no loss", () => {

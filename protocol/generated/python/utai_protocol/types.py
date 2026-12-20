@@ -332,6 +332,8 @@ class RendererGone(TypedDict):
     pid: NotRequired[int]
     exitCode: NotRequired[str]
     action: RendererAction
+    serviceName: NotRequired[str]
+    name: NotRequired[str]
 # Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 class UiAudioEmitted(TypedDict):
     windowId: str

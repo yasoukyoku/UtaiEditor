@@ -1249,6 +1249,14 @@
         },
         "action": {
           "type": "RendererAction"
+        },
+        "serviceName": {
+          "type": "string",
+          "optional": true
+        },
+        "name": {
+          "type": "string",
+          "optional": true
         }
       }
     },
@@ -3839,7 +3847,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 2,
+      "value": 3,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

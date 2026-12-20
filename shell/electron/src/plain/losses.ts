@@ -63,8 +63,24 @@ export function rendererUnresponsive(windowId: string): RendererGone {
   return { windowId, kind: "renderProcessUnresponsive", reason: "unresponsive", action: "none" };
 }
 
-/** Another helper, which the engine starts again itself; null if it ended in order. Electron does not name a window. */
-export function helperGone(type: string, reason: Reason, exitCode: number): RendererGone | null {
+/** What Electron calls a helper, as far as it says; an empty text says nothing. */
+export interface HelperNames {
+  /** The name of its service, which is not translated. */
+  readonly serviceName?: string | undefined;
+  /** A name for people, such as `Network Service`; Electron gives it for some helpers only. */
+  readonly name?: string | undefined;
+}
+
+/**
+ * Another helper, which the engine starts again itself; null if it ended in order. Electron names neither a window nor
+ * a pid, but most helpers by their service.
+ */
+export function helperGone(
+  type: string,
+  reason: Reason,
+  exitCode: number,
+  { serviceName, name }: HelperNames = {},
+): RendererGone | null {
   if (reason === "clean-exit") return null;
   return {
     windowId: "",
@@ -72,5 +88,7 @@ export function helperGone(type: string, reason: Reason, exitCode: number): Rend
     reason: REASONS[reason],
     exitCode: exitCodeText(exitCode),
     action: "none",
+    ...(serviceName ? { serviceName } : {}),
+    ...(name ? { name } : {}),
   };
 }

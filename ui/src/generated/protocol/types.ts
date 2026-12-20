@@ -396,6 +396,8 @@ export interface RendererGone {
   pid?: number;
   exitCode?: string;
   action: RendererAction;
+  serviceName?: string;
+  name?: string;
 }
 // Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 export interface UiAudioEmitted {

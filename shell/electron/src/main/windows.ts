@@ -39,8 +39,8 @@ export class Windows {
     this.#hop = hop;
     this.#act = act;
     this.#mainClosed = mainClosed;
-    app.on("child-process-gone", (_event, { type, reason, exitCode }) => {
-      const gone = helperGone(type, reason, exitCode);
+    app.on("child-process-gone", (_event, { type, reason, exitCode, serviceName, name }) => {
+      const gone = helperGone(type, reason, exitCode, { serviceName, name });
       if (gone) log(SHELL_RENDERER_GONE, gone);
     });
     // Without a listener Electron would end the process with the last window, before the link has written its counts.
