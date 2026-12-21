@@ -2,6 +2,7 @@
 //! The guardian starts first, owns the job's only handle, and exits last.
 #![windows_subsystem = "windows"]
 mod crash;
+mod error_mode;
 #[cfg(feature = "diag")]
 mod inject;
 mod plan;

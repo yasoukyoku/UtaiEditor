@@ -7,7 +7,7 @@ use crate::{
     quoting::command_line,
 };
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::{OsStr, OsString, c_void},
     fs::File,
     io, mem,
     os::windows::{
@@ -21,12 +21,32 @@ use std::{
 };
 use utai_log::TextLog;
 use utai_protocol::{constants::LOG_ROTATION_BYTES, types::EndClass};
-use windows_sys::Win32::{
-    Foundation::*,
-    Security::SECURITY_ATTRIBUTES,
-    Storage::FileSystem::*,
-    System::{JobObjects::*, Pipes::CreatePipe, ProcessStatus::*, Threading::*},
+use windows_sys::{
+    Wdk::System::Threading::{
+        NtQueryInformationProcess, PROCESSINFOCLASS, ProcessDefaultHardErrorMode,
+    },
+    Win32::{
+        Foundation::*,
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::*,
+        System::{
+            Diagnostics::Debug::SEM_NOGPFAULTERRORBOX, JobObjects::*, Pipes::CreatePipe,
+            ProcessStatus::*, Threading::*,
+        },
+    },
 };
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// The counterpart of `NtQueryInformationProcess`. Windows documents neither for the error mode, and windows-sys does not
+    /// have this one.
+    fn NtSetInformationProcess(
+        process: HANDLE,
+        class: PROCESSINFOCLASS,
+        value: *const c_void,
+        size: u32,
+    ) -> NTSTATUS;
+}
 
 fn owned(raw: HANDLE, call: &'static str) -> Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
@@ -66,6 +86,17 @@ pub struct MemberSnapshot {
     pub members: Vec<Member>,
     pub skipped: Vec<MemberSkip>,
 }
+/// What one pass over the error modes of a job did.
+#[derive(Debug, Default)]
+pub struct ErrorModes {
+    pub repaired: Vec<RepairedErrorMode>,
+    pub failed: Vec<MemberSkip>,
+}
+#[derive(Debug)]
+pub struct RepairedErrorMode {
+    pub pid: u32,
+    pub image_name: Option<String>,
+}
 #[derive(Debug)]
 pub enum TargetError {
     NotInJob,
@@ -99,9 +130,10 @@ impl Job {
     pub fn members(&self) -> Result<Vec<Member>> {
         Ok(self.members_with_skips()?.members)
     }
-    pub fn members_with_skips(&self) -> Result<MemberSnapshot> {
+    /// The pids in this job. Any of these processes can end at any time, and its pid can then name another one.
+    fn ids(&self) -> Result<Vec<u32>> {
         let mut capacity = 32;
-        let ids = loop {
+        loop {
             let bytes = mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()
                 + capacity * mem::size_of::<usize>();
             let mut storage = vec![0usize; bytes.div_ceil(mem::size_of::<usize>())];
@@ -136,29 +168,30 @@ impl Job {
             // SAFETY: The checked count fits the supplied allocation, and the id
             // pointer derives directly from that allocation rather than a field reference.
             let ids =
-                unsafe { std::slice::from_raw_parts(storage.as_ptr().byte_add(offset), count) }
-                    .to_vec();
-            break ids;
-        };
+                unsafe { std::slice::from_raw_parts(storage.as_ptr().byte_add(offset), count) };
+            return Ok(ids.iter().map(|pid| *pid as u32).collect());
+        }
+    }
+    pub fn members_with_skips(&self) -> Result<MemberSnapshot> {
         let mut members = Vec::new();
         let mut skipped = Vec::new();
-        for pid in ids {
+        for pid in self.ids()? {
             // SAFETY: Opened only for a snapshot; the resulting handle binds all queries.
             let raw = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                     0,
-                    pid as u32,
+                    pid,
                 )
             };
             let opened = owned(raw, "OpenProcess job member");
             if matches!(&opened, Err(e) if e.os_error == ERROR_INVALID_PARAMETER) {
                 continue;
             }
-            let Some(handle) = kept(pid as u32, opened, &mut skipped) else {
+            let Some(handle) = kept(pid, opened, &mut skipped) else {
                 continue;
             };
-            let Some(created) = kept(pid as u32, creation_time(&handle), &mut skipped) else {
+            let Some(created) = kept(pid, creation_time(&handle), &mut skipped) else {
                 continue;
             };
             let process_start_time = created.to_string();
@@ -176,7 +209,7 @@ impl Job {
                 continue;
             }
             members.push(Member {
-                pid: pid as u32,
+                pid,
                 process_start_time,
                 in_our_job: true,
                 in_any_job: in_job(&handle, ptr::null_mut())?,
@@ -186,6 +219,46 @@ impl Job {
             });
         }
         Ok(MemberSnapshot { members, skipped })
+    }
+    /// Looks at the error mode of each process in this job and adds `SEM_NOGPFAULTERRORBOX` where it is missing, so that a
+    /// crash does not go to Windows Error Reporting. What a process changes in the instant between the two calls is lost.
+    pub fn repair_error_modes(&self) -> Result<ErrorModes> {
+        let mut pass = ErrorModes::default();
+        for pid in self.ids()? {
+            let repaired = self.repair_error_mode(pid);
+            if let Some(Some(handle)) = kept(pid, repaired, &mut pass.failed) {
+                // The name is only for the log; the process has its flag all the same.
+                let image_name = image_name(&handle).ok();
+                pass.repaired.push(RepairedErrorMode { pid, image_name });
+            }
+        }
+        Ok(pass)
+    }
+    /// Gives the process if it was without the flag and has it now.
+    fn repair_error_mode(&self, pid: u32) -> Result<Option<OwnedHandle>> {
+        // SAFETY: One open acquires the rights for the membership, the question and the change.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        let handle = match owned(raw, "OpenProcess error mode") {
+            // It has ended since the list was made.
+            Err(error) if error.os_error == ERROR_INVALID_PARAMETER => return Ok(None),
+            opened => opened?,
+        };
+        // Its pid can be that of a process outside by now.
+        if !in_job(&handle, self.handle.as_raw_handle())? {
+            return Ok(None);
+        }
+        let mode = error_mode(&handle)?;
+        if mode & SEM_NOGPFAULTERRORBOX != 0 {
+            return Ok(None);
+        }
+        set_error_mode(&handle, mode | SEM_NOGPFAULTERRORBOX)?;
+        Ok(Some(handle))
     }
     /// Opens a running process of this job by its pid and its creation time. While the result is held, Windows gives the
     /// pid to no other process.
@@ -698,6 +771,46 @@ fn in_job(handle: &OwnedHandle, job: HANDLE) -> Result<bool> {
     }
     Ok(result != 0)
 }
+/// The error mode as Windows keeps it: that of `GetErrorMode` with `SEM_FAILCRITICALERRORS` (1) the other way round. So 0x8003
+/// is 0x8002 here, and only a value that was read may be written back.
+fn error_mode(handle: &OwnedHandle) -> Result<u32> {
+    let mut mode = 0u32;
+    // SAFETY: The held handle grants limited queries, and this question has an answer of four bytes.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.as_raw_handle(),
+            ProcessDefaultHardErrorMode,
+            (&raw mut mode).cast(),
+            mem::size_of_val(&mode) as u32,
+            ptr::null_mut(),
+        )
+    };
+    succeeded(status, "NtQueryInformationProcess error mode")?;
+    Ok(mode)
+}
+fn set_error_mode(handle: &OwnedHandle, mode: u32) -> Result<()> {
+    // SAFETY: The held handle grants the change, and this kind of information is four bytes long.
+    let status = unsafe {
+        NtSetInformationProcess(
+            handle.as_raw_handle(),
+            ProcessDefaultHardErrorMode,
+            (&raw const mode).cast(),
+            mem::size_of_val(&mode) as u32,
+        )
+    };
+    succeeded(status, "NtSetInformationProcess error mode")
+}
+fn succeeded(status: NTSTATUS, call: &'static str) -> Result<()> {
+    if status >= 0 {
+        return Ok(());
+    }
+    Err(Error {
+        call,
+        // SAFETY: The call has no conditions.
+        os_error: unsafe { RtlNtStatusToDosError(status) },
+        cleanup: vec![],
+    })
+}
 fn terminate(handle: &OwnedHandle, code: u32) -> Result<()> {
     // SAFETY: The original or validated handle grants PROCESS_TERMINATE.
     if unsafe { TerminateProcess(handle.as_raw_handle(), code) } == 0 {
@@ -738,6 +851,54 @@ mod tests {
             assert_eq!(query_value(Ok(42_u64), &mut errors), Some(42));
             assert_eq!(errors.len(), 1);
         }
+    }
+    #[test]
+    fn a_process_outside_the_job_keeps_its_error_mode() {
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        // SAFETY: The pseudo-handle of this process always works, and the copy is owned.
+        let this = unsafe {
+            let mut raw = ptr::null_mut();
+            let itself = GetCurrentProcess();
+            let copied = DuplicateHandle(
+                itself,
+                itself,
+                itself,
+                &mut raw,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            );
+            assert_ne!(copied, 0, "DuplicateHandle");
+            owned(raw, "DuplicateHandle").unwrap()
+        };
+        let before = error_mode(&this).unwrap();
+        let without = before & !SEM_NOGPFAULTERRORBOX;
+        set_error_mode(&this, without).unwrap();
+        // As if this process had got the pid of a member that has ended.
+        let repaired = job.repair_error_mode(std::process::id());
+        let after = error_mode(&this);
+        set_error_mode(&this, before).unwrap();
+        assert!(matches!(repaired, Ok(None)), "{repaired:?}");
+        assert_eq!(after, Ok(without));
+    }
+    #[test]
+    fn a_member_that_has_ended_since_the_list_was_made_is_no_failure() {
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        // This test program again, without a test, so it ends at once.
+        let mut ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no test"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = ended.id();
+        assert!(ended.wait().unwrap().success());
+        // Its last handle is closed, so Windows has let go of it, and opening its pid fails. (Had Windows given the pid to
+        // another process meanwhile, that one would be outside the job, with the same answer.)
+        drop(ended);
+        let repaired = job.repair_error_mode(pid);
+        assert!(matches!(repaired, Ok(None)), "{repaired:?}");
     }
     #[test]
     fn a_job_that_cannot_take_the_child_fails_its_creation() {

@@ -32,7 +32,7 @@ The owner's decision of 2026-12-06 that allowed the registry value of the module
 ## Decision
 
 1. Supersedes ADR-0013 item 5. A crash of a process of ours leaves no report, no event and no diagnostic record of Windows Error Reporting. The error mode is `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX` (0x8003). This ADR now owns the error mode and the job limits that concern crashes.
-   - a. The guardian sets the mode at start, before it spawns anything. Windows hands the mode of a process down to each process that it starts, so the whole process tree has it, also programs that are not ours, such as a Python interpreter or a resampler, until a program or a library in it sets another one.
+   - a. The guardian sets the mode at start, before it spawns anything. Windows hands the mode of a process down to each process that it starts, so the whole process tree has it, also programs that are not ours, such as a Python interpreter or a resampler, until a program or a library in it sets another one (then item 6 applies).
    - b. Every Rust process of ours sets the mode again as its first step, as a whole value and not in addition to what it inherited. The crash callback sets it once more, because a library in the process may have changed it (setting it only there also kept the record away, measured for the kinds that reach the callback).
    - c. No process of the app starts another one with `CREATE_DEFAULT_ERROR_MODE`.
    - d. The job that holds all processes of the app does not set `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`. The limit covers less than the mode.
@@ -41,6 +41,7 @@ The owner's decision of 2026-12-06 that allowed the registry value of the module
 3. Supersedes ADR-0014 item 18. The portable zip writes no registry entries.
 4. Supersedes ADR-0011 item 13. Python workers inherit the error mode of item 1, and their bootstrap does not change it. A crash of a Python worker leaves the exit code, its output and what faulthandler wrote into the worker's log, which is nothing for a fast-fail or a C++ exception. It leaves no record of Windows while the mode holds (see Risks).
 5. The crash reporters of the web engines send nothing. The Tauri shell creates WebView2 with `IsCustomCrashReportingEnabled` on, and the Electron shell starts its crash reporter with `uploadToServer` off.
+6. The guardian reads the error mode of every process in the job twice a second and adds `SEM_NOGPFAULTERRORBOX` where it is missing. Windows documents no call for this. Between two passes, about half a second, a process can be without the flag. (settled on 2026-12-22)
 
 ## Consequences
 
@@ -54,11 +55,14 @@ Harder:
 - The Windows event log has no Application Error event of our programs. The guardian's log and record are the only trace.
 - A crash whose dump server does not answer has no dump either. Its record names that reason.
 - The guardian hosts the dump server and writes the records, so its own crash leaves no dump, no record and no event of Windows. Its log up to the crash is all there is. Only the next start can report it, which makes the sentinel of ADR-0013 (Open questions) more important.
+- A version of Windows can refuse the calls of item 6, because they are not documented. The guardian then says so in its log, and a process that sets another mode keeps it.
 
 Risks:
-- The engines of the shells set the mode of some of their processes themselves. In the running application the browser process of WebView2 and the main, renderer and network processes of Electron were without `SEM_NOGPFAULTERRORBOX`, and on one of three machines the network process of WebView2 (measured on 2026-12-21 on Windows 10 and Windows 11; the browser process had the flag at first in some runs and lost it later). They are without it even if they start with the mode of item 1. Their crash handlers take the crashes that a handler can see and keep the dumps on this machine (item 5). A fast-fail in one of these processes leaves a record of WER (measured).
-- Python and PyTorch replace the mode of the whole process while they load a DLL, and set the old one again afterwards (read in the sources of the pinned versions). A Python worker that crashes in that moment still reaches WER.
-- A driver or a plugin that is loaded into one of our processes can change the mode. The callback repairs it for the crashes that it sees, not for a fast-fail.
+- The engines of the shells set the mode of some of their processes themselves. In the running application the browser process of WebView2 and the main, renderer and network processes of Electron were without `SEM_NOGPFAULTERRORBOX`, and on one of three machines the network process of WebView2 (measured on 2026-12-21 on Windows 10 and Windows 11, before item 6; the browser process had the flag at first in some runs and lost it later). They are without it even if they start with the mode of item 1. The guardian gives them the flag (item 6). Set from outside like this, it kept a fast-fail from leaving a record in all five kinds of process where this was tried. What is left:
+   - a. The time between the start of such a process, or a later change of its mode, and the next look of the guardian. These processes of Electron lose the flag at their start. The browser process of WebView2 took it away again within five seconds when it had got it right after its start (once on each of two machines). Their crash handlers take the crashes that a handler can see and keep the dumps on this machine (item 5), but a fast-fail in this time leaves a record of WER (measured without item 6).
+   - b. A change that a process makes to its mode between the two calls with which the guardian reads and writes it. The change is lost. Both calls together took 0.4 microseconds in the median and at most 50 (measured).
+- Python and PyTorch replace the mode of the whole process while they load a DLL, and set the old one again afterwards (read in the sources of the pinned versions). A Python worker that crashes in that moment still reaches WER, unless the guardian looked at it just before.
+- A driver or a plugin that is loaded into one of our processes can change the mode. The callback repairs it for the crashes that it sees, and the guardian at its next look. A fast-fail before that reaches WER.
 
 ## Alternatives considered
 
@@ -73,6 +77,6 @@ Risks:
 
 ## Open questions
 
-- What closes the gap of the engines' processes (see Risks). The flag, set from outside while the process ran, kept a fast-fail from leaving a record in all five kinds of process where this was tried. But Windows documents no call for it, and the browser process of WebView2 took the flag away again within five seconds when it was set right after the start (once on each of two machines). In the main process of Electron the shell can set the mode itself with the documented call (not tried).
-- Whether a nested job that holds only third-party resamplers sets `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` (ADR-0009). They inherit the mode, but a resampler that sets a mode of its own could still show a dialog of WER and stall a render until its timeout (not tested).
+- Whether half a second without the flag is short enough for the engines' processes; the main process of Electron can set the mode itself with the documented call (not tried).
+- Whether a nested job that holds only third-party resamplers sets `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION` (ADR-0009). They inherit the mode, but a resampler that sets a mode of its own and crashes before the guardian looks at it (item 6) could still show a dialog of WER and stall a render until its timeout (not tested).
 - Whether the mode also stops the reports that WER makes of a window that does not respond and of a removed Direct3D 12 device. Neither was tested.
