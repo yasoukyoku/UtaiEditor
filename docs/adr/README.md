@@ -24,12 +24,13 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0016](0016-design-system-i18n-and-fonts.md) | Design system, i18n and fonts | Accepted; items 4, 6 and 18 superseded by ADR-0022; item 14 superseded by ADR-0023 |
 | [0017](0017-licensing.md) | Licensing | Accepted |
 | [0018](0018-repository-releases-and-privacy.md) | Repository, releases and privacy | Accepted; item 1 superseded by ADR-0022 |
-| [0019](0019-pinned-dependencies.md) | Pinned dependencies: nothing nightly or self-updating | Accepted; items 1 and 6 superseded by ADR-0024 |
+| [0019](0019-pinned-dependencies.md) | Pinned dependencies: nothing nightly or self-updating | Accepted; items 1 and 6 superseded by ADR-0024; item 14 superseded by ADR-0026 |
 | [0020](0020-audio-device-layer.md) | Audio device layer | Accepted |
 | [0021](0021-record-architecture-decisions-revised.md) | Record architecture decisions (revised) | Accepted |
 | [0022](0022-visual-design.md) | Visual design | Accepted |
 | [0023](0023-ui-framework-and-build-tool.md) | UI framework and build tool | Accepted |
 | [0024](0024-msvc-toolset-and-sdk-versions.md) | MSVC toolset and Windows SDK versions are reported, not pinned | Accepted; item 2 superseded by ADR-0025 |
 | [0025](0025-hybrid-c-runtime.md) | Hybrid C runtime for the guardian, core and audio engine | Accepted |
+| [0026](0026-crash-capture-crates.md) | The crates of crash capture | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).
