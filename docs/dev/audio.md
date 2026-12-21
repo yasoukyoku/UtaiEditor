@@ -572,7 +572,8 @@ Application errors use `RpcError::application`; an invalid project rate uses
 export bit depth of 8 before dispatch, and permit only the declared containers.
 No contract fields or methods were added.
 
-Log files are `<instance>.<run8>.<n>.jsonl`. The first line is `audio.started`;
+Log files are `<instance>.<run8>.<n>.jsonl`, numbered as [guardian.md](guardian.md)
+says. The first line of a start is `audio.started`;
 normal termination ends with `audio.exiting {exitCode}`. Events include `link.stats`,
 `stream.deferred`, `stream.open`, `stream.openFailed`, `stream.closed`,
 `stream.unavailable`, `stream.failed`, `stream.lost`, `stream.mmcssRefused`,

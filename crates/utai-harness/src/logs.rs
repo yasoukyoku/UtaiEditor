@@ -104,24 +104,49 @@ pub fn read(
     wait: &Deadline,
 ) -> Result<Vec<Line>> {
     let prefix = format!("{name}.{}.", run8(run));
-    let paths = numbered(folder, &prefix, ".jsonl", wait)?;
-    let last = paths.len().saturating_sub(1);
-    let mut lines = Vec::new();
-    for (index, path) in paths.into_iter().enumerate() {
+    let mut files = Vec::new();
+    for path in numbered(folder, &prefix, ".jsonl", wait)? {
         let file = path
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| wait.fail("invalid log filename"))?;
         let bytes = fs::read(&path).map_err(|e| wait.os("read log", e))?;
-        // A rotated file is final even while the next file is live.
-        let mode = if index == last {
-            completion
-        } else {
-            Completion::Finished
-        };
-        lines.extend(parse_lines(&bytes, file, mode, wait)?);
+        files.push((file.to_owned(), bytes));
+    }
+    let mut lines = Vec::new();
+    for (index, (file, bytes)) in files.iter().enumerate() {
+        // A start that was ended before its first whole line says nothing about the one before it.
+        let mut later = files[index + 1..].iter().map(|(_, bytes)| bytes.as_slice());
+        let next = later.find(|bytes| first_line(bytes).is_some());
+        let mode = completion_of(bytes, next, completion);
+        lines.extend(parse_lines(bytes, file, mode, wait)?);
     }
     Ok(lines)
+}
+
+/// Whether a file may end in half a line. `next` is the next file with a whole line, and `last` says it if there is none.
+fn completion_of(bytes: &[u8], next: Option<&[u8]>, last: Completion) -> Completion {
+    // Without a whole line later it is not known yet whose the files after this one are.
+    let Some(first) = next.and_then(first_line) else {
+        return last;
+    };
+    let pid = |line: &[u8]| {
+        let line: Value = serde_json::from_slice(line).ok()?;
+        line.get("pid")?.as_u64()
+    };
+    match pid(first) {
+        // A second start of the instance: something may have ended the first one in the middle of a line.
+        Some(other) if first_line(bytes).and_then(pid) != Some(other) => {
+            Completion::EndedExternally
+        }
+        // A rotated file is final even while the next file is live.
+        _ => Completion::Finished,
+    }
+}
+
+fn first_line(bytes: &[u8]) -> Option<&[u8]> {
+    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    Some(&bytes[..end])
 }
 
 #[cfg(test)]
@@ -154,6 +179,53 @@ mod tests {
                 .detail
                 .contains("core.0.jsonl:2: incomplete last line")
         );
+    }
+    /// The number of lines, or the error, of an instance whose files have these texts.
+    fn read_files(texts: &[&str], completion: Completion) -> std::result::Result<usize, String> {
+        let run = RunId::generate().unwrap();
+        let folder = std::env::temp_dir().join(format!("harness-logs-{run}"));
+        fs::create_dir(&folder).unwrap();
+        for (index, text) in (0..).zip(texts) {
+            fs::write(folder.join(log_name("core", &run, index)), text).unwrap();
+        }
+        let lines = read(&folder, "core", &run, completion, &deadline());
+        fs::remove_dir_all(folder).unwrap();
+        lines.map(|lines| lines.len()).map_err(|error| error.detail)
+    }
+    #[test]
+    fn a_half_line_before_another_file_is_ignored_only_if_another_process_follows() {
+        use Completion::{EndedExternally, Finished, Live};
+        let (one, two) = ("{\"pid\":1}\n", "{\"pid\":2}\n");
+        let half = "{\"pid\":1}\n{\"pid\"";
+        for (texts, completion, lines) in [
+            (&[half, two][..], Finished, 2),
+            (&[half, two], Live, 2),
+            // It was ended in its first line, and only a whole one would show its pid.
+            (&["{\"pid\"", two], Finished, 1),
+            // The second start has written nothing yet.
+            (&[half, ""], Live, 1),
+            (&[half, "{\"pi"], EndedExternally, 1),
+            (&[one, one, two, two], Finished, 4),
+            // The second start was ended before it wrote a line, and a third one followed.
+            (&[half, "", two], Finished, 2),
+            (&[half, "{\"pi", two], Finished, 2),
+        ] {
+            assert_eq!(read_files(texts, completion), Ok(lines), "{texts:?}");
+        }
+        for (texts, completion, number) in [
+            (&[half, one][..], Live, 0),
+            (&[half, one, two], EndedExternally, 0),
+            (&[one, half, one], Live, 1),
+            (&[half, ""], Finished, 0),
+            (&[half, "", one], Finished, 0),
+            (&[half, "{}\n"], Live, 0),
+            // The second start is the last one, and it is known to have finished.
+            (&[half, "{\"pid\":2}\n{"], Finished, 1),
+        ] {
+            let error = read_files(texts, completion).unwrap_err();
+            let expected = format!(".{number}.jsonl:2: incomplete last line");
+            assert!(error.contains(&expected), "{texts:?}: {error}");
+        }
     }
     #[test]
     fn complete_nonobject_or_malformed_line_is_an_error_even_while_live() {

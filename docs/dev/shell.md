@@ -51,7 +51,7 @@ The first statement of `main` starts crash capture. A panic of any thread is log
 dump and logs `crash.panicDump`, and then the standard library reports it and unwinds.
 
 The shell writes its own log, `<instance>.<run8>.<n>.jsonl`, in the line format of the other processes
-(`crates/utai-log`), with an error's code in `code`. Without a log folder or a valid run id, or when the file cannot be
+(`crates/utai-log`), with an error's code in `code`. A second start in the same run writes the next free `<n>`. Without a log folder or a valid run id, or when the file cannot be
 opened, it says so as `shell.logNotOpened` and writes its lines to stderr instead, as it does with a single line that
 the file does not take (`logError`). The engine and the report of a panic write to stderr as well, and not in JSON; the
 guardian keeps that stream in `<instance>.<run8>.stdio.<n>.log`. An error of the system is logged with its number and

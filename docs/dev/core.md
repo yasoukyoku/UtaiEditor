@@ -352,7 +352,8 @@ finished notification determines the outcome.
 
 ## Logs and the stand-in
 
-Core logs to `<instance>.<run8>.<n>.jsonl`. Event names are `link.stats`, `core.started`,
+Core logs to `<instance>.<run8>.<n>.jsonl`; [guardian.md](guardian.md) says how the
+files are numbered. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docCommitted`
 (debug), `task.started`, `task.ended`, `core.forwardFailed`,

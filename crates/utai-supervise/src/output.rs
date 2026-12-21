@@ -417,8 +417,11 @@ mod tests {
         let (folder, run) = folder();
         let text = TextLog::new(&folder, "child", &run, u64::MAX).unwrap();
         let events = TextLog::events(&folder, "child", &run, 1).unwrap();
-        // The name of the next file is taken.
-        std::fs::write(folder.join(format!("child.{}.1.jsonl", &run[..8])), "").unwrap();
+        // Every name that is tried for the next file is taken.
+        for index in 1..=utai_log::NAMES_TRIED {
+            let name = format!("child.{}.{index}.jsonl", &run[..8]);
+            std::fs::write(folder.join(name), "").unwrap();
+        }
         let output = Output::new(text, Some(events));
         let (first, second) = (event(60), event(61));
         output.read(Chunks(format!("{first}\n{second}\n").as_bytes(), 4096), 0);
