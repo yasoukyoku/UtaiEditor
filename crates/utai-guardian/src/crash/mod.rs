@@ -362,4 +362,4 @@ fn is_socket_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

@@ -32,6 +32,9 @@ Unknown fields, reserved environment names and invalid values make a plan
 corrupt (`STORAGE_CORRUPT`); unreadable plans use `STORAGE_CANNOT_READ`.
 `args` and `env` default to empty, `connects` to true, `readyTimeoutMs` to
 `READINESS_TIMEOUT_MS` and `stdout` to `text`. An empty plan exits successfully.
+`heartbeatTimeoutMs` gives a child another limit for its silence than its role
+has, for tests and diagnosis. It must be at least 3000 ms: silence is counted in
+looks about half a second apart, and a healthy child beats once a second.
 
 With `stdout` set to `jsonLines`, a child that has no access to files hands over
 its log: each line of its stdout that is whole, valid UTF-8 and a JSON object
@@ -152,6 +155,48 @@ the child is ended through its handle and the start has failed: `proc.startFaile
 then follows its `proc.started`. If a waiter fails or panics, `proc.ended` has an
 `error`, and the process is ended if it still runs.
 
+A child with a link to the guardian (`connects`) has to send `session.heartbeat`
+(ADR-0013 item 26). Core sends it from its dispatch loop and the audio process
+from its dispatcher, so a beat shows that the thread that does the work still
+comes round. The session thread keeps the newest one in the record of the child,
+and the next look takes it (`src/hang.rs`). A heartbeat that cannot be read does
+not count; `session.heartbeatInvalid` (warn) says so once per session, with the
+fields of the child and the `error`. `Watch` in `utai-supervise` decides
+whether a silent child hangs. It gets the time between two looks and reads no
+clock:
+
+- Until its handshake a child has the time of its `readyTimeoutMs`, but at least
+  3000 ms: a shorter `readyTimeoutMs` lets the next child start early, but gives
+  no hang in the first seconds. From then on its limit is `heartbeatTimeoutMs`
+  (10 s), for a worker `workerHeartbeatTimeoutMs` (30 s).
+- At its limit it hangs if it had less than 50 ms of processor time in its
+  silence, because it then waits for something, or at least as much as the limit
+  is long, because it then had its time and did not come back. In between it may
+  only get too little of a loaded processor, and it hangs after three limits. So
+  does a child whose processor time cannot be read.
+- A step that a heartbeat announces with `busy` is used up before the silence
+  begins, up to `readinessTimeoutMs` (30 s). Its length is `untilQpc` less
+  `sentQpc`, by the clock and the frequency of the sender.
+- If more than a second passed between two looks, the guardian did not run
+  itself: the machine slept, or somebody held the guardian. Every silence then
+  begins again.
+- A child under a native debugger, or one whose threads are all suspended, is not
+  judged. The guardian asks for this from half the limit on, and its silence then
+  begins again. So a child that is let go has at least half its limit to beat.
+
+`proc.hang` says once per silence that a child hangs, at the level error because
+no healthy child does. `silentMs` is its silence, `cpuMs` its processor time in
+it, which is missing if it is not known, and `action` is always `report`: the
+guardian ends no child because it hangs. `proc.recovered` has the whole
+`silentMs` when such a child beats again or finishes its handshake; from the
+handshake on, a new silence can be judged again. `proc.unwatched` says once per
+silence why a child is not judged, with the `reason` `debugger` or `suspended`. The watch
+ends with `session.done` and with the process; a link that breaks does not end
+it. `longestSilenceMs` in `proc.ended` is the longest silence since the
+handshake, or since the start for a child that never made it, in steps of about
+half a second, and shows how near a healthy child comes to its limit. The shells have no link to the guardian yet, so nobody
+watches them.
+
 When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
 end. It then writes `guardian.exiting` as the last line of its log and exits 0,
@@ -233,17 +278,19 @@ clients are refused. RPC application errors include the English detail and an
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `diag.injected`, `proc.started`, `proc.ready`,
-`proc.readyTimeout`, `proc.startFailed`, `proc.ended`, `proc.errorModeRepaired`,
+`proc.readyTimeout`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
+`proc.recovered`, `proc.ended`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
-`session.ended`, `session.replyFailed`, `job.memberSkipped`,
+`session.ended`, `session.replyFailed`, `session.heartbeatInvalid`, `job.memberSkipped`,
 `shell.runtimeAccess` and those of the dump server. The two events of the error
 mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
 instance, call and OS error. End events add `exitCode`, `exitCodeName`,
-`stdioLogPath` and `lastLogLines`, and optional `endClass`, `dumpPath` and
-`noDumpReason` ([crash-capture.md](crash-capture.md#the-record)).
+`stdioLogPath` and `lastLogLines`, optional `endClass`, `dumpPath` and
+`noDumpReason` ([crash-capture.md](crash-capture.md#the-record)), and
+`longestSilenceMs` for a child that was watched.
 Start failures use `PROC_START_FAILED`; other supervision calls use
 `PROC_CALL_FAILED`. A process waiter reads the actual handle's exit code, then
 shares a two-second deadline between output draining and consuming session Ended.
@@ -283,8 +330,9 @@ that of another process:
 - the exception of C++ (0xE06D7363), of its loader for late DLLs (0xC06D0000 to
   0xC06DFFFF), of .NET (0xE0434352) or of Chromium without memory (0xE0000008).
 
-`hang` and `pythonError` are not inferred. Every other end has no class, because
-ADR-0013 item 12 names none and leaves this open:
+There is no end with `hang`, because the guardian ends no child for that reason,
+and `pythonError` is not inferred. Every other end has no class, because ADR-0013
+item 12 names none and leaves this open:
 
 | Exit code | Who ends like this |
 | --- | --- |
@@ -418,6 +466,7 @@ All the following are candidates, not settled policy:
 | Event names and output filenames use instance instead of role | Log consumer integration, including repeated roles. |
 | Compile-time feature plus runtime opt-in for diagnostics | Diagnostic availability/release review; later. |
 | The limits, error codes and events of the dump server | Crash drills. |
+| The limits of a silence, 50 ms and three limits as the marks of processor time | `longestSilenceMs` of long sessions on slow and loaded machines. |
 
 Additional implementation choices: instance uniqueness ignores ASCII case because
 Windows filenames do; plans cannot set hidden drive entries or NUL-containing
@@ -426,5 +475,5 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, restart, heartbeat deadlines, retention of the logs and the packaged default plan remain outside this
-implementation.
+Shutdown, restart, the end of a child that hangs, retention of the logs and the packaged default plan remain outside
+this implementation.

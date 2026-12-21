@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::runtime::{Record, Shared, call_error, error, io_error};
+use crate::{
+    crash::Say,
+    hang::beat,
+    runtime::{Record, Shared, call_error, error, io_error},
+};
 use serde_json::json;
 use std::{
-    io,
+    io, mem,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -359,31 +363,30 @@ fn serve(
     job: Arc<Job>,
 ) {
     let sender = connection.sender();
+    let mut told = Told::default();
+    let say: Say<'_> = &|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code);
     loop {
         match connection.next_event(None) {
             Some(ConnectionEvent::Ready(ready)) => {
-                if let PeerHello::Client(_) = ready.peer
+                if let PeerHello::Client(hello) = &ready.peer
                     && let Some(record) = admitted
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .as_ref()
                 {
+                    told.frequency = hello.qpc_frequency;
                     record.ready(&shared);
                 }
             }
-            Some(ConnectionEvent::Event(Event::Message(Envelope::Notification {
-                method, ..
-            }))) if method == SESSION_DONE => {
+            Some(ConnectionEvent::Event(Event::Message(
+                message @ Envelope::Notification { .. },
+            ))) => {
                 if let Some(record) = admitted
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
                 {
-                    record
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .done = true;
+                    told.notified(record, &message, say);
                 }
             }
             Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
@@ -417,6 +420,43 @@ fn serve(
     // A refusal also produces Ended. Give its queued error response time to
     // leave before cancelling the writer, so the peer receives the coded refusal.
     connection.close(Duration::from_secs(1));
+}
+/// What the session of one child keeps between its messages.
+#[derive(Default)]
+struct Told {
+    /// That of the clock in its messages.
+    frequency: i64,
+    /// A heartbeat could not be read. This is logged once for each session.
+    invalid_beat: bool,
+}
+impl Told {
+    /// Keeps what a child tells about itself for the supervision loop.
+    fn notified(&mut self, record: &Record, message: &Envelope, say: Say<'_>) {
+        let Envelope::Notification { method, .. } = message else {
+            return;
+        };
+        let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if method == SESSION_DONE {
+            state.done = true;
+        } else if method == SESSION_HEARTBEAT {
+            match envelope::typed_params::<SessionHeartbeatMethod>(message, "guardian") {
+                Ok(heartbeat) => state.beat = Some(beat(&heartbeat, self.frequency)),
+                Err(error) if !mem::replace(&mut self.invalid_beat, true) => {
+                    drop(state);
+                    let mut fields = record.fields();
+                    fields["error"] = json!(error);
+                    say(
+                        Level::Warn,
+                        "session.heartbeatInvalid",
+                        "A heartbeat of the child could not be read, so it does not count.",
+                        fields,
+                        Some(&error.code),
+                    );
+                }
+                Err(_) => {}
+            }
+        }
+    }
 }
 fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
     let Envelope::Request { id, method, .. } = &message else {
@@ -591,6 +631,50 @@ fn kill(shared: &Shared, job: &Job, request: &DiagKill) -> Result<(), ErrorObjec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crash::tests::{Folder, idle_child};
+    use utai_supervise::Beat;
+    #[test]
+    fn a_heartbeat_that_cannot_be_read_is_logged_once_for_each_session() {
+        let folder = Folder::new();
+        let job = Job::new().unwrap();
+        let child = idle_child(&job, &folder, "idle");
+        let entry = json!({"role": "core", "instance": "idle", "exe": "idle.exe"});
+        let entry = serde_json::from_value(entry).unwrap();
+        let record = Record::new(entry, child.process.clone(), None);
+        let say = folder.say();
+        let heartbeat = |params| Envelope::Notification {
+            method: SESSION_HEARTBEAT.into(),
+            params,
+        };
+        let invalid = heartbeat(json!({"seq": "one"}));
+        let valid = Heartbeat {
+            seq: 1,
+            sent_qpc: 5,
+            busy: None,
+        };
+        let valid = heartbeat(serde_json::to_value(valid).unwrap());
+        let told_invalid = || {
+            let lines = folder.own_lines().into_iter();
+            let lines = lines.filter(|line| line["evt"] == "session.heartbeatInvalid");
+            lines.collect::<Vec<_>>()
+        };
+        let mut told = Told::default();
+        for message in [&invalid, &invalid, &valid, &invalid] {
+            told.notified(&record, message, &say);
+        }
+        let lines = told_invalid();
+        let [line] = &lines[..] else {
+            panic!("{lines:?}");
+        };
+        assert_eq!(line["lvl"], "warn", "{line}");
+        assert_eq!(line["f"]["pid"], record.process.pid(), "{line}");
+        assert!(line["f"]["error"].is_object(), "{line}");
+        // The one that could be read counts.
+        assert_eq!(record.state.lock().unwrap().beat, Some(Beat::default()));
+        // The next session tells it again.
+        Told::default().notified(&record, &invalid, &say);
+        assert_eq!(told_invalid().len(), 2);
+    }
     #[test]
     fn hello_uses_the_system_counter_frequency() {
         let mut frequency = 0;

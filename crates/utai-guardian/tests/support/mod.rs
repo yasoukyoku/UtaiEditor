@@ -310,7 +310,15 @@ impl App {
         result
     }
     pub fn until(&self, test: &Test, predicate: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        self.until_within(test, Duration::from_secs(15), predicate)
+    }
+    pub fn until_within(
+        &self,
+        test: &Test,
+        time: Duration,
+        predicate: impl Fn(&[Value]) -> bool,
+    ) -> Vec<Value> {
+        let deadline = Instant::now() + time;
         loop {
             test.check();
             let lines = self.logs();

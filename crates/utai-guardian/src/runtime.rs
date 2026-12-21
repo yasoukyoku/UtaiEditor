@@ -3,6 +3,7 @@ use crate::{
     Options,
     crash::{Channel, Crashes, End, Ending, Request, Requests, Say, Uptime, Who, clear_sockets},
     error_mode::Keeper,
+    hang::Watched,
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     restart::Instances,
     runtime_access,
@@ -10,7 +11,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs, io,
+    fs, io, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
@@ -26,7 +27,7 @@ use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, types::ErrorObject};
 use utai_supervise::{
-    Child, DRAIN_GRACE, EndFailure, EndReport, Job, Process, Spawn, environment::Environment,
+    Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, Process, Spawn, environment::Environment,
     exit_code_name, exit_code_text,
 };
 
@@ -79,6 +80,8 @@ pub struct State {
     pub ended: bool,
     pub active_sessions: usize,
     pub done: bool,
+    /// The newest heartbeat since the last look.
+    pub beat: Option<Beat>,
 }
 pub struct Record {
     pub entry: Entry,
@@ -431,6 +434,7 @@ fn supervise(
         error_modes: Keeper::default(),
         start_waiter,
         begun: Instant::now(),
+        looked: Duration::ZERO,
     };
     supervision.run(&events);
     Ok(())
@@ -444,6 +448,8 @@ struct Running {
     child: Arc<Child>,
     /// Its process has ended.
     exited: bool,
+    /// Missing for a child without a link to the guardian, which sends no heartbeats.
+    watched: Option<Watched>,
 }
 
 /// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. The waiter
@@ -464,6 +470,8 @@ struct Supervision<'a> {
     start_waiter: StartWaiter,
     /// The times that `instances` gets count from here.
     begun: Instant,
+    /// When the last look began.
+    looked: Duration,
 }
 
 impl Supervision<'_> {
@@ -518,13 +526,26 @@ impl Supervision<'_> {
         }
     }
 
-    /// Looks after the error modes of all processes in the job, and writes down the panics that a child has outlived.
+    /// Looks after the heartbeats of the children and the error modes of all processes in the job, and writes down the panics
+    /// that a child has outlived.
     fn look(&mut self) {
         let shared = self.shared;
         let say: Say<'_> =
             &|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code);
+        let now = self.begun.elapsed();
+        // `Instant` only grows, but a panic here would end the supervision.
+        let elapsed = now.saturating_sub(mem::replace(&mut self.looked, now));
         self.error_modes.look(self.job, say);
-        for Running { record, child, .. } in self.children.iter().filter(|child| !child.exited) {
+        for Running {
+            record,
+            child,
+            watched,
+            ..
+        } in self.children.iter_mut().filter(|child| !child.exited)
+        {
+            if let Some(watched) = watched {
+                watched.look(record, elapsed, say);
+            }
             for request in record.requests.outlived(Instant::now()) {
                 let tail = child.last_log_lines();
                 self.crashes
@@ -610,6 +631,7 @@ impl Supervision<'_> {
             record,
             child,
             exited: false,
+            watched: entry.connects.then(|| Watched::new(&entry)),
         });
     }
 
@@ -630,7 +652,12 @@ impl Supervision<'_> {
 
     /// Finishes one end: its class, its records in the crash folder and its line in the log, in this order.
     fn end(&mut self, running: Running, end: Ended) {
-        let Running { place, record, .. } = running;
+        let Running {
+            place,
+            record,
+            watched,
+            ..
+        } = running;
         let shared = self.shared;
         let Ended {
             report,
@@ -684,6 +711,9 @@ impl Supervision<'_> {
         }
         if let Some(reason) = no_dump_reason {
             fields["noDumpReason"] = reason.name().into();
+        }
+        if let Some(watched) = watched {
+            fields["longestSilenceMs"] = watched.longest_silence();
         }
         fields["lastLogLines"] = json!(log_tail);
         match report {

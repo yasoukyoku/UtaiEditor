@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 mod crash;
 mod error_mode;
+mod hang;
 #[cfg(feature = "diag")]
 mod inject;
 mod plan;

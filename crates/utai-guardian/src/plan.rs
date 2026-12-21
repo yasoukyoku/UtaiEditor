@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::hang::SHORTEST_LIMIT_MS;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -24,6 +25,8 @@ pub struct Entry {
     pub connects: bool,
     #[serde(default = "timeout")]
     pub ready_timeout_ms: u64,
+    /// Instead of the limit of the role, for tests and diagnosis.
+    pub heartbeat_timeout_ms: Option<u64>,
     #[serde(default)]
     pub stdout: Stdout,
 }
@@ -122,6 +125,9 @@ impl Plan {
             {
                 return Err("readiness timeout is too large".into());
             }
+            if (child.heartbeat_timeout_ms).is_some_and(|limit| limit < SHORTEST_LIMIT_MS) {
+                return Err("heartbeat timeout is shorter than 3000 ms".into());
+            }
         }
         Ok(plan)
     }
@@ -143,6 +149,13 @@ mod tests {
             let mut e = entry.clone();
             e["stdout"] = value.into();
             assert_eq!(parse(vec![e]).unwrap().children[0].stdout, stdout);
+        }
+        assert_eq!(plan.children[0].heartbeat_timeout_ms, None);
+        for (value, accepted) in [(3000, true), (2999, false), (1001, false), (0, false)] {
+            let mut e = entry.clone();
+            e["heartbeatTimeoutMs"] = value.into();
+            let limit = parse(vec![e]).map(|plan| plan.children[0].heartbeat_timeout_ms);
+            assert_eq!(limit.ok(), accepted.then_some(Some(value)));
         }
         let mut other = entry.clone();
         other["stdout"] = "jsonlines".into();
