@@ -187,12 +187,23 @@ children use their retained handles; other members are opened once, checked and
 terminated through that same handle. Outside, mismatched and invalid-code
 targets get the corresponding `DIAG_*` error. An `exitCode` of another JSON type
 is rejected by IPC with -32602, except null, which counts as absent as in every
-optional field. With diagnostics off, requests receive -32601 and outside test
+optional field.
+`diag.inject {fault}` makes the guardian itself crash, with `accessViolation` or
+`fastFail` (a failed stack check, 0xC0000409). It writes `diag.injected` with the
+fault, answers `armed`, and crashes 100 ms later on a thread of its own, so that
+the answer can leave. A client on a busy machine can still see the link end
+before the answer. Neither fault leaves a dump or a `guardian.exiting`, and the
+job that closes with the guardian ends every child. Any other fault is rejected
+with -32602. The guardian sets the error mode that forbids error reports
+(ADR-0027) before anything else, but Windows takes it away for some milliseconds
+of each dump ([crash-capture.md](crash-capture.md#limits)). So a test asks for a
+fault only while the guardian writes no dump.
+With diagnostics off, requests receive -32601 and outside test
 clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
-`guardian.panic`, `crash.capture`, `proc.started`, `proc.ready`,
+`guardian.panic`, `crash.capture`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.startFailed`, `proc.ended`, `listener.acceptFailed`,
 `session.refused`, `session.ended`, `session.replyFailed`, `job.memberSkipped`,
 `shell.runtimeAccess` and those of the dump server. Process events contain role,
@@ -271,6 +282,7 @@ These additional modes are test-only and are not added to the contract:
 | `requestDump --count <n>`, `--silent`, `--exit <n>` | Ask that many times, leave the announcement out, exit with that code. |
 | `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. |
 | `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
+| `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
 | `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
@@ -298,9 +310,9 @@ exit-0 and exit-2 cases print nothing on stdout:
 | Invalid or missing connect environment, including the guardian pipe spelling | 2 |
 | `handshake-failed <code>`, for other connection or handshake failures | 3 |
 | `runtime-failed <detail>`, including request timeout, undecodable reply, or send queue `NoRoom` | 3 |
-| `ask-job-members ok` or `ask-job-members error <JSON-RPC code> <error code>` | Continue to timers and heartbeats |
+| `ask-job-members ok` or `ask-job-members error <JSON-RPC code> <error code>`, and the same with `ask-inject` | Continue to timers and heartbeats |
 
-The job-member request uses `SendWait::NoWait` from the event thread. A closed
+These requests use `SendWait::NoWait` from the event thread. A closed
 pipe during a heartbeat or done send waits for `Ended` and exits zero. Other
 contract modes remain unimplemented.
 The static clock writer prepares and discards 41 records before its only

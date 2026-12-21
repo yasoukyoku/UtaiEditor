@@ -408,23 +408,29 @@ fn build_without_diag_refuses_runtime_opt_in() {
 #[test]
 fn child_diagnostic_request_obeys_both_switches() {
     let test = Test::new(60);
-    for diag in [false, true] {
-        let app = App::start(
-            &test,
-            vec![entry(
-                "ask",
-                &["connect", "--ask-job-members", "--done-after-ms", "200"],
-                true,
-            )],
-            diag,
-        );
+    let members = ("ask-job-members", vec!["--ask-job-members"]);
+    let inject = ("ask-inject", vec!["--ask-inject-after-ms", "0"]);
+    for ((method, ask), diag) in [
+        (members.clone(), false),
+        (members, true),
+        (inject.clone(), false),
+        (inject, true),
+    ] {
+        let accepted = diag && cfg!(feature = "diag");
+        // An accepted fault would end the guardian; it has tests of its own.
+        if accepted && method == "ask-inject" {
+            continue;
+        }
+        let args = [vec!["connect"], ask, vec!["--done-after-ms", "200"]].concat();
+        let app = App::start(&test, vec![entry("ask", &args, true)], diag);
         assert!(app.process.wait(&test, Duration::from_secs(15)).success());
-        let expected = if diag && cfg!(feature = "diag") {
-            "out ask-job-members ok"
+        let expected = if accepted {
+            format!("out {method} ok")
         } else {
-            "out ask-job-members error -32601 IPC_METHOD_NOT_FOUND"
+            format!("out {method} error -32601 IPC_METHOD_NOT_FOUND")
         };
-        assert!(app.output("ask").lines().any(|l| l == expected));
+        let output = app.output("ask");
+        assert!(output.lines().any(|l| l == expected), "{output}");
         app.cleanup();
     }
 }
@@ -1110,9 +1116,10 @@ mod diagnostics {
             assert!(alive(grand_pid, &grand_start));
         }
         // A number is a malformed request, and not a request without a code.
-        let reply = raw_kill(
+        let reply = raw_request(
             &app,
             &test,
+            "diag.kill",
             json!({"pid":pid,"processStartTime":start,"exitCode":1}),
         );
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
@@ -1163,7 +1170,7 @@ mod diagnostics {
             if let Some(value) = exit_code {
                 params["exitCode"] = value;
             }
-            let reply = raw_kill(&app, &test, params);
+            let reply = raw_request(&app, &test, "diag.kill", params);
             assert_eq!(reply["result"]["killed"], true, "{reply}");
             app.until(&test, |ls| {
                 ls.iter()
@@ -1176,8 +1183,84 @@ mod diagnostics {
         }
         app.cleanup();
     }
+    #[test]
+    fn a_test_can_make_the_guardian_crash() {
+        for (fault, code) in [
+            (Fault::AccessViolation, 0xC000_0005_u32),
+            (Fault::FastFail, 0xC000_0409),
+        ] {
+            let test = Test::new(60);
+            let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
+            let idle = app.started(&test, 1).remove(0);
+            let client = app.client(&test, "test", std::process::id());
+            ready(&client);
+            let name = json!(fault);
+            // The answer has 100 ms to leave, and the link ends either way.
+            if let Ok(answer) = request_or_end::<DiagInjectMethod>(&client, &DiagInject { fault }) {
+                assert!(answer.unwrap().armed);
+            }
+            let status = app.process.wait(&test, Duration::from_secs(15));
+            assert_eq!(status.code(), Some(code as i32), "{name}");
+            wait_member_ended(
+                idle["pid"].as_u64().unwrap() as u32,
+                idle["processStartTime"].as_str().unwrap(),
+            );
+            let lines = app.logs();
+            let injected: Vec<_> = lines
+                .iter()
+                .filter(|line| line["evt"] == "diag.injected")
+                .map(|line| line["f"].clone())
+                .collect();
+            assert_eq!(injected, [json!({"fault": name})]);
+            // It did not end on its own terms, and nobody writes a dump of it: the first dump makes the folder.
+            assert!(lines.iter().all(|line| line["evt"] != "guardian.exiting"));
+            assert!(!app.root.join("logs").join("crash").exists());
+            client.close(Duration::ZERO);
+            app.cleanup();
+        }
+    }
+    /// The crash matrix leaves such a child with programs that would run on if nobody ended them.
+    #[test]
+    fn a_child_can_end_the_guardian_and_the_others_after_a_time() {
+        let test = Test::new(60);
+        let timer = ["connect", "--ask-inject-after-ms", "300"];
+        let children = vec![
+            entry("idle", &["idle"], false),
+            entry("timer", &timer, true),
+        ];
+        let app = App::start(&test, children, true);
+        let children = app.started(&test, 2);
+        let from = Instant::now();
+        let status = app.process.wait(&test, Duration::from_secs(15));
+        assert_eq!(status.code(), Some(0xC000_0005_u32 as i32));
+        // The timer starts after the handshake, which comes after `proc.started`.
+        assert!(from.elapsed() >= Duration::from_millis(300));
+        for child in children {
+            wait_member_ended(
+                child["pid"].as_u64().unwrap() as u32,
+                child["processStartTime"].as_str().unwrap(),
+            );
+        }
+        app.cleanup();
+    }
+    #[test]
+    fn a_fault_that_the_guardian_does_not_have_is_refused() {
+        let test = Test::new(60);
+        let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
+        app.started(&test, 1);
+        for params in [json!({"fault":"hang"}), json!({"fault":null}), json!({})] {
+            let reply = raw_request(&app, &test, "diag.inject", params);
+            assert_eq!(reply["error"]["code"], -32602, "{reply}");
+            assert_eq!(reply["error"]["data"]["code"], "IPC_FRAME_MALFORMED");
+        }
+        // Longer than an armed fault would need.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(app.process.alive());
+        assert!(app.logs().iter().all(|line| line["evt"] != "diag.injected"));
+        app.cleanup();
+    }
     /// Sends `params` as they are in a session of its own and returns the whole answer.
-    fn raw_kill(app: &App, test: &Test, params: Value) -> Value {
+    fn raw_request(app: &App, test: &Test, method: &str, params: Value) -> Value {
         let mut parts = app.stream(test).into_parts();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut endpoint = Endpoint::new(MAX_MESSAGE_BYTES as usize, 0, "test", Some("guardian"));
@@ -1197,10 +1280,9 @@ mod diagnostics {
                 break;
             }
         }
-        let body = serde_json::to_vec(
-            &json!({"jsonrpc":"2.0","id":7,"method":"diag.kill","params":params}),
-        )
-        .unwrap();
+        let body =
+            serde_json::to_vec(&json!({"jsonrpc":"2.0","id":7,"method":method,"params":params}))
+                .unwrap();
         parts
             .writer
             .write_all(&Frame::Json(body).encode(), Some(deadline))

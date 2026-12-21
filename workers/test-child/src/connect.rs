@@ -18,7 +18,10 @@ use windows_sys::Win32::{
 pub struct Options {
     done: Option<Duration>,
     exit: Option<Duration>,
-    ask: bool,
+    /// Asks for `diag.jobMembers` before the timers start.
+    ask_members: bool,
+    /// When to ask for the access violation of `diag.inject`, which ends the guardian and its job.
+    ask_inject: Option<Duration>,
 }
 fn timer(text: &str) -> Result<Duration, String> {
     let duration = Duration::from_millis(text.parse().map_err(|_| "invalid timer")?);
@@ -32,11 +35,15 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         done: None,
         exit: None,
-        ask: false,
+        ask_members: false,
+        ask_inject: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--ask-job-members" if !options.ask => options.ask = true,
+            "--ask-job-members" if !options.ask_members => options.ask_members = true,
+            "--ask-inject-after-ms" if options.ask_inject.is_none() => {
+                options.ask_inject = Some(timer(&args.next().ok_or("missing inject time")?)?)
+            }
             "--done-after-ms" if options.done.is_none() => {
                 options.done = Some(timer(&args.next().ok_or("missing done time")?)?)
             }
@@ -110,7 +117,58 @@ fn send_failure(
         _ => "send failed",
     }))
 }
-fn connect(options: Options) -> Result<i32, Failure> {
+/// Sends one request and prints how it was answered, after its `name`.
+fn ask<M: Method>(
+    connection: &Connection,
+    sender: &Sender,
+    name: &str,
+    params: &M::Params,
+) -> Result<(), Failure> {
+    let failure = |detail: &str| Failure::Runtime(format!("{name} {detail}"));
+    let id = sender
+        .allocate_request_id()
+        .map_err(|_| failure("request id failed"))?;
+    sender
+        .send_request::<M>(id.clone(), params, SendWait::NoWait)
+        .map_err(|e| {
+            failure(match e {
+                SendError::NoRoom => "send NoRoom",
+                _ => "send failed",
+            })
+        })?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match connection.next_event(Some(deadline)) {
+            Some(ConnectionEvent::Event(Event::Message(Envelope::Response {
+                id: reply,
+                result,
+            }))) if reply == id => {
+                utai_ipc::envelope::typed_result::<M>(
+                    &Envelope::Response { id: reply, result },
+                    "guardian",
+                )
+                .map_err(|_| failure("undecodable reply"))?;
+                println!("{name} ok");
+                return Ok(());
+            }
+            Some(ConnectionEvent::Event(Event::Message(Envelope::Error {
+                id: Some(reply),
+                error,
+            }))) if reply == id => {
+                println!("{name} error {} {}", error.code, error.data.code);
+                return Ok(());
+            }
+            Some(ConnectionEvent::Ready(_)) => {}
+            Some(ConnectionEvent::Event(Event::ProtocolError(_))) => {
+                return Err(failure("undecodable reply"));
+            }
+            Some(ConnectionEvent::Ended(_)) => return Err(failure("session ended")),
+            None => return Err(failure("timeout")),
+            _ => {}
+        }
+    }
+}
+fn connect(mut options: Options) -> Result<i32, Failure> {
     let run = RunId::parse(&std::env::var("UTAI_RUN_ID").map_err(|_| Failure::Environment)?)
         .map_err(|_| Failure::Environment)?;
     let role = std::env::var("UTAI_ROLE").map_err(|_| Failure::Environment)?;
@@ -181,57 +239,25 @@ fn connect(options: Options) -> Result<i32, Failure> {
         }
     }
     let sender = connection.sender();
-    if options.ask {
-        let id = sender
-            .allocate_request_id()
-            .map_err(|_| runtime("ask-job-members request id failed"))?;
-        sender
-            .send_request::<DiagJobMembersMethod>(id.clone(), &Empty {}, SendWait::NoWait)
-            .map_err(|e| {
-                runtime(match e {
-                    SendError::NoRoom => "ask-job-members send NoRoom",
-                    _ => "ask-job-members send failed",
-                })
-            })?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match connection.next_event(Some(deadline)) {
-                Some(ConnectionEvent::Event(Event::Message(Envelope::Response {
-                    id: reply,
-                    result,
-                }))) if reply == id => {
-                    utai_ipc::envelope::typed_result::<DiagJobMembersMethod>(
-                        &Envelope::Response { id: reply, result },
-                        "guardian",
-                    )
-                    .map_err(|_| runtime("ask-job-members undecodable reply"))?;
-                    println!("ask-job-members ok");
-                    break;
-                }
-                Some(ConnectionEvent::Event(Event::Message(Envelope::Error {
-                    id: Some(reply),
-                    error,
-                }))) if reply == id => {
-                    println!("ask-job-members error {} {}", error.code, error.data.code);
-                    break;
-                }
-                Some(ConnectionEvent::Ready(_)) => {}
-                Some(ConnectionEvent::Event(Event::ProtocolError(_))) => {
-                    return Err(runtime("ask-job-members undecodable reply"));
-                }
-                Some(ConnectionEvent::Ended(_)) => {
-                    return Err(runtime("ask-job-members session ended"));
-                }
-                None => return Err(runtime("ask-job-members timeout")),
-                _ => {}
-            }
-        }
+    if options.ask_members {
+        ask::<DiagJobMembersMethod>(&connection, &sender, "ask-job-members", &Empty {})?;
     }
     let started = Instant::now();
     let mut heartbeat = started;
     let mut seq = 0;
     loop {
         let now = Instant::now();
+        if options
+            .ask_inject
+            .is_some_and(|after| now.duration_since(started) >= after)
+        {
+            options.ask_inject = None;
+            let crash = DiagInject {
+                fault: Fault::AccessViolation,
+            };
+            ask::<DiagInjectMethod>(&connection, &sender, "ask-inject", &crash)?;
+            continue;
+        }
         if options
             .done
             .is_some_and(|after| now.duration_since(started) >= after)
@@ -265,10 +291,8 @@ fn connect(options: Options) -> Result<i32, Failure> {
             heartbeat = now + Duration::from_millis(HEARTBEAT_INTERVAL_MS);
         }
         let mut deadline = heartbeat;
-        if let Some(after) = options.done {
-            deadline = deadline.min(started + after);
-        }
-        if let Some(after) = options.exit {
+        let timers = [options.ask_inject, options.done, options.exit];
+        for after in timers.into_iter().flatten() {
             deadline = deadline.min(started + after);
         }
         if let Some(ConnectionEvent::Ended(_)) = connection.next_event(Some(deadline)) {

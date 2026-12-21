@@ -477,6 +477,9 @@ fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
                     ),
                 };
             }
+            if method == DIAG_INJECT {
+                return crate::inject::answer(sender, &message, shared);
+            }
         }
         #[cfg(not(feature = "diag"))]
         let _ = job;

@@ -37,7 +37,7 @@ pub const INTERNAL_ERROR: i32 = -32603;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const PROTOCOL_MAJOR: u64 = 0;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-pub const PROTOCOL_MINOR: u64 = 5;
+pub const PROTOCOL_MINOR: u64 = 6;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 5000;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

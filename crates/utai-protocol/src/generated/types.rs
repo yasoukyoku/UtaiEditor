@@ -450,67 +450,12 @@ pub struct DiagKill {
     #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<String>,
 }
-/// Candidate: Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fault {
-    #[serde(rename = "renderBusyWaitMs")]
-    RenderBusyWaitMs,
-    #[serde(rename = "renderSleepAtPhrase")]
-    RenderSleepAtPhrase,
-    #[serde(rename = "failPhrase")]
-    FailPhrase,
-    #[serde(rename = "diskFull")]
-    DiskFull,
-    #[serde(rename = "writerPanic")]
-    WriterPanic,
-    #[serde(rename = "pauseClockPublisher")]
-    PauseClockPublisher,
-    #[serde(rename = "panicOutsideCatch")]
-    PanicOutsideCatch,
-    #[serde(rename = "fastFail")]
-    FastFail,
-    #[serde(rename = "hangControlThread")]
-    HangControlThread,
-    #[serde(rename = "deviceRecoveryBackoff")]
-    DeviceRecoveryBackoff,
-    #[serde(rename = "resumeRebuild")]
-    ResumeRebuild,
-    #[serde(rename = "blockingCallMs")]
-    BlockingCallMs,
-    #[serde(rename = "journalDiskFull")]
-    JournalDiskFull,
-    #[serde(rename = "panicInTask")]
-    PanicInTask,
-    #[serde(rename = "panicInHandler")]
-    PanicInHandler,
-    #[serde(rename = "hangDispatchLoop")]
-    HangDispatchLoop,
-    #[serde(rename = "hangEventLoop")]
-    HangEventLoop,
-    #[serde(rename = "epFailure")]
-    EpFailure,
-    #[serde(rename = "deviceLost")]
-    DeviceLost,
-    #[serde(rename = "missingHeaders")]
-    MissingHeaders,
-    #[serde(rename = "driverVersionUnreadable")]
-    DriverVersionUnreadable,
-    #[serde(rename = "computeCapabilityUnreadable")]
-    ComputeCapabilityUnreadable,
-    #[serde(rename = "hang")]
-    Hang,
     #[serde(rename = "accessViolation")]
     AccessViolation,
-    #[serde(rename = "heapCorruption")]
-    HeapCorruption,
-    #[serde(rename = "stackOverflow")]
-    StackOverflow,
-    #[serde(rename = "abort")]
-    Abort,
-    #[serde(rename = "purecall")]
-    Purecall,
-    #[serde(rename = "cppException")]
-    CppException,
+    #[serde(rename = "fastFail")]
+    FastFail,
 }
 /// Candidate: Command-line test modes are settled by crash and supervision experiments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,13 +489,10 @@ pub enum TestChildMode {
     #[serde(rename = "clockWriter")]
     ClockWriter,
 }
-/// Candidate: Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagInject {
     #[serde(rename = "fault")]
     pub fault: Fault,
-    #[serde(rename = "params")]
-    pub params: std::collections::BTreeMap<String, serde_json::Value>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Armed {
