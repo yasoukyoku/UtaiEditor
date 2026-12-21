@@ -85,7 +85,9 @@ Honest boundaries
     - antivirus, Prefetch, and third-party libraries that ask Windows for known folders;
     - the optional installer's uninstall registry entry and Start menu entry.
 18. The portable zip writes no registry entries. The single exception is the WER value of ADR-0013, which exists only while the app runs and is removed on clean exit. (superseded by ADR-0027)
+18a. The test of item 5 and the audit of item 19 also guard the rule of ADR-0027 item 3: they compare the keys of `HKEY_CURRENT_USER` before and after each smoke test, by the time of their last write. A key that is new, gone or changed is a failure. The time does not say which value of a key changed. (settled on 2026-12-22)
 19. "Nothing on the system drive" is guarded by audit. On a clean virtual machine, `%USERPROFILE%` (including `%APPDATA%` and `%LOCALAPPDATA%`), the default user temp folder (`%TEMP%`) and `%PROGRAMDATA%` are snapshotted before and after each component's smoke test. A new file is a failure. Writes that cannot be stopped are written into the documentation.
+19a. The audit and the test of item 5 share one list of allowed paths, each with its reason. The list starts empty. A path is added only when a run has shown a write there that nobody can stop, and the documentation then names the write in the same words (item 17). A registry key can be on the list only when Windows writes it by itself; what our own processes write there stays a failure (ADR-0027 item 3). (settled on 2026-12-22)
 
 ## Consequences
 
@@ -115,8 +117,6 @@ Honest boundaries
 - How content addressing under `components/` (ADR-0004) fits that budget. A full SHA-256 name has 64 characters. Even a short prefix (a drive root, a one-letter folder and `data\components\`, about 21 characters) plus a 64-character name plus `\Lib\site-packages\` (19) gives about 104 characters, above 85. Python lane, isolated-environment and overlay directories therefore need short ids or an index from hash to short name, so that ADR-0011 item 11 holds. Which of the two is open.
 - How the new location of a data root that was moved to another drive is recorded, and what the app shows when it is unreachable (v2 showed a warning toast).
 - Whether the ASCII, no-space and NTFS rules apply only to the data root or to the whole app root, and whether the app offers to place only the data root elsewhere when the rest of the app root fails them.
-- How the clean-VM audit treats writes that are documented as unstoppable (for example a list of allowed paths).
-- Registry auditing. Today no check guards the rule of ADR-0027 item 3: the outside-root test and the clean-VM audit look at files only. One option is an HKCU diff before and after each smoke test.
 - Whether the guardian itself uses any temp folder (dump writing, update staging), and if so that it uses `data/temp`. Item 4 covers child processes only.
 - A reserved-name check for shipped and packaged names. The v2 incident was a shipped folder, not a generated name, so item 14 alone would not have caught it.
 - Retry counts and back-off for antivirus interference.

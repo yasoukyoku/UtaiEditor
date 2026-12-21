@@ -160,4 +160,6 @@ the guardian for the instance names of its plan, which become names of log files
 | --- | --- |
 | 13, recursive delete with an ownership marker | Nothing that the product installs can be removed yet; the code comes with the first component that can. Two results of a trial for it: the marker has to be deleted last but one and the folder last, and a folder that is empty and has lost its marker has to be removable, or a delete that was interrupted between these two steps can never go on. `remove_dir_all` on the whole folder may delete the marker first |
 | 15, models from bytes or through wide-character calls | no model is loaded yet |
-| 5, 18 and 19, checks for writes outside the two roots and in the registry | not written yet |
+
+Items 5, 18a, 19 and 19a, writes outside the two roots and in the registry, are checked by
+`tools/ci/check_outside_writes.py` ([ci.md](ci.md), "Writes outside the app root").

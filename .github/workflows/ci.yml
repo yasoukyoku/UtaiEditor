@@ -143,6 +143,15 @@ jobs:
       - name: Headless smoke of the native processes and its leaking control
         run: python -X utf8 -I -B tools/ci/run_ipc_smoke.py --work (Join-Path $env:RUNNER_TEMP 'ipc-smoke-work')
 
+      # One more ordinary run of the smoke that the step above has built. What a runner writes by itself is not known yet,
+      # so this step does not fail the job until ten runs have been read (docs/dev/ci.md).
+      - name: Look for writes outside the app root
+        continue-on-error: true
+        run: |
+          $built = Join-Path $env:CARGO_TARGET_DIR 'debug'
+          $runs = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'outside\runs')).FullName
+          python -X utf8 -I -B tools/ci/check_outside_writes.py --inside $runs -- (Join-Path $built 'ipc-bytes-smoke.exe') --programs $built --runs $runs
+
       # The steps above have compiled what these programs use, so this one mostly compiles and links the programs
       # themselves. Shell A builds on its own, so that its dependencies have the features of its tests and are reused.
       - name: Build the shipped programs

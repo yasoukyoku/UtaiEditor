@@ -371,6 +371,18 @@ containing the other shell gives exit 3 and names the
 `--shell` value to use. A `guardian.failed` before readiness, including
 `SHELL_RUNTIME_ACL_FAILED` for the engine folder, fails the start.
 
+On a test machine that does nothing else, the same command also shows what the
+shell and its browser engine write outside ROOT ([ci.md](ci.md), "Writes outside
+the app root"):
+
+```sh
+python tools/ci/check_outside_writes.py --inside ROOT -- slice-e2e run --app-root ROOT --leak-audio FILE --shell tauri
+```
+
+It writes two small files and a registry key into the profile and removes them again,
+or names what it could not remove. When the kit ends with another code than 0, the
+findings count and a pass does not. Exit 2 is never a pass.
+
 Each start has an exclusive media folder and a 240-second deadline. Before
 starting, the root must have no live process. The harness starts core, audio
 and shell in order. Shell uses `shell.policies` as its first log event and
