@@ -1,6 +1,6 @@
 # ADR-0019: Pinned dependencies: nothing nightly or self-updating
 
-- Status: Accepted; items 1 and 6 superseded by ADR-0024
+- Status: Accepted; items 1 and 6 superseded by ADR-0024; item 14 superseded by ADR-0026
 - Owner review: 2026-12-07, item 13 confirmed
 - Date: 2026-12-06
 
@@ -70,7 +70,7 @@ External facts as of 2026-12 (the planned stack):
 
 ### Pinned stack as of 2026-12-06
 
-14. The tables below record the pins chosen on 2026-12-06 and the risk rating (low, medium or high) from the dependency research. Dates are release dates. From then on, the lockfiles and toolchain files in the repository are the source of truth, and a pin changes only through item 12. Versions named in these tables, and in the Decision text of other ADRs that give no other date, record the pins of 2026-12-06. A planned upgrade under item 12 changes the lockfiles and toolchain files and needs no superseding ADR, unless it changes a rule.
+14. The tables below record the pins chosen on 2026-12-06 and the risk rating (low, medium or high) from the dependency research. Dates are release dates. From then on, the lockfiles and toolchain files in the repository are the source of truth, and a pin changes only through item 12. Versions named in these tables, and in the Decision text of other ADRs that give no other date, record the pins of 2026-12-06. A planned upgrade under item 12 changes the lockfiles and toolchain files and needs no superseding ADR, unless it changes a rule. (superseded by ADR-0026)
 
 Build toolchains:
 
