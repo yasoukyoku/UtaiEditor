@@ -11,8 +11,16 @@ license = "GPL-3.0-or-later"
 name = "test-child"
 path = "src/main.rs"
 
+# Windows cannot start this one: tests/test_child_missing_dll.rs is its test.
+[[bin]]
+name = "test-missing-dll"
+path = "src/missing_dll.rs"
+test = false
+
 [dependencies]
 serde_json.workspace = true
+utai-crash = { path = "../../crates/utai-crash" }
+utai-crash-format = { path = "../../crates/utai-crash-format" }
 utai-ipc = { path = "../../crates/utai-ipc" }
 utai-protocol = { path = "../../crates/utai-protocol" }
 
@@ -27,3 +35,9 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_Threading",
 ] }
+
+[build-dependencies]
+static_vcruntime.workspace = true
+
+[dev-dependencies]
+minidumper.workspace = true

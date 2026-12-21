@@ -14,36 +14,51 @@ use utai_protocol::constants::*;
 fn end_decoding_uses_process_handles_and_session_done() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
     let test = Test::new(60);
+    let access_violation = ("0xC0000005", "STATUS_ACCESS_VIOLATION");
+    let stack_overflow = ("0xC00000FD", "STATUS_STACK_OVERFLOW");
+    let fast_fail = ("0xC0000409", "STATUS_STACK_BUFFER_OVERRUN");
+    // How each trigger of test-child ends (docs/dev/crash-capture.md).
     let cases = [
-        (
-            "av",
-            "accessViolation",
-            "0xC0000005",
-            "STATUS_ACCESS_VIOLATION",
-        ),
-        (
-            "fast",
-            "fastFail",
-            "0xC0000409",
-            "STATUS_STACK_BUFFER_OVERRUN",
-        ),
+        ("av", "accessViolation", access_violation),
+        ("stack", "stackOverflow", stack_overflow),
+        ("stack-thread", "stackOverflow --thread", stack_overflow),
         (
             "heap",
             "heapCorruption",
-            "0xC0000374",
-            "STATUS_HEAP_CORRUPTION",
+            ("0xC0000374", "STATUS_HEAP_CORRUPTION"),
         ),
-        (
-            "stack",
-            "stackOverflow",
-            "0xC00000FD",
-            "STATUS_STACK_OVERFLOW",
-        ),
+        ("fast", "fastFail --code 2", fast_fail),
+        ("abort", "abort", fast_fail),
+        ("purecall", "purecall", fast_fail),
+        ("invalid", "invalidParameter", fast_fail),
+        ("cpp", "cppException", ("0xE06D7363", "MSVC_CPP_EXCEPTION")),
+        ("cpp-again", "cppException --rethrow", fast_fail),
+        ("cpp-thread", "cppException --thread", fast_fail),
+        ("rust-abort", "rustAbort", fast_fail),
     ];
     let mut children: Vec<_> = cases
         .iter()
-        .map(|(instance, mode, _, _)| entry(instance, &[mode], false))
+        .map(|(instance, trigger, _)| {
+            entry(instance, &trigger.split(' ').collect::<Vec<_>>(), false)
+        })
         .collect();
+    // Windows changes how the heap of a program works that corrupted it three times in an hour, and it tells programs
+    // apart by their path. So this process is one of a copy that never ran.
+    let copies = std::env::temp_dir().join(format!(
+        "uh-{}",
+        &utai_ipc::RunId::generate().unwrap().as_str()[..8]
+    ));
+    fs::create_dir(&copies).unwrap();
+    let copy = copies.join("test-child.exe");
+    fs::copy(test_child(), &copy).unwrap();
+    let heap = children
+        .iter_mut()
+        .find(|child| child["instance"] == "heap");
+    heap.unwrap()["exe"] = json!(copy);
+    let mut missing = entry("missing-dll", &[], false);
+    missing["exe"] = json!(test_program("test-missing-dll.exe"));
+    children.push(missing);
+    children.push(entry("panic", &["panic"], false));
     children.push(entry("seven", &["exitCode", "7"], false));
     children.push(entry("done", &["connect", "--done-after-ms", "200"], true));
     children.push(entry(
@@ -53,20 +68,36 @@ fn end_decoding_uses_process_handles_and_session_done() {
     ));
     let app = App::start(&test, children, false);
     assert!(app.process.wait(&test, Duration::from_secs(45)).success());
-    for (instance, _, code, name) in cases {
+    for (instance, trigger, (code, name)) in cases {
         let f = ended_fields(&app, instance);
         assert_eq!(f["exitCode"], code, "{f}");
-        assert_eq!(f["exitCodeName"], name);
-        assert_eq!(f["endClass"], "nativeCrash");
+        assert_eq!(f["exitCodeName"], name, "{f}");
+        assert_eq!(f["endClass"], "nativeCrash", "{f}");
+        // The process came as far as the crash.
+        let output = app.output(instance);
+        let named = output.lines().any(|line| {
+            line.strip_prefix("out trigger ")
+                .and_then(|line| line.split_once(' '))
+                .is_some_and(|(_, named)| named == trigger)
+        });
+        assert!(named, "{instance}: {output}");
     }
-    let seven = ended_fields(&app, "seven");
-    assert_eq!(seven["exitCode"], "0x00000007");
-    assert_eq!(seven["exitCodeName"], "unknown");
-    assert!(seven.get("endClass").is_none());
+    let missing = ended_fields(&app, "missing-dll");
+    assert_eq!(missing["exitCode"], "0xC0000135");
+    assert_eq!(missing["exitCodeName"], "STATUS_DLL_NOT_FOUND");
+    assert_eq!(missing["endClass"], "nativeCrash");
+    // A panic is no crash of Windows: the process ends with a code of the standard library.
+    for (instance, code) in [("panic", "0x00000065"), ("seven", "0x00000007")] {
+        let f = ended_fields(&app, instance);
+        assert_eq!(f["exitCode"], code, "{f}");
+        assert_eq!(f["exitCodeName"], "unknown");
+        assert!(f.get("endClass").is_none());
+    }
     assert_eq!(ended_fields(&app, "done")["endClass"], "cleanExit");
     assert_eq!(ended_fields(&app, "silent")["endClass"], "silentExit");
     test.check();
     app.cleanup();
+    remove_folder(&copies);
 }
 #[test]
 fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {

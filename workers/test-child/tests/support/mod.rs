@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -79,6 +79,18 @@ impl Guard {
             !self.failed.load(Ordering::Acquire),
             "test-child watchdog fired"
         );
+    }
+    /// The end of the process, which the watchdog brings about after its limit.
+    #[allow(dead_code)] // Not every test program uses it.
+    pub fn wait(&self) -> ExitStatus {
+        loop {
+            self.check();
+            if let Some(status) = self.child.lock().unwrap().try_wait().unwrap() {
+                self.check();
+                return status;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 impl Drop for Guard {

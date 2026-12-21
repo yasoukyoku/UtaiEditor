@@ -49,9 +49,13 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(options)
 }
 pub fn creation_time(handle: &impl AsRawHandle) -> io::Result<String> {
-    raw_time(handle.as_raw_handle())
+    raw_time(handle.as_raw_handle()).map(|time| time.to_string())
 }
-fn raw_time(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<String> {
+pub fn own_creation_time() -> io::Result<u64> {
+    // SAFETY: Current-process pseudo-handle requires no ownership or close.
+    raw_time(unsafe { GetCurrentProcess() })
+}
+fn raw_time(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<u64> {
     let (mut start, mut end, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -62,7 +66,7 @@ fn raw_time(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<String
     if unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime)).to_string())
+    Ok(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
 }
 enum Failure {
     Environment,
@@ -130,9 +134,7 @@ fn connect(options: Options) -> Result<i32, Failure> {
             Err(e) => return Err(Failure::Handshake(e.code)),
         }
     };
-    // SAFETY: Current-process pseudo-handle requires no ownership or close.
-    let time = raw_time(unsafe { GetCurrentProcess() })
-        .map_err(|_| Failure::Handshake("PROC_CALL_FAILED".into()))?;
+    let time = own_creation_time().map_err(|_| Failure::Handshake("PROC_CALL_FAILED".into()))?;
     let hello = Hello {
         protocol: ProtocolVersion {
             major: PROTOCOL_MAJOR as u16,
@@ -141,7 +143,7 @@ fn connect(options: Options) -> Result<i32, Failure> {
         role: Role(role),
         instance,
         pid: std::process::id(),
-        process_start_time: time,
+        process_start_time: time.to_string(),
         build_id: "test-child".into(),
         capabilities: vec![],
         max_message_bytes: MAX_MESSAGE_BYTES as u32,

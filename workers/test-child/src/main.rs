@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Sacrificial process used only by tests. Crash modes deliberately corrupt this process.
+//! Sacrificial process used only by tests. The triggers in `crash` end it on purpose.
 mod connect;
+mod crash;
+mod request;
 use std::{
     io::{self, Write},
     os::windows::{
@@ -10,29 +12,27 @@ use std::{
     process::{Child, Command, Stdio},
     time::Duration,
 };
+use utai_crash::{AfterPanic, ERROR_MODE, PanicEvent, Start, report_panics, start};
 use utai_ipc::{ClockSection, ClockSectionName};
 use windows_sys::Win32::System::{
     Console::{GetConsoleWindow, GetStdHandle, STD_OUTPUT_HANDLE},
-    Diagnostics::Debug::{GetErrorMode, SEM_NOGPFAULTERRORBOX, SetErrorMode},
+    Diagnostics::Debug::SetErrorMode,
     JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     },
-    Memory::{GetProcessHeap, HeapAlloc, HeapFree},
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, fastFail, heapCorruption, stackOverflow, floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: connect [--ask-job-members] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nOther contract modes are not implemented.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit <n>], connect [--ask-job-members] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll. Other contract modes are not implemented.";
 
 enum Mode {
     Connect(connect::Options),
     Exit(u32),
     Idle,
-    AccessViolation,
-    FastFail,
-    HeapCorruption,
-    StackOverflow,
+    Crash(crash::Crash),
+    RequestDump(request::Options),
     Flood(u64),
     Grandchild,
     NestedGrandchild,
@@ -67,10 +67,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
         "connect" => return connect::parse(args).map(Mode::Connect),
         "exitCode" => Mode::Exit(number(&args.next().ok_or("exitCode needs a number")?)?),
         "idle" => Mode::Idle,
-        "accessViolation" => Mode::AccessViolation,
-        "fastFail" => Mode::FastFail,
-        "heapCorruption" => Mode::HeapCorruption,
-        "stackOverflow" => Mode::StackOverflow,
+        "requestDump" => return request::parse(args).map(Mode::RequestDump),
         "floodStdout" => Mode::Flood(
             args.next()
                 .ok_or("floodStdout needs a byte count")?
@@ -105,7 +102,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                 section: section.ok_or("clockWriter needs --section")?,
             });
         }
-        _ => return Err("unknown or unimplemented mode".into()),
+        // Every other mode is a crash or unknown.
+        name => return crash::parse(name, args).map(Mode::Crash),
     };
     if args.next().is_some() {
         return Err("unexpected argument".into());
@@ -120,14 +118,17 @@ fn main() {
             std::process::exit(MISSING_MODE_EXIT);
         }
     };
-    if matches!(
-        mode,
-        Mode::AccessViolation | Mode::FastFail | Mode::HeapCorruption | Mode::StackOverflow
-    ) {
-        // SAFETY: Test-only fault injection must not stop at a JIT debugger dialog.
-        unsafe {
-            SetErrorMode(GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+    // Only the command line can say that a test wants no client, so reading it comes first.
+    if matches!(mode, Mode::Crash(crash::Crash { client: false, .. })) {
+        // SAFETY: The call has no conditions.
+        unsafe { SetErrorMode(ERROR_MODE) };
+    } else {
+        let report = start(Start::from_environment());
+        // Otherwise a test could not tell why a dump is missing.
+        if !report.complete() {
+            log("crash.capture", &report.fields());
         }
+        report_panics(log_panic, AfterPanic::PreviousHook);
     }
     let result = match mode {
         Mode::Help => {
@@ -145,20 +146,8 @@ fn main() {
             eprintln!("idle ready");
             idle()
         }
-        Mode::AccessViolation => {
-            // SAFETY: Deliberate access violation in this sacrificial process. The
-            // address is non-null and aligned, avoiding Rust's dev-profile checks.
-            unsafe {
-                std::ptr::write_volatile(std::hint::black_box(8usize) as *mut u32, 1);
-            }
-            Ok(())
-        }
-        Mode::FastFail => std::process::abort(),
-        Mode::HeapCorruption => heap_corruption(),
-        Mode::StackOverflow => {
-            std::hint::black_box(overflow());
-            Ok(())
-        }
+        Mode::Crash(crash) => said(crash::run(crash.trigger)),
+        Mode::RequestDump(options) => request::run(&options).or_else(said),
         Mode::Flood(bytes) => flood(bytes),
         Mode::ZeroWrite => zero_write(),
         Mode::Grandchild => grandchild(false),
@@ -197,36 +186,21 @@ fn console() {
         if present { "present" } else { "none" }
     );
 }
-fn heap_corruption() -> io::Result<()> {
-    // SAFETY: This queries the current process's heap, which stays live.
-    let heap = unsafe { GetProcessHeap() };
-    // SAFETY: The process heap is valid and the requested allocation is nonzero.
-    let block = unsafe { HeapAlloc(heap, 0, 64) };
-    if block.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: Deliberate header corruption in this sacrificial process.
-    unsafe {
-        block.cast::<u8>().sub(16).write_bytes(0xAA, 16);
-    }
-    // SAFETY: Deliberately free the corrupted allocation to trigger the fault.
-    unsafe {
-        HeapFree(heap, 0, block);
-    }
-    // SAFETY: The second free is part of the measured fault injection.
-    unsafe {
-        HeapFree(heap, 0, block);
-    }
-    Err(io::Error::other(
-        "heap corruption did not terminate the process",
-    ))
+/// Writes an error that a test should see.
+fn said(error: io::Error) -> io::Result<()> {
+    eprintln!("{error}");
+    Err(error)
 }
-#[inline(never)]
-fn overflow() -> usize {
-    let buffer = [0u8; 1024];
-    std::hint::black_box(&buffer);
-    let recurse: fn() -> usize = std::hint::black_box(overflow);
-    std::hint::black_box(recurse()) + std::hint::black_box(buffer[0] as usize)
+/// Writes an event of the crash client. The panic hook must not panic, so a line that cannot be written is lost.
+fn log(event: &str, fields: &serde_json::Value) {
+    let _ = writeln!(io::stderr(), "{event} {fields}");
+}
+fn log_panic(event: PanicEvent<'_>) {
+    let name = match event {
+        PanicEvent::Panicked { .. } => "test.panic",
+        PanicEvent::DumpEnded { .. } => "crash.panicDump",
+    };
+    log(name, &event.fields());
 }
 fn zero_write() -> io::Result<()> {
     let mut written = 0;

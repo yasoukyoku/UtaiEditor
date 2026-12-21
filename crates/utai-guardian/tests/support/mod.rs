@@ -199,13 +199,17 @@ impl Drop for Test {
     }
 }
 pub fn test_child() -> PathBuf {
+    test_program("test-child.exe")
+}
+/// A program of the package utai-test-child.
+pub fn test_program(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_UtaiEditor"))
         .parent()
         .unwrap()
-        .join("test-child.exe");
+        .join(name);
     assert!(
         path.is_file(),
-        "test-child.exe is missing; run cargo build -p utai-test-child"
+        "{name} is missing; run cargo build -p utai-test-child"
     );
     path
 }
@@ -331,14 +335,7 @@ impl App {
             fs::read(self.root.join("test-owned")).unwrap(),
             b"utai-guardian"
         );
-        // Job termination is asynchronous. Retry briefly while children release files.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if fs::remove_dir_all(&self.root).is_ok() || Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+        remove_folder(&self.root);
     }
     pub fn client(&self, test: &Test, role: &str, pid: u32) -> Connection {
         let stream = self.stream(test);
@@ -368,6 +365,17 @@ impl App {
                 Err(e) => panic!("guardian pipe: {e:?}"),
             }
         }
+    }
+}
+/// Removes a folder whose programs ended. Job termination is asynchronous, so it retries briefly while children release
+/// files.
+pub fn remove_folder(folder: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if fs::remove_dir_all(folder).is_ok() || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 }
 fn numbered(folder: &Path, prefix: &str, extension: &str) -> Vec<PathBuf> {
