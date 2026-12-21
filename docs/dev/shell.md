@@ -9,9 +9,9 @@ document state. It is a client of core's pipe (see "Core" below).
 
 | Module | Task |
 | --- | --- |
-| `pins.rs` | Judges the engine, the environment variables and the policies; holds the bundled version |
-| `policies.rs` | Reads the six WebView2 policies that the loader honours, in HKLM and HKCU |
-| `engine.rs` | Makes the WebView2 environment and reads what it says about itself |
+| `pins.rs` | Judges the engine, the arguments in effect and the environment variables; holds the bundled version |
+| `policies.rs` | Reads the seven WebView2 policies that choose the runtime, the data folder or the browser arguments, in HKLM and HKCU, for the log |
+| `engine.rs` | Sets the loader's variables, makes the WebView2 environment, and reads what it says about itself and the command line of its browser process; holds the browser arguments |
 | `pages.rs` | Serves the UI's files under `http://utai-ui.localhost`; decides which addresses a window may show |
 | `hop.rs` | Takes the numbered batches of a page, answers malformed messages, holds the lists of methods that go to core and come from it, and sends a page's message to core as its generated type |
 | `views.rs` | Opens, closes and remakes the windows, and holds the shell's state |
@@ -42,6 +42,11 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
   diagnostic methods on, in a build with the `diag` feature only.
 - `UTAI_CRASH_SOCKET` names the guardian's dump server ([crash-capture.md](crash-capture.md)). The shell runs without it.
 
+After it has checked these, the shell sets `WEBVIEW2_USER_DATA_FOLDER` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in its
+own process, to the values that it also passes to the loader. With a variable for each of the three settings, the loader
+looks at no policy for them, so such a policy, set by somebody on the machine, neither changes them nor keeps the shell
+from starting.
+
 The first statement of `main` starts crash capture. A panic of any thread is logged as `shell.panic`, then asks for a
 dump and logs `crash.panicDump`, and then the standard library reports it and unwinds.
 
@@ -52,16 +57,24 @@ the file does not take (`logError`). The engine and the report of a panic write 
 guardian keeps that stream in `<instance>.<run8>.stdio.<n>.log`. An error of the system is logged with its number and
 its kind, never with its text, which is in the language of Windows.
 
-The values of the WebView2 policies are logged first, as `shell.policies`, whether or not they are refused. Then comes
-`crash.capture`, with `crash.channelFailed` after it when the dump server is not there. A start that is refused before the
-engine runs (a policy, a variable, missing files) logs only `shell.refused` after that. Once the engine runs, it is
-checked before any page is loaded, and the result is logged as `shell.pinCheck`:
+The first event in the log file is `shell.policies`, with every value of the policies that `policies.rs` reads. They are
+only logged. `affects` names the setting that a value is about if it names this program or every program, and `none`
+otherwise. It is always `none` for the four policies that choose among installed runtimes (`ReleaseChannels`,
+`ChannelSearchKind`, `ReleaseChannelPreference` and `DowngradeVersion`), and it does not say that a value has an effect.
+If the policies cannot be read, the event is a warning with an empty list and the `reason`, and the start goes on. Then
+comes `crash.capture`, with `crash.channelFailed` after it when the dump server is not there. A start that is refused
+before the engine runs (a variable, missing files) logs only `shell.refused` after that. Once the engine runs, it is
+checked before any page is loaded, and the result is logged as `shell.pinCheck`. This check reads the arguments in effect
+from the command line of the browser process: the last occurrence of each switch of ours must have our value, and the
+last `--disable-features` must name our features. The refusal names the switch and what stands there. A switch that is not
+one of ours is not noticed, because the engine adds many of its own. A fact that cannot be read, the command line
+included, is a refusal too (check `engine`).
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The main window was closed |
 | `1` | The shell could not open a window, or could not keep its web engine running (`SHELL_WINDOW_FAILED`) |
-| `0x20550001` | Not the bundled engine: a variable, a policy, the version, the data folder, a module or the browser process differs (`SHELL_PIN_CHECK_FAILED`) |
+| `0x20550001` | Not the bundled engine: a variable, the version, the data folder, a module, the browser process or one of its arguments differs (`SHELL_PIN_CHECK_FAILED`) |
 | `0x20550002` | The bundled runtime is missing (`SHELL_RUNTIME_MISSING`) |
 
 ## When a process of the engine ends
@@ -70,7 +83,7 @@ checked before any page is loaded, and the result is logged as `shell.pinCheck`:
 | --- | --- |
 | Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`; after that it stays empty |
 | Browser process | The shell makes a new engine, checks it, and opens every window again at its old place; within the same limits, after that it exits with `1` |
-| Any of them while a window is being opened | The engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the start, `HEARTBEAT_TIMEOUT_MS` for another window) |
+| Any of them while a window is being opened | The engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the start, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the exit code is `0x20550001` |
 | Another helper process | Nothing; the engine restarts it |
 
 Each case is logged as `shell.rendererGone`. A page that is loaded again keeps the id, the kind and the parameters of its
@@ -164,13 +177,20 @@ make it slow, drop the connection, or announce a peer that the shell refuses.
 The independent [drill kit](drill-kit.md) drives the slice page with Windows UI Automation, covering Play, Stop, extra
 windows, export and main-window close. It checks page readings and counters, engine pins, process containment, desktop
 isolation and the crash of a window's renderer. Its pure controls and real-process rehearsals run without WebView2; the
-assembled windowed run still needs a real machine. Engine-loss recovery, policy configurations and navigation/permission
+assembled windowed run still needs a real machine. Engine-loss recovery, starts with policies and navigation/permission
 behavior continue to need their named machine cases or hand checks. Unit tests cover the decisions about accepted
-engines, addresses, messages and policies. On each new runtime, check by hand that a navigation to a foreign host fails
-as a name that does not resolve and that no query reaches the resolver of the machine: the engine's arguments map every
-name to `^NOTFOUND`, and Chromium has already renamed that marker once (it was `~NOTFOUND`). The kit judges both shells.
-Select one with `--shell tauri` (default) or `--shell electron`. Shell B also has `tools/dev/electron_checks.py` for the
-starts it must refuse and `tools/dev/electron_windows.py` for its windows.
+engines, arguments, addresses and messages, and what is logged about policies. On each new runtime, check by hand that a
+navigation to a foreign host fails as a name that does not resolve and that no query reaches the resolver of the machine:
+the engine's arguments map every name to `^NOTFOUND`, and Chromium has already renamed that marker once (it was
+`~NOTFOUND`). Check also, on a test machine, that a policy with a switch of its own does not reach the command line of the
+browser process: the shell itself does not notice such a switch, and that variables hide the policies was measured with
+runtime 158 (on Windows 10 and Windows 11), not with a later one. That `DowngradeVersion` cannot move a runtime given by
+its folder is inferred from its purpose, to choose among installed runtimes. It has not been measured, because that needs
+an installed runtime newer than ours, and Microsoft's description leaves it open: there this policy goes before
+`BrowserExecutableFolder`, which does replace the folder of the call. If it moved the runtime, the check of the running
+engine would refuse the start. The kit judges both shells. Select one with `--shell tauri` (default) or
+`--shell electron`. Shell B also has `tools/dev/electron_checks.py` for the starts it must refuse and
+`tools/dev/electron_windows.py` for its windows.
 
 The drill kit driver finds and reads controls with Windows UI Automation. WebView2 158 answers it without any switch, and an
 element's `id` is its automation id. No second program of the runtime's version is needed, and the shell has no test-only

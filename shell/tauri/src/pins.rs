@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Judges whether this process runs on the bundled web engine (ADR-0015 item 8). Everything here works on facts that
-//! engine.rs and policies.rs have gathered, so the tests need no web engine.
+//! Judges whether this process runs on the bundled web engine, with our data folder and our arguments (ADR-0015 item 8).
+//! Everything here works on facts that engine.rs and policies.rs have gathered, so the tests need no web engine.
 use crate::coded;
+use crate::engine::{BROWSER_ARGUMENTS, split};
 use serde_json::json;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use utai_protocol::constants::{SHELL_PIN_REFUSED_EXIT, SHELL_RUNTIME_MISSING_EXIT};
-use utai_protocol::types::{ErrorObject, PinCheck, Policy, PolicyEffect, ShellEngine};
+use utai_protocol::types::{ErrorObject, PinCheck, Policy, ShellEngine};
 
 /// The version of the runtime in the program folder (ADR-0019).
 pub const BUNDLED_VERSION: &str = "158.0.4370.61";
@@ -79,7 +80,7 @@ const ENGINE_PREFIXES: [&str; 4] = ["WEBVIEW2_", "COREWEBVIEW2_", "MSEDGE_", "ED
 
 /// The guardian sets one WEBVIEW2 variable and removes the others, and those of Edge. Variables win over the arguments
 /// of the loader, so any other one would move the pin; MSEDGE_DUMP_LOCATION moves the crash dumps (measured on 158).
-/// This must run before Tauri's Builder::build, which sets the variable itself.
+/// This must run before engine::set_variables and before Tauri's Builder::build, which set variables themselves.
 pub fn check_environment(
     variables: impl IntoIterator<Item = (OsString, OsString)>,
     runtime: &Path,
@@ -110,16 +111,6 @@ pub fn check_environment(
     }
 }
 
-pub fn check_policies(policies: &[Policy]) -> Result<(), Refusal> {
-    match policies.iter().find(|p| p.affects != PolicyEffect::None) {
-        Some(p) => Err(Refusal::pin(
-            "policy",
-            format!("the {:?} policy {} applies to this program", p.hive, p.name),
-        )),
-        None => Ok(()),
-    }
-}
-
 /// What the running engine says about itself.
 #[derive(Debug, Clone, Default)]
 pub struct Engine {
@@ -129,6 +120,54 @@ pub struct Engine {
     /// The WebView2 modules loaded into this process.
     pub modules: Vec<PathBuf>,
     pub browser_process: PathBuf,
+    /// As the browser process was started with it. It holds local paths, so no message may quote the whole of it.
+    pub browser_command_line: String,
+}
+
+/// The switches of a command line as Chromium reads them, in their order. A switch begins with `--`, `-` or `/`, its
+/// name has no case, and its value is what follows the first `=`. The program is none, nor is anything behind an
+/// argument `--`.
+fn switches(command_line: &str) -> Vec<(String, String)> {
+    split(command_line)
+        .iter()
+        .skip(1)
+        .map(|argument| argument.trim())
+        .take_while(|argument| *argument != "--")
+        .filter_map(|argument| {
+            let switch = ["--", "-", "/"]
+                .iter()
+                .find_map(|p| argument.strip_prefix(p))?;
+            let (name, value) = switch.split_once('=').unwrap_or((switch, ""));
+            Some((name.to_ascii_lowercase(), value.to_string()))
+        })
+        .collect()
+}
+
+/// Each switch of ours must be in effect in the browser process. Of equal switches Chromium keeps the last one. A
+/// switch that is not ours is not seen here, because the engine adds many of its own.
+fn check_arguments(command_line: &str) -> Result<(), Refusal> {
+    let found = switches(command_line);
+    for (name, ours) in switches(&format!("program {BROWSER_ARGUMENTS}")) {
+        let last = found.iter().rfind(|(other, _)| *other == name);
+        let stands_there = match last {
+            None => "is missing".into(),
+            // A list, to which the engine may add features of its own.
+            Some((_, value)) if name == "disable-features" => {
+                let listed = |feature| value.split(',').any(|other| other == feature);
+                match ours.split(',').find(|feature| !listed(*feature)) {
+                    None => continue,
+                    Some(feature) => format!("is {value:?}, without {feature}"),
+                }
+            }
+            Some((_, value)) if *value == ours => continue,
+            Some((_, value)) => format!("is {value:?}, not {ours:?}"),
+        };
+        return Err(Refusal::pin(
+            "browserArguments",
+            format!("--{name} of the browser process {stands_there}"),
+        ));
+    }
+    Ok(())
 }
 
 fn check_engine(engine: &Engine, runtime: &Path, user_data: &Path) -> Result<(), Refusal> {
@@ -162,11 +201,11 @@ fn check_engine(engine: &Engine, runtime: &Path, user_data: &Path) -> Result<(),
             format!("the browser process is {:?}", text(&engine.browser_process)),
         ));
     }
-    Ok(())
+    check_arguments(&engine.browser_command_line)
 }
 
-/// The report for the guardian, and the refusal when the engine is not the bundled one. The policies are only reported:
-/// check_policies has judged them before the engine was made.
+/// The report for the guardian, and the refusal when the engine is not the bundled one. The policies are only reported;
+/// policies.rs says why none is refused.
 pub fn judge(
     engine: &Engine,
     runtime: &Path,
@@ -199,7 +238,19 @@ pub fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use utai_protocol::types::Hive;
+    use utai_protocol::types::{Hive, PolicyEffect};
+
+    /// The command line of a browser process as runtime 158 made it on Windows 11, with other folders and ids.
+    const COMMAND_LINE: &str = concat!(
+        r#""APP ROOT\app\0.0.0\webview2\msedgewebview2.exe" --embedded-browser-webview=1 "#,
+        "--webview-exe-name=utai-ui.exe --webview-exe-version=0.0.0 ",
+        r#"--user-data-dir="\\?\APP ROOT\webview\158\EBWebView" --noerrdialogs "#,
+        "--embedded-browser-webview-dpi-awareness=2 --edge-webview-disable-crash-reporting=1 ",
+        "--disable-features=msWebOOUI,msPdfOOUI ",
+        r#"--host-resolver-rules="MAP * ^NOTFOUND" --no-proxy-server "#,
+        "--edge-webview-host-pid=100 --mojo-named-platform-channel-pipe=100.200.300 ",
+        "/pfhostedapp:0123456789abcdef0123456789abcdef01234567",
+    );
 
     /// A program folder with a runtime and a user data folder, removed at the end of the test.
     struct Folders(PathBuf);
@@ -228,6 +279,7 @@ mod tests {
                 crash_folder: self.user_data().join("EBWebView/Crashpad/reports"),
                 modules: vec![self.runtime().join(RUNTIME_FILES[1])],
                 browser_process: self.runtime().join(RUNTIME_FILES[0]),
+                browser_command_line: COMMAND_LINE.into(),
             }
         }
         fn judge(&self, engine: &Engine, policies: Vec<Policy>) -> (PinCheck, Option<String>) {
@@ -260,7 +312,9 @@ mod tests {
     #[test]
     fn the_bundled_engine_passes_and_the_report_names_what_was_loaded() {
         let folders = Folders::new("pass");
-        let (report, refusal) = folders.judge(&folders.engine(), vec![policy(PolicyEffect::None)]);
+        // A policy that names this program is reported and refuses nothing.
+        let policies = vec![policy(PolicyEffect::RuntimeFolder)];
+        let (report, refusal) = folders.judge(&folders.engine(), policies);
         assert_eq!(refusal, None);
         let modules = report.loaded_module_paths.unwrap();
         assert!(
@@ -283,7 +337,7 @@ mod tests {
         std::fs::create_dir_all(sibling.parent().unwrap()).unwrap();
         std::fs::write(&sibling, b"").unwrap();
         type Change = fn(&mut Engine, &Folders, &Path);
-        let cases: [(&str, Change); 8] = [
+        let cases: [(&str, Change); 9] = [
             ("version", |e, _, _| e.version = "158.0.4370.60".into()),
             ("userDataFolder", |e, other, _| {
                 e.user_data_folder = other.user_data()
@@ -304,6 +358,7 @@ mod tests {
             ("browserProcess", |e, _, _| {
                 e.browser_process = PathBuf::new()
             }),
+            ("browserArguments", |e, _, _| e.browser_command_line.clear()),
         ];
         for (expected, change) in cases {
             let mut engine = folders.engine();
@@ -316,17 +371,88 @@ mod tests {
         }
     }
 
+    const FEATURES: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+    const RULES: &str = r#"--host-resolver-rules="MAP * ^NOTFOUND""#;
+    const PROXY: &str = "--no-proxy-server";
+
     #[test]
-    fn a_policy_that_changes_the_engine_is_refused() {
-        assert_eq!(check_policies(&[]), Ok(()));
-        assert_eq!(check_policies(&[policy(PolicyEffect::None)]), Ok(()));
-        for effect in [
-            PolicyEffect::RuntimeFolder,
-            PolicyEffect::UserDataFolder,
-            PolicyEffect::BrowserArgs,
+    fn arguments_that_are_in_effect_pass() {
+        assert_eq!(check_arguments(COMMAND_LINE), Ok(()));
+        // Features and switches of others beside ours, an earlier value that ours replaces, and names in capitals.
+        for (from, to) in [
+            (FEATURES, "--disable-features=msOther,msPdfOOUI,msWebOOUI"),
+            (PROXY, "--no-proxy-server --other-switch"),
+            (RULES, &format!("--host-resolver-rules=other {RULES}")),
+            ("--host-resolver-rules", "--Host-Resolver-Rules"),
         ] {
-            let policies = [policy(PolicyEffect::None), policy(effect)];
-            assert_eq!(check(&check_policies(&policies).unwrap_err()), "policy");
+            let changed = COMMAND_LINE.replace(from, to);
+            assert_ne!(changed, COMMAND_LINE);
+            assert_eq!(check_arguments(&changed), Ok(()), "{changed}");
+        }
+    }
+
+    #[test]
+    fn each_argument_that_is_not_in_effect_is_refused_and_named() {
+        let quoted = r#""MAP * ^NOTFOUND""#;
+        let foreign = r#"--host-resolver-rules is "MAP * 127.0.0.1:80", not "MAP * ^NOTFOUND""#;
+        let behind = |more: &str| format!("{PROXY} {more}");
+        for (from, to, detail) in [
+            (FEATURES, "", "--disable-features is missing"),
+            (RULES, "", "--host-resolver-rules is missing"),
+            (PROXY, "", "--no-proxy-server is missing"),
+            // The engine joins equal switches: a foreign one stands in the place of ours (measured on 158).
+            (quoted, r#""MAP * 127.0.0.1:80""#, foreign),
+            // Should both stand there, the last one counts, however it is spelled.
+            (
+                PROXY,
+                &behind(r#"--host-resolver-rules="MAP * 127.0.0.1:80""#),
+                foreign,
+            ),
+            (
+                PROXY,
+                &behind(r#""/HOST-resolver-rules=MAP * 127.0.0.1:80""#),
+                foreign,
+            ),
+            // Chromium takes the blanks around an argument away.
+            (
+                PROXY,
+                &behind(r#"" --no-proxy-server=x""#),
+                r#"--no-proxy-server is "x", not """#,
+            ),
+            (
+                PROXY,
+                &behind("-disable-features=msOther"),
+                r#"--disable-features is "msOther", without msWebOOUI"#,
+            ),
+            (
+                "msPdfOOUI",
+                "msPdfOOUIx",
+                r#"--disable-features is "msWebOOUI,msPdfOOUIx", without msPdfOOUI"#,
+            ),
+            // Values are compared with case.
+            (
+                "^NOTFOUND",
+                "^notfound",
+                r#"--host-resolver-rules is "MAP * ^notfound", not "MAP * ^NOTFOUND""#,
+            ),
+            // The text of a switch in the value of another one, and behind the end of the switches.
+            (
+                PROXY,
+                r#""--other=x --no-proxy-server""#,
+                "--no-proxy-server is missing",
+            ),
+            (
+                PROXY,
+                "-- --no-proxy-server",
+                "--no-proxy-server is missing",
+            ),
+        ] {
+            let changed = COMMAND_LINE.replace(from, to);
+            let refusal = check_arguments(&changed).expect_err(&changed);
+            assert_eq!(check(&refusal), "browserArguments");
+            let said = refusal.error.english_detail;
+            // No other part of the command line, because it holds local paths.
+            assert_eq!(said.replace(" of the browser process", ""), detail);
         }
     }
 

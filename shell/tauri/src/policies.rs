@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Reads the WebView2 policies of the registry that the loader honours. The names are those that the linked loader
-//! (WebView2LoaderStatic.lib of webview2-com-sys 0.39.1) holds; each is a key whose values are named after a program,
-//! or "*" for every program. The loader also accepts the application id (AppUserModelID) of the process; the shell sets
-//! none, and would have to look for it here if it ever did.
+//! Reads from the registry, for the log, the WebView2 policies that choose the runtime, the data folder or the browser
+//! arguments. None is refused. The variables that the guardian and engine.rs set hide those for the runtime folder, the
+//! data folder and the browser arguments. The other four choose among installed runtimes, and a runtime given by its
+//! folder goes before that, as Microsoft says of the release policies. For DowngradeVersion this is inferred and not
+//! measured. If a policy did move the runtime, pins.rs would refuse the engine by its version or by the folder of its
+//! files.
+//!
+//! Six of the seven names are in the linked loader (WebView2LoaderStatic.lib of webview2-com-sys 0.39.1). The seventh,
+//! DowngradeVersion, is only in the module of the runtime that the loader loads (EmbeddedBrowserWebView.dll of 158).
+//! Each name is a key whose values are named after a program, or "*" for every program. The application id
+//! (AppUserModelID) of the process is accepted too; the shell sets none, and would have to look for it here if it ever
+//! did.
+use crate::log;
 use serde_json::{Value, json};
+use utai_log::Level;
 use utai_protocol::types::{Hive, Policy, PolicyEffect};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::*;
@@ -14,34 +24,54 @@ const HIVES: [(Hive, HKEY); 2] = [
     (Hive::HKCU, HKEY_CURRENT_USER),
 ];
 const ROOT: &str = r"Software\Policies\Microsoft\Edge\WebView2";
-const NAMES: [(&str, PolicyEffect); 6] = [
+/// Each policy with the setting of the shell that it is about, or none.
+const NAMES: [(&str, PolicyEffect); 7] = [
     ("BrowserExecutableFolder", PolicyEffect::RuntimeFolder),
     ("UserDataFolder", PolicyEffect::UserDataFolder),
     ("AdditionalBrowserArguments", PolicyEffect::BrowserArgs),
-    // These three choose among installed runtimes, which an explicit runtime folder rules out.
+    // These four choose among installed runtimes, and the shell uses none of those.
     ("ReleaseChannels", PolicyEffect::None),
     ("ChannelSearchKind", PolicyEffect::None),
     ("ReleaseChannelPreference", PolicyEffect::None),
+    ("DowngradeVersion", PolicyEffect::None),
 ];
 
-/// Every policy value found, with its effect on the program with this file name.
-pub fn read(program: &str) -> Result<Vec<Policy>, String> {
-    read_from(ROOT, program)
+/// Logs every policy value found and returns them for the report on the engine. `program` is the file name of this
+/// program.
+pub fn report(program: &str) -> Vec<Policy> {
+    let (level, fields, policies) = event(read_from(ROOT, program));
+    log::event_at("shell.policies", level, fields);
+    policies
 }
 
+/// The event also comes when nothing could be read, because it is the first one in the shell's log file: tests and the
+/// drill kit wait for it. A key that cannot be read is no reason to refuse, because its policies would not be either.
+fn event(read: Result<Vec<Policy>, String>) -> (Level, Value, Vec<Policy>) {
+    match read {
+        Ok(policies) => (Level::Info, json!({"policies": policies}), policies),
+        Err(reason) => {
+            let fields = json!({"policies": [], "reason": reason});
+            (Level::Warn, fields, Vec::new())
+        }
+    }
+}
+
+/// Every policy value found. `affects` says which setting of the shell a value is about if it names this program or every
+/// one, and none otherwise. For a policy that is about no setting it is always none. It does not say that the value has
+/// an effect.
 fn read_from(root: &str, program: &str) -> Result<Vec<Policy>, String> {
     let mut found = Vec::new();
     for (hive, key) in HIVES {
-        for (name, effect) in &NAMES {
+        for (name, setting) in &NAMES {
             let path = format!(r"{root}\{name}");
             for (target, value) in values(key, &path)? {
-                let applies = target == "*" || target.eq_ignore_ascii_case(program);
+                let names_us = target == "*" || target.eq_ignore_ascii_case(program);
                 found.push(Policy {
                     hive: hive.clone(),
                     name: format!("{name}:{target}"),
                     value,
-                    affects: if applies {
-                        effect.clone()
+                    affects: if names_us {
+                        setting.clone()
                     } else {
                         PolicyEffect::None
                     },
@@ -169,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_counts_when_it_names_this_program_or_all() {
+    fn a_policy_is_about_a_setting_when_it_names_this_program_or_all() {
         let root = TestRoot::new("targets");
         root.set("BrowserExecutableFolder", "*", REG_SZ, &wide("other"));
         root.set("UserDataFolder", "UTAI-ui.exe", REG_SZ, &wide("data"));
@@ -186,6 +216,12 @@ mod tests {
             &wide("--y"),
         );
         root.set("ReleaseChannels", "*", REG_DWORD, &1u32.to_le_bytes());
+        root.set(
+            "DowngradeVersion",
+            "utai-ui.exe",
+            REG_SZ,
+            &wide("157.0.1.2"),
+        );
         let found: Vec<_> = read_from(&root.0, "utai-ui.exe")
             .unwrap()
             .into_iter()
@@ -216,13 +252,46 @@ mod tests {
                     PolicyEffect::None
                 ),
                 row("ReleaseChannels:*", json!(1), PolicyEffect::None),
+                row(
+                    "DowngradeVersion:utai-ui.exe",
+                    json!("157.0.1.2"),
+                    PolicyEffect::None
+                ),
             ]
         );
     }
 
     #[test]
+    fn the_event_says_what_was_found_or_why_nothing_could_be_read() {
+        let root = TestRoot::new("event");
+        root.set("UserDataFolder", "utai-ui.exe", REG_SZ, &wide("data"));
+        let (level, fields, policies) = event(read_from(&root.0, "utai-ui.exe"));
+        assert_eq!(json!(level), "info");
+        let found = json!([{
+            "hive": "HKCU",
+            "name": "UserDataFolder:utai-ui.exe",
+            "value": "data",
+            "affects": "userDataFolder",
+        }]);
+        assert_eq!(fields, json!({"policies": found}));
+        assert_eq!(json!(policies), found);
+
+        // Windows takes no name of a key that is longer than 255 characters.
+        let too_long = "x".repeat(300);
+        let (level, fields, policies) = event(read_from(&too_long, "utai-ui.exe"));
+        assert_eq!(json!(level), "warn");
+        assert_eq!(fields["policies"], json!([]));
+        // The number of the system's error, without its text.
+        let reason = fields["reason"].as_str().unwrap();
+        let begin = format!(r"open {too_long}\BrowserExecutableFolder: system error ");
+        let number = reason.strip_prefix(&begin).unwrap();
+        assert!(number.parse::<u32>().is_ok(), "{reason}");
+        assert!(policies.is_empty());
+    }
+
+    #[test]
     fn the_policies_of_the_machine_and_of_the_user_are_read() {
-        // Written out, because the loader's own names are what counts: a slip here would hide every policy.
+        // Written out, because the names in the loader and the runtime are what counts: a slip would hide a policy.
         assert_eq!(ROOT, r"Software\Policies\Microsoft\Edge\WebView2");
         assert_eq!(
             NAMES.map(|(name, _)| name),
@@ -233,6 +302,7 @@ mod tests {
                 "ReleaseChannels",
                 "ChannelSearchKind",
                 "ReleaseChannelPreference",
+                "DowngradeVersion",
             ]
         );
         assert_eq!(
