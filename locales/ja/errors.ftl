@@ -33,7 +33,7 @@ error-ui-audio-api-access = UtaiEditor のウィンドウが、ブロックさ�
     .action = ログファイルを添えて問題を報告してください。オーディオエンジンによる再生には影響ありません。
 
 error-shell-pin-check-failed = Web エンジンの設定が UtaiEditor に付属する状態と異なるため、ウィンドウを起動しませんでした（{ $check }）。
-    .action = 他のソフトウェアや管理者が Web エンジンに設定したポリシーと環境変数を取り除いてから、UtaiEditor をもう一度起動してください。詳しい情報はログファイルにあります。
+    .action = UtaiEditor をもう一度起動してください。同じメッセージが出る場合は、UtaiEditor をインストールし直すか、展開し直してください。それでも直らない場合は、ログファイルを添えて問題を報告してください。プロジェクトと設定には影響ありません。
 
 error-shell-runtime-missing = UtaiEditor に付属する Web エンジンが見つからないか、不完全なため、ウィンドウを起動しませんでした：{ $path }
     .action = UtaiEditor をインストールし直すか、展開し直してください。プロジェクトと設定には影響ありません。

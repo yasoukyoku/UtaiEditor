@@ -80,7 +80,10 @@ fn write(log: Option<&Logger>, name: &str, level: Option<Level>, fields: Value) 
 fn describe(name: &str) -> (Level, &'static str) {
     use Level::{Error, Info, Warn};
     match name {
-        "shell.policies" => (Info, "The WebView2 policies of this machine were read."),
+        "shell.policies" => (
+            Info,
+            "The shell looked for WebView2 policies on this machine.",
+        ),
         "shell.logNotOpened" => (
             Warn,
             "The shell has no log file; its lines go to the standard error stream.",

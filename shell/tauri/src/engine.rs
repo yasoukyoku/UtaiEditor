@@ -9,10 +9,12 @@ use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler, take_pwstr,
     wait_with_pump,
 };
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
-use windows::core::{Error, HSTRING, Interface, PWSTR, Result};
+use windows::Win32::UI::Shell::CommandLineToArgvW;
+use windows::core::{Error, HSTRING, Interface, Owned, PWSTR, Result};
 
 /// The browser arguments of every window. Passing any replaces the default ones of wry, so its two features that draw
 /// Edge's own interface over the page stay switched off here.
@@ -24,10 +26,36 @@ use windows::core::{Error, HSTRING, Interface, PWSTR, Result};
 ///
 /// The name must be `^NOTFOUND`. Chromium has no other name that fails on the spot: the older `~NOTFOUND` is taken for a
 /// host and asked from the resolver of the machine, and the request goes wherever that answer points.
-const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
+///
+/// After the start, pins.rs compares these switches with the command line of the browser process.
+pub const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
     --host-resolver-rules=\"MAP * ^NOTFOUND\" --no-proxy-server";
 
-/// Must run on the main thread with COM initialised, outside every WebView2 event handler.
+/// Sets the variables of the loader for the data folder and the browser arguments to what `create` passes.
+///
+/// The loader looks at the runtime folder, the data folder and the arguments each on its own: at the variable first, and
+/// only without one at the policies of the machine and of the user. What it finds takes the place of what the call
+/// passes, or stands behind it for the arguments. So with a variable for each of the three, their policies have no effect
+/// (measured on Windows 10 and Windows 11 with 158). The guardian sets the one for the runtime folder; the other two are
+/// set here, so that the arguments have one source.
+///
+/// Every process that the shell starts inherits them. These are the processes of the engine; the shell starts no other.
+///
+/// Must run after `pins::check_environment`, which refuses both, and before `create`.
+pub fn set_variables(user_data: &Path) {
+    // SAFETY: on Windows this is sound with any number of threads, as the documentation of the function says, because
+    // Windows itself keeps the variables and guards each access to them. The loader and the runtime read them through
+    // GetEnvironmentVariableW, not through a copy of a C runtime. Besides, neither the shell nor a library that it has
+    // called starts a thread before this point. Two others were there in a look at the process on Windows 11, both idle;
+    // they are taken for threads of Windows itself.
+    unsafe {
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", user_data);
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", BROWSER_ARGUMENTS);
+    }
+}
+
+/// Must run on the main thread with COM initialised, outside every WebView2 event handler. The values are passed although
+/// `set_variables` has set them too: so they stay right if a later loader does not look at a variable any more.
 pub fn create(runtime: &Path, user_data: &Path) -> Result<ICoreWebView2Environment> {
     let options = CoreWebView2EnvironmentOptions::default();
     // SAFETY: the options object is not shared before the call below.
@@ -64,6 +92,10 @@ fn string(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
 }
 
 /// What the engine behind a window says about itself.
+///
+/// The shell refuses when any of this cannot be read. That holds for the command line as well: nothing else would show
+/// that a later runtime lets a foreign argument through, so a check that is skipped in silence would be worse than none.
+/// It is not a question of rights, because the same handle has just given the program.
 pub fn describe(environment: &ICoreWebView2Environment, webview: &ICoreWebView2) -> Result<Engine> {
     // SAFETY: plain property reads on live objects of this thread.
     unsafe {
@@ -71,32 +103,70 @@ pub fn describe(environment: &ICoreWebView2Environment, webview: &ICoreWebView2)
         let crashes: ICoreWebView2Environment11 = environment.cast()?;
         let mut browser = 0;
         webview.BrowserProcessId(&mut browser)?;
+        let (browser_process, browser_command_line) = program_and_command_line(browser)?;
         Ok(Engine {
             version: string(|p| environment.BrowserVersionString(p))?,
             user_data_folder: string(|p| data.UserDataFolder(p))?.into(),
             crash_folder: string(|p| crashes.FailureReportFolderPath(p))?.into(),
             modules: loaded_modules()?,
-            browser_process: process_image(browser)?,
+            browser_process,
+            browser_command_line,
         })
     }
 }
 
-fn process_image(id: u32) -> Result<PathBuf> {
+/// Both through one handle, so that they belong to one process even if it ends and its id is used again meanwhile.
+fn program_and_command_line(id: u32) -> Result<(PathBuf, String)> {
     let mut path = vec![0u16; 32768];
     let mut length = path.len() as u32;
-    // SAFETY: the buffer outlives the call and its length is passed; the handle is closed on every path.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)?;
-        let result = QueryFullProcessImageNameW(
-            process,
+    // The answer is one UNICODE_STRING with its text behind it, which has at most 65534 bytes.
+    let mut answer = vec![UNICODE_STRING::default(); 1 + 65536 / size_of::<UNICODE_STRING>()];
+    // SAFETY: both buffers outlive the calls and their lengths are passed with them. After a success the text of the
+    // answer lies in its buffer, unless it is empty. The handle is owned here and closed on every path.
+    let command_line = unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)?);
+        QueryFullProcessImageNameW(
+            *process,
             PROCESS_NAME_WIN32,
             PWSTR(path.as_mut_ptr()),
             &mut length,
-        );
-        let _ = CloseHandle(process);
-        result?;
+        )?;
+        NtQueryInformationProcess(
+            *process,
+            ProcessCommandLineInformation,
+            answer.as_mut_ptr().cast(),
+            size_of_val(answer.as_slice()) as u32,
+            &mut 0,
+        )
+        .ok()?;
+        let text = answer[0];
+        if text.Length == 0 {
+            String::new()
+        } else {
+            let units = std::slice::from_raw_parts(text.Buffer.0, usize::from(text.Length) / 2);
+            String::from_utf16_lossy(units)
+        }
+    };
+    let program = String::from_utf16_lossy(&path[..length as usize]);
+    Ok((program.into(), command_line))
+}
+
+/// The program and the arguments of a command line. Chromium splits its own with the same function.
+pub fn split(command_line: &str) -> Vec<String> {
+    let mut count = 0;
+    // SAFETY: the text is null-terminated and outlives the call. The answer is an array of `count` null-terminated texts
+    // in one block, which is freed after they were copied; it is null if the call failed.
+    unsafe {
+        let list = CommandLineToArgvW(&HSTRING::from(command_line), &mut count);
+        if list.is_null() {
+            return Vec::new();
+        }
+        let _block = Owned::new(HLOCAL(list.cast()));
+        let texts = std::slice::from_raw_parts(list, count as usize).iter();
+        texts
+            .map(|text| String::from_utf16_lossy(text.as_wide()))
+            .collect()
     }
-    Ok(String::from_utf16_lossy(&path[..length as usize]).into())
 }
 
 /// The modules of the engine in this process. Its folder holds EBWebView and other parts under fixed names; the path of
@@ -127,4 +197,77 @@ fn loaded_modules() -> Result<Vec<PathBuf>> {
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    /// A process of this program that never runs an instruction of it. Its command line is there from the start.
+    struct Suspended(Child);
+    impl Suspended {
+        fn start(arguments: &str) -> Self {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .raw_arg(arguments)
+                .creation_flags(CREATE_SUSPENDED.0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            Self(command.spawn().unwrap())
+        }
+        fn end(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    impl Drop for Suspended {
+        fn drop(&mut self) {
+            self.end();
+        }
+    }
+
+    #[test]
+    fn the_program_and_the_command_line_of_another_process_are_read() {
+        // The blanks and the quotes must come back as they were given, and so must a letter that is not ASCII.
+        let arguments = format!("{BROWSER_ARGUMENTS}  --name=\"\u{e9} \\\"x\"");
+        let mut process = Suspended::start(&arguments);
+        let id = process.0.id();
+        let (program, command_line) = program_and_command_line(id).unwrap();
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap();
+        assert_eq!(real(&program), real(&std::env::current_exe().unwrap()));
+        assert!(command_line.ends_with(&arguments), "{command_line}");
+
+        // The id is not used again while the handle of the process is open.
+        process.end();
+        assert!(program_and_command_line(id).is_err());
+    }
+
+    #[test]
+    fn a_command_line_is_split_as_windows_does_it() {
+        let line = r#""a b\engine.exe" --one --two="MAP * ^NOTFOUND"  "--three=x \"y\"" "" --four"#;
+        let expected = [
+            r"a b\engine.exe",
+            "--one",
+            "--two=MAP * ^NOTFOUND",
+            r#"--three=x "y""#,
+            "",
+            "--four",
+        ];
+        assert_eq!(split(line), expected);
+    }
+
+    #[test]
+    fn the_two_variables_get_our_values() {
+        let folder = Path::new(r"some folder\webview\158");
+        set_variables(folder);
+        let var = std::env::var_os;
+        assert_eq!(var("WEBVIEW2_USER_DATA_FOLDER").unwrap(), folder);
+        assert_eq!(
+            var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap(),
+            BROWSER_ARGUMENTS
+        );
+    }
 }
