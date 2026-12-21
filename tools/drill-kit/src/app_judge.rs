@@ -39,8 +39,8 @@ pub fn logs(
     let mut checks = vec![startup(lines, &["core", "audio", "shell"])];
     let mut versions = Vec::new();
     if let Some(engine) = engine {
-        let (pins, pin_versions) = pins(lines, root, version, &engine.pins);
-        checks.extend(pins);
+        let (found, pin_versions) = engine_checks(lines, root, version, &engine.pins);
+        checks.extend(found);
         versions = pin_versions;
     }
     LogJudgement {
@@ -188,6 +188,71 @@ pub fn pins(lines: &[Line], root: &str, version: &str, rule: &PinRule) -> (Vec<C
     }
     (checks, versions)
 }
+
+/// The checks of the shell's engine in the log of one start: the pins, and for shell B, whose pin rule is its data
+/// folder, `accessibility` beside them. The log judgement of the application runs and the engine cases, the held cases
+/// and each stacked round all ask through this one function, so that its test covers what each of them asks; that
+/// the held cases and the stacked rounds call it shows only in their live runs.
+pub fn engine_checks(
+    lines: &[Line],
+    root: &str,
+    version: &str,
+    rule: &PinRule,
+) -> (Vec<Check>, Vec<Value>) {
+    let (mut checks, versions) = pins(lines, root, version, rule);
+    if matches!(rule, PinRule::DataFolder { .. }) {
+        checks.push(accessibility(lines));
+    }
+    (checks, versions)
+}
+
+/// Shell B turns on the pages' accessibility tree itself, once the engine is ready and before its first window; the
+/// kit gives it no switch. The shell's first `shell.accessibility` line must come before its first `window.opened`
+/// and name `nativeAPIs` and `webContents` among its `features`; the platform may have turned on more. A start that
+/// opened no window cannot show that order and fails too. The detail carries the features that were read.
+pub fn accessibility(lines: &[Line]) -> Check {
+    const CODE: &str = "SHELL_ACCESSIBILITY";
+    let shell: Vec<_> = lines
+        .iter()
+        .filter(|line| line.value["role"] == "shell")
+        .collect();
+    let Some(at) = shell
+        .iter()
+        .position(|line| line.value["evt"] == "shell.accessibility")
+    else {
+        return Check::new(
+            CODE,
+            Status::Finding,
+            "the shell logged no shell.accessibility; it must name nativeAPIs and webContents before the first window.opened",
+        );
+    };
+    let line = shell[at];
+    let features = &line.value["f"]["features"];
+    let held = ["nativeAPIs", "webContents"].iter().all(|needed| {
+        features.as_array().is_some_and(|features| {
+            features
+                .iter()
+                .any(|feature| feature.as_str() == Some(*needed))
+        })
+    });
+    let opened = shell
+        .iter()
+        .position(|line| line.value["evt"] == "window.opened");
+    let (first, order) = match opened {
+        None => (false, "with no window.opened"),
+        Some(opened) if at < opened => (true, "before the first window.opened"),
+        Some(_) => (false, "after the first window.opened"),
+    };
+    check(
+        CODE,
+        first && held,
+        &format!(
+            "shell.accessibility at {}:{} {order}, features {features}; it must come before the first window.opened and name nativeAPIs and webContents",
+            line.file, line.number
+        ),
+    )
+}
+
 pub fn events(lines: &[Line], ending_unix_ms: i64) -> Vec<Finding> {
     let mut findings = smoke::event_findings(lines, ending_unix_ms);
     for line in lines {
@@ -380,9 +445,6 @@ pub fn start_expectation(mode: &str, result: &Value) -> bool {
 }
 pub fn record_shell(result: &mut Value, name: &str) {
     result["shell"] = json!(name);
-    if name == "electron" {
-        result["accessibilitySwitch"] = json!(true);
-    }
 }
 pub fn run_summary(starts: &[Value], shell: &str) -> Value {
     let exits: Vec<_> = starts

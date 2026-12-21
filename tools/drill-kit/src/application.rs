@@ -65,7 +65,6 @@ pub struct Engine {
     pub floor: usize,
     pub pins: PinRule,
     pub browser: BrowserRule,
-    pub test_args: &'static [&'static str],
 }
 #[derive(Clone, Debug)]
 pub struct ShellDescription {
@@ -95,7 +94,6 @@ impl ShellDescription {
                 floor: 5,
                 pins: PinRule::ModulePaths,
                 browser: BrowserRule::Separate,
-                test_args: &[],
             }),
             pages: true,
             core_link: true,
@@ -112,10 +110,9 @@ impl ShellDescription {
                 user_data: user_data.clone(),
             },
             browser: BrowserRule::IsShell,
-            test_args: &["--force-renderer-accessibility=complete"],
         };
-        let mut args = vec![format!("--user-data-dir={user_data}")];
-        args.extend(engine.test_args.iter().map(|arg| arg.to_string()));
+        // The shell turns on the pages' accessibility tree itself; a switch of the engine would lock its mode.
+        let args = vec![format!("--user-data-dir={user_data}")];
         Self {
             name: "electron",
             engine: Some(engine),

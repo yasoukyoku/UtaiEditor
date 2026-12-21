@@ -175,5 +175,6 @@ channel.
 - Tests of real pointer and keyboard input have to inject it with `SendInput`, which reaches the shown desktop only. They
   belong in a virtual machine. This part has not been tried yet.
 
-Shell B answers in the same way, but only with the switch `--force-renderer-accessibility=complete`, which its test plans
-add (`docs/dev/shell-electron.md`).
+Shell B answers in the same way, without a switch and from its start: it turns on the pages' accessibility tree itself
+before its first window, and its test plans give it the data folder alone, as the assembled plan does
+(`docs/dev/shell-electron.md`).

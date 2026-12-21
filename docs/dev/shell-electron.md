@@ -40,9 +40,11 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   `SSLKEYLOGFILE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF`, `UV_THREADPOOL_SIZE` and `TZ`, compared without
   case.
 - **Arguments**: exactly `--user-data-dir=webview/electron-45`, relative to the app root, which is the guardian's
-  working folder for its children. The drill kit adds `--force-renderer-accessibility=complete` to its own plan so
-  UI Automation can find the page elements. The assembled `plan.json` stays unchanged. Any other list is refused, because no fuse covers Chromium's switches (`--no-sandbox`,
-  `--remote-debugging-port`, `--proxy-server`).
+  working folder for its children; the drill kit's plans give the same. Any other list is refused, because no fuse
+  covers Chromium's switches (`--no-sandbox`, `--remote-debugging-port`, `--proxy-server`). So is
+  `--force-renderer-accessibility`, with a value or without one: the shell turns on the pages' accessibility tree
+  itself (see "Accessibility" below), and the switch would lock the engine's mode, so that a test would see a mode that
+  users never have.
 - **The pin**: the program is the engine, so there is no foreign runtime to load. `shell.pinCheck` compares Electron's
   version with the one that was built in, and the data folder with `<app root>/webview/electron-45`; `policies` is
   always empty and `shell.policies` says that this engine reads none. The pipe module is not part of the report: it is

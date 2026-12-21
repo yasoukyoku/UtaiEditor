@@ -843,7 +843,7 @@ fn run_inner(
         .collect();
     findings.extend(app_judge::events(&filtered, ending));
     let (pins, versions) =
-        app_judge::pins(&lines, root_text, env!("CARGO_PKG_VERSION"), &engine.pins);
+        app_judge::engine_checks(&lines, root_text, env!("CARGO_PKG_VERSION"), &engine.pins);
     checks.extend(pins);
     if completed {
         checks.extend(judge(&lines, reload, elapsed));

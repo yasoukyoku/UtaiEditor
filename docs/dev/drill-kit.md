@@ -349,9 +349,11 @@ folder so its image remains below ROOT for the independent scan.
 For both `run` and `engine`, `--shell` selects the shell description. The
 default is `tauri`. The kit reads the shell entry in `app/<version>/plan.json`
 and checks the program, arguments and stdout mode against that description.
-For `electron` the kit appends `--force-renderer-accessibility=complete` to
-its own plan so UI Automation can reach the page. The assembled plan stays
-unchanged. A root containing the other shell gives exit 3 and names the
+For `electron` the kit's plan, like the assembled one, gives the shell the
+data folder alone: shell B turns on the pages' accessibility tree itself,
+before its first window, so UI Automation reaches the page without a switch
+of the engine, which would lock a mode that users never have. A root
+containing the other shell gives exit 3 and names the
 `--shell` value to use. A `guardian.failed` before readiness, including
 `SHELL_RUNTIME_ACL_FAILED` for the engine folder, fails the start.
 
@@ -369,7 +371,15 @@ process. Shell B counts every `utai-ui.exe` except the shell itself, identified
 by pid and creation time. `ENGINE_IMAGES` requires at least one such process
 and checks every image against the bundled runtime folder. For shell B,
 `SHELL_PIN_FOLDERS` also checks the engine name, matching versions, both
-reported data folders against the plan and the crash folder below them.
+reported data folders against the plan and the crash folder below them, and
+`SHELL_ACCESSIBILITY` (`app_judge::accessibility`) requires the shell's first
+`shell.accessibility` line before its first `window.opened`, with
+`nativeAPIs` and `webContents` among its `features`. A missing line, a start
+that opened no window, a line after the first window or a missing feature is
+a finding; the detail names the features that were read. Every case on shell
+B asks it beside the pins, through the one function `app_judge::engine_checks`:
+the application runs, the engine cases, the held cases and each stacked
+round.
 
 The plain start records loopback before guardian starts, samples job/guardian
 private bytes five seconds after readiness and loading before reading the page,
@@ -404,8 +414,9 @@ cleanup path. A nonempty final root scan prevents another start.
 Stdout contains check codes, results and numbers, then findings, and media
 folder names relative to ROOT. `result.json` keeps checks, findings, explicit
 not-asked checks, step seconds, measured message sizes, memory, pin versions,
-sync round trip, QPC moments and survivors. It records `shell` and, for shell B,
-`accessibilitySwitch: true`. Shell B has no diagnostic build and answers
+sync round trip, QPC moments and survivors. It records `shell`; the features
+that shell B turned on stand in the detail of `SHELL_ACCESSIBILITY`. Shell B
+has no diagnostic build and answers
 `shell.qpcSync` itself, so `roundTripUs` measures the release shell's round trip.
 Packet/WAV files, raw logs, process
 and window lists, watch events, engine-exit observations and the driver
@@ -427,7 +438,10 @@ On a real machine the assembled application with shell A ran every shell-A start
 and case of this document on a hidden desktop, with real page invocation and
 audible playback, and each ended as expected. With shell B it ran the tapped,
 control and plain starts with null output, audible plain starts and the browser,
-renderer and held cases, and each ended as expected. The held reload ends its
+renderer and held cases, and each ended as expected, first while the kit still
+gave it the switch that forces the engine's complete accessibility mode and,
+except the audible starts, again with the data folder alone, where
+`SHELL_ACCESSIBILITY` passed in every case. The held reload ends its
 renderers one at a time so that it tests held requests; close-together ends of
 stacked windows are tested by `stacked-reload`, which passed three runs with
 shell A and eight with shell B and failed every round with shell B's package
@@ -493,8 +507,9 @@ slice-e2e engine --case held-close --app-root ROOT [--shell tauri|electron]
 ```
 
 The renderer and held cases use the same steps on both shells; the pin check
-follows the shell (`SHELL_PIN_PATHS` on A, `SHELL_PIN_FOLDERS` on B) and the
-engine counts use the shell's engine image.
+follows the shell (`SHELL_PIN_PATHS` on A, `SHELL_PIN_FOLDERS` and
+`SHELL_ACCESSIBILITY` on B) and the engine counts use the shell's engine
+image.
 Renderer loss ends every collected `--type=renderer` identity below shell with
 only main open. It requires `renderProcessExited` with action `reload`, a
 replaced old page, the same window handle, a new measured page clock, a Play
@@ -572,8 +587,9 @@ UI Automation found only empty panes in it
 ([shell-electron.md](shell-electron.md)). This case stacks the two windows on
 purpose, on either shell, so that both the fix and a regression after an engine
 upgrade show. On one machine at a display scale of 100 %, shell B read both
-windows after the losses in every round of eight runs, and shell A passed three
-runs. Shell B's package from before
+windows after the losses in every round of eight runs with the accessibility
+switch and of three runs without it, and shell A passed three runs. Shell B's
+package from before
 `disable-features=CalculateNativeWinOcclusion` failed every round of four runs:
 in each, the window whose loss the shell logged first stayed empty, whichever of
 the two it was, and the other one read. Without a wait between the ends the
@@ -583,8 +599,8 @@ It has four rounds, each with its own start: (1) main's renderer ends first and
 w2's at once after it; (2) w2's first, main's at once; (3) main's first, w2's
 50 ms later; (4) w2's first, main's 50 ms later. Each round:
 
-1. Starts as the held cases do: the same preflight, the shell-only plan (with
-   the accessibility switch for shell B), its own media folder, hidden desktop
+1. Starts as the held cases do: the same preflight, the shell-only plan (for
+   shell B with the data folder alone), its own media folder, hidden desktop
    and driver, and `stand-in-core.exe` beside the kit as core. Main's control
    opens w2, and both pages must show a measured clock. The driver lists the
    two windows; each handle's own `window` reading tells main's from w2's.
@@ -674,9 +690,10 @@ w2's at once after it; (2) w2's first, main's at once; (3) main's first, w2's
    end after it adds no finding either. A driver that was already lost adds no
    `DRIVER_END`, because the step that lost it already reported it.
 
-Of the held cases' checks each round keeps the preflight, the pins, the log
-audit, the judgement of process ends (held members and the root scan) and the
-rule on unexpected events. From the events, for each window whose renderer the
+Of the held cases' checks each round keeps the preflight, the pins (with
+`SHELL_ACCESSIBILITY` on shell B), the log audit, the judgement of process
+ends (held members and the root scan) and the rule on unexpected events.
+From the events, for each window whose renderer the
 round tried to end, its first loss line and the `page.replaced` end of its
 first page (`main:1`, `w2:1`) are filtered first. Containment is judged by the
 held cases and is not asked here. The final link and page verdict is held's,
@@ -728,8 +745,7 @@ stdout lines.
 ## Start expectations and durable results
 
 Each start's `result.json` and the invocation's `run.json` identify the
-selected `shell`. Only Electron records `accessibilitySwitch: true`.
-Its `roundTripUs` comes from the release shell.
+selected `shell`. Electron's `roundTripUs` comes from the release shell.
 
 After the guardian is launched, a planned child that fails readiness is
 APP_NOT_READY, including a shell engine or pin refusal, a missing

@@ -242,13 +242,146 @@ fn electron_pins_require_matching_engine_versions_and_folders() {
 }
 
 #[test]
-fn summaries_identify_the_shell_and_accessibility_switch() {
+fn summaries_identify_the_shell_and_name_no_accessibility_switch() {
     for name in ["tauri", "electron", "rehearsal"] {
         let summary = app_judge::run_summary(&[], name);
         assert_eq!(summary["shell"], name);
+        assert_eq!(summary.get("accessibilitySwitch"), None, "{name}");
+        let mut result = json!({"checks":[]});
+        app_judge::record_shell(&mut result, name);
+        assert_eq!(result, json!({"checks":[],"shell":name}));
+    }
+}
+
+#[test]
+fn shell_b_turns_on_the_accessibility_tree_before_its_first_window() {
+    let line = |number, event: &str, fields| Line {
+        file: "shell.0.jsonl".into(),
+        number,
+        value: json!({"role":"shell","evt":event,"f":fields}),
+    };
+    let basic = json!({"features":["nativeAPIs","webContents"]});
+    let opened = line(
+        6,
+        "window.opened",
+        json!({"window":"main","kind":"main","engine":1}),
+    );
+    let judge = |lines: &[Line]| {
+        let check = app_judge::accessibility(lines);
+        assert_eq!(check.code, "SHELL_ACCESSIBILITY");
+        check
+    };
+    let pass = judge(&[
+        line(4, "shell.accessibility", basic.clone()),
+        opened.clone(),
+    ]);
+    assert_eq!(pass.status, Status::Pass);
+    assert!(
+        pass.detail.contains(r#"["nativeAPIs","webContents"]"#),
+        "{}",
+        pass.detail
+    );
+    // The platform may have turned on more.
+    let more = json!({"features":["inlineTextBoxes","webContents","nativeAPIs"]});
+    assert_eq!(
+        judge(&[line(4, "shell.accessibility", more), opened.clone()]).status,
+        Status::Pass
+    );
+    // The line is missing, no window opened after it, it comes after the first window, a feature is missing, the
+    // features are not a list, or the only line is another process's.
+    let mut core = line(4, "shell.accessibility", basic.clone());
+    core.value["role"] = json!("core");
+    for lines in [
+        vec![opened.clone()],
+        vec![],
+        vec![line(4, "shell.accessibility", basic.clone())],
+        vec![
+            opened.clone(),
+            line(7, "shell.accessibility", basic.clone()),
+        ],
+        vec![
+            line(4, "shell.accessibility", json!({"features":["nativeAPIs"]})),
+            opened.clone(),
+        ],
+        vec![
+            line(
+                4,
+                "shell.accessibility",
+                json!({"features":["webContents"]}),
+            ),
+            opened.clone(),
+        ],
+        vec![
+            line(
+                4,
+                "shell.accessibility",
+                json!({"features":"nativeAPIs,webContents"}),
+            ),
+            opened.clone(),
+        ],
+        vec![line(4, "shell.accessibility", json!({})), opened.clone()],
+        vec![core, opened.clone()],
+    ] {
+        let check = judge(&lines);
+        assert_eq!(check.status, Status::Finding, "{}", check.detail);
+    }
+    // Only the first line counts.
+    let late = [
+        line(4, "shell.accessibility", json!({"features":["nativeAPIs"]})),
+        line(5, "shell.accessibility", basic.clone()),
+        opened.clone(),
+    ];
+    assert_eq!(judge(&late).status, Status::Finding);
+
+    // The checks of the engine add it to the pins of the shell whose pin rule is its data folder, and of no other; the
+    // log judgement, the held cases and each stacked round ask through them.
+    use utai_drill_kit::application::ShellDescription;
+    let (root, version) = (env!("CARGO_TARGET_TMPDIR"), env!("CARGO_PKG_VERSION"));
+    let lines = [line(4, "shell.accessibility", basic), opened];
+    let codes = |checks: &[utai_drill_kit::Check]| {
+        checks
+            .iter()
+            .map(|check| (check.code, check.status))
+            .collect::<Vec<_>>()
+    };
+    for (description, asked) in [
+        (
+            ShellDescription::electron("webview/electron-45".into()),
+            true,
+        ),
+        (ShellDescription::tauri(), false),
+        (ShellDescription::rehearsal(), false),
+    ] {
+        let name = description.name;
+        if let Some(engine) = &description.engine {
+            let (pins, pin_versions) = app_judge::pins(&lines, root, version, &engine.pins);
+            let (checks, versions) = app_judge::engine_checks(&lines, root, version, &engine.pins);
+            let mut expected = codes(&pins);
+            if asked {
+                expected.push(("SHELL_ACCESSIBILITY", Status::Pass));
+            }
+            assert_eq!(codes(&checks), expected, "{name}");
+            assert_eq!(versions, pin_versions, "{name}");
+        }
+        let judged = app_judge::logs(
+            &lines,
+            &[],
+            &[],
+            root,
+            version,
+            i64::MAX,
+            description.engine.as_ref(),
+        );
+        let found: Vec<_> = judged
+            .checks
+            .iter()
+            .filter(|check| check.code == "SHELL_ACCESSIBILITY")
+            .map(|check| check.status)
+            .collect();
         assert_eq!(
-            summary.get("accessibilitySwitch").map(|v| v.as_bool()),
-            (name == "electron").then_some(Some(true))
+            found,
+            if asked { vec![Status::Pass] } else { vec![] },
+            "{name}"
         );
     }
 }
