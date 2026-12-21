@@ -202,7 +202,8 @@ impl Service {
     }
 
     fn child(&self, pid: u32) -> Option<Arc<Record>> {
-        // The guardian holds every child that it started until its own end, so its pid is no other's.
+        // The guardian holds each child that is in this list, so its pid is no other's. Once its end is finished it is not in
+        // the list any more, and a late announcement is that of a process that nobody knows.
         self.shared
             .records
             .lock()

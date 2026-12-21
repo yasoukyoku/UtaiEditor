@@ -28,6 +28,8 @@ pub struct Request {
     done: Option<Instant>,
     /// It has its record already. It did not wait for the end of the process.
     pub recorded: bool,
+    /// Its dump is being given its name. Nobody takes it meanwhile.
+    naming: bool,
 }
 
 impl Request {
@@ -39,6 +41,7 @@ impl Request {
             outcome,
             suspicion: None,
             recorded: false,
+            naming: false,
         }
     }
 
@@ -251,20 +254,25 @@ impl Requests {
 
     /// Lets `publish` give the dump of an accepted request its name, and notes it. `None`: nobody takes the request any
     /// more, because the record of the process says already that this dump was not finished. Then the dump gets no name.
+    ///
+    /// `publish` runs without the lock, which the supervision loop takes at each look, so a disk that does not answer holds
+    /// up only this server and whoever waits for the end of this process.
     pub fn written(
         &self,
         announcement: &Announcement,
         bytes: u64,
         publish: impl FnOnce() -> io::Result<String>,
     ) -> Option<io::Result<String>> {
-        let mut kept = self.lock();
-        let request = newest(&mut kept, announcement)?;
+        newest(&mut self.lock(), announcement)?.naming = true;
+        let naming = Naming(self, announcement);
         let name = publish();
-        if let Ok(file) = &name {
+        if let Ok(file) = &name
+            && let Some(request) = newest(&mut self.lock(), announcement)
+        {
             let file = file.clone();
             request.finish(Outcome::Written { file, bytes });
-            self.finished.notify_all();
         }
+        drop(naming);
         Some(name)
     }
 
@@ -294,22 +302,39 @@ impl Requests {
     }
 
     /// Hands over the requests of a process that has ended, in the order in which they came. A dump that is still being
-    /// written gets until the deadline.
+    /// written gets until the deadline. One that is being named is waited for in any case, because its name and the record
+    /// of the process must agree.
     pub fn take(&self, deadline: Instant) -> Vec<Request> {
         let mut kept = self.lock();
-        while kept.iter().any(Request::is_open) {
+        loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let is_open = kept.iter().any(Request::is_open) && !left.is_zero();
+            kept = if kept.iter().any(|request| request.naming) {
+                self.finished
+                    .wait(kept)
+                    .unwrap_or_else(PoisonError::into_inner)
+            } else if is_open {
+                let waited = self.finished.wait_timeout(kept, left);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            } else {
                 break;
-            }
-            kept = self
-                .finished
-                .wait_timeout(kept, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            };
         }
         kept.iter_mut().for_each(Request::confirm);
         mem::take(&mut *kept)
+    }
+}
+
+/// Ends the naming of a dump, also when `publish` panics, and wakes whoever waits for it.
+struct Naming<'a>(&'a Requests, &'a Announcement);
+
+impl Drop for Naming<'_> {
+    fn drop(&mut self) {
+        let Self(requests, announcement) = *self;
+        if let Some(request) = newest(&mut requests.lock(), announcement) {
+            request.naming = false;
+        }
+        requests.finished.notify_all();
     }
 }
 
@@ -330,7 +355,10 @@ fn keep(kept: &mut Vec<Request>, request: Request) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::Arc, thread};
+    use std::{
+        sync::{Arc, mpsc},
+        thread,
+    };
 
     fn announcement(trigger: Trigger, request_time: u64) -> Announcement {
         Announcement {
@@ -444,6 +472,47 @@ mod tests {
             outcomes,
             [&failed, &written("p"), &Outcome::Accepted, &failed]
         );
+    }
+
+    #[test]
+    fn a_dump_is_named_without_the_lock_and_the_end_of_its_process_waits_for_the_name() {
+        let long = Duration::from_secs(60);
+        let requests = Arc::new(Requests::default());
+        requests.accept(panic(1), String::new()).unwrap();
+        let (begins, begun) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let server = thread::spawn({
+            let requests = requests.clone();
+            move || {
+                requests.written(&panic(1), 1, || {
+                    begins.send(()).unwrap();
+                    // A disk that does not answer for a while.
+                    let _ = released.recv_timeout(long);
+                    Ok("late".into())
+                })
+            }
+        });
+        begun.recv_timeout(long).unwrap();
+        // The supervision loop looks meanwhile.
+        let (looked, looks) = mpsc::channel();
+        thread::spawn({
+            let requests = requests.clone();
+            move || looked.send(requests.outlived(Instant::now()).len())
+        });
+        let looked = looks.recv_timeout(Duration::from_secs(10));
+        // The end of the process waits for the name, also when its own deadline is over.
+        let (took, taken) = mpsc::channel();
+        thread::spawn({
+            let requests = requests.clone();
+            move || took.send(requests.take(Instant::now()))
+        });
+        let early = taken.recv_timeout(Duration::from_millis(200));
+        drop(release);
+        assert_eq!(looked, Ok(0));
+        assert!(early.is_err(), "{early:?}");
+        let taken = taken.recv_timeout(long).unwrap();
+        assert_eq!(taken[0].outcome, written("late"));
+        assert_eq!(server.join().unwrap().unwrap().unwrap(), "late");
     }
 
     #[test]

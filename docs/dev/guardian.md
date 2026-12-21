@@ -126,8 +126,31 @@ and Running follows; all three happen inside the spawn call. Ready
 means the guardian handshake completed, or Running for a non-connecting child.
 The next child starts after Ready, actual process exit, or the readiness timeout
 measured immediately after the `proc.started` write. A timeout does not terminate
-the child. Start failures count as ended and the next entry is attempted. When
-all planned children have ended, the guardian closes the dump server, the pipe
+the child. Start failures count as ended and the next entry is attempted.
+
+One loop on the main thread supervises (`Supervision` in `src/runtime.rs`). The
+other threads tell it over one channel that a child is ready, that its process
+has exited, and what belongs to its end. One turn takes everything that happened,
+looks after the children if 500 ms have passed since the last look
+(`LOOK_EVERY`), and starts one child at most. Then the loop waits for the next
+event or the next thing that is due. `src/restart.rs` holds what does not need a
+process or a clock: which instance runs and which one starts next. The loop ends
+as soon as nothing runs and nothing is left to start, without waiting for its next
+look. The waiter thread of each child waits for its process and its output. The
+loop itself writes the crash records of an end and then `proc.ended`; after that
+the guardian lets go of the process. It also trims the crash folder, ends a start
+that failed (up to five seconds) and checks the folder of the web engine before a
+shell starts. Every other start, look and end waits meanwhile, so a disk that does
+not answer holds up the whole supervision. An end also waits while the dump
+server trims the folder after the dump of a process that the guardian did not
+start. The server names the dump of a crash without holding up the loop.
+
+No failure of one child ends the loop. If the waiter thread cannot be started,
+the child is ended through its handle and the start has failed: `proc.startFailed`
+then follows its `proc.started`. If a waiter fails or panics, `proc.ended` has an
+`error`, and the process is ended if it still runs.
+
+When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
 end. It then writes `guardian.exiting` as the last line of its log and exits 0,
 or 1 if a child waiter failed. A guardian that gives up earlier, after a
@@ -219,8 +242,9 @@ Start failures use `PROC_START_FAILED`; other supervision calls use
 `PROC_CALL_FAILED`. A process waiter reads the actual handle's exit code, then
 shares a two-second deadline between output draining and consuming session Ended.
 No waiter relies on pipe EOF: grandchildren can keep the streams open.
-A waiter failure still writes `proc.ended` with the known identity, available
-exit facts and error code, and makes the guardian exit nonzero after the plan.
+A waiter failure still makes the loop write `proc.ended` with the known identity,
+available exit facts and error code, and makes the guardian exit nonzero after
+the plan.
 Failed reply sends are `session.replyFailed` warnings with the method and request id. Session event
 threads always send with `SendWait::NoWait`. Finished sessions release their
 connections after their link reports, and the listener joins finished session

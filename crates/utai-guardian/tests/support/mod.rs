@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(dead_code)] // Every test program uses a part of it.
 use serde_json::{Value, json};
-#[cfg(feature = "diag")]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 #[cfg(feature = "diag")]
 use std::os::windows::process::CommandExt;
@@ -502,6 +501,32 @@ pub fn request_or_end<M: Method>(
             None => panic!("request deadline"),
             _ => {}
         }
+    }
+}
+/// Ends a child of the guardian with this exit code, as a crash with the code does, and waits for its end. `child` are the
+/// fields of its `proc.started`. The guardian holds the child, so its pid belongs to nobody else.
+pub fn end(child: &Value, code: u32) {
+    let pid = child["pid"].as_u64().unwrap().try_into().unwrap();
+    // SAFETY: A successful call gives one handle, which this function owns from then on.
+    let process = unsafe {
+        let raw = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        assert!(!raw.is_null());
+        OwnedHandle::from_raw_handle(raw)
+    };
+    assert_eq!(
+        creation_time(process.as_raw_handle()),
+        child["processStartTime"].as_str().unwrap()
+    );
+    // SAFETY: The handle has the rights for both calls and is held.
+    unsafe {
+        assert_ne!(TerminateProcess(process.as_raw_handle(), code), 0);
+        // Until then Windows can still write a dump of it.
+        let ended = WaitForSingleObject(process.as_raw_handle(), 20_000);
+        assert_eq!(ended, WAIT_OBJECT_0);
     }
 }
 pub fn ended_fields(app: &App, instance: &str) -> Value {

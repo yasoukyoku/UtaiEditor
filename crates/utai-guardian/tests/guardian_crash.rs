@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::{Barrier, PoisonError},
     thread,
@@ -21,10 +20,7 @@ use utai_crash_format::{
 };
 use utai_ipc::RunId;
 use utai_protocol::{runtime::decode, types::DumpMetadata};
-use windows_sys::Win32::{
-    Foundation::{EXCEPTION_ACCESS_VIOLATION, WAIT_OBJECT_0},
-    System::Threading::*,
-};
+use windows_sys::Win32::{Foundation::EXCEPTION_ACCESS_VIOLATION, System::Threading::*};
 
 /// What the path of the socket has after the root of the app: `\data\temp\c-<run>.sock`.
 const SOCKET_TAIL_BYTES: usize = 26;
@@ -161,32 +157,6 @@ fn only_record(app: &App, instance: &str) -> Value {
     });
     assert_eq!(ended.get("dumpPath"), dump.as_ref());
     record
-}
-
-/// Ends a child as a crash with this code does. The guardian holds the child, so its pid belongs to nobody else.
-fn end(child: &Value, code: u32) {
-    let pid = child["pid"].as_u64().unwrap().try_into().unwrap();
-    // SAFETY: A successful call gives one handle, which this function owns from then on.
-    let process = unsafe {
-        let raw = OpenProcess(
-            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            0,
-            pid,
-        );
-        assert!(!raw.is_null());
-        OwnedHandle::from_raw_handle(raw)
-    };
-    assert_eq!(
-        creation_time(process.as_raw_handle()),
-        child["processStartTime"].as_str().unwrap()
-    );
-    // SAFETY: The handle has the rights for both calls and is held.
-    unsafe {
-        assert_ne!(TerminateProcess(process.as_raw_handle(), code), 0);
-        // Until then Windows can still write a dump of it.
-        let ended = WaitForSingleObject(process.as_raw_handle(), 20_000);
-        assert_eq!(ended, WAIT_OBJECT_0);
-    }
 }
 
 fn until_ended(app: &App, test: &Test, instance: &str) {
