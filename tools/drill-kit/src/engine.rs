@@ -226,38 +226,24 @@ fn wait_helpers(
     }
 }
 
-/// The command line is held only inside this call; only a sanitized --type
-/// value leaves it. The query handle has no process-ending right.
-pub fn process_type(pid: u32, expected_start: u64) -> Result<Option<String>, Error> {
-    use std::{
-        mem,
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        ptr,
+/// Whether the process behind this handle is the one that started then: a pid can belong to another program by the
+/// time it is opened.
+pub(crate) fn same_start(
+    handle: &std::os::windows::io::OwnedHandle,
+    expected_start: u64,
+) -> Result<(), Error> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, GetLastError},
+        System::Threading::GetProcessTimes,
     };
-    use windows_sys::{
-        Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
-        Win32::{
-            Foundation::{FILETIME, GetLastError, UNICODE_STRING},
-            System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
-        },
-    };
-    // SAFETY: Only the explicitly named limited-query right is requested.
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if raw.is_null() {
-        // SAFETY: Read the immediately preceding error on this thread.
-        return Err(Error::os("engine process", "OpenProcess", unsafe {
-            GetLastError()
-        }));
-    }
-    // SAFETY: Successful OpenProcess transferred a new owned handle.
-    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
     let (mut creation, mut exit, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
         FILETIME::default(),
         FILETIME::default(),
     );
-    // SAFETY: Live query-only handle and valid scalar out pointers.
+    // SAFETY: Live handle with a query right and valid scalar out pointers.
     if unsafe {
         GetProcessTimes(
             handle.as_raw_handle(),
@@ -277,9 +263,38 @@ pub fn process_type(pid: u32, expected_start: u64) -> Result<Option<String>, Err
     if start != expected_start {
         return Err(Error::data(
             "engine process",
-            "same creation-time identity at command-line query",
+            "same creation time through the opened handle",
         ));
     }
+    Ok(())
+}
+
+/// The command line is held only inside this call; only a sanitized --type
+/// value leaves it. The query handle has no process-ending right.
+pub fn process_type(pid: u32, expected_start: u64) -> Result<Option<String>, Error> {
+    use std::{
+        mem,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr,
+    };
+    use windows_sys::{
+        Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
+        Win32::{
+            Foundation::{GetLastError, UNICODE_STRING},
+            System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+    // SAFETY: Only the explicitly named limited-query right is requested.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        // SAFETY: Read the immediately preceding error on this thread.
+        return Err(Error::os("engine process", "OpenProcess", unsafe {
+            GetLastError()
+        }));
+    }
+    // SAFETY: Successful OpenProcess transferred a new owned handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    same_start(&handle, expected_start)?;
     let mut bytes = 0;
     // SAFETY: Documented zero-length sizing query, with a valid length out pointer.
     let status = unsafe {

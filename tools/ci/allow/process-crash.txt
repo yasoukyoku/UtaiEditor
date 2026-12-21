@@ -1,0 +1,2 @@
+# The one file in the scope of check_process_end.py that may start a thread in another process, which crashes it.
+tools/drill-kit/src/crash.rs	Crashes one renderer of the application under test, checked by pid and creation time through the same handle.

@@ -1,16 +1,20 @@
 from support import CheckTest
-from check_process_end import ALLOW, check
+from check_process_end import ALLOW, ALLOW_CRASH, check
 
 SCOPE = ('crates/h', 'tools/smoke.py')
 END = 'pub fn end(c: &mut Child) { c.kill().unwrap(); }\n'
+CRASH = ('OpenProcess(\n    PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ\n'
+         '        | PROCESS_VM_WRITE,\n    0, pid)\nCreateRemoteThread(h)\n')
 GOOD = {
     'crates/h/src/end.rs': END,
+    'crates/h/src/crash.rs': CRASH,
     'crates/h/src/open.rs': 'OpenProcess(\n    PROCESS_QUERY_LIMITED_INFORMATION | Threading::PROCESS_SYNCHRONIZE,\n    0, pid)\n'
                             'client.request("diag.kill", &params)\n',
     'crates/h/README.md': 'Never taskkill.\n',
     'tools/smoke.py': 'process.terminate()\nprocess.kill()\n',
     'src/other.rs': 'taskkill; TerminateProcess(PROCESS_ALL_ACCESS)\n',
     ALLOW: '# c\ncrates/h/src/end.rs\treason\ntools/smoke.py\treason\n',
+    ALLOW_CRASH: 'crates/h/src/crash.rs\treason\n',
 }
 
 
@@ -61,6 +65,29 @@ class ProcessEndTests(CheckTest):
             with self.subTest(text):
                 found = self.findings({'crates/h/tests/t.rs': '\n' + text + '\n'})
                 self.assertEqual(found, [('crates/h/tests/t.rs', 2, 'END_OUTSIDE_MODULE')])
+
+    def test_a_remote_thread_and_its_rights_only_in_the_listed_file(self):
+        path = 'crates/h/src/open.rs'
+        self.assertEqual(self.findings({path: '\n' + CRASH}), [(path, 2, 'END_OPEN_RIGHTS'), (path, 6, 'END_OUTSIDE_MODULE')])
+        # The call alone, with a handle that some other code opened with query rights.
+        for call in ('CreateRemoteThread(h)', 'CreateRemoteThreadEx(h)', 'NtCreateThreadEx(h)', 'RtlCreateUserThread(h)'):
+            with self.subTest(call):
+                self.assertEqual(self.findings({path: '\n' + call + '\n'}), [(path, 2, 'END_OUTSIDE_MODULE')])
+        # The listed file gets these three rights and no other, by name.
+        crash = 'crates/h/src/crash.rs'
+        for rights in ('PROCESS_CREATE_THREAD | PROCESS_SET_INFORMATION', 'rights', '0x43a'):
+            with self.subTest(rights):
+                found = self.findings({crash: f'OpenProcess({rights}, 0, pid)\nCreateRemoteThread(h)\n'})
+                self.assertEqual(found, [(crash, 1, 'END_OPEN_RIGHTS')])
+        self.assertIn((crash, 1, 'END_STRONG_RIGHT'),
+                      self.findings({crash: 'OpenProcess(PROCESS_TERMINATE, 0, pid)\nCreateRemoteThread(h)\n'}))
+        # Neither list stands in for the other one.
+        end = 'crates/h/src/end.rs'
+        self.assertEqual(self.findings({crash: CRASH + 'TerminateProcess(h, 1)\n'}), [(crash, 6, 'END_OUTSIDE_MODULE')])
+        self.assertEqual(self.findings({end: END + CRASH}), [(end, 2, 'END_OPEN_RIGHTS'), (end, 6, 'END_OUTSIDE_MODULE')])
+        # An entry without its call is stale, so the rights do not outlive it.
+        found = self.findings({crash: 'OpenProcess(PROCESS_CREATE_THREAD, 0, pid)\n'})
+        self.assertEqual(found, [(ALLOW_CRASH, 1, 'END_ALLOW_STALE')])
 
     def test_an_empty_scope_is_a_finding(self):
         found = self.findings({'tools/smoke.py': None, ALLOW: 'crates/h/src/end.rs\treason\n'})
