@@ -5,9 +5,12 @@
 pub mod app_judge;
 #[cfg(windows)]
 pub mod application;
+#[cfg(windows)]
+pub mod crash;
 pub mod desktop;
 #[cfg(windows)]
 pub mod driver;
+pub mod dump;
 #[cfg(windows)]
 pub mod engine;
 #[cfg(windows)]
