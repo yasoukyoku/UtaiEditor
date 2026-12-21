@@ -1003,24 +1003,20 @@ impl Core {
             self.error(session, id, gone());
             return;
         }
-        if !utai_doc::absolute_windows_path(&request.output_path)
-            || request.output_path.ends_with(['\\', '/'])
-            || matches!(
-                request.output_path.rsplit(['\\', '/']).next(),
-                Some("." | "..")
-            )
-            || std::path::Path::new(&request.output_path)
-                .file_name()
-                .is_none()
+        let path = &request.output_path;
+        let checked = if utai_doc::absolute_windows_path(path)
+            && std::path::Path::new(path).file_name().is_some()
         {
+            // An empty name after a final separator, "." and ".." are refused here as well.
+            utai_storage::check_name(path.rsplit(['\\', '/']).next().unwrap_or_default())
+        } else {
+            Err("outputPath must be an absolute file path.")
+        };
+        if let Err(detail) = checked {
             self.error(
                 session,
                 id,
-                app_error(
-                    ErrorCode::ExportPathInvalid,
-                    json!({"path":request.output_path}),
-                    "outputPath must be an absolute file path.",
-                ),
+                app_error(ErrorCode::ExportPathInvalid, json!({"path":path}), detail),
             );
             return;
         }

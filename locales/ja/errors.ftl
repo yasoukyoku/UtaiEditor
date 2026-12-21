@@ -80,7 +80,7 @@ error-doc-target-not-found = この編集または要求が対象とする項目
 error-doc-template-unsupported = 診断：このビルドではテストプロジェクト「{ $template }」を作成できません。
     .action = このビルドが対応しているテストプロジェクトを使ってください。このメッセージは診断用ビルドでのみ表示されます。
 
-error-export-path-invalid = 「{ $path }」は完全なファイルパスではないため、書き出せません。
+error-export-path-invalid = 「{ $path }」には書き出せません。完全なファイルパスではないか、Windows で使えないファイル名です。
     .action = 書き出しダイアログで出力先のファイルを選び直してください。
 
 error-export-range-empty = 書き出す内容がありません：プロジェクトまたは選択した範囲にオーディオがありません。

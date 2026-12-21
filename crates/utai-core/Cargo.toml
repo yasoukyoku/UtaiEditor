@@ -20,6 +20,7 @@ utai-ipc = { path = "../utai-ipc" }
 utai-jobs = { path = "../utai-jobs" }
 utai-log = { path = "../utai-log" }
 utai-protocol = { path = "../utai-protocol" }
+utai-storage = { path = "../utai-storage" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Performance", "Win32_System_Threading"] }

@@ -77,24 +77,11 @@ pub fn reserved_env(name: &str) -> bool {
             .any(|p| name_starts_with(name, std::ffi::OsStr::new(p)))
 }
 fn instance(name: &str) -> bool {
-    if !(1..=32).contains(&name.len())
-        || !name
+    name.len() <= 32
+        && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    {
-        return false;
-    }
-    let upper = name.to_ascii_uppercase();
-    if ["CON", "PRN", "AUX", "NUL"].contains(&upper.as_str()) {
-        return false;
-    }
-    if upper.len() == 4
-        && (upper.starts_with("COM") || upper.starts_with("LPT"))
-        && matches!(upper.as_bytes()[3], b'1'..=b'9')
-    {
-        return false;
-    }
-    true
+        && utai_storage::check_name(name).is_ok()
 }
 impl Plan {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {

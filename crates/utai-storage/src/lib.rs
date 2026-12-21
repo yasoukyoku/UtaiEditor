@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! File storage: three-outcome reads, atomic writes, quarantine of bad files and bounded retries
-//! (ADR-0014 items 10 to 12 and 16). docs/dev/storage.md says what holds on which file system.
+//! File storage: three-outcome reads, atomic writes, quarantine of bad files, bounded retries and the check of file
+//! names (ADR-0014 items 10 to 12, 14 and 16). docs/dev/storage.md says what holds on which file system.
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
@@ -287,6 +287,30 @@ fn flush_name(
             ..failure(target, &error, waited)
         }),
     }
+}
+
+/// Refuses a file name that Windows does not take as it stands, with the reason in English: a device, a stream of
+/// another file, a dot or space at the end, which Windows drops, a character that is not allowed, or no name at all.
+/// The rule is Microsoft's list, on the text alone: whether a device name with an extension opens the device depends on
+/// the version of Windows, and on a new one the mistake would not show.
+pub fn check_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() || name.ends_with([' ', '.']) {
+        return Err("The file name is empty or ends with a space or a dot.");
+    }
+    if name.contains(|c| c < ' ' || r#"<>:"/\|?*"#.contains(c)) {
+        return Err("The file name has a character that Windows does not allow.");
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+    // Windows takes the superscript digits one to three as digits here.
+    let digits = "123456789\u{b9}\u{b2}\u{b3}";
+    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || port.is_some_and(|n| n.chars().count() == 1 && digits.contains(n))
+    {
+        return Err("The file name belongs to a device.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

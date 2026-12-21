@@ -21,12 +21,6 @@ const TYPES: [(&str, &str); 8] = [
     ("woff2", "font/woff2"),
 ];
 
-/// Names that open a device instead of a file on Windows 10, whatever their extension.
-const DEVICES: [&str; 22] = [
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
 pub fn address(query: &[(&str, &str)]) -> Url {
     let mut url = Url::parse(ORIGIN).expect("a constant address");
     url.set_path(PAGE);
@@ -47,16 +41,8 @@ fn locate(folder: &Path, path: &str) -> Option<(PathBuf, &'static str)> {
     let mut last = "";
     for part in path.strip_prefix('/')?.split('/') {
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-        let device = DEVICES.iter().any(|d| {
-            part.split('.')
-                .next()
-                .unwrap_or(part)
-                .eq_ignore_ascii_case(d)
-        });
-        if device
-            || part.is_empty()
+        if utai_storage::check_name(part).is_err()
             || part.starts_with('.')
-            || part.ends_with('.')
             || !part.chars().all(plain)
         {
             return None;
