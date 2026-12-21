@@ -29,6 +29,9 @@ use views::Folders;
 const SHELL: &str = "shell";
 const PAGE: &str = "ui";
 
+// Cargo.toml says what the other way of building does.
+const _: () = assert!(!tauri::is_dev());
+
 /// An error with a code of the error table.
 fn coded(code: &str, detail: impl Into<String>) -> ErrorObject {
     ErrorObject {
