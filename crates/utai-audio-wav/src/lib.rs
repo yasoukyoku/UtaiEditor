@@ -115,6 +115,10 @@ impl WavWriter {
         writer.streaming = true;
         Ok(writer)
     }
+    /// For renaming the file while it is still open.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
 }
 impl Encoder for WavWriter {
     fn write_frames(&mut self, samples: &[f32]) -> io::Result<()> {

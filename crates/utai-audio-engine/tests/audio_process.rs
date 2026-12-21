@@ -1013,39 +1013,151 @@ fn project_rate_reopens_null_and_exports_at_source_rate_without_moving_transport
 ///
 /// - The handle is open without sharing, so every rename over the output path fails with a sharing
 ///   error, and a worker past its commit point retries the rename for about one second.
-/// - The worker closes its finished temporary file and takes its commit point right after it; the
-///   test sees that close by opening the file without sharing.
+/// - The worker writes the sizes into the header of its temporary file last, then flushes the file
+///   and takes its commit point.
 /// - `task.cancel` then proves that the commit point was passed: it is accepted only while the job
 ///   is running, and the job's status never goes back from committing to running. If it is accepted,
-///   the worker was held between the close and the commit point; that export is cancelled and
+///   the worker was held between the header and the commit point; that export is cancelled and
 ///   another one tries again, so a missed window can never pass.
+/// - The worker has the temporary file open during its commit, so nobody can open it without sharing.
 fn export_held_in_its_commit(f: &Fixture, c: &mut Client) -> (ExportRun, fs::File) {
-    use std::os::windows::fs::OpenOptionsExt;
     let frames = 96000;
     // 16-bit stereo: a 44-byte header and four bytes per frame.
     let length = 44 + frames as u64 * 4;
     for attempt in 0..3 {
         let run = f.export(&format!("commit-{attempt}"), frames, SampleFormat::Int, 16);
         fs::write(&run.output_path, b"kept by the test").unwrap();
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&run.output_path)
-            .unwrap();
+        let held = hold(&run.output_path, 0).unwrap();
         assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
-        await_closed_export_file(&run.temp_path, length);
-        // Time for the worker to take its commit point after the close; task.cancel checks it.
-        thread::sleep(Duration::from_millis(20));
+        await_finished_export_file(&run.temp_path, length);
+        // Time for the flush and for the first try of the rename; task.cancel checks the commit point. A slow
+        // disk gets more of it with each attempt, but at least half of the retries are left for the caller.
+        thread::sleep(Duration::from_millis(100 << attempt));
         let cancel = TaskCancel {
             task_id: run.task_id.clone(),
         };
         if !c.call::<TaskCancelMethod>(&cancel).unwrap().accepted {
+            let taken = hold(&run.temp_path, 0).map_err(|error| error.raw_os_error());
+            assert_eq!(taken.unwrap_err(), Some(32));
             return (run, held);
         }
         assert_eq!(finished(c, &run.task_id).outcome, Outcome::Cancelled);
         eprintln!("commit attempt {attempt}: the cancellation came before the commit point");
     }
     panic!("no export was past its commit point in three attempts");
+}
+/// The fields of the log lines about files that other programs held, in the order of the log.
+fn held_files(f: &Fixture) -> Vec<serde_json::Value> {
+    let lines = f.log_lines();
+    let held = lines.iter().filter(|line| line["evt"] == "storage.held");
+    held.map(|line| line["f"].clone()).collect()
+}
+#[test]
+fn an_export_that_cannot_replace_its_target_leaves_it_and_no_other_file() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let played = f.export("played", 4096, SampleFormat::Int, 16);
+    let protected = f.export("protected", 4096, SampleFormat::Int, 16);
+    for run in [&played, &protected] {
+        fs::write(&run.output_path, b"old").unwrap();
+    }
+    // As a player may open a file: others may read and write it, not replace it.
+    let _player = hold(&played.output_path, 0x1 | 0x2).unwrap();
+    let mut rights = fs::metadata(&protected.output_path).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&protected.output_path, rights).unwrap();
+    for run in [&played, &protected] {
+        let end = run_export(&mut c, run);
+        assert_eq!(end.outcome, Outcome::Failed, "{end:?}");
+        let error = end.error.unwrap();
+        assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
+        assert_eq!(error.params["path"], run.output_path);
+        assert_eq!(fs::read(&run.output_path).unwrap(), b"old");
+        assert!(!std::path::Path::new(&run.temp_path).exists());
+    }
+    for (line, run) in held_files(&f).iter().zip([&played, &protected]) {
+        assert_eq!(line["path"], run.output_path);
+        assert!(line["ok"] == false && line["tries"].as_u64() > Some(1));
+        assert!(line["waited_ms"].as_u64() >= Some(900), "{line}");
+    }
+    assert_eq!(held_files(&f).len(), 2);
+}
+#[test]
+fn an_export_waits_for_a_target_that_is_held_for_a_moment() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let (run, held) = export_held_in_its_commit(&f, &mut c);
+    drop(held);
+    assert_eq!(finished(&mut c, &run.task_id).outcome, Outcome::Completed);
+    let decoded = utai_audio_decode::decode_file(&run.output_path).unwrap();
+    assert_eq!(decoded.frames, 96000);
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    let line = held_files(&f).pop().expect("the wait is in the log");
+    assert!(line["path"] == run.output_path && line["ok"] == true);
+}
+/// The first source is held for half of the patience and the second one for longer than the rest.
+#[test]
+fn a_load_waits_once_for_all_its_held_sources() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let source = |name| {
+        f.source(name, utai_audio_wav::SampleFormat::Int16, 1, 48000, 8)
+            .0
+    };
+    let (first, second) = (source("first.wav"), source("second.wav"));
+    let mut p = project(&first, 8);
+    let mut clip = p.graph.tracks[0].clips[0].clone();
+    clip.source_path = second.clone();
+    p.graph.tracks[0].clips.push(clip);
+    let (held_first, held_second) = (hold(&first, 0).unwrap(), hold(&second, 0).unwrap());
+    let load = c.send::<EngineLoadProjectMethod>(&p);
+    // The answer shows that audio has read the load as well.
+    c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    drop(held_first);
+    let Envelope::Error { error, .. } = c.answer(&load, 5) else {
+        panic!("the second source is held");
+    };
+    let data = error.data;
+    assert_eq!(data.code, "STORAGE_CANNOT_READ");
+    assert!(data.params["path"] == second && data.params["os_error"] == 32);
+    let lines = held_files(&f);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0]["path"] == first && lines[0]["ok"] == true);
+    assert!(lines[1]["path"] == second && lines[1]["ok"] == false);
+    let waited: u64 = lines.iter().map(|l| l["waited_ms"].as_u64().unwrap()).sum();
+    assert!((900..1300).contains(&waited), "{lines:?}");
+    drop(held_second);
+    c.call::<EngineLoadProjectMethod>(&p).unwrap();
+    let absent = f.folder.0.join("absent.wav").to_string_lossy().into_owned();
+    c.call::<EngineLoadProjectMethod>(&project(&absent, 8))
+        .unwrap_err();
+    let lines = f.log_lines();
+    let missing = lines.iter().find(|line| line["evt"] == "storage.missing");
+    assert_eq!(
+        missing.expect("a missing source is in the log")["f"]["path"],
+        absent
+    );
+}
+/// As after four edits in a row: core sends the whole project after each of them.
+#[test]
+fn only_the_first_of_several_loads_waits_for_a_source_that_stays_held() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let (path, _) = f.source("held.wav", utai_audio_wav::SampleFormat::Int16, 1, 48000, 8);
+    let _held = hold(&path, 0).unwrap();
+    let begun = Instant::now();
+    let loads: Vec<_> = (0..4)
+        .map(|_| c.send::<EngineLoadProjectMethod>(&project(&path, 8)))
+        .collect();
+    for load in &loads {
+        assert!(matches!(c.answer(load, 5), Envelope::Error { .. }));
+    }
+    let answered = begun.elapsed();
+    assert!(answered < Duration::from_secs(2), "{answered:?}");
+    assert_eq!(held_files(&f).len(), 1);
 }
 /// A shutdown deadline shorter than the remaining rename retries, so cleanup has to wait past it.
 const COMMIT_DEADLINE_MS: u32 = 500;

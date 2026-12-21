@@ -383,34 +383,30 @@ impl Drop for Client {
     }
 }
 
-/// Waits until an export worker has finished its temporary file and closed it, and checks that the
-/// file then has its final length and RIFF size. The worker keeps the file open from its creation
-/// until `finish` has patched the header and synced it, so an open without sharing succeeds only
-/// once that handle is closed. The probe closes its own handle at once; a commit rename that meets
-/// it fails with a sharing error and is retried by the worker.
-pub fn await_closed_export_file(path: &str, length: u64) {
-    use std::{io::Read, os::windows::fs::OpenOptionsExt};
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Ok(mut file) = fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+/// Waits until an export worker has written the last bytes of its temporary file, the sizes in the
+/// header. It then only flushes the file and takes its commit point.
+pub fn await_finished_export_file(path: &str, length: u64) {
+    use std::io::Read;
+    wait_until(
+        || {
             let mut riff = [0; 8];
-            file.read_exact(&mut riff).unwrap();
-            assert_eq!(&riff[..4], b"RIFF");
-            assert_eq!(file.metadata().unwrap().len(), length);
-            assert_eq!(
-                u64::from(u32::from_le_bytes(riff[4..].try_into().unwrap())),
-                length - 8,
-                "the export closed its temporary file without finishing it"
-            );
-            return;
-        }
-        assert!(
-            Instant::now() < until,
-            "the export did not close a finished temporary file within 10 s (or had already \
-             given up its commit and removed it)"
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
+            fs::File::open(path).is_ok_and(|mut file| {
+                file.read_exact(&mut riff).is_ok()
+                    && u64::from(u32::from_le_bytes(riff[4..].try_into().unwrap())) == length - 8
+            })
+        },
+        10,
+    );
+    assert_eq!(fs::metadata(path).unwrap().len(), length);
+}
+/// Opens a file as another program does that shares only what `share` says: FILE_SHARE_READ is 1 and
+/// FILE_SHARE_WRITE 2.
+pub fn hold(path: &str, share: u32) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(path)
 }
 
 pub fn wait_until(mut predicate: impl FnMut() -> bool, seconds: u64) {

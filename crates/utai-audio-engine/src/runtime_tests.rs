@@ -111,6 +111,31 @@ fn cleanup_cancels_only_jobs_before_their_commit_point() {
         assert_eq!(status.load(Ordering::Acquire), after);
     }
 }
+/// The two failures of a commit: before the rename nothing has changed; after it the new file is there.
+#[test]
+fn an_export_that_is_in_place_has_not_failed() {
+    let folder = std::env::temp_dir().join(format!("audio-commit-test-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let log = Logger::new(&folder, "commit-test", "audio", &"0".repeat(32)).unwrap();
+    let commit = |replaced| {
+        let failure = utai_storage::Failure {
+            path: "out.wav".into(),
+            os_error: 1117,
+            waited: None,
+            replaced,
+        };
+        export::committed("out.wav", Err(failure), &log)
+    };
+    let error = commit(false).unwrap_err();
+    assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
+    assert_eq!(error.params["os_error"], 1117);
+    commit(true).unwrap();
+    let text = fs::read_to_string(log.current_path().unwrap()).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains(r#""evt":"export.flushFailed""#), "{text}");
+    drop(log);
+    fs::remove_dir_all(folder).unwrap();
+}
 fn job(
     thread: Option<thread::JoinHandle<()>>,
     terminal: Arc<Mutex<Option<ExportFinished>>>,

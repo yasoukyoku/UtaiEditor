@@ -51,17 +51,21 @@ const FORMATS: &[Format] = &[Format {
     name: "wav",
     decode: decode_wav,
 }];
+/// For tests: opens the file at once, without waiting for a program that holds it. The engine opens its sources itself.
+pub fn decode_file(path: impl AsRef<Path>) -> Result<Decoded, DecodeError> {
+    decode(File::open(path)?)
+}
 /// The WAV preflight deliberately classifies non-WAVE input as damaged.
 /// Selection is by content policy, never by a possibly misleading extension.
-pub fn decode_file(path: impl AsRef<Path>) -> Result<Decoded, DecodeError> {
-    decode_format(path, "wav")
+pub fn decode(file: File) -> Result<Decoded, DecodeError> {
+    decode_format(file, "wav")
 }
-pub fn decode_format(path: impl AsRef<Path>, format: &str) -> Result<Decoded, DecodeError> {
+pub fn decode_format(file: File, format: &str) -> Result<Decoded, DecodeError> {
     let decoder = FORMATS
         .iter()
         .find(|f| f.name == format)
         .ok_or(DecodeError::NotSupported)?;
-    (decoder.decode)(File::open(path).map_err(DecodeError::from)?)
+    (decoder.decode)(file)
 }
 struct Header {
     rate: u32,

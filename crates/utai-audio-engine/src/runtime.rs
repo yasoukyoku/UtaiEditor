@@ -28,6 +28,7 @@ use utai_ipc::{
 };
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, methods::*, types::*};
+use utai_storage::Waited;
 const TICK: Duration = Duration::from_millis(5);
 const COUNTER_LOG_INTERVAL: Duration = Duration::from_secs(10);
 const DROP_LOG_INTERVAL: Duration = Duration::from_secs(60);
@@ -121,6 +122,9 @@ pub(crate) fn write_log(
         "tap.failed" => "The tap could not write its file.",
         "audio.sendDropped" => "Messages to a peer were dropped because its queue was full.",
         "export.commitUnfinished" => "An export was still committing when audio stopped waiting.",
+        "export.flushFailed" => "An export is in place, but its new name could not be flushed.",
+        "storage.held" => "Another program held a file.",
+        "storage.missing" => "A file of the project is not there.",
         _ => "An audio operation or link failed.",
     };
     let _ = log.log(
@@ -130,6 +134,23 @@ pub(crate) fn write_log(
         fields.as_object().expect("log fields").clone(),
         code,
     );
+}
+/// How long files are held on the machines of users is only known from this line.
+pub(crate) fn log_held(log: &Logger, path: &str, waited: Option<Waited>, ok: bool) {
+    if let Some(Waited {
+        tries,
+        time,
+        os_error,
+    }) = waited
+    {
+        write_log(
+            log,
+            Level::Warn,
+            "storage.held",
+            json!({"path":path,"tries":tries,"waited_ms":time.as_millis() as u64,"os_error":os_error,"ok":ok}),
+            None,
+        );
+    }
 }
 struct Audio {
     log: Arc<Logger>,
@@ -249,7 +270,8 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         }
         let renderer = render::spawn(producer, render.clone(), shared.clone(), stop.clone())
             .map_err(thread_error)?;
-        let loader = loader::spawn(load_receive, send.clone()).map_err(thread_error)?;
+        let loader =
+            loader::spawn(load_receive, send.clone(), log.clone()).map_err(thread_error)?;
         let guardian = match links::guardian(&config, &hello, &registry) {
             Ok(g) => g,
             Err(e) => {

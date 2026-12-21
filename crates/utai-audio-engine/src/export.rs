@@ -3,12 +3,12 @@
 use crate::{
     project::{self, Project},
     rt,
-    runtime::{Input, app_error},
+    runtime::{Input, app_error, log_held, write_log},
     unwind,
 };
 use serde_json::json;
 use std::{
-    fs,
+    fs, io,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
@@ -21,16 +21,15 @@ use utai_audio_wav::{self as wav, Encoder};
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::types::*;
+use utai_storage::{Failure, PATIENCE, Waited};
 pub const EXPORT_LIMIT: usize = 4;
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 pub const RUNNING: u8 = 0;
 pub const CANCELLED: u8 = 1;
 pub const COMMITTING: u8 = 2;
 pub const ENDED: u8 = 3;
-/// Commit rename and temporary-file removal retry sharing errors for at most this long.
-pub const FILE_RETRY: Duration = Duration::from_secs(1);
-/// How long cleanup waits past its deadline for a worker that has passed its commit point:
-/// the retry bound plus a margin for the last attempt and the worker's terminal record.
+/// How long cleanup waits past its deadline for a worker that has passed its commit point: the
+/// patience with a held file plus a margin for the last attempt and the worker's terminal record.
 pub const COMMIT_GRACE: Duration = Duration::from_millis(1200);
 pub struct Job {
     pub serial: u64,
@@ -99,7 +98,7 @@ pub fn no_project() -> ErrorObject {
         "No project has loaded successfully.",
     )
 }
-fn write_error(path: &str, e: std::io::Error) -> Box<ErrorObject> {
+fn write_error(path: &str, e: io::Error) -> Box<ErrorObject> {
     Box::new(app_error(
         ErrorCode::StorageCannotWrite,
         json!({"path":path,"os_error":e.raw_os_error().unwrap_or(0)}),
@@ -121,7 +120,7 @@ pub fn spawn(
         .spawn(move || {
             unwind::outer(|| {
                 let result =
-                    render_caught(|| work(&run, project.as_deref(), &status, &send, serial));
+                    render_caught(|| work(&run, project.as_deref(), &status, &send, serial, &log));
                 let cancelled = status.swap(ENDED, Ordering::AcqRel) == CANCELLED;
                 let (outcome, error) = if cancelled {
                     (Outcome::Cancelled, None)
@@ -150,6 +149,7 @@ fn work(
     status: &AtomicU8,
     send: &mpsc::SyncSender<Input>,
     serial: u64,
+    log: &Logger,
 ) -> Result<(), Box<ErrorObject>> {
     if status.load(Ordering::Acquire) == CANCELLED {
         return Ok(());
@@ -195,48 +195,63 @@ fn work(
     writer
         .finish()
         .map_err(|e| write_error(&run.output_path, e))?;
-    drop(writer);
     if status
         .compare_exchange(RUNNING, COMMITTING, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return Ok(());
     }
-    retry_file(|| fs::rename(&run.temp_path, &run.output_path))
-        .map_err(|e| write_error(&run.output_path, e))?;
-    Ok(())
+    // The writer is still open, so there is no moment in which the file is closed and has not got its name.
+    let replaced = utai_storage::replace(
+        writer.file(),
+        run.temp_path.as_ref(),
+        run.output_path.as_ref(),
+        Instant::now() + PATIENCE,
+    );
+    committed(&run.output_path, replaced, log)
 }
-
-fn retry_file<T>(work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    retry_file_until(Instant::now() + FILE_RETRY, work)
-}
-fn retry_file_until<T>(
-    deadline: Instant,
-    mut work: impl FnMut() -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    loop {
-        match work() {
-            Err(e)
-                if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < deadline =>
-            {
-                thread::sleep(
-                    Duration::from_millis(20)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                )
+/// A failed export means to the user that the file from before is still there. So an export whose file is in place has
+/// succeeded, even when flushing its new name failed; its content was flushed before.
+pub(crate) fn committed(
+    path: &str,
+    replaced: Result<Option<Waited>, Failure>,
+    log: &Logger,
+) -> Result<(), Box<ErrorObject>> {
+    match replaced {
+        Ok(waited) => {
+            log_held(log, path, waited, true);
+            Ok(())
+        }
+        Err(failure) => {
+            log_held(log, path, failure.waited, failure.replaced);
+            if !failure.replaced {
+                return Err(write_error(
+                    path,
+                    io::Error::from_raw_os_error(failure.os_error),
+                ));
             }
-            result => return result,
+            write_log(
+                log,
+                Level::Warn,
+                "export.flushFailed",
+                json!({"path":path,"os_error":failure.os_error}),
+                None,
+            );
+            Ok(())
         }
     }
 }
 pub(crate) fn remove_temp(path: &str, log: &Logger) {
-    remove_temp_until(path, log, Instant::now() + FILE_RETRY);
+    remove_temp_until(path, log, Instant::now() + PATIENCE);
 }
 pub(crate) fn remove_temp_until(path: &str, log: &Logger, deadline: Instant) {
-    if let Err(error) = retry_file_until(deadline.min(Instant::now() + FILE_RETRY), || {
-        fs::remove_file(path)
-    }) && error.kind() != std::io::ErrorKind::NotFound
+    let until = deadline.min(Instant::now() + PATIENCE);
+    let (removed, waited) = utai_storage::retry(until, || fs::remove_file(path));
+    log_held(log, path, waited, removed.is_ok());
+    if let Err(error) = removed
+        && error.kind() != io::ErrorKind::NotFound
     {
-        crate::runtime::write_log(
+        write_log(
             log,
             Level::Warn,
             "export.cleanupFailed",
