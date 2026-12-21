@@ -89,7 +89,7 @@ error-export-range-empty = There is nothing to export: the project or the chosen
 error-export-failed = The export failed, and the audio engine gave no reason.
     .action = Try the export again. If it keeps failing, the details are in the log files.
 
-error-storage-cannot-write = UtaiEditor cannot write { $path } (system error { $os_error }). The folder may not exist, the disk may be full, another program may be using the file, or you may lack permission.
+error-storage-cannot-write = UtaiEditor cannot write { $path } (system error { $os_error }). The folder may not exist, the disk may be full, another program may be using the file, security software may block it, or you may lack permission.
     .action = Check that the folder exists and the disk has free space, close programs that may be using the file, check its permissions and try again.
 
 error-export-format-unsupported = This version cannot export { $format } files with { $bit_depth }-bit { $sample_format } samples.

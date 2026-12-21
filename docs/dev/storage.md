@@ -1,0 +1,113 @@
+# File storage
+
+`crates/utai-storage` holds the rules of ADR-0014, items 10 to 12 and 16, for the files that UtaiEditor writes. It uses
+the standard library only, has no `unsafe` code and depends on no other crate. No program uses it yet.
+
+Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
+repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on
+NTFS is a promise for NTFS only.
+
+## Reading: ok, absent, unreadable
+
+`read(root, file, until)` reads `root/file`. `root` is a folder that is there whenever its drive is, such as the app root.
+
+- `Found`: the bytes, which only a parser gets. A parse that succeeds gives the value and a `Slot`, the right to write
+  the file. A parse that fails gives a `Bad` file, without that right.
+- `Absent`, with a `Slot`: the file is not there, and `root` is. Windows gives the same error 3 for a missing folder and
+  for a missing drive (measured), so the crate looks at `root` after an error 2 or 3.
+- `Unreadable`, with the path and the OS error: everything else, a drive that is gone included. There is no `Slot`, so
+  nothing can be written over the file (ADR-0014 item 11). A `Slot` cannot be made outside the crate.
+
+A file that somebody has open for writing counts as held, not as read: an editor may empty a file and then fill it, and
+what is read in between is neither the old nor the new content.
+
+A file that antivirus software has removed looks absent. Windows does not tell the difference.
+
+## Writing: the old file or the new one
+
+`Slot::write` creates missing folders below the root, never the root itself, and then:
+
+1. opens `<name>.utai-partial` beside the file; same volume, so the rename never copies. The name is always the same: a
+   crash leaves at most this one file, and the next write overwrites it. A second writer gets error 32 and waits;
+2. writes and flushes the content, so that it is on the disk before the name points to it;
+3. renames the partial file over the file, while its handle is still open, so that there is no moment in which it is
+   closed and has not got its name. A program that shares writing can open it all the same (measured); the rename then
+   waits for that program if it does not share deletion;
+4. flushes again, because the new name is metadata, which Windows caches until a flush (documented: "File Caching").
+
+A write that fails before the rename changes nothing and removes its partial file, unless another program holds that
+one; the next write overwrites it. When only the last flush fails, the new content is already there and
+`Failure::replaced` says so.
+
+Microsoft's page "Alternatives to using Transactional NTFS" gives the same order for replacing a document and says for the
+last step: "One method to do this is with the ReplaceFile API". The crate renames instead, because `ReplaceFile` fails when
+there is no target (measured), and when it fails with error 1176, "the replaced file no longer exists" unless a backup
+name was given (documented: `ReplaceFileW`): the old content is gone and the new one is not in its place.
+
+Between two tries of the rename an editor can save the file. So every try first compares the file with what was read,
+and `write` answers `Changed`, without writing, when it differs; the caller reads again. Between the comparison and the
+rename a few microseconds remain in which an edit can be lost.
+
+`replace(file, temp, target, until)` is steps 3 and 4 for a file whose content the caller has written and flushed, with
+no comparison.
+
+What the rename does to the target (measured on NTFS):
+
+| Target | Result |
+| --- | --- |
+| absent, or not open anywhere | replaced; there is no moment without a file |
+| open in a program that shares it for deletion | replaced at once; that program goes on reading the old content |
+| open in a program that does not | error 5 or 32 after the deadline; untouched |
+| read-only, or a folder | error 5 after the deadline; untouched. The write protection is not overridden: somebody set it |
+| a hard link | this name gets the new file; the other names keep the old one |
+| a symbolic link | inferred: the link is replaced and the file that it names is untouched. The test of it runs where the account may create such links, and says so where it may not |
+| owner, rights, creation time and further streams of the old file | those of the new file (inferred) |
+
+Other places:
+
+- **FAT32 and exFAT: not known.** Microsoft's rules for a rename say that "a file cannot be renamed if it has any open
+  handles" (documented: `FILE_RENAME_INFORMATION`). NTFS renames our open file all the same. The source of Microsoft's
+  FAT driver, published as a sample, has no such check for a file, refuses a target that is open anywhere, and
+  answers a read-only target with another error than NTFS (183 instead of 5, inferred from its status code). There
+  is no published source for exFAT.
+- **Network drives: not known** under load. `MoveFileExW` and `FlushFileBuffers` are supported over SMB 3.0 (documented).
+- **A drive that is gone**: error 3 at the first step, and nothing is created.
+
+After a power loss: once `write` or `replace` has returned, content and name are on the disk as far as Windows controls it
+(documented); a disk may ignore a flush (documented: `CreateFileW`). That a power loss *during* the rename leaves the old
+or the new file is believed, not promised by any page that we know. No test covers it, since only a drill that cuts the
+power could.
+
+## Bad files
+
+`Bad::set_aside` renames the file to `<name>.corrupt-<n>` with the first free number. The content stays as it is, and the
+next read finds the file absent. It compares as `write` does, so a file that was repaired in the meantime stays, with the
+answer `Changed`.
+
+## Waiting for other programs
+
+`retry` repeats a call after the errors 5, 32 and 33, every 20 ms until a deadline, and at least once. All steps of one
+operation share the deadline, which is `PATIENCE` (1 s) from its start. These numbers are not measured to be right: in
+1,560 renames straight after writing, with Microsoft Defender on, none was refused (measured on one machine), which says
+that a hold is rare there, not how long one lasts elsewhere. `Waited` gives the number of tries, the time and the last
+error.
+
+Error 5 also means a missing right or a read-only file, where waiting is useless. It is repeated because a rename reports a
+target that is held with 5 (measured). Errors 2 and 3 are not repeated: for a file that may be missing they are the
+normal answer, and waiting would cost a second at each first start.
+
+`retry` sleeps, so it belongs on a thread that no other work waits for.
+
+Windows does not say who holds a file. The texts of `STORAGE_CANNOT_READ` and `STORAGE_CANNOT_WRITE` therefore name
+security software as one possible cause among others (ADR-0014 item 16).
+
+## Items of ADR-0014 without code
+
+| Item | Why there is none |
+| --- | --- |
+| 13, recursive delete with an ownership marker | Nothing that the product installs can be removed yet; the code comes with the first component that can. Two results of a trial for it: the marker has to be deleted last but one and the folder last, and a folder that is empty and has lost its marker has to be removable, or a delete that was interrupted between these two steps can never go on. `remove_dir_all` on the whole folder may delete the marker first |
+| 14, check of the names that we generate | the names that the crate makes add a fixed ending to a name that is already there |
+| 15, models from bytes or through wide-character calls | no model is loaded yet |
+| 5, 18 and 19, checks for writes outside the two roots and in the registry | not written yet |
+
+The crate has no settings yet either: `config/` is empty (ADR-0014 item 1).
