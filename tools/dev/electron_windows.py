@@ -652,6 +652,57 @@ const ticking = setInterval(async () => {
             self.case('a fault in the handler of the pages ends the shell', run, code == 1 and panic
                       and panic[0]['message'] == 'Error: in the handler: [path]' and 'main.cjs:' in str(panic[0]['location']))
 
+        # A fault of the link's own code, in the connection's reading once it is up: the link fails for good, and the
+        # shell keeps its windows, as shell A does.
+        def in_the_link(text):
+            found = 'this.#events.push(...this.#endpoint.feed(chunk));'
+            assert text.count(found) == 1, 'the connection does not read its chunks where it did'
+            return text.replace(found, f'if (this.#state === "up") throw new Error("in the link: {FILE}");\n{found}')
+        # Core's answer to the first request is the first chunk after the hello, unless core sent another before. A
+        # request that the link has taken is answered with its failure; one after it is not sent.
+        page = """(async () => {
+  const failed = "not sent: the shell's link to core failed";
+  let detail;
+  for (let seq = 1; seq <= 40 && detail !== failed; seq++) {
+    detail = (await ask("transport.command", { seq, op: "play" })).error?.data?.englishDetail ?? "answered";
+    if (detail !== failed) await later(250);
+  }
+  say(`then ${detail}`);
+  say(`clock ${await clock()}`);
+})();
+"""
+        changed = self.variant('fault-in-link', change=in_the_link)
+        with Run(self, changed, page) as run:
+            run.start_core(self)
+            failed = run.wait('core.linkFailed')
+            self.case('a fault of the link fails the link and says where', run, failed
+                      and failed[0]['message'] == 'Error: in the link: [path]'
+                      and 'main.cjs:' in str(failed[0]['location']))
+            not_sent = "then not sent: the shell's link to core failed"
+            self.case("then a page's request is not sent", run, run.saw(not_sent))
+            self.case('and the main window still answers', run, run.saw('clock true'))
+            run.close_window()
+            code, events = run.ended()
+            self.case('the shell keeps its windows until the main one is closed, and ends as without a fault', run,
+                      code == 0 and events[-1] == 'window.closed' and 'shell.panic' not in events
+                      and 'core.closed' not in events and events.count('link.stats') == 1
+                      and events.count('core.linkFailed') == 1)
+
+        # What the relay's handler throws is no fault of the link: it ends the shell as any other fault of main.
+        def in_the_relay(text):
+            found = 'return this.#act(this.#relay.onLink(now, event));'
+            assert text.count(found) == 1, 'the hop does not hand the events of the link to the relay where it did'
+            return text.replace(found, f'if (event.kind === "up") throw new Error("in the relay: {FILE}");\n{found}')
+        changed = self.variant('fault-in-relay', change=in_the_relay)
+        with Run(self, changed, 'say("there");\n') as run:
+            run.start_core(self)
+            code, events = run.ended()
+            panic = run.wait('shell.panic', limit=0)
+            self.case("a fault in the relay's handler of the link ends the shell", run, code == 1
+                      and events[-2:] == ['shell.panic', 'link.stats'] and 'core.linkFailed' not in events and panic
+                      and panic[0]['message'] == 'Error: in the relay: [path]'
+                      and 'main.cjs:' in str(panic[0]['location']))
+
     def sandbox(self):
         unguarded = self.variant('window-without-sandbox', change=lambda text: text.replace('sandbox: true', 'sandbox: false'))
         alone = self.variant('no-sandbox', change=lambda text: text.replace('sandbox: true', 'sandbox: false')

@@ -39,6 +39,7 @@ const EVENTS = {
   "core.lost": ["warn", "The connection to core ended."],
   "core.closed": ["info", "The shell closed its connection to core."],
   "link.stats": ["info", "The link ended with its final traffic counts."],
+  "core.linkFailed": ["error", "The link to core ended by a fault of its own code."],
   "core.protocolError": ["warn", "A message of core broke the protocol."],
   "core.notificationDropped": ["warn", "A notification of core is not passed on."],
   "core.requestRefused": ["warn", "A request of core was refused."],

@@ -134,8 +134,9 @@ export interface Shell {
   readonly link: Link;
   /**
    * What the link and the relay told, in a few words and in their order: the events of the link but ticks and core's
-   * messages (`up 1`, `down 1 peerClosed`, `unreachable CODE true`), each report (`link.stats 1`), the lines that the
-   * relay logs (`core.lost`), what it gives a page (`answer error 7`) and the notifications for every window.
+   * messages (`up 1`, `down 1 peerClosed`, `unreachable CODE true`, `failed MESSAGE`), each report (`link.stats 1`),
+   * the lines that the relay logs (`core.lost`), what it gives a page (`answer error 7`) and the notifications for
+   * every window.
    */
   readonly heard: string[];
   readonly events: LinkEvent[];
@@ -213,6 +214,8 @@ function words(event: Exclude<LinkEvent, { kind: "tick" | "core" }>): string {
       return `unreachable ${event.error.code} ${event.permanent}`;
     case "waited":
       return `waited ${event.generation} ${event.ticket}`;
+    case "failed":
+      return `failed ${event.message}`;
   }
 }
 

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Time is made up in all of these tests but one: the timers and performance.now() go on when a test says so.
+// Time is made up in all of these tests but three: the timers and performance.now() go on when a test says so.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import net from "node:net";
 import { Duplex } from "node:stream";
 import test, { afterEach, beforeEach, mock } from "node:test";
-import type { TestContext } from "node:test";
+import type { Mock, TestContext } from "node:test";
 import {
   HANDSHAKE_TIMEOUT_MS,
   PIPE_PREFIX,
@@ -21,7 +21,9 @@ import type {
   SessionStatsResult,
 } from "../../../ui/src/generated/protocol/types.ts";
 import { QpcClock } from "../src/plain/clock.ts";
+import type { CoreSender, Sending } from "../src/plain/connection.ts";
 import { rpcError } from "../src/plain/envelope.ts";
+import type { RpcError } from "../src/plain/envelope.ts";
 import { errorObject } from "../src/plain/errors.ts";
 import { encodeFrame } from "../src/plain/framing.ts";
 import { Link } from "../src/plain/link.ts";
@@ -32,6 +34,8 @@ const REFUSED_MS = 5000;
 const STABLE_MS = 5000;
 const TICK_MS = 250;
 const SEND_WAIT_MS = 100;
+/** How long the stream of an attempt may take to say that it is open. */
+const OPEN_MS = 250;
 /** Longer than everything that the link waits for. */
 const LONG_MS = 15_000;
 
@@ -225,6 +229,8 @@ function words(event: LinkEvent): string {
       return `unreachable ${event.error.code} ${event.permanent}`;
     case "tick":
       return "tick";
+    case "failed":
+      return `failed ${event.message}`;
   }
 }
 
@@ -938,4 +944,388 @@ test("a fault while the connection is up still leaves its report", async () => {
   assert.throws(() => other.link.stop(), /broken on purpose/);
   assert.equal(other.link.stop(), false);
   assert.deepEqual(news(other), ["stats 1"]);
+});
+
+/** What a sender call gives once the link has failed, and when it fails the link itself. */
+const FAILED: Sending = {
+  kind: "refused",
+  error: errorObject("IPC_PEER_GONE", { component: "core" }, "not sent: the shell's link to core failed"),
+};
+const BROKEN = "broken on purpose";
+/** Not a Buffer, so no frame can be cut from it: a fault of the connection's own code. */
+const NOT_A_CHUNK = "not a buffer";
+/** Params that break the connection's encoder, which reads them with Object.entries and rethrows what is not its. */
+const breaking = () => ({
+  get source(): string {
+    throw new Error(BROKEN);
+  },
+});
+/** The same for the refusal of a request of core, whose data the endpoint reads first. */
+const breakingError = (): RpcError => ({
+  code: -32601,
+  message: "no",
+  get data(): RpcError["data"] {
+    throw new Error(BROKEN);
+  },
+});
+/** A stream whose write throws, which no stream of Node's does. */
+function unwritable(): Wire {
+  const wire = new Wire();
+  wire.write = () => {
+    throw new Error(BROKEN);
+  };
+  return wire;
+}
+/** A stream whose destroy throws after it has destroyed itself, which no stream of Node's does. */
+class Sticky extends Wire {
+  override destroy(error?: Error): this {
+    super.destroy(error);
+    throw new Error(BROKEN);
+  }
+}
+/** A stream whose writes fail with an error whose code cannot be read, which no error of Node's does. */
+class Garbled extends Wire {
+  override _write(_chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error) => void): void {
+    const code = {
+      get(): never {
+        throw new Error(BROKEN);
+      },
+    };
+    done(Object.defineProperty(new Error("quotes the path"), "code", code));
+  }
+}
+/** The failure that the link told, and that it told only one. */
+function failure({ events }: Started<unknown>): { message: string; location: string | null } {
+  const failed = events.filter((event) => event.kind === "failed");
+  assert.equal(failed.length, 1, "one failure");
+  return failed[0] ?? assert.fail("no failure");
+}
+/** Real time from here on, and a count of the timers that wait. */
+function realTime(): () => number {
+  mock.timers.reset();
+  mock.restoreAll();
+  return () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+}
+
+test("a chunk that the connection cannot take fails the link once, after the call, with its counts", async () => {
+  const timers = realTime();
+  const before = timers();
+  const started = await up();
+  const wire = last(started);
+  assert.doesNotThrow(() => wire.emit("data", NOT_A_CHUNK));
+  // The counts of the connection that was up come at the fault, as on any close; the failure on a later turn.
+  assert.deepEqual(news(started), ["stats 1"]);
+  assert.equal(started.reports[0]?.stats.byMethod[SESSION_HELLO]?.msgsOut, 1);
+  assert.ok(wire.destroyed);
+  assert.equal(timers(), before, "no timer of the link or of the connection is left");
+  await turn();
+  const { message, location } = failure(started);
+  assert.match(message, /^TypeError: /);
+  assert.match(location ?? "", /^framing\.ts:\d+:\d+$/);
+  await turns();
+  // Nothing more, no other attempt, and the stop has nothing left to report.
+  assert.equal(started.link.stop(), false);
+  assert.deepEqual([news(started), started.attempts, started.reports.length], [[`failed ${message}`], 1, 1]);
+});
+
+test("a stream whose write throws fails the link once, after the call; a connection not up has no counts", async () => {
+  const timers = realTime();
+  const before = timers();
+  const started = start(unwritable);
+  const wire = last(started);
+  // The hello is the first write.
+  assert.doesNotThrow(() => wire.emit("connect"));
+  assert.deepEqual([started.heard, wire.destroyed, timers()], [[], true, before]);
+  await turn();
+  assert.deepEqual(started.heard, [`failed Error: ${BROKEN}`]);
+  assert.match(failure(started).location ?? "", /^link\.test\.ts:\d+:\d+$/);
+  await turns();
+  assert.equal(started.link.stop(), false);
+  assert.deepEqual([started.heard.length, started.attempts, started.reports], [1, 1, []]);
+});
+
+test("a throw of the pipe's opener fails the link, at the start and after a pause", async () => {
+  for (const paused of [false, true]) {
+    const started = start<Wire>(
+      () => {
+        throw new Error(BROKEN);
+      },
+      paused ? [MISSING] : [],
+    );
+    if (paused) {
+      assert.deepEqual(news(started), ["unreachable IPC_CONNECTION_FAILED false"]);
+      mock.timers.tick(100);
+    }
+    // Told neither from start() nor from the timer, but on a later turn.
+    const attempts = paused ? 2 : 1;
+    assert.deepEqual([started.attempts, started.heard], [attempts, []]);
+    await turn();
+    assert.deepEqual(started.heard.splice(0), [`failed Error: ${BROKEN}`]);
+    // No other attempt, and no tick: the link has no timer left.
+    await pass(LONG_MS);
+    assert.deepEqual([started.attempts, started.heard, started.streams.length], [attempts, [], 0]);
+  }
+});
+
+test("a fault after the open and before the connection holds the stream closes the stream", async () => {
+  // The connection cannot read the clock, which it does as it is made, before it listens to the stream.
+  class Broken extends QpcClock {
+    override since(): () => number {
+      throw new Error(BROKEN);
+    }
+  }
+  const opened: Wire[] = [];
+  const heard: string[] = [];
+  const link = new Link(
+    () => {
+      const wire = new Wire();
+      opened.push(wire);
+      return { stream: wire, serverPid: SERVER_PID };
+    },
+    HELLO,
+    RUN,
+    new Broken(process.hrtime.bigint),
+    (event) => heard.push(words(event)),
+    () => heard.push("stats"),
+  );
+  link.start();
+  assert.deepEqual([opened.length, opened[0]?.destroyed, heard], [1, true, []]);
+  await turn();
+  assert.deepEqual(heard, [`failed Error: ${BROKEN}`]);
+  await pass(LONG_MS);
+  assert.deepEqual([opened.length, heard.length], [1, 1]);
+});
+
+test("what the relay's handler or the log throws goes on unchanged; a fault of the link is still told once", async () => {
+  // The handler, with an object and with a value that is none.
+  const started = await up();
+  const wire = last(started);
+  for (const thrown of [new Error("from the relay"), 7]) {
+    started.react = (event) => {
+      if (event.kind === "core") throw thrown;
+    };
+    assert.throws(() => wire.emit("data", notes(1, 1)), (error) => error === thrown);
+    await turns();
+  }
+  started.react = undefined;
+  assert.deepEqual(news(started), [...noted(1, 1, 1), ...noted(1, 1, 1)]);
+  // The log, with the counts of the connection whose stream closes, which tells the end; a frozen error cannot take a
+  // mark.
+  const frozen = Object.freeze(new Error("from the log"));
+  started.onReport = () => {
+    throw frozen;
+  };
+  assert.throws(() => wire.emit("close"), (error) => error === frozen);
+  started.onReport = undefined;
+  // A stream error that is no object, which the connection's own code cannot take: a fault of the same link.
+  assert.doesNotThrow(() => wire.emit("error", null));
+  await turn();
+  assert.deepEqual(news(started), ["stats 1", `failed ${failure(started).message}`]);
+  assert.match(failure(started).message, /^TypeError: /);
+  await pass(LONG_MS);
+  assert.deepEqual([news(started), started.streams.length], [[], 1]);
+  // The log again, here with the counts of a fault that a sender call of the handler meets, so that the throw passes
+  // the guard of that call and the guard of the stream's event around it.
+  const other = inMemory();
+  other.onReport = () => {
+    throw frozen;
+  };
+  other.react = (event) => {
+    if (event.kind === "up") event.sender.notify(LOG_APPENDED, breaking());
+  };
+  last(other).emit("connect");
+  assert.throws(() => last(other).emit("data", answer()), (error) => error === frozen);
+  await turn();
+  assert.deepEqual(news(other), ["up 1", "stats 1", `failed Error: ${BROKEN}`]);
+});
+
+test("what the relay's handler throws as it takes the failure goes on unchanged", async () => {
+  const started = await up();
+  const thrown = new Error("from the relay");
+  started.react = (event) => {
+    if (event.kind === "failed") throw thrown;
+  };
+  // The turns that come up are held here, so that what the turn of the failure throws can be seen.
+  const held: (() => void)[] = [];
+  const later = mock.method(globalThis, "setImmediate", ((run: () => void) => {
+    held.push(run);
+  }) as unknown as typeof setImmediate);
+  try {
+    assert.doesNotThrow(() => last(started).emit("data", NOT_A_CHUNK));
+  } finally {
+    later.mock.restore();
+  }
+  const outcomes = held.map((run) => {
+    try {
+      run();
+      return "ran";
+    } catch (error) {
+      return error;
+    }
+  });
+  assert.ok(outcomes.includes(thrown), "the throw of the handler came out of its turn");
+  assert.deepEqual(outcomes.filter((outcome) => outcome !== "ran" && outcome !== thrown), []);
+  assert.deepEqual(news(started), ["stats 1", `failed ${failure(started).message}`]);
+});
+
+test("a stop cancels a failure not yet told, a fault after a stop tells nothing, a second fault adds nothing", async () => {
+  const stopped = await up();
+  last(stopped).emit("data", NOT_A_CHUNK);
+  assert.equal(stopped.link.stop(), false, "the counts went with the fault");
+  await pass(LONG_MS);
+  assert.deepEqual(news(stopped), ["stats 1"]);
+  // A stream that tells an error that is no object, after the stop.
+  const late = inMemory();
+  late.link.stop();
+  assert.doesNotThrow(() => last(late).emit("error", null));
+  await pass(LONG_MS);
+  assert.deepEqual(late.heard, []);
+  // Faults after the first, before its turn and after it.
+  const twice = await up();
+  last(twice).emit("data", NOT_A_CHUNK);
+  last(twice).emit("error", null);
+  await turn();
+  last(twice).emit("error", null);
+  await pass(LONG_MS);
+  assert.deepEqual(news(twice), ["stats 1", `failed ${failure(twice).message}`]);
+});
+
+test("a sender call of the handler that fails the link is refused; the failure follows on the next turn", async () => {
+  const started = inMemory();
+  const sent: Sending[] = [];
+  started.react = (event) => {
+    if (event.kind !== "up") return;
+    sent.push(event.sender.notify(LOG_APPENDED, breaking()));
+    sent.push(event.sender.notify(LOG_APPENDED, { source: "core", nextOffset: 1 }));
+  };
+  const wire = last(started);
+  wire.emit("connect");
+  assert.doesNotThrow(() => wire.emit("data", answer()));
+  assert.deepEqual([sent, news(started)], [[FAILED, FAILED], ["up 1", "stats 1"]]);
+  await turn();
+  assert.deepEqual(news(started), [`failed Error: ${BROKEN}`]);
+  // Only the hello went out.
+  assert.deepEqual([wire.got.map(({ method }) => method), wire.destroyed], [[SESSION_HELLO], true]);
+});
+
+test("the sender refuses a call that fails the link and every call after it; a request keeps its id", async () => {
+  const breakWith: [string, (core: CoreSender) => unknown, unknown][] = [
+    ["request", (core) => core.request(TASK_LIST, breaking()), { id: 2, sending: FAILED }],
+    ["notify", (core) => core.notify(LOG_APPENDED, breaking()), FAILED],
+    ["refuse", (core) => core.refuse(9, breakingError()), FAILED],
+  ];
+  for (const [name, call, refused] of breakWith) {
+    const started = await up();
+    const core = sender(started);
+    assert.deepEqual(core.request(TASK_LIST, {}), { id: 1, sending: { kind: "sent" } });
+    assert.deepEqual(call(core), refused, name);
+    const next = name === "request" ? 3 : 2;
+    assert.deepEqual(
+      [core.request(TASK_LIST, {}), core.notify(LOG_APPENDED, {}), core.refuse(9, rpcError(-32601, OWNER))],
+      [{ id: next, sending: FAILED }, FAILED, FAILED],
+      name,
+    );
+    await turn();
+    assert.deepEqual(news(started), ["stats 1", `failed Error: ${BROKEN}`], name);
+    assert.deepEqual(last(started).got.map(({ method }) => method), [SESSION_HELLO, TASK_LIST], name);
+  }
+});
+
+test("a fault in a limit of the connection fails the link once, in its timer and in the turn after it", async () => {
+  // The open limit runs out: its timer plans a turn, and that turn closes the stream, which throws here.
+  const closing = start(() => new Sticky());
+  assert.doesNotThrow(() => mock.timers.tick(OPEN_MS));
+  assert.deepEqual(news(closing), []);
+  await turns();
+  assert.deepEqual(news(closing), [`failed Error: ${BROKEN}`]);
+  // Here the timer itself cannot plan its turn.
+  const planning = inMemory();
+  const later = mock.method(
+    globalThis,
+    "setImmediate",
+    (() => {
+      throw new Error(BROKEN);
+    }) as unknown as typeof setImmediate,
+    { times: 1 },
+  );
+  try {
+    assert.doesNotThrow(() => mock.timers.tick(OPEN_MS));
+  } finally {
+    later.mock.restore();
+  }
+  assert.deepEqual(news(planning), []);
+  await turns();
+  assert.deepEqual(news(planning), [`failed Error: ${BROKEN}`]);
+  // No other attempt, and no tick: neither link has a timer left.
+  await pass(LONG_MS);
+  for (const started of [closing, planning]) {
+    assert.deepEqual([started.heard, started.attempts, started.reports], [[], 1, []]);
+    assert.ok(last(started).destroyed);
+  }
+});
+
+test("a fault in the callback of a write fails the link once", async () => {
+  const started = start(() => new Garbled());
+  // The hello is the first write, and its callback runs on a later tick.
+  assert.doesNotThrow(() => last(started).emit("connect"));
+  assert.deepEqual(started.heard, []);
+  await turns();
+  assert.deepEqual(news(started), [`failed Error: ${BROKEN}`]);
+  assert.ok(last(started).destroyed);
+  await pass(LONG_MS);
+  assert.deepEqual([started.heard, started.attempts, started.reports], [[], 1, []]);
+});
+
+test("a fault as the stream ends or closes fails the link once, with the counts of the connection", async () => {
+  for (const name of ["end", "close"]) {
+    // The connection closes the stream when it ends, and that throws here.
+    const started = start(() => new Sticky());
+    await last(started).greet();
+    assert.deepEqual(news(started), ["up 1"], name);
+    assert.doesNotThrow(() => last(started).emit(name), name);
+    assert.deepEqual(news(started), ["stats 1"], name);
+    await turns();
+    assert.deepEqual(news(started), [`failed Error: ${BROKEN}`], name);
+    assert.ok(last(started).destroyed, name);
+    await pass(LONG_MS);
+    assert.deepEqual([started.heard, started.attempts], [[], 1], name);
+  }
+});
+
+test("a fault in the turn that the connection takes for the rest of a chunk fails the link once", async () => {
+  const started = await up();
+  const wire = last(started);
+  wire.write = () => {
+    throw new Error(BROKEN);
+  };
+  // 64 events are handled at once. The 65th, a request of core for a method that does not exist, is handled in the
+  // next turn, and the write of its automatic answer throws.
+  const chunk = Buffer.concat([notes(1, 64), frame({ id: 5, method: "no.such" })]);
+  assert.doesNotThrow(() => wire.emit("data", chunk));
+  assert.deepEqual(news(started), noted(1, 1, 64));
+  await turns();
+  assert.deepEqual(news(started), ["stats 1", `failed Error: ${BROKEN}`]);
+  assert.ok(wire.destroyed);
+  await pass(LONG_MS);
+  assert.deepEqual([started.heard, started.attempts], [[], 1]);
+});
+
+test("a fault in the link's timer while the connection is up fails the link once, with its counts", async () => {
+  // In the first run of the timer, which start() plans, and in the next, which the timer plans itself.
+  for (const runs of [1, 2]) {
+    const started = await up();
+    for (let run = 1; run < runs; run++) mock.timers.tick(TICK_MS);
+    // The timer reads the time to measure how late it is, which throws here once.
+    (performance.now as Mock<typeof performance.now>).mock.mockImplementationOnce(() => {
+      throw new Error(BROKEN);
+    });
+    const name = `run ${runs}`;
+    assert.doesNotThrow(() => mock.timers.tick(TICK_MS), name);
+    assert.deepEqual(news(started), ["stats 1"], name);
+    await turns();
+    assert.deepEqual(news(started), [`failed Error: ${BROKEN}`], name);
+    assert.ok(last(started).destroyed, name);
+    await pass(LONG_MS);
+    assert.deepEqual([started.heard, started.attempts], [[], 1], name);
+  }
 });

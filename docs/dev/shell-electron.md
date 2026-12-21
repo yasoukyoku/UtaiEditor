@@ -71,7 +71,7 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
-| `0` | The main window was closed | `window.closed`, `link.stats`, `core.closed` |
+| `0` | The main window was closed | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed` |
 | `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, the start limit, a second shell, a preload that throws | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
 | `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
@@ -91,10 +91,23 @@ end arrives; the price is that main waits when the guardian does not read.
 - `shell.engineFeatures` (info) is shell B's own: it follows `shell.pinCheck` and lists in `disabled` the features of
   the engine that the shell turns off, today `CalculateNativeWinOcclusion`. The first lines of a start without a link to
   core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`, `core.disabled` and `window.opened`.
-- `shell.policies` and `shell.panic` have sentences of their own. Nine of shell A's events cannot occur here:
-  `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`, `relay.reentered`,
-  `core.linkNotStarted`, `core.linkFailed`, and `window.notClosed`: Electron itself closes a window whose page calls
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Eight of shell A's events cannot
+  occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
+  `relay.reentered`, `core.linkNotStarted`, and `window.notClosed`: Electron itself closes a window whose page calls
   `window.close()`.
+- `core.linkFailed` (error) says that the link's own code threw: the connection, its frames and messages, and the
+  link, run from the stream's events, the callbacks of its writes, its timers, each attempt with the pipe module's open,
+  and the calls with which the relay sends to core. Besides `message` it has `location`, the file, line and column
+  of the first frame of the stack that is not Node's or Electron's own (for an error of a built-in such as `JSON.parse`,
+  the line that called it), or null when what was thrown is no Error or its stack names no such frame. Shell A logs
+  `shell.panic` with the location in the same case, before its
+  `core.linkFailed`; shell B cannot, because `shell.panic` means exit code 1 here. What follows is as in shell A: the
+  link stays down and makes no further attempt, requests at core are answered with "the shell's link to core failed",
+  and every message for core ends with "not sent: the shell's link to core failed", at once from then on. The windows
+  stay open. The `link.stats` of a connection that was up stands at the fault, before `core.linkFailed`; when the main
+  window is closed, the shell ends with exit code 0 and `window.closed` as its last line, with no `link.stats` or
+  `core.closed` after it. An error thrown by what the link calls, the relay's handler (and the windows behind it) or
+  the log, is not one of the link: it ends the shell with `shell.panic` and exit code 1.
 - `core.connected` gives in `peer.pid` the pid of the pipe's server, which the pipe module reads from the handle, as
   shell A does; `link.stats` gives in `peerPid` the pid that core's hello claims, as shell A and the other processes do.
   The two are not compared.
@@ -212,7 +225,8 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
   `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the pages' guards, the network,
   sound, lost renderers, a lost GPU process and the name of its service, two windows sharing core, a page that sends
-  without a pause, a second shell, faults and the sandbox.
+  without a pause, a second shell, faults (one of them in the link's own code, after which the windows stay) and the
+  sandbox.
 
 ## What shell B cannot do
 
@@ -222,7 +236,14 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   program's folder: such a person can change the archive and the program as well.
 - Main has no watch over itself: the start limit is a timer of the thread that may hang.
 - Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
-  the shell again; an error in the link's own code ends it in the same way, where shell A keeps its windows.
+  the shell again.
+- It does not end as shell A does on a fault in a call with which the relay sends to core: here such a fault fails
+  only the link, and the windows stay. In shell A those calls run on the main thread, outside the link thread's
+  `catch_unwind`, so a panic there ends shell A.
+- If `new net.Socket` throws after the pipe module has given a descriptor, the link fails and the descriptor stays open
+  until the shell ends: the shell's code may not use `node:fs` (rule 6 of `docs/dev/ui-audio-lint.md`), and the
+  module has no function that closes one. Only a fault inside Node itself can do this, or an answer of the module
+  that carries a descriptor but has another shape, which would be a defect of the module.
 - Without the accessibility switch above, the engine turns its accessibility on only for the assistive programs that it
   detects. On a test machine a System.Windows.Automation client was detected; which programs find empty windows is not
   settled.

@@ -19,8 +19,10 @@ export type PipeOpen = { readonly stream: Duplex; readonly serverPid: number } |
 /**
  * Turns the module's answer into a stream. `makeSocket` makes the socket of the descriptor; such a socket is connected at
  * once and emits no "connect", so it is emitted here on the next turn, by when the link has listened for it, unless the
- * socket has been destroyed by then. An answer of another shape is a fault of ours, and so is a throw of `makeSocket`:
- * both end the shell as any fault does.
+ * socket has been destroyed by then. An answer of another shape is a fault of ours, and so is one that is no JSON or a
+ * throw of `makeSocket`: the link runs this inside its guard, so each fails the link, and the windows stay (link.ts).
+ * A descriptor that the module gave stays open until the process ends when `makeSocket` throws, or when the answer that
+ * carries it has another shape: this code may not close a file, and the module has no function for it.
  */
 export function pipeOpen(answer: string, makeSocket: (fd: number) => Duplex): PipeOpen {
   const parsed = JSON.parse(answer) as unknown;

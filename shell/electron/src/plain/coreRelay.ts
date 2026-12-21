@@ -12,12 +12,15 @@ import { rpcError, unknownRequest } from "./envelope.ts";
 import type { Envelope, Id } from "./envelope.ts";
 import { errorObject } from "./errors.ts";
 import { FROM_CORE } from "./hop.ts";
+import { LINK_FAILED_NOT_SENT } from "./link.ts";
 import type { LinkEvent } from "./link.ts";
 import type { EventName } from "./log.ts";
 import { SHELL } from "./settings.ts";
 
 /** What core is called in errors. */
 const CORE = "core";
+/** What a request that went out is told when the link fails, in shell A's words. */
+const LINK_FAILED = "the shell's link to core failed";
 /** How long a page's message for core waits for the link while core is starting or being restarted. */
 const HOLD_MS = 5000;
 /** Requests that may wait for core's answers at once; beyond it the oldest is given up. */
@@ -37,7 +40,9 @@ type Link =
   | { readonly kind: "connecting"; readonly last: ErrorObject | null; readonly permanent: false }
   /** The next attempt will meet the same cause, so nothing waits for it. */
   | { readonly kind: "connecting"; readonly last: ErrorObject; readonly permanent: true }
-  | { readonly kind: "up"; readonly generation: number; readonly sender: CoreSender };
+  | { readonly kind: "up"; readonly generation: number; readonly sender: CoreSender }
+  /** The link's own code failed, and the link stays down for good. */
+  | { readonly kind: "failed" };
 
 /** A page's request, by the window, the page and the page's own id. `since` is when it came. */
 interface Waiting {
@@ -89,8 +94,8 @@ export class CoreRelay {
   }
 
   onLink(now: number, event: LinkEvent): Action[] {
-    // After a stop nothing that the link still reports counts.
-    if (this.#link.kind === "off") return [];
+    // After a stop or a failure nothing that the link still reports counts.
+    if (this.#link.kind === "off" || this.#link.kind === "failed") return [];
     return [...this.#expire(now), ...this.#take(now, event)];
   }
 
@@ -118,6 +123,7 @@ export class CoreRelay {
     const link = this.#link;
     if (link.kind === "up") return this.#send(link.sender, held, now);
     if (link.kind === "off") return [fail(held, peerGone(`not sent: no core is configured (${link.reason})`))];
+    if (link.kind === "failed") return [fail(held, peerGone(LINK_FAILED_NOT_SENT))];
     if (link.permanent) return [fail(held, link.last)];
     this.#held.push(held);
     return [];
@@ -173,6 +179,7 @@ export class CoreRelay {
     if (event.kind === "tick") return [];
     if (event.kind === "up") return this.#up(now, event);
     if (event.kind === "unreachable") return this.#unreachable(now, event);
+    if (event.kind === "failed") return this.#failed(now, event);
     const link = this.#link;
     if (link.kind !== "up" || link.generation !== event.generation) return [];
     if (event.kind === "core") return this.#core(now, link.sender, event.event);
@@ -201,6 +208,29 @@ export class CoreRelay {
     this.#link = { kind: "connecting", last: error, permanent: false };
     const told = peerGone(`sent; core ended before answering (${reason}); it may have been carried out`);
     return [log("core.lost", { generation, reason, error, ...counts }), ...ended.map((request) => fail(request, told))];
+  }
+
+  /**
+   * The link has failed for good, as shell A's link thread ends on a panic. Requests at core are answered, oldest
+   * first; then what waits for room ends as not sent, in the order of its tickets, which the connection hands out in
+   * turn, or else what waits for the link, which only waits while the link is not up. From now on every message for
+   * core ends at once, and nothing of the link counts.
+   */
+  #failed(now: number, { message, location }: LinkEvent & { kind: "failed" }): Action[] {
+    const requests = [...this.#pending.values()];
+    const tickets = [...this.#tickets.values()];
+    const held = this.#held;
+    this.#pending.clear();
+    this.#tickets.clear();
+    this.#held = [];
+    this.#link = { kind: "failed" };
+    const notSent = peerGone(LINK_FAILED_NOT_SENT);
+    return [
+      log("core.linkFailed", { message, location }),
+      ...requests.map((request) => fail(request, peerGone(LINK_FAILED))),
+      ...tickets.flatMap((settle) => settle(notSent, now)),
+      ...held.map((message) => fail(message, notSent)),
+    ];
   }
 
   #unreachable(now: number, { error, permanent, attempts }: LinkEvent & { kind: "unreachable" }): Action[] {
