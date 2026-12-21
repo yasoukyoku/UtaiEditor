@@ -7,9 +7,6 @@ mod runtime_access;
 mod server;
 use std::{ffi::OsString, path::PathBuf};
 use utai_ipc::RunId;
-use windows_sys::Win32::System::Diagnostics::Debug::{
-    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
-};
 
 struct Options {
     plan: PathBuf,
@@ -56,16 +53,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     })
 }
 fn main() {
-    // Before anything else: every child inherits the mode (ADR-0027 item 1).
-    // SAFETY: The call has no conditions.
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    }
+    // Before anything else: every child inherits the error mode (ADR-0027 item 1). There is no socket, because the
+    // guardian is the one that writes the dumps of the others and has nobody to write its own.
+    let capture = utai_crash::start(utai_crash::Start { socket: None });
     let options = match parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
         Err(_) => std::process::exit(1),
     };
-    if runtime::run(options).is_err() {
+    if runtime::run(options, &capture).is_err() {
         std::process::exit(1);
     }
 }

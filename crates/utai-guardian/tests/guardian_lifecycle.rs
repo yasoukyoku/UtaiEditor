@@ -287,6 +287,27 @@ fn child_environment_is_filtered_and_redirected() {
 fn diagnostic_child_environment_sets_the_opt_in() {
     environment_case(true);
 }
+#[test]
+fn the_guardian_reports_its_own_crash_capture() {
+    let test = Test::new(60);
+    let app = App::start(&test, vec![], false);
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let lines = app.logs();
+    let captures: Vec<_> = lines
+        .iter()
+        .filter(|line| line["evt"] == "crash.capture")
+        .collect();
+    let [capture] = captures[..] else {
+        panic!("{captures:?}");
+    };
+    assert_eq!(capture["lvl"], "info");
+    // The mode that every child inherits.
+    assert_eq!(capture["f"]["errorMode"], "0x8003");
+    assert_eq!(capture["f"]["handler"], json!({"state": "attached"}));
+    assert_eq!(capture["f"]["channel"], json!({"state": "notConfigured"}));
+    assert_eq!(capture["f"]["leavesDumps"], false);
+    app.cleanup();
+}
 
 fn refused(connection: &utai_ipc::Connection) {
     match connection.wait_ready(Some(Instant::now() + Duration::from_secs(5))) {

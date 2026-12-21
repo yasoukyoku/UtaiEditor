@@ -5,6 +5,7 @@ utai-ipc
 utai-errors
 utai-log
 utai-crash
+utai-crash-format
 utai-supervise
 utai-storage
 # Third-party crates that the guardian reaches through utai-ipc and utai-protocol (serialisation and Windows bindings).
@@ -21,3 +22,17 @@ unicode-ident
 windows-link
 windows-sys
 zmij
+# Third-party crates of crash capture (ADR-0013), which the guardian reaches through utai-crash.
+cfg-if
+crash-context
+crash-handler
+libc
+lock_api
+parking_lot
+parking_lot_core
+scopeguard
+smallvec
+# The same for other systems: the check reads the graph of every target, and a build for Windows has none of these.
+bitflags
+mach2
+redox_syscall

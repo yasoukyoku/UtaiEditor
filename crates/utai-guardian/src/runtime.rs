@@ -16,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use utai_crash::{AfterPanic, PanicEvent, StartReport};
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, types::ErrorObject};
@@ -221,7 +222,40 @@ fn check_runtime_access(shared: &Shared, folder: &std::path::Path) {
         ));
     }
 }
-pub fn run(options: Options) -> Result<(), ()> {
+/// Logs a panic of any thread before the usual report of it goes to stderr. What happens next does not change.
+fn report_panics(shared: &Arc<Shared>) {
+    let shared = shared.clone();
+    utai_crash::report_panics(
+        move |event| {
+            // The guardian has no dump server, so its hook never asks for a dump and has nothing else to say.
+            if let PanicEvent::Panicked { .. } = event {
+                shared.log(
+                    Level::Error,
+                    "guardian.panic",
+                    "A thread of the guardian panicked.",
+                    event.fields(),
+                    None,
+                );
+            }
+        },
+        AfterPanic::PreviousHook,
+    );
+}
+fn log_capture(shared: &Shared, capture: &StartReport) {
+    let level = if capture.complete() {
+        Level::Info
+    } else {
+        Level::Warn
+    };
+    shared.log(
+        level,
+        "crash.capture",
+        "The guardian prepared itself for a crash.",
+        capture.fields(),
+        None,
+    );
+}
+pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
     let logs = options.app_root.join("logs");
     let data = options.app_root.join("data");
     fs::create_dir_all(&logs).map_err(|_| ())?;
@@ -234,7 +268,9 @@ pub fn run(options: Options) -> Result<(), ()> {
         log_failed: AtomicBool::new(false),
         diag: cfg!(feature = "diag") && std::env::var_os("UTAI_DIAG").is_some_and(|v| v == "1"),
     });
+    report_panics(&shared);
     shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":options.plan,"diagnostics":shared.diag}),None);
+    log_capture(&shared, capture);
     let plan = match fs::read(&options.plan) {
         Ok(bytes) => match Plan::parse(&bytes) {
             Ok(plan) => plan,
@@ -441,13 +477,13 @@ fn wait_for_end(child: Child, record: &Record, shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_log_write_failure_does_not_fail_the_plan() {
+    /// A log in a new folder of its own, with this limit for one file.
+    fn shared(limit: u64) -> (PathBuf, utai_ipc::RunId, Arc<Shared>) {
         let run = utai_ipc::RunId::generate().unwrap();
         let folder = std::env::temp_dir().join(format!("guardian-log-test-{run}"));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("test-owned"), b"utai-guardian").unwrap();
-        let log = Logger::with_limit(&folder, "guardian", "guardian", run.as_str(), 1).unwrap();
+        let log = Logger::with_limit(&folder, "guardian", "guardian", run.as_str(), limit).unwrap();
         let shared = Shared {
             log,
             records: Mutex::new(vec![]),
@@ -455,6 +491,61 @@ mod tests {
             log_failed: AtomicBool::new(false),
             diag: false,
         };
+        (folder, run, Arc::new(shared))
+    }
+    #[test]
+    fn a_panic_of_any_thread_is_in_the_log() {
+        let (folder, _, shared) = shared(LOG_ROTATION_BYTES);
+        report_panics(&shared);
+        let ended = thread::Builder::new()
+            .name("test thread".into())
+            .spawn(|| panic!("the test panicked"))
+            .unwrap()
+            .join();
+        drop(std::panic::take_hook());
+        assert!(ended.is_err());
+        let text = fs::read_to_string(shared.log.current_path().unwrap()).unwrap();
+        // Another test that fails meanwhile may add a line.
+        let line = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["f"]["thread"] == "test thread")
+            .unwrap();
+        assert_eq!(line["evt"], "guardian.panic");
+        assert_eq!(line["lvl"], "error");
+        assert_eq!(line["f"]["message"], "the test panicked");
+        assert_eq!(line["f"]["dump"], "noChannel");
+        let location = line["f"]["location"].as_str().unwrap();
+        assert!(location.contains("runtime.rs:"), "{location}");
+        drop(shared);
+        let _ = fs::remove_dir_all(folder);
+    }
+    #[test]
+    fn a_crash_capture_that_lacks_something_is_a_warning() {
+        let (folder, _, shared) = shared(LOG_ROTATION_BYTES);
+        let mut capture = StartReport {
+            inherited_error_mode: 0,
+            error_mode: 0x8003,
+            handler: Ok(()),
+            channel: utai_crash::Channel::NotConfigured,
+        };
+        log_capture(&shared, &capture);
+        capture.handler = Err("the test has none".into());
+        log_capture(&shared, &capture);
+        let text = fs::read_to_string(shared.log.current_path().unwrap()).unwrap();
+        let levels: Vec<_> = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["evt"] == "crash.capture")
+            .map(|line| line["lvl"].clone())
+            .collect();
+        assert_eq!(levels, ["info", "warn"]);
+        drop(shared);
+        let _ = fs::remove_dir_all(folder);
+    }
+    #[test]
+    fn a_log_write_failure_does_not_fail_the_plan() {
+        let (folder, run, shared) = shared(1);
         shared.log(
             Level::Info,
             "test.first",

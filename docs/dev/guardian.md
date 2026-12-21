@@ -4,11 +4,14 @@
 
 The plan is required. The app root defaults to the executable's folder and the
 run id defaults to `RunId::generate`. Invalid arguments exit with 1. The guardian
-sets the error mode `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX`
-before parsing arguments. Its children inherit the mode, which keeps Windows
-Error Reporting away from a crash (ADR-0027 item 1). A child can change its own
-mode; the web engines of the shells do so in some of their processes (ADR-0027,
-Risks).
+starts the crash client ([crash-capture.md](crash-capture.md)) before parsing
+arguments. That sets the error mode
+`SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX`. Its
+children inherit the mode, which keeps Windows Error Reporting away from a crash
+(ADR-0027 item 1). A child can change its own mode; the web engines of the
+shells do so in some of their processes (ADR-0027, Risks). A crash or a panic of
+the guardian itself leaves no dump, because the guardian is the one that writes
+the dumps. A panic is in its log as `guardian.panic`.
 
 A test harness chooses its own run id and passes `--run-id`, so it knows the
 pipe names before the guardian starts. This use of an explicit run id is settled.
@@ -184,10 +187,10 @@ clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
-`proc.started`, `proc.ready`, `proc.readyTimeout`, `proc.startFailed`,
-`proc.ended`, `listener.acceptFailed`, `session.refused`, `session.ended`,
-`session.replyFailed`, `job.memberSkipped` and `shell.runtimeAccess`. Process
-events contain role, instance, PID and `processStartTime`; start failures
+`guardian.panic`, `crash.capture`, `proc.started`, `proc.ready`,
+`proc.readyTimeout`, `proc.startFailed`, `proc.ended`, `listener.acceptFailed`,
+`session.refused`, `session.ended`, `session.replyFailed`, `job.memberSkipped`
+and `shell.runtimeAccess`. Process events contain role, instance, PID and `processStartTime`; start failures
 instead contain role, instance, call and OS error. End events add
 `exitCode`, `exitCodeName`, optional `endClass`, `stdioLogPath` and `lastLogLines`.
 Start failures use `PROC_START_FAILED`; other supervision calls use
