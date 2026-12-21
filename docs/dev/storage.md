@@ -1,7 +1,8 @@
 # File storage
 
-`crates/utai-storage` holds the rules of ADR-0014, items 10 to 12 and 16, for the files that UtaiEditor writes. It uses
-the standard library only, has no `unsafe` code and depends on no other crate. No program uses it yet.
+`crates/utai-storage` holds the rules of ADR-0014, items 10 to 12, 14 and 16, for the files that UtaiEditor writes. It
+uses the standard library only, has no `unsafe` code and depends on no other crate. So far the programs use its check of
+names; no program reads or writes a file through it yet.
 
 Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
 repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on
@@ -101,12 +102,23 @@ normal answer, and waiting would cost a second at each first start.
 Windows does not say who holds a file. The texts of `STORAGE_CANNOT_READ` and `STORAGE_CANNOT_WRITE` therefore name
 security software as one possible cause among others (ADR-0014 item 16).
 
+## Names
+
+`check_name` refuses a file name that Windows reads as something else (ADR-0014 item 14): the device names of Microsoft's
+list (documented: "Naming Files, Paths, and Namespaces") with any extension and in any case, a name that ends with a dot
+or a space, a character that is not allowed, which covers the colon of a stream, and an empty name. It goes by the text
+alone: on Windows 11 `CON.wav` is an ordinary file (measured), on Windows 10 it opens the device, so a test that tries
+the name on a new machine hides the mistake. Its callers are core for the target of an export, which the user chooses,
+the guardian for the instance names of its plan, which become names of log files, and shell A for the files of the UI.
+
+`tools/ci/check_reserved_names.py` holds the names in the repository and in a package to a stricter rule: it refuses
+`COM0` and `LPT0` too, which Microsoft's list does not have.
+
 ## Items of ADR-0014 without code
 
 | Item | Why there is none |
 | --- | --- |
 | 13, recursive delete with an ownership marker | Nothing that the product installs can be removed yet; the code comes with the first component that can. Two results of a trial for it: the marker has to be deleted last but one and the folder last, and a folder that is empty and has lost its marker has to be removable, or a delete that was interrupted between these two steps can never go on. `remove_dir_all` on the whole folder may delete the marker first |
-| 14, check of the names that we generate | the names that the crate makes add a fixed ending to a name that is already there |
 | 15, models from bytes or through wide-character calls | no model is loaded yet |
 | 5, 18 and 19, checks for writes outside the two roots and in the registry | not written yet |
 

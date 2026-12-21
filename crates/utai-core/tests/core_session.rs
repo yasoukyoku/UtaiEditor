@@ -760,6 +760,15 @@ fn export_refusal_failure_and_validation_use_the_assigned_codes() {
             );
         }
     }
+    // Windows would write each of these into something else than the file of that name. An accepted path gets as far as
+    // the check of the range below.
+    for name in ["song:1.wav", "song.wav.", "song.wav ", "NUL.wav", ""] {
+        let mut request = test.export();
+        request.output_path = format!("{}\\{name}", test.folder.0.display());
+        let error = client.call::<ExportStartMethod>(&request).unwrap_err().data;
+        assert_eq!(error.code, "EXPORT_PATH_INVALID", "{name:?}");
+        assert_eq!(error.params["path"], request.output_path);
+    }
     assert_eq!(
         client
             .call::<ExportStartMethod>(&test.export())

@@ -483,6 +483,45 @@ fn a_bad_file_goes_aside_with_its_bytes_unless_it_is_held_or_was_repaired() {
 }
 
 #[test]
+fn names_that_windows_reads_as_something_else_are_refused() {
+    for refused in [
+        "",
+        "a.",
+        "a ",
+        ".",
+        "..",
+        "song:1.wav",
+        "a/b",
+        "a\\b",
+        "a?b",
+        "a\u{1}b",
+        "CON",
+        "nul.txt",
+        "NUL.tar.gz",
+        "aux .txt",
+        "com1",
+        "COM\u{b9}.wav",
+        "LPT9.x",
+    ] {
+        assert!(check_name(refused).is_err(), "{refused:?}");
+    }
+    for taken in [
+        "settings.json",
+        "a b",
+        ".utai",
+        "a.con",
+        "CONSOLE",
+        "COM",
+        "COM0",
+        "COM10",
+        "COM12.wav",
+        "\u{97f3}.wav",
+    ] {
+        assert!(check_name(taken).is_ok(), "{taken:?}");
+    }
+}
+
+#[test]
 fn folders_are_created_below_the_root_but_never_the_root() {
     let work = Work::new();
     slot(&work, "config/deep/a.json")

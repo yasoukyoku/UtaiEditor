@@ -235,9 +235,11 @@ interval before Ended is dispatched; message refusal errors pass through. Export
 errors fail the task; load-project errors become engine status errors.
 Application and IPC errors use `RpcError::application`.
 
-Export validation checks: audio ready, then an absolute output file path with
-no trailing separator and no final `.` or `..` component (splitting on either
-Windows separator), then a nonempty range. Errors are `IPC_PEER_GONE`,
+Export validation checks: audio ready, then an absolute output file path whose
+last component (splitting on either Windows separator) is a file name that
+Windows takes as it stands ([storage.md](storage.md), "Names"), then a nonempty
+range. A name such as `song:1.wav` would otherwise write into a stream of the
+file `song`, and `song.wav.` would replace `song.wav`. Errors are `IPC_PEER_GONE`,
 `EXPORT_PATH_INVALID {path}` and `EXPORT_RANGE_EMPTY`, respectively. The default
 range is `[0, content end)`. No format, no clips, negative start or start at or
 past end is empty. Other format fields pass unchanged to audio.

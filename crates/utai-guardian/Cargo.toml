@@ -22,6 +22,7 @@ utai-errors = { path = "../utai-errors" }
 utai-ipc = { path = "../utai-ipc" }
 utai-log = { path = "../utai-log" }
 utai-protocol = { path = "../utai-protocol" }
+utai-storage = { path = "../utai-storage" }
 utai-supervise = { path = "../utai-supervise" }
 
 [target.'cfg(windows)'.dependencies]

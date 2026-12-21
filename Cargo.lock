@@ -3937,6 +3937,7 @@ dependencies = [
  "utai-log",
  "utai-protocol",
  "utai-stand-in-audio",
+ "utai-storage",
  "windows-sys 0.101.0",
 ]
 
@@ -3989,6 +3990,7 @@ dependencies = [
  "utai-ipc",
  "utai-log",
  "utai-protocol",
+ "utai-storage",
  "utai-supervise",
  "windows-sys 0.101.0",
 ]
@@ -4069,6 +4071,7 @@ dependencies = [
  "utai-ipc",
  "utai-log",
  "utai-protocol",
+ "utai-storage",
  "webview2-com",
  "windows",
 ]
