@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The service without a server: each test calls what minidumper calls, in an order of its own.
+use super::*;
+use crate::crash::tests::{Folder, idle_child, whole_dump};
+use std::{io::Write, time::SystemTime};
+use utai_crash_format::{PANIC_DUMP_CODE, PANIC_DUMPS_MAX, announcement_message, filetime};
+use utai_supervise::Child;
+
+const LONG: Duration = Duration::from_secs(60);
+const SHORT: Duration = Duration::from_millis(200);
+
+struct Bench {
+    handler: Handler,
+    job: Arc<Job>,
+    // Dropped after the job, whose processes use it.
+    folder: Folder,
+}
+
+impl Bench {
+    fn new(limit: Duration) -> Self {
+        let folder = Folder::new();
+        let job = Arc::new(Job::new().unwrap());
+        let voice = Arc::new(Voice::new(folder.shared()));
+        let crashes = folder.path.join("crash");
+        let service = Service::new(folder.shared(), voice, Arc::downgrade(&job), crashes, limit);
+        Self {
+            handler: Handler(Arc::new(service)),
+            job,
+            folder,
+        }
+    }
+
+    /// A child that the guardian knows.
+    fn child(&self, instance: &str) -> (Child, Arc<Record>) {
+        let child = idle_child(&self.job, &self.folder, instance);
+        let entry = json!({"role": "test", "instance": instance, "exe": "test"});
+        let entry = serde_json::from_value(entry).unwrap();
+        let record = Arc::new(Record::new(entry, child.process.clone(), true));
+        let shared = self.folder.shared();
+        shared.records.lock().unwrap().push(record.clone());
+        (child, record)
+    }
+
+    fn announce(&self, announcement: &Announcement) {
+        let message = announcement_message(announcement, "");
+        let without_header = message[8..].to_vec();
+        self.handler
+            .on_message(ANNOUNCEMENT_MESSAGE_KIND, without_header);
+    }
+
+    /// The request comes, and Windows writes a dump of this process.
+    fn dump(&self, pid: u32) {
+        let (mut file, path) = self.handler.create_minidump_file().unwrap();
+        file.write_all(&whole_dump(pid)).unwrap();
+        self.written(file, path);
+    }
+
+    fn written(&self, file: File, path: PathBuf) {
+        self.handler.on_minidump_created(Ok(MinidumpBinary {
+            file,
+            path,
+            contents: None,
+        }));
+    }
+
+    /// The request comes, and the disk is full.
+    fn fail(&self) {
+        drop(self.handler.create_minidump_file().unwrap());
+        let full = io::Error::from_raw_os_error(0x8007_0070_u32.cast_signed());
+        self.handler.on_minidump_created(Err(full.into()));
+    }
+
+    fn events(&self, event: &str) -> Vec<Value> {
+        let lines = self.folder.lines().into_iter();
+        lines
+            .filter(|line| line["evt"] == event)
+            .map(|line| line["f"].clone())
+            .collect()
+    }
+
+    fn files(&self) -> usize {
+        fs::read_dir(self.folder.path.join("crash"))
+            .unwrap()
+            .count()
+    }
+}
+
+fn announcement(child: &Child, trigger: Trigger) -> Announcement {
+    Announcement {
+        trigger,
+        pid: child.process.pid(),
+        thread_id: 1,
+        process_start_time: child.process.process_start_time().parse().unwrap(),
+        request_time: filetime(SystemTime::now()),
+        exception_code: PANIC_DUMP_CODE,
+    }
+}
+
+fn panic(child: &Child) -> Announcement {
+    announcement(child, Trigger::PanicHook)
+}
+
+fn crash(child: &Child) -> Announcement {
+    announcement(child, Trigger::CrashHandler)
+}
+
+/// What became of the only request of this child.
+fn outcome(record: &Record) -> Outcome {
+    let mut taken = record.requests.take(Instant::now());
+    assert_eq!(taken.len(), 1);
+    taken.remove(0).outcome
+}
+
+fn failure(record: &Record) -> Failure {
+    match outcome(record) {
+        Outcome::Failed(failure) => failure,
+        outcome => panic!("{outcome:?}"),
+    }
+}
+
+fn until_ended(child: &Child) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    assert!(child.process.wait_until(deadline).unwrap());
+}
+
+#[test]
+fn processes_whose_dumps_fail_at_once_do_not_answer_for_the_next_one() {
+    let bench = Bench::new(SHORT);
+    let ((a, of_a), (b, of_b), (c, of_c)) = (bench.child("a"), bench.child("b"), bench.child("c"));
+    bench.announce(&panic(&a));
+    bench.announce(&panic(&b));
+    bench.fail();
+    bench.fail();
+    // The dump of the next one takes too long.
+    bench.announce(&panic(&c));
+    let file = bench.handler.create_minidump_file().unwrap();
+    until_ended(&c);
+    drop(file);
+    let cut = io::Error::from_raw_os_error(0x8007_012B_u32.cast_signed());
+    bench.handler.on_minidump_created(Err(cut.into()));
+
+    assert!(a.process.is_running().unwrap() && b.process.is_running().unwrap());
+    let ended = json!({"role": "test", "instance": "c", "pid": c.process.pid(), "limitMs": 200});
+    assert_eq!(bench.events("crash.dumpTimeout"), [ended]);
+    let failed = bench.events("crash.dumpFailed");
+    let numbers: Vec<_> = failed
+        .iter()
+        .map(|fields| fields["error"]["params"]["os_error"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, [112, 112, 1460]);
+    // Nobody can say which of the first two dumps was whose.
+    for fields in &failed[..2] {
+        assert_eq!(fields["error"]["params"]["role"], "unknown");
+        let waiting = fields["waiting"].as_array().unwrap();
+        let instances: Vec<_> = waiting.iter().map(|asker| &asker["instance"]).collect();
+        assert_eq!(instances, ["a", "b"]);
+    }
+    assert_eq!(failed[2]["instance"], "c");
+    let numbers = [&of_a, &of_b, &of_c].map(|record| failure(record).os_error);
+    assert_eq!(numbers, [112, 112, 1460]);
+    assert_eq!(bench.files(), 0);
+}
+
+#[test]
+fn a_dump_that_failed_was_that_of_the_process_that_gets_none_afterwards() {
+    let bench = Bench::new(LONG);
+    let ((a, of_a), (b, of_b)) = (bench.child("a"), bench.child("b"));
+    bench.announce(&panic(&a));
+    bench.announce(&panic(&b));
+    bench.fail();
+    bench.dump(b.process.pid());
+    assert!(matches!(outcome(&of_b), Outcome::Written { .. }));
+    // Its end does not wait for a dump any more.
+    let begun = Instant::now();
+    let taken = of_a.requests.take(begun + LONG);
+    assert!(begun.elapsed() < LONG);
+    assert!(matches!(taken[0].outcome, Outcome::Failed(_)));
+}
+
+#[test]
+fn a_dump_whose_process_the_limit_ended_is_none_whatever_windows_says() {
+    let bench = Bench::new(SHORT);
+    let ((a, of_a), (b, of_b)) = (bench.child("a"), bench.child("b"));
+    bench.announce(&panic(&a));
+    bench.announce(&crash(&b));
+    let (mut file, path) = bench.handler.create_minidump_file().unwrap();
+    // It has crashed, so it goes before the one that would live on.
+    until_ended(&b);
+    assert!(a.process.is_running().unwrap());
+    file.write_all(&whole_dump(b.process.pid())).unwrap();
+    bench.written(file, path);
+    assert_eq!(failure(&of_b).os_error, ERROR_TIMEOUT);
+    assert_eq!(bench.events("crash.dumpFailed")[0]["instance"], "b");
+    assert_eq!(bench.files(), 0);
+    // The other one waits on.
+    bench.dump(a.process.pid());
+    assert!(matches!(outcome(&of_a), Outcome::Written { .. }));
+}
+
+#[test]
+fn a_dump_that_goes_on_after_the_limit_ended_another_process_is_kept() {
+    let bench = Bench::new(SHORT);
+    let ((a, of_a), (b, of_b)) = (bench.child("a"), bench.child("b"));
+    bench.announce(&panic(&a));
+    bench.announce(&panic(&b));
+    let (mut file, path) = bench.handler.create_minidump_file().unwrap();
+    until_ended(&a);
+    file.write_all(&whole_dump(b.process.pid())).unwrap();
+    bench.written(file, path);
+    assert_eq!(bench.events("crash.dumpTimeout")[0]["instance"], "a");
+    assert!(matches!(outcome(&of_b), Outcome::Written { .. }));
+    assert_eq!(outcome(&of_a), Outcome::Accepted);
+}
+
+#[test]
+fn a_request_that_never_comes_leaves_a_suspicion_and_costs_nobody_a_dump() {
+    let bench = Bench::new(LONG);
+    let (c, of_c) = bench.child("c");
+    // Nobody can read this, and no request follows.
+    bench.handler.on_message(9, vec![1, 2, 3]);
+    bench.announce(&crash(&c));
+    bench.fail();
+    let waiting = json!([{"role": "test", "instance": "c", "pid": c.process.pid()}]);
+    assert_eq!(bench.events("crash.dumpFailed")[0]["waiting"], waiting);
+    let failure = failure(&of_c);
+    assert_eq!((failure.call, failure.os_error), ("MiniDumpWriteDump", 112));
+    assert!(failure.detail.ends_with(", for one of 2 requests"));
+    // It may have been the dump of the other one, so this process still gets its own.
+    bench.announce(&crash(&c));
+    bench.dump(c.process.pid());
+    assert!(matches!(outcome(&of_c), Outcome::Written { .. }));
+}
+
+#[test]
+fn an_announcement_is_not_expected_to_have_its_request_for_ever() {
+    let mut state = State::default();
+    for _ in 0..3 {
+        state.expect(None);
+    }
+    state.failed = 1;
+    let now = Instant::now();
+    state.over(now);
+    assert_eq!((state.expected.len(), state.failed), (3, 1));
+    state.expected[2].since = now + REQUEST_WITHIN;
+    state.over(now + REQUEST_WITHIN);
+    assert_eq!((state.expected.len(), state.failed), (1, 0));
+    // As many failed as there were.
+    state.failed = 1;
+    state.over(now);
+    assert_eq!((state.expected.len(), state.failed), (0, 0));
+}
+
+#[test]
+fn only_a_dump_of_the_announced_process_and_thread_gets_a_name() {
+    let bench = Bench::new(LONG);
+    let (c, of_c) = bench.child("c");
+    bench.announce(&crash(&c));
+    let is_shown = |pid, thread_id| {
+        let facts = DumpFacts {
+            bytes: 0,
+            pid,
+            thread_id,
+            exception_code: None,
+            threads: vec![],
+        };
+        let state = bench.handler.0.lock();
+        let waiting = state.waiting().next().unwrap();
+        waiting.is_shown_by(&facts)
+    };
+    let pid = c.process.pid();
+    assert!(is_shown(Some(pid), Some(1)) && is_shown(Some(pid), None));
+    assert!(!is_shown(Some(pid), Some(2)));
+    assert!(!is_shown(Some(pid + 4), Some(1)) && !is_shown(None, Some(1)));
+    // A dump of another process is refused, and the one that waits still gets its own.
+    bench.dump(pid + 4);
+    let refused = json!({"pid": pid + 4, "reason": "notAnnounced", "repeats": 1});
+    assert_eq!(bench.events("crash.requestRefused"), [refused]);
+    assert_eq!(bench.files(), 0);
+    bench.dump(pid);
+    assert!(matches!(outcome(&of_c), Outcome::Written { .. }));
+}
+
+#[test]
+fn the_next_server_expects_nothing_of_the_one_before() {
+    let bench = Bench::new(LONG);
+    let (c, of_c) = bench.child("c");
+    let asked = crash(&c);
+    bench.announce(&asked);
+    let file = bench.handler.create_minidump_file().unwrap();
+    drop(file);
+    assert_eq!(bench.files(), 1);
+    bench.handler.0.reset();
+    assert_eq!(bench.files(), 0);
+    assert!(bench.handler.create_minidump_file().is_err());
+    // The client sends the same bytes again.
+    bench.announce(&asked);
+    bench.dump(c.process.pid());
+    assert!(matches!(outcome(&of_c), Outcome::Written { .. }));
+}
+
+#[test]
+fn a_child_that_ended_before_the_server_read_its_announcement_is_told_so() {
+    let bench = Bench::new(LONG);
+    let (c, of_c) = bench.child("c");
+    let asked = crash(&c);
+    c.process.terminate(5).unwrap();
+    until_ended(&c);
+    bench.announce(&asked);
+    let refused = json!({"pid": c.process.pid(), "reason": "processEnded", "repeats": 1});
+    assert_eq!(bench.events("crash.requestRefused"), [refused]);
+    assert_eq!(outcome(&of_c), Outcome::Refused(Refusal::ProcessEnded));
+    // Its request comes as well and gets no line of its own.
+    assert!(bench.handler.create_minidump_file().is_err());
+    assert_eq!(bench.events("crash.requestRefused").len(), 1);
+}
+
+#[test]
+fn a_process_that_the_guardian_did_not_start_is_unknown_and_has_the_same_limit() {
+    let bench = Bench::new(LONG);
+    let grandchild = idle_child(&bench.job, &bench.folder, "grandchild");
+    for time in 0..=u64::from(PANIC_DUMPS_MAX) {
+        let mut asked = panic(&grandchild);
+        asked.request_time += time;
+        bench.announce(&asked);
+    }
+    let accepted = bench.events("crash.dumpRequested");
+    assert_eq!(accepted.len(), PANIC_DUMPS_MAX as usize);
+    assert_eq!(accepted[0]["role"], "unknown");
+    let refused = &bench.events("crash.requestRefused")[0];
+    assert_eq!(refused["reason"], "panicLimit");
+    bench.dump(grandchild.process.pid());
+    let file = &bench.events("crash.dumpWritten")[0]["file"];
+    assert!(file.as_str().unwrap().starts_with("unknown-"));
+}

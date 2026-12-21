@@ -470,9 +470,9 @@ halves closes the handle and preserves completed writes for the peer. Child
 configuration comes from UTAI_RUN_ID, UTAI_ROLE,
 UTAI_INSTANCE, UTAI_PIPE_GUARDIAN, UTAI_PIPE_CORE, UTAI_PIPE_AUDIO, UTAI_APP_ROOT,
 UTAI_DATA_ROOT, UTAI_LOG_DIR, UTAI_PARENT_PID, UTAI_DIAG and UTAI_CRASH_SOCKET.
-TEMP and TMP point to data/temp. The crash socket uses a short ASCII path in
-data/temp, at most 107 UTF-8 bytes; an invalid path is reported and logged and
-children are recorded as having no crash channel. Dumps still use logs/crash.
+TEMP and TMP point to data/temp. The crash socket has a short name in data/temp,
+and its path at most 107 UTF-8 bytes; a longer one is reported and logged, and
+children are recorded as having no crash channel. Dumps use logs/crash.
 
 Lifecycle is Spawned, InJob, Running, Ready, ShuttingDown, Ended. Readiness means
 core replay complete, audio opened or reported its device, and shell pin checks
@@ -595,9 +595,9 @@ caught a panic and still runs. `dumpFile` is the name of the dump and not its
 path. A crash without a dump has `noDumpReason`, and in `noDumpDetail` an English
 text such as a failed call with its error number. An end without a crash code, a
 request or a dump gets no record. `ProcEnded` has the same reason; its `dumpPath`
-names the dump of the crash handler, or else the last dump of a panic. Nothing
-writes these records, these two fields or a dump yet: this revision only
-describes them.
+names the dump of the crash handler, or else the last dump of a panic. The
+guardian writes the dumps ([crash-capture.md](crash-capture.md)). Nothing writes
+these records or these two fields yet: this revision only describes them.
 
 | `noDumpReason` | Meaning |
 | --- | --- |
@@ -733,9 +733,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   checks any heartbeat deadline, and the shell sends none. The guardian sends no
   `session.shutdown` and no `proc.*` notifications yet.
 - Elsewhere: the guardian restarts no process, the shell included, answers
-  `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state, sets
-  no `UTAI_CRASH_SOCKET` and does not infer the hang or Python-error end
-  classes. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
+  `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
+  does not infer the hang or Python-error end classes. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
   has a WASAPI output that opens at the first Play and a null output for
   tests; `tools/dev/app_root.py` writes a launch plan that starts it;
   core's tests still use the test-only `workers/stand-in-audio`.

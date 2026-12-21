@@ -176,6 +176,98 @@ program that did so three times in an hour. The build script links the test prog
 A socket's path has at most 107 bytes. The tests put theirs into the temporary folder and into the target folder of cargo
 and say so when one is too long.
 
+## The dump server in the guardian
+
+`crates/utai-guardian/src/crash` runs minidumper's server on a thread of its own. The socket is
+`<data root>\temp\c-<run8>.sock`. Its path may have 107 bytes of UTF-8 and need not be ASCII. If the path is longer
+(`CRASH_CHANNEL_PATH_TOO_LONG`) or the server cannot be started (`CRASH_CHANNEL_FAILED`), the run goes on without dumps.
+Every child gets the path in `UTAI_CRASH_SOCKET` while a server listens, and no such variable otherwise; `crashChannel` in
+its `proc.started` says which.
+
+When it starts, the guardian removes the sockets of guardians that did not end in order. It knows them by the name and by
+the refused connection. A socket that somebody listens on belongs to another guardian with the same data folder. That one
+is left alone and reported as `crash.liveSocket`. One that cannot be checked or removed is reported as
+`crash.socketStays`.
+
+### Who gets a dump
+
+A client sends its announcement and the request in one call, but minidumper hands over only the announcement. It asks for a
+file without saying for whom, and then writes the dump of the process that the request names. So the guardian checks twice:
+
+1. When the announcement comes, the process must run, have the announced start time and be in the guardian's job. The
+   guardian holds its handle until the dump is finished, so that Windows gives the pid to no other process meanwhile. A
+   process has `PANIC_DUMPS_MAX` dumps for panics; a crash is never refused for that.
+2. When the dump is finished, `read_dump` says whose it is. Only a dump of an announced process and its thread gets a name.
+
+A request without an accepted announcement is refused before anything is written, unless another process waits for its
+dump in that moment. Then minidumper writes a `.part`, and the second check deletes it.
+
+The name in the file, `role` and `instance` are those of the child that the guardian started. Another process in the job,
+such as a grandchild, is `unknown`.
+
+The dump is written as `<name>.dmp.part`, flushed to the disk, read again and renamed to `<name>.dmp`, all before the
+answer to the client. A dump that failed or cannot be read is deleted. Only when the renaming fails does the whole dump
+stay as `.part`.
+
+A dump that fails does not say whose it was. When several processes ask at once, `crash.dumpFailed` therefore names all
+that waited. Whoever of them gets no dump afterwards has failed. An announcement whose request has not come after 60 s
+(`REQUEST_WITHIN`) no longer counts.
+
+| `reason` of `crash.requestRefused` | Meaning |
+| --- | --- |
+| `malformed` | The announcement cannot be read |
+| `unknownProcess` | No running process has the announced pid and start time, or the check failed (`detail`) |
+| `processEnded` | The child ended before the server read its announcement |
+| `notInJob` | The process does not belong to this guardian |
+| `panicLimit` | The process had its dumps for panics |
+| `notAnnounced` | The request came without an announcement, or for another process or thread than the announced one |
+
+What became of each request is kept with the child until its end (`requests.rs`). A request that is still open when the
+process has ended gets two more seconds and is then logged as `crash.dumpInterrupted`.
+
+### Limits
+
+The server must not hold up the guardian or a process, so everything in it has a limit:
+
+| Limit | Value | What happens then |
+| --- | --- | --- |
+| `DUMP_LIMIT` | 8 s for one dump | Windows stops all threads of a process while it writes the dump, and nothing can call that off. So the guardian ends the process with `hangTerminatedExit` and logs `crash.dumpTimeout`. Windows calls the dump a success then, but parts of it are missing, so it is deleted, and the request fails with `CRASH_DUMP_FAILED` and the Windows error 1460. If several processes wait, one that has crashed is ended before one that panicked, and the next one only if the dump still goes on after 8 s more. The limit lies between `DUMP_WAIT_MS`, after which the client no longer waits, and `heartbeatTimeoutMs` |
+| `STOP_LIMIT` | 2 s for the end of the server | The guardian ends without the thread. The thread holds the job only for the moments of a check, and it can no longer write into the log |
+| `RESTART_DELAY_MIN`, `RESTART_DELAY_MAX` | 0, then 50 ms to 2 s | The pause before a new server. The first one comes at once, because the clients wait only 250 ms. After 60 s without an end it begins at 0 again |
+
+The server ends by itself when a message has the wrong length, or by an error of the socket. All its connections break
+then, and the clients connect again. A client that is connected and silent is normal, so it is never closed.
+
+If the guardian itself is ended while it writes a dump, Windows closes its job, which ends the stopped process and all the
+others. The `.part` and the socket stay behind. The next start removes the socket.
+
+The server believes the processes of the same user as far as Windows does. Such a process can make minidumper reserve up
+to 4 GiB with the length in one message, end the server again and again, or ask for a dump of the guardian itself. That
+one stops all other threads of the guardian, also the one that watches over `DUMP_LIMIT`, and is deleted afterwards.
+
+### Events
+
+| Event | Level | Fields |
+| --- | --- | --- |
+| `crash.channelReady` | info | `path`, `bytes`, `limit` |
+| `crash.channelFailed` | error | `error` |
+| `crash.channelStopped` | warn | `detail`, `repeats` |
+| `crash.channelRestarted` | info | `attempts` |
+| `crash.liveSocket` | warn | `file` |
+| `crash.socketStays` | warn | `path`, `detail` |
+| `crash.dumpRequested` | info | `role`, `instance`, `pid`, `thread`, `exceptionCode`, `trigger`, and `message` for a panic |
+| `crash.dumpWritten` | info | The same without `message`, and `processStartTime`, `file`, `dumpBytes`, `ms` |
+| `crash.dumpFailed` | error | `error`, and the fields of the request if it is clear whose it was, else `waiting` with `role`, `instance` and `pid` of each process that waited |
+| `crash.dumpTimeout` | warn | `role`, `instance`, `pid`, `limitMs`: the guardian ended this process |
+| `crash.dumpInterrupted` | warn | `role`, `instance`, `pid`, `processStartTime`, `trigger` |
+| `crash.requestRefused` | warn | `pid`, `reason`, `repeats`, and `detail` if a call of the check failed |
+| `crash.library` | warn | `library`, `text`, `repeats`: a warning or an error of minidumper or of a crate below it. A refused request gives one as well, "failed to capture minidump: no announcement was accepted" |
+
+An event with `repeats` is logged when it happens and then at most once a minute, for each reason or each statement of a
+crate. `repeats` counts what happened since its last line; what is counted after the last line of a run is not reported.
+The other fields are those of the occurrence that is logged, so a second process that is refused for the same reason within
+a minute is only counted.
+
 ## The test child
 
 `test-child` ends itself in every way of the table above, and by a panic, so that tests see what the client and the

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What keeps the dump server from holding anything up: a limit for a dump, for the end of the server's thread and for the
+//! lines in the log.
+use std::{
+    io, mem,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use utai_protocol::constants::HANG_TERMINATED_EXIT;
+use utai_supervise::Process;
+
+/// An event that repeats is logged when it starts and then at most this often, with its count.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
+
+/// Decides which occurrences of an event get a line.
+#[derive(Default)]
+pub struct Repeats {
+    count: u64,
+    logged: Option<Instant>,
+}
+
+impl Repeats {
+    /// How often the event happened since its last line, if this occurrence gets one.
+    pub fn next(&mut self, now: Instant) -> Option<u64> {
+        self.count += 1;
+        if self
+            .logged
+            .is_some_and(|logged| now.duration_since(logged) < REPORT_EVERY)
+        {
+            return None;
+        }
+        self.logged = Some(now);
+        Some(mem::take(&mut self.count))
+    }
+}
+
+/// Watches over one dump until it is dropped. Windows stops every thread of a process while it writes its dump, and
+/// nothing can call that off. So a dump that takes longer than the limit ends with its process.
+pub struct Watch {
+    ended: Arc<Mutex<Option<u32>>>,
+    _over: Sender<()>,
+}
+
+impl Watch {
+    /// minidumper does not say whose dump it writes. If ending the first process does not help within the limit, the next
+    /// one is ended. `report` gets the place of each one that was ended.
+    pub fn start(
+        processes: Vec<Arc<Process>>,
+        limit: Duration,
+        report: impl Fn(usize) + Send + 'static,
+    ) -> io::Result<Self> {
+        let ended = Arc::new(Mutex::new(None));
+        let (over, is_over) = mpsc::channel::<()>();
+        thread::Builder::new().name("dump limit".into()).spawn({
+            let ended = ended.clone();
+            move || {
+                for (place, process) in processes.iter().enumerate() {
+                    if is_over.recv_timeout(limit) != Err(RecvTimeoutError::Timeout) {
+                        return;
+                    }
+                    // Locked before the end of the process, because the end of its dump follows at once.
+                    let mut ended = ended.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Failing means that the process ended by itself.
+                    if process.terminate(HANG_TERMINATED_EXIT as u32).is_ok() {
+                        *ended = Some(process.pid());
+                        report(place);
+                    }
+                }
+            }
+        })?;
+        Ok(Self { ended, _over: over })
+    }
+
+    /// The pid of the last process that was ended because of its dump.
+    pub fn ended(&self) -> Option<u32> {
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A thread that has only a limited time to end.
+pub struct Worker {
+    stop: Arc<AtomicBool>,
+    running: Receiver<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    /// `work` has to end soon after its argument became true.
+    pub fn start(name: &str, work: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (alive, running) = mpsc::channel::<()>();
+        let thread = thread::Builder::new().name(name.into()).spawn({
+            let stop = stop.clone();
+            move || {
+                // Dropped when the thread ends, also by a panic.
+                let _alive = alive;
+                work(&stop);
+            }
+        })?;
+        Ok(Self {
+            stop,
+            running,
+            thread: Some(thread),
+        })
+    }
+
+    /// Asks the thread to end and says whether it did within the limit. One that did not is left to itself.
+    pub fn stop(&mut self, limit: Duration) -> bool {
+        self.stop.store(true, Ordering::Release);
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        if self.running.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            return false;
+        }
+        let _ = thread.join();
+        true
+    }
+}
+
+/// Waits, but not after `stop` became true.
+pub fn pause(duration: Duration, stop: &AtomicBool) {
+    let end = Instant::now() + duration;
+    while !stop.load(Ordering::Acquire) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        thread::sleep(left.min(Duration::from_millis(10)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crash::tests::{Folder, idle_child};
+    use utai_supervise::{Child, Job};
+
+    #[test]
+    fn an_event_that_repeats_gets_a_line_a_minute_with_its_count() {
+        let mut repeats = Repeats::default();
+        let begin = Instant::now();
+        let lines: Vec<_> = [0, 1, 59, 60, 61, 200]
+            .map(|second| repeats.next(begin + Duration::from_secs(second)))
+            .into();
+        assert_eq!(lines, [Some(1), None, None, Some(3), None, Some(2)]);
+    }
+
+    #[test]
+    fn a_dump_that_takes_too_long_ends_with_its_process() {
+        let folder = Folder::new();
+        let job = Job::new().unwrap();
+        let slow = idle_child(&job, &folder, "slow");
+        let other = idle_child(&job, &folder, "other");
+        let limit = Duration::from_millis(200);
+        // A dump that is over in time ends nothing.
+        let (report, reported) = mpsc::channel();
+        let start = |processes: &[&Child]| {
+            let processes = processes.iter().map(|child| child.process.clone());
+            let report = report.clone();
+            Watch::start(processes.collect(), limit, move |place| {
+                report.send(place).unwrap();
+            })
+            .unwrap()
+        };
+        drop(start(&[&slow]));
+        thread::sleep(2 * limit);
+        assert!(slow.process.is_running().unwrap());
+        assert!(reported.try_recv().is_err());
+
+        let watch = start(&[&slow, &other]);
+        assert_eq!(watch.ended(), None);
+        // The dump goes on after the end of the first one, so it is that of the other one.
+        for place in [0, 1] {
+            assert_eq!(reported.recv_timeout(Duration::from_secs(20)), Ok(place));
+        }
+        assert_eq!(watch.ended(), Some(other.process.pid()));
+        drop(watch);
+        let report = slow.wait_report(|_| false).unwrap();
+        assert_eq!(report.exit_code, HANG_TERMINATED_EXIT as u32);
+    }
+
+    #[test]
+    fn a_thread_that_does_not_end_is_left_after_the_limit() {
+        let mut willing =
+            Worker::start("willing", |stop| pause(Duration::from_secs(60), stop)).unwrap();
+        assert!(willing.stop(Duration::from_secs(20)));
+        assert!(willing.stop(Duration::ZERO));
+
+        let (release, held) = mpsc::channel::<()>();
+        let mut stuck = Worker::start("stuck", move |_| {
+            let _ = held.recv_timeout(Duration::from_secs(60));
+        })
+        .unwrap();
+        let begun = Instant::now();
+        assert!(!stuck.stop(Duration::from_millis(100)));
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        drop(release);
+
+        let mut broken = Worker::start("broken", |_| panic!("the test panicked")).unwrap();
+        assert!(broken.stop(Duration::from_secs(20)));
+    }
+}

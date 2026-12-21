@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     Options,
+    crash::{Channel, Outcome, Requests},
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     runtime_access,
     server::Server,
@@ -16,12 +17,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use utai_crash::{AfterPanic, PanicEvent, StartReport};
+use utai_crash::{AfterPanic, PanicEvent, SOCKET_VARIABLE, StartReport};
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, types::ErrorObject};
 use utai_supervise::{
-    Child, EndReport, Job, Process, Spawn, environment::Environment, exit_code_text,
+    Child, DRAIN_GRACE, EndReport, Job, Process, Spawn, environment::Environment, exit_code_text,
 };
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
@@ -63,8 +64,22 @@ pub struct Record {
     pub process: Arc<Process>,
     pub state: Mutex<State>,
     pub changed: Condvar,
+    /// Whether the dump server listened when the child was started.
+    pub crash_channel: bool,
+    /// What the child asked the dump server for.
+    pub requests: Arc<Requests>,
 }
 impl Record {
+    pub fn new(entry: Entry, process: Arc<Process>, crash_channel: bool) -> Self {
+        Self {
+            entry,
+            process,
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            crash_channel,
+            requests: Arc::default(),
+        }
+    }
     pub fn fields(&self) -> Value {
         json!({"role":self.entry.role,"instance":self.entry.instance,"pid":self.process.pid(),"processStartTime":self.process.process_start_time()})
     }
@@ -106,6 +121,15 @@ pub struct Shared {
     pub diag: bool,
 }
 impl Shared {
+    pub fn new(log: Logger, diag: bool) -> Self {
+        Self {
+            log,
+            records: Mutex::default(),
+            failed: AtomicBool::new(false),
+            log_failed: AtomicBool::new(false),
+            diag,
+        }
+    }
     pub fn log(&self, level: Level, evt: &str, msg: &str, fields: Value, code: Option<&str>) {
         if let Err(error) = self.log.log(
             level,
@@ -154,6 +178,7 @@ fn child_environment(
     entry: &Entry,
     exe_parent: &std::path::Path,
     diag: bool,
+    crash_socket: Option<&str>,
 ) -> Environment {
     let data = options.app_root.join("data");
     let mut env = Environment {
@@ -190,6 +215,9 @@ fn child_environment(
     }
     if diag {
         env.set.push(("UTAI_DIAG".into(), "1".into()));
+    }
+    if let Some(path) = crash_socket {
+        env.set.push((SOCKET_VARIABLE.into(), path.into()));
     }
     if entry.role.0 == "shell" {
         env.set.push((
@@ -261,13 +289,8 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
     fs::create_dir_all(&logs).map_err(|_| ())?;
     fs::create_dir_all(data.join("temp")).map_err(|_| ())?;
     let log = Logger::new(&logs, "guardian", "guardian", options.run.as_str()).map_err(|_| ())?;
-    let shared = Arc::new(Shared {
-        log,
-        records: Mutex::new(vec![]),
-        failed: AtomicBool::new(false),
-        log_failed: AtomicBool::new(false),
-        diag: cfg!(feature = "diag") && std::env::var_os("UTAI_DIAG").is_some_and(|v| v == "1"),
-    });
+    let diag = cfg!(feature = "diag") && std::env::var_os("UTAI_DIAG").is_some_and(|v| v == "1");
+    let shared = Arc::new(Shared::new(log, diag));
     report_panics(&shared);
     shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":options.plan,"diagnostics":shared.diag}),None);
     log_capture(&shared, capture);
@@ -332,6 +355,14 @@ fn supervise(
     let job = Arc::new(Job::new().map_err(|e| shared.failed_call(call_error(e)))?);
     let _server = Server::start(&options.run, shared.clone(), job.clone())
         .map_err(|e| shared.failed_call(e))?;
+    // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
+    let channel = Channel::start(
+        &options.app_root.join("data").join("temp"),
+        &logs.join("crash"),
+        &options.run,
+        shared,
+        &job,
+    );
     let mut waiters = Vec::new();
     for (entry, exe) in resolved {
         let parent = exe.parent().expect("checked before the first start");
@@ -339,7 +370,8 @@ fn supervise(
         if entry.role.0 == "shell" && folder.is_dir() {
             check_runtime_access(shared, &folder);
         }
-        let environment = child_environment(options, &entry, parent, shared.diag);
+        let socket = channel.as_ref().and_then(Channel::socket);
+        let environment = child_environment(options, &entry, parent, shared.diag, socket);
         let mut registered = None;
         let mut started = Instant::now();
         let child = match job.spawn_registered(
@@ -355,12 +387,13 @@ fn supervise(
                 run: options.run.to_string(),
             },
             |process| {
-                let record = Arc::new(Record {
-                    entry: entry.clone(),
-                    process: process.clone(),
-                    state: Mutex::new(State::default()),
-                    changed: Condvar::new(),
-                });
+                let record = Arc::new(Record::new(
+                    entry.clone(),
+                    process.clone(),
+                    socket.is_some(),
+                ));
+                let mut fields = record.fields();
+                fields["crashChannel"] = record.crash_channel.into();
                 let mut records = shared
                     .records
                     .lock()
@@ -370,7 +403,7 @@ fn supervise(
                     Level::Info,
                     "proc.started",
                     "The child process started.",
-                    record.fields(),
+                    fields,
                     None,
                 );
                 started = Instant::now();
@@ -442,7 +475,22 @@ fn supervise(
 }
 /// Waits for the end of one child and logs what is known about it.
 fn wait_for_end(child: Child, record: &Record, shared: &Shared) {
-    match child.wait_report(|deadline| record.session_done(deadline)) {
+    let report = child.wait_report(|deadline| record.session_done(deadline));
+    // The server finishes a dump before the process ends, unless something else ended the process meanwhile.
+    for request in record.requests.take(Instant::now() + DRAIN_GRACE) {
+        if request.outcome == Outcome::Accepted {
+            let mut fields = record.fields();
+            fields["trigger"] = request.announcement.trigger.name().into();
+            shared.log(
+                Level::Warn,
+                "crash.dumpInterrupted",
+                "The child ended before its dump was finished.",
+                fields,
+                None,
+            );
+        }
+    }
+    match report {
         Ok(report) => shared.ended(report),
         Err(e) => {
             shared.failed.store(true, Ordering::Release);
@@ -484,14 +532,7 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("test-owned"), b"utai-guardian").unwrap();
         let log = Logger::with_limit(&folder, "guardian", "guardian", run.as_str(), limit).unwrap();
-        let shared = Shared {
-            log,
-            records: Mutex::new(vec![]),
-            failed: AtomicBool::new(false),
-            log_failed: AtomicBool::new(false),
-            diag: false,
-        };
-        (folder, run, Arc::new(shared))
+        (folder, run, Arc::new(Shared::new(log, false)))
     }
     #[test]
     fn a_panic_of_any_thread_is_in_the_log() {

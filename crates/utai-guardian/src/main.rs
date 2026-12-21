@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The guardian starts first, owns the job's only handle, and exits last.
 #![windows_subsystem = "windows"]
+mod crash;
 mod plan;
 mod runtime;
 mod runtime_access;

@@ -3984,10 +3984,13 @@ version = "0.0.0"
 name = "utai-guardian"
 version = "0.0.0"
 dependencies = [
+ "log",
+ "minidumper",
  "serde",
  "serde_json",
  "static_vcruntime",
  "utai-crash",
+ "utai-crash-format",
  "utai-errors",
  "utai-ipc",
  "utai-log",
