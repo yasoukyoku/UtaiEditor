@@ -41,7 +41,7 @@ All files of one crash lie in `logs/crash` and share the name `<instance>-<YYYYM
 | `.part` | Added to the name of a file while it is written. A file without it is whole |
 
 A name is read from the right, because an instance may hold a `-`. A file whose name is not exactly in this form is not
-ours. Nobody replaces a file: a writer that finds its name taken moves on by one millisecond.
+ours. Nobody replaces the file of another crash: a writer that finds its name taken moves on by one millisecond.
 
 ### The dump reader
 
@@ -207,7 +207,7 @@ such as a grandchild, is `unknown`.
 
 The dump is written as `<name>.dmp.part`, flushed to the disk, read again and renamed to `<name>.dmp`, all before the
 answer to the client. A dump that failed or cannot be read is deleted. Only when the renaming fails, or when the record of
-its process is already written, does the whole dump stay as `.part`.
+its process is already written, does the whole dump stay as `.part` until the next start.
 
 A dump that fails does not say whose it was. When several processes ask at once, `crash.dumpFailed` therefore names all
 that waited. Whoever of them gets no dump afterwards has failed. An announcement whose request has not come after 60 s
@@ -241,8 +241,8 @@ only 16 of its refused requests get a record (`REFUSED_MAX`).
 The guardian writes the records of a child when it has ended, so that its exit code and its last lines are in them. A
 dump that is still being written gets two more seconds. A child that runs on after a panic would make its record wait for
 days, so that one is written 5 seconds after the request (`LIVES_ON`), without an end. If the guardian itself is ended
-before that, the text of the panic is only in the log. Nobody waits for the end of an `unknown` process, so each of its
-requests gets its record when the server is done with it.
+before that, the next start writes a record with what the dump tells, and the text of the panic is only in the log. Nobody
+waits for the end of an `unknown` process, so each of its requests gets its record when the server is done with it.
 
 `proc.ended` has `noDumpReason` if the process ended with a crash that left no dump. The request that belongs to an end is
 that of the crash callback. Without one it is a panic of the last seconds, but only if the exit code can be that of a
@@ -275,6 +275,40 @@ with `processEnded` tells of it.
 A record is written as `.part`, flushed and renamed. If that fails, `crash.recordFailed` says why, and `proc.ended` is
 written all the same.
 
+### What stays in the crash folder
+
+A crash is kept for 30 days, and all crashes together may take 64 MiB (`KEPT_TIME` and `KEPT_BYTES` in `retention.rs`,
+both provisional). The oldest one goes first, with all its files. Its age is the time in its name. The newest one never
+goes for its size. The guardian looks when it starts and each time a process that left a crash has ended and has its
+records; for an `unknown` process, when its records are written. These stay in any case and do not count for the size:
+
+- the crashes of a process of which more can come: it still runs, or one of its records is still to be written;
+- a crash with a `.part`, which may still be written.
+
+A dump that somebody has open stays with its record until the guardian looks again. No other crash goes in its place.
+
+Before that, a start finishes what an earlier run left:
+
+| File | What the start does |
+| --- | --- |
+| `.dmp.part` of more than 30 days, and `.json.part` | It is removed |
+| Any other `.dmp.part` that `read_dump` accepts | It gets its name, or a name with `unknown` if it shows another process than its name says |
+| One that `read_dump` does not accept | It is removed |
+| One that Windows cannot open now | It stays for the next start |
+| A dump without a record | It gets one with what the dump tells: the role is `unknown`, and nothing says how the process ended |
+| A record that says that there is no dump, beside a `.dmp.part` of the same process | It names the dump, and then the dump gets its name. If the record cannot be changed now, both stay for the next start |
+
+Each dump that was finished is reported once as `crash.previousDump`.
+
+The guardian removes only regular files that lie in the folder itself and have exactly one of the names above. It neither
+follows nor removes a link. In two cases it removes and finishes nothing in the whole run:
+
+- The folder or `logs` is a link. The start says so with `crash.folderIsLink`.
+- Another guardian used the same data folder at the start (`crash.liveSocket`), or a socket there could not be checked
+  (`crash.socketStays`). A guardian without a socket, or one whose server is away in that moment, is not seen.
+
+An error does not stop anything.
+
 ### Limits
 
 The server must not hold up the guardian or a process, so everything in it has a limit:
@@ -289,7 +323,8 @@ The server ends by itself when a message has the wrong length, or by an error of
 then, and the clients connect again. A client that is connected and silent is normal, so it is never closed.
 
 If the guardian itself is ended while it writes a dump, Windows closes its job, which ends the stopped process and all the
-others. The `.part` and the socket stay behind. The next start removes the socket.
+others. The `.part` and the socket stay behind. The next start removes the socket and looks into the
+[`.part`](#what-stays-in-the-crash-folder).
 
 The server believes the processes of the same user as far as Windows does. Such a process can make minidumper reserve up
 to 4 GiB with the length in one message, end the server again and again, or ask for a dump of the guardian itself. That
@@ -310,6 +345,9 @@ one stops all other threads of the guardian, also the one that watches over `DUM
 | `crash.dumpFailed` | error | `error`, and the fields of the request if it is clear whose it was, else `waiting` with `role`, `instance` and `pid` of each process that waited |
 | `crash.dumpTimeout` | warn | `role`, `instance`, `pid`, `limitMs`: the guardian ended this process |
 | `crash.recordFailed` | error | `role`, `instance`, `pid`, `error` |
+| `crash.previousDump` | warn | `file`, `instance`, `pid`, `dumpBytes`, and `exceptionCode` if the dump has one |
+| `crash.folderTrimmed` | info, or warn if `failed` is not 0 | `files` and `bytes`: what was removed. `failed`: the files that could be neither removed nor finished |
+| `crash.folderIsLink` | warn | `path` |
 | `crash.requestRefused` | warn | `pid`, `reason`, `repeats`, and `detail` if a call of the check failed |
 | `crash.library` | warn | `library`, `text`, `repeats`: a warning or an error of minidumper or of a crate below it. A refused request gives one as well, "failed to capture minidump: no announcement was accepted" |
 

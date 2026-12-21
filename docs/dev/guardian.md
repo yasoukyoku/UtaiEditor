@@ -350,4 +350,5 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, restart, heartbeat deadlines, retention and the packaged default plan remain outside this implementation.
+Shutdown, restart, heartbeat deadlines, retention of the logs and the packaged default plan remain outside this
+implementation.

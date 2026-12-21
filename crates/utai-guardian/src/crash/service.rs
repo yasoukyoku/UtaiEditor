@@ -6,9 +6,8 @@
 //! names. So a request is served only while an announcement is waiting that passed the check, and the finished dump tells
 //! whose it is.
 use super::{
-    files,
     limits::{Repeats, Watch},
-    records::{Crashes, Who},
+    records::{Crashes, Say, Who},
     requests::{Failure, Outcome, Refusal, Requests},
     voice::Voice,
 };
@@ -390,17 +389,17 @@ impl Service {
             return Err(io::Error::other("no announcement was accepted"));
         };
         let begun = Instant::now();
-        let folder = self.crashes.folder();
-        let started = files::create(folder, &first.asker.instance, &first.announcement).and_then(
-            |(file, part)| match self.watch(&state) {
+        let files = &self.crashes.files;
+        let started = files
+            .create(&first.asker.instance, &first.announcement)
+            .and_then(|(file, part)| match self.watch(&state) {
                 Ok(watch) => Ok((file, part, watch)),
                 Err(error) => {
                     drop(file);
                     let _ = fs::remove_file(part);
                     Err(("CreateThread", error))
                 }
-            },
-        );
+            });
         match started {
             Ok((file, part, watch)) => {
                 state.dump = Some(Dump {
@@ -457,7 +456,8 @@ impl Service {
         };
         self.settle(state);
         let publish = || {
-            let name = files::publish(&part, &owner.asker.instance, &owner.announcement)?;
+            let files = &self.crashes.files;
+            let name = files.publish(&part, &owner.asker.instance, &owner.announcement)?;
             self.log_dump(&owner, &name, facts.bytes, begun);
             Ok(name)
         };
@@ -557,15 +557,14 @@ impl Service {
             role: asker.role.clone(),
             instance: asker.instance.clone(),
             pid: asker.process.pid(),
-            process_start_time: asker.process.process_start_time(),
+            process_start_time: Some(asker.process.process_start_time()),
         };
+        let say: Say<'_> =
+            &|level, evt, msg, fields, code| self.voice.log(level, evt, msg, fields, code);
         for request in asker.requests.done() {
-            if let Err(error) = self.crashes.record(&who, Some(&request), None, &[]) {
-                who.report(&error, |level, evt, msg, fields, code| {
-                    self.voice.log(level, evt, msg, fields, code);
-                });
-            }
+            self.crashes.record(&who, Some(&request), None, &[], say);
         }
+        self.crashes.let_go(who.pid, say);
     }
 }
 

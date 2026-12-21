@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     Options,
-    crash::{Channel, Crashes, End, Ending, Requests, Uptime, Who},
+    crash::{Channel, Crashes, End, Ending, Requests, Say, Uptime, Who, clear_sockets},
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     runtime_access,
     server::Server,
@@ -343,15 +343,12 @@ fn supervise(
     let job = Arc::new(Job::new().map_err(|e| shared.failed_call(call_error(e)))?);
     let _server = Server::start(&options.run, shared.clone(), job.clone())
         .map_err(|e| shared.failed_call(e))?;
-    let crashes = Arc::new(Crashes::new(logs.join("crash")));
+    let temp = options.app_root.join("data").join("temp");
+    let live = clear_sockets(&temp, shared);
+    let crashes = Arc::new(Crashes::new(logs.join("crash"), live.is_empty()));
+    crashes.tidy(&|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code));
     // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
-    let channel = Channel::start(
-        &options.app_root.join("data").join("temp"),
-        &crashes,
-        &options.run,
-        shared,
-        &job,
-    );
+    let channel = Channel::start(&temp, &live, &crashes, &options.run, shared, &job);
     let mut waiters = Vec::new();
     for (entry, exe) in resolved {
         let parent = exe.parent().expect("checked before the first start");
@@ -468,21 +465,16 @@ fn wait_for_end(child: Child, record: &Record, shared: &Shared, crashes: &Crashe
         role: record.entry.role.0.clone(),
         instance: record.entry.instance.clone(),
         pid: record.process.pid(),
-        process_start_time: record.process.process_start_time(),
+        process_start_time: Some(record.process.process_start_time()),
     };
-    let not_written = |error: ErrorObject| {
-        who.report(&error, |level, evt, msg, fields, code| {
-            shared.log(level, evt, msg, fields, code);
-        });
-    };
+    let say: Say<'_> = &|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code);
     // An error comes up again below, where it is reported.
     while matches!(
         record.process.wait_until(Instant::now() + PANICS_EVERY),
         Ok(false)
     ) {
         for request in record.requests.outlived(Instant::now()) {
-            let written = crashes.record(&who, Some(&request), None, &child.last_log_lines());
-            written.unwrap_or_else(&not_written);
+            crashes.record(&who, Some(&request), None, &child.last_log_lines(), say);
         }
     }
     let served = record
@@ -513,9 +505,7 @@ fn wait_for_end(child: Child, record: &Record, shared: &Shared, crashes: &Crashe
         class,
         dump_path,
         no_dump_reason,
-        failures,
-    } = crashes.ended(&who, end, &requests, log_tail);
-    failures.into_iter().for_each(&not_written);
+    } = crashes.ended(&who, end, &requests, log_tail, say);
     let mut fields = record.fields();
     if let Some(code) = exit_code {
         fields["exitCode"] = exit_code_text(code).into();

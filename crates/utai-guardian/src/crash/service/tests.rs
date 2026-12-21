@@ -23,7 +23,7 @@ impl Bench {
         let folder = Folder::new();
         let job = Arc::new(Job::new().unwrap());
         let voice = Arc::new(Voice::new(folder.shared()));
-        let crashes = Arc::new(Crashes::new(folder.path.join("crash")));
+        let crashes = Arc::new(Crashes::new(folder.path.join("crash"), true));
         let service = Service::new(folder.shared(), voice, Arc::downgrade(&job), crashes, limit);
         Self {
             handler: Handler(Arc::new(service)),
@@ -376,6 +376,8 @@ fn a_failure_that_may_be_that_of_another_process_has_a_record_when_it_is_certain
     };
     assert_eq!(of(&one)["noDumpReason"], "writeFailed");
     assert!(of(&two).get("dumpFile").is_some());
+    // Nobody waits for their ends, so nothing of them has to stay when the folder is full.
+    assert!(bench.handler.0.crashes.files.held().is_empty());
 }
 
 #[test]
