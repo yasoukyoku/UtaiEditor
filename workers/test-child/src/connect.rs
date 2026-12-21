@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    commands::{Command, Commands},
+    hang::Hang,
+};
 use std::{
     io,
     os::windows::io::AsRawHandle,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 use utai_ipc::{
@@ -15,13 +20,30 @@ use windows_sys::Win32::{
     System::Threading::{GetCurrentProcess, GetProcessTimes},
 };
 
+/// How often a process looks for new commands.
+const COMMANDS_EVERY: Duration = Duration::from_millis(20);
+
+#[derive(Default)]
 pub struct Options {
+    /// Happens after the first heartbeat, before anything else.
+    hang: Option<Hang>,
+    /// The file with the commands of the test.
+    commands: Option<PathBuf>,
     done: Option<Duration>,
     exit: Option<Duration>,
     /// Asks for `diag.jobMembers` before the timers start.
     ask_members: bool,
     /// When to ask for the access violation of `diag.inject`, which ends the guardian and its job.
     ask_inject: Option<Duration>,
+}
+impl Options {
+    /// A process that never comes back from this, so it has no use for another option.
+    pub fn hanging(hang: Hang) -> Self {
+        Self {
+            hang: Some(hang),
+            ..Self::default()
+        }
+    }
 }
 pub fn timer(text: &str) -> Result<Duration, String> {
     let duration = Duration::from_millis(text.parse().map_err(|_| "invalid timer")?);
@@ -30,19 +52,21 @@ pub fn timer(text: &str) -> Result<Duration, String> {
         .ok_or("timer exceeds the clock range")?;
     Ok(duration)
 }
-pub fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
+/// The options of `connect`. `hang` comes from a mode that does the same after it.
+pub fn parse(hang: Option<Hang>, args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut args = args;
     let mut options = Options {
-        done: None,
-        exit: None,
-        ask_members: false,
-        ask_inject: None,
+        hang,
+        ..Options::default()
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--ask-job-members" if !options.ask_members => options.ask_members = true,
             "--ask-inject-after-ms" if options.ask_inject.is_none() => {
                 options.ask_inject = Some(timer(&args.next().ok_or("missing inject time")?)?)
+            }
+            "--commands" if options.commands.is_none() => {
+                options.commands = Some(args.next().ok_or("missing commands file")?.into())
             }
             "--done-after-ms" if options.done.is_none() => {
                 options.done = Some(timer(&args.next().ok_or("missing done time")?)?)
@@ -243,8 +267,20 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
         ask::<DiagJobMembersMethod>(&connection, &sender, "ask-job-members", &Empty {})?;
     }
     let started = Instant::now();
-    let mut heartbeat = started;
-    let mut seq = 0;
+    let mut beats = Beats {
+        sender: &sender,
+        started,
+        seq: 0,
+    };
+    let mut commands = options.commands.map(Commands::new);
+    if let Some(hang) = options.hang {
+        if let Err(error) = beats.send(None) {
+            return send_failure(&connection, &sender, error);
+        }
+        hang.run().map_err(|error| runtime(&error.to_string()))?;
+    }
+    // None while the process is silent.
+    let mut heartbeat = Some(started);
     loop {
         let now = Instant::now();
         if options
@@ -258,10 +294,25 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             ask::<DiagInjectMethod>(&connection, &sender, "ask-inject", &crash)?;
             continue;
         }
-        if options
+        let mut done = options
             .done
-            .is_some_and(|after| now.duration_since(started) >= after)
-        {
+            .is_some_and(|after| now.duration_since(started) >= after);
+        let command = match &mut commands {
+            Some(commands) => commands.next().map_err(Failure::Runtime)?,
+            None => None,
+        };
+        let mut busy = None;
+        match command {
+            Some(Command::Silent) => heartbeat = None,
+            Some(Command::Beat) => heartbeat = Some(now),
+            Some(Command::Busy(time)) => {
+                busy = Some(time);
+                heartbeat = Some(now);
+            }
+            Some(Command::Done) => done = true,
+            None => {}
+        }
+        if done {
             if let Err(error) =
                 sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait)
             {
@@ -276,27 +327,51 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
         {
             return Ok(0);
         }
-        if now >= heartbeat {
-            seq += 1;
-            if let Err(error) = sender.send_notification::<SessionHeartbeatMethod>(
-                &Heartbeat {
-                    seq,
-                    sent_qpc: started.elapsed().as_nanos().div_euclid(100) as i64,
-                    busy: None,
-                },
-                SendWait::NoWait,
-            ) {
+        if heartbeat.is_some_and(|at| now >= at) {
+            if let Err(error) = beats.send(busy) {
                 return send_failure(&connection, &sender, error);
             }
-            heartbeat = now + Duration::from_millis(HEARTBEAT_INTERVAL_MS);
+            // After an announcement comes the long step.
+            heartbeat = match busy {
+                Some(_) => None,
+                None => Some(now + Duration::from_millis(HEARTBEAT_INTERVAL_MS)),
+            };
         }
-        let mut deadline = heartbeat;
-        let timers = [options.ask_inject, options.done, options.exit];
-        for after in timers.into_iter().flatten() {
-            deadline = deadline.min(started + after);
-        }
-        if let Some(ConnectionEvent::Ended(_)) = connection.next_event(Some(deadline)) {
+        let deadline = [
+            heartbeat,
+            options.ask_inject.map(|after| started + after),
+            options.done.map(|after| started + after),
+            options.exit.map(|after| started + after),
+            commands.is_some().then(|| now + COMMANDS_EVERY),
+        ];
+        let deadline = deadline.into_iter().flatten().min();
+        if let Some(ConnectionEvent::Ended(_)) = connection.next_event(deadline) {
             return Ok(0);
         }
+    }
+}
+struct Beats<'a> {
+    sender: &'a Sender,
+    /// The times of this process count from here, in the 100 ns of its hello.
+    started: Instant,
+    seq: u64,
+}
+impl Beats<'_> {
+    /// `busy` announces a long step of this length.
+    fn send(&mut self, busy: Option<Duration>) -> Result<(), SendError> {
+        self.seq += 1;
+        let ticks = |time: Duration| i64::try_from(time.as_nanos() / 100).unwrap_or(i64::MAX);
+        let sent_qpc = ticks(self.started.elapsed());
+        self.sender.send_notification::<SessionHeartbeatMethod>(
+            &Heartbeat {
+                seq: self.seq,
+                sent_qpc,
+                busy: busy.map(|time| Busy {
+                    reason: "test".into(),
+                    until_qpc: sent_qpc.saturating_add(ticks(time)),
+                }),
+            },
+            SendWait::NoWait,
+        )
     }
 }

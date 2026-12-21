@@ -296,6 +296,8 @@ ADR-0013 item 12 names none and leaves this open:
 | --- | --- |
 | `accessViolation`, `stackOverflow [--thread]`, `heapCorruption`, `fastFail [--code <n>]`, `abort`, `purecall`, `cppException [--rethrow\|--thread]` | Print `trigger <thread id> <trigger>` and crash. [crash-capture.md](crash-capture.md) tells what each one is and how it ends. `--thread` crashes on a second thread, as native code starts them. `--code` is the code of the fast-fail, by default 2 (a failed stack check). `--no-client` crashes without the crash client. |
 | `missingDll` | Not a mode of `test-child` but the program `test-missing-dll`, which Windows cannot start. |
+| `busyLoop`, `holdLock` | Connect like `connect` and send one heartbeat. Then the main thread prints `trigger <thread id> <mode>` and never comes back: it computes, or it holds the loader lock and waits. The other threads run on. |
+| `longNativeCall <ms>` | The same, with the line `trigger <thread id> longNativeCall <ms>`, but the main thread waits in one call of Windows for that time and then goes on like `connect`. Takes the options of `connect`; the timers run during the call. |
 | `floodStdout <bytes>` | Write lines and a final `floodStdout done <bytes>` line. |
 | `spawnGrandchild` | Print `console-window none` or `console-window present`, start an inherited-output, windowless `idle` grandchild (which also prints its console line), then print `grandchild <pid> <creation time>`. |
 | `clockWriter --kind static\|sequence --section <name>` | Publish vector record 42, or the shared `clock_pattern::record(n)` at full speed. Print `ready <name>` and remain alive. |
@@ -313,6 +315,7 @@ These additional modes are test-only and are not added to the contract:
 | `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
 | `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
+| `connect --commands <file>` | Do what the lines of this file say, below. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
 | `idle` | Report console presence on stdout and `idle ready` on stderr, then remain alive. |
 | `idle --exit-after-ms <n>` | The same, but exit zero after that time. Unlike `connect` it does not notice the end of the guardian. |
@@ -322,15 +325,40 @@ These additional modes are test-only and are not added to the contract:
 | `printLines <text>...` | Print each argument as a line on stdout and exit. |
 | `zeroWrite` | Call `WriteFile` directly on stdout with zero bytes, write at least 70000 bytes in lines, print `zeroWrite done` last, and exit zero. |
 
-In every mode without `--no-client` the crash client writes its events to stderr,
-one line each with the name and the fields as JSON: `crash.capture` only when
-something that was asked for is missing, such as a dump server that does not
-answer, and `test.panic` and `crash.panicDump` for a panic.
+A child of the guardian gets no input, so a test that tells one what to do while
+it runs adds lines to the file of `--commands`. A relative path starts at the
+app root. The file may be missing at first. The child looks for a new whole line
+every 20 ms and prints `command <line>` when it has taken one. An unknown command,
+or a file that got shorter, ends it as `runtime-failed`.
 
-Every unknown or unimplemented mode, missing mode and bad argument exits 2;
+| Command | Effect |
+| --- | --- |
+| `silent` | Send no more heartbeats. |
+| `beat` | Send a heartbeat now and one each second from then on. |
+| `busy <ms>` | Send a heartbeat whose `busy` announces a step of this length, and none after it. |
+| `done` | Send done and exit zero, like `--done-after-ms`. |
+
+`test-third-party` of the same package stands in for a program that is not ours,
+such as a resampler or a process of a web engine. It has neither a crash client
+nor a link to the guardian, and it sets no error mode except when it is told to.
+
+| Mode | Effect |
+| --- | --- |
+| `idle` | Remain alive. |
+| `exit <n>` | Exit with this decimal code. |
+| `clearMode [0x<mode>]` | Take `SEM_NOGPFAULTERRORBOX` out of its error mode, or set this mode, and print `error-mode 0x<mode>`. Print the mode again when somebody else has changed it. Then do both once more and remain alive. |
+| `refuse` | Give its process object an empty access list, so that nobody can open it any more, the guardian neither, print `refuse <pid>` and remain alive. A handle from before keeps its rights, and the job still ends it. |
+| `tree <depth> [<mode>]` | Print `tree <depth> <pid>` and start the same with a depth of one less, down to 0. The last process does what the mode says, and all others remain alive. Only a job ends the whole tree. |
+
+In every mode of `test-child` without `--no-client` the crash client writes its
+events to stderr, one line each with the name and the fields as JSON:
+`crash.capture` only when something that was asked for is missing, such as a dump
+server that does not answer, and `test.panic` and `crash.panicDump` for a panic.
+
+In both programs every unknown mode, missing mode and bad argument exits 2;
 command-line errors are printed on stderr. A trigger that does not end the
 process exits 1 and says so on stderr. Connect's results are below; the
-exit-0 and exit-2 cases print nothing on stdout:
+exit-0 and exit-2 cases print nothing about themselves on stdout:
 
 | Printed line or condition | Exit |
 | --- | --- |
@@ -342,20 +370,19 @@ exit-0 and exit-2 cases print nothing on stdout:
 | `ask-job-members ok` or `ask-job-members error <JSON-RPC code> <error code>`, and the same with `ask-inject` | Continue to timers and heartbeats |
 
 These requests use `SendWait::NoWait` from the event thread. A closed
-pipe during a heartbeat or done send waits for `Ended` and exits zero. Other
-contract modes remain unimplemented.
+pipe during a heartbeat or done send waits for `Ended` and exits zero.
 The static clock writer prepares and discards 41 records before its only
 publication. Sequence readers check every field against the same function that
 the IPC stress tests re-export. The wrong-sequence comparison is a positive
 control. The shared function is public, doc-hidden and built unconditionally.
 
-Guardian tests find `test-child.exe` and `test-missing-dll.exe` beside
-`CARGO_BIN_EXE_UtaiEditor`. Supervisor tests find the profile folder above their
+Guardian tests find `test-child.exe`, `test-missing-dll.exe` and
+`test-third-party.exe` beside `CARGO_BIN_EXE_UtaiEditor`. Supervisor tests find the profile folder above their
 test executable. The pinned Cargo can put tests under
 `build/<package>/<hash>/out`, so the lookup recognizes both layouts and checks
 only the profile folder. Missing executables fail with
 `cargo build -p utai-test-child`. Select `-p utai-test-child` with guardian tests
-so that Cargo builds both before execution, including in an empty target folder.
+so that Cargo builds all of them before execution, including in an empty target folder.
 Tests use separate marked app roots, held process guards, bounded waits and
 watchdogs that terminate only their own processes. Successful roots are removed;
 failed roots remain for inspection. Heavy tests share a poison-tolerant mutex.
