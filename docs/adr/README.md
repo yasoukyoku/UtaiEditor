@@ -16,10 +16,10 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0008](0008-native-audio-engine.md) | Native audio engine | Accepted |
 | [0009](0009-utau-support.md) | UTAU support | Accepted |
 | [0010](0010-gpu-lanes-and-device-registry.md) | GPU lanes and device registry | Accepted |
-| [0011](0011-python-runtime.md) | Python runtime | Accepted |
+| [0011](0011-python-runtime.md) | Python runtime | Accepted; item 13 superseded by ADR-0027 |
 | [0012](0012-safe-model-import.md) | Safe model import | Accepted |
-| [0013](0013-crashes-errors-and-logging.md) | Crashes, errors and logging | Accepted |
-| [0014](0014-storage-and-portability.md) | Storage and portability | Accepted |
+| [0013](0013-crashes-errors-and-logging.md) | Crashes, errors and logging | Accepted; items 5 and 7 superseded by ADR-0027 |
+| [0014](0014-storage-and-portability.md) | Storage and portability | Accepted; item 18 superseded by ADR-0027 |
 | [0015](0015-ui-shell-and-windowing.md) | UI shell and windowing | Accepted |
 | [0016](0016-design-system-i18n-and-fonts.md) | Design system, i18n and fonts | Accepted; items 4, 6 and 18 superseded by ADR-0022; item 14 superseded by ADR-0023 |
 | [0017](0017-licensing.md) | Licensing | Accepted |
@@ -32,5 +32,6 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0024](0024-msvc-toolset-and-sdk-versions.md) | MSVC toolset and Windows SDK versions are reported, not pinned | Accepted; item 2 superseded by ADR-0025 |
 | [0025](0025-hybrid-c-runtime.md) | Hybrid C runtime for the guardian, core and audio engine | Accepted |
 | [0026](0026-crash-capture-crates.md) | The crates of crash capture | Accepted |
+| [0027](0027-no-windows-error-reports.md) | Our crashes do not go to Windows Error Reporting | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).

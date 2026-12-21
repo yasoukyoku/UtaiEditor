@@ -1,6 +1,6 @@
 # ADR-0014: Storage and portability
 
-- Status: Accepted
+- Status: Accepted; item 18 superseded by ADR-0027
 - Date: 2026-12-06
 
 ## Context
@@ -84,7 +84,7 @@ Honest boundaries
     - Windows ML execution-provider installs (an optional accelerator on Windows 11 24H2 and later only);
     - antivirus, Prefetch, and third-party libraries that ask Windows for known folders;
     - the optional installer's uninstall registry entry and Start menu entry.
-18. The portable zip writes no registry entries. The single exception is the WER value of ADR-0013, which exists only while the app runs and is removed on clean exit.
+18. The portable zip writes no registry entries. The single exception is the WER value of ADR-0013, which exists only while the app runs and is removed on clean exit. (superseded by ADR-0027)
 19. "Nothing on the system drive" is guarded by audit. On a clean virtual machine, `%USERPROFILE%` (including `%APPDATA%` and `%LOCALAPPDATA%`), the default user temp folder (`%TEMP%`) and `%PROGRAMDATA%` are snapshotted before and after each component's smoke test. A new file is a failure. Writes that cannot be stopped are written into the documentation.
 
 ## Consequences
@@ -96,7 +96,6 @@ Honest boundaries
 - Each new library or GPU runtime brings new cache variables to find. The outside-root test and the clean-VM audit, run for every component, are the guard.
 - The three-state read rule changes failure behaviour across the code: a data root on an unplugged drive is unreachable, not an empty library, and nothing writes into it.
 - Antivirus retries delay the final error by a bounded time.
-- The registry exception of ADR-0013 means "no registry" holds for persistent state only. After a crash the WER value stays behind until the next clean exit.
 - The shell choice (ADR-0015) adds its own limits: a Fixed Version WebView2 needs ACL grants on Windows 10, and from runtime 159 on Windows 11 as well. The grants may not survive moving the folder (inferred), and the runtime cannot run from a network path. Whether a program folder on FAT or exFAT, which have no ACLs, works with a Fixed Version runtime is untested (ADR-0015, Risks); the relocation test must include a FAT or exFAT program folder.
 - Tests need CJK and space paths, reserved names and exFAT volumes, because the developer machine hides these failures.
 
@@ -117,7 +116,7 @@ Honest boundaries
 - How the new location of a data root that was moved to another drive is recorded, and what the app shows when it is unreachable (v2 showed a warning toast).
 - Whether the ASCII, no-space and NTFS rules apply only to the data root or to the whole app root, and whether the app offers to place only the data root elsewhere when the rest of the app root fails them.
 - How the clean-VM audit treats writes that are documented as unstoppable (for example a list of allowed paths).
-- Registry auditing. Today no check guards item 18: the outside-root test and the clean-VM audit look at files only. One option is an HKCU diff before and after each smoke test, with the WER value of ADR-0013 allowed only while the app runs.
+- Registry auditing. Today no check guards the rule of ADR-0027 item 3: the outside-root test and the clean-VM audit look at files only. One option is an HKCU diff before and after each smoke test.
 - Whether the guardian itself uses any temp folder (dump writing, update staging), and if so that it uses `data/temp`. Item 4 covers child processes only.
 - A reserved-name check for shipped and packaged names. The v2 incident was a shipped folder, not a generated name, so item 14 alone would not have caught it.
 - Retry counts and back-off for antivirus interference.
