@@ -341,7 +341,8 @@ fn grant(path: &Path, is_folder: bool, sids: &[Local]) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::{os::windows::process::CommandExt, process::Command};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     /// Everybody has every access and nothing is inherited from the folder of the test.
     const OPEN: &str = "D:P(A;OICI;FA;;;WD)";
@@ -617,6 +618,8 @@ mod tests {
             let made = Command::new("cmd")
                 .args(["/c", "mklink", "/J"])
                 .args([from, to])
+                // With a console of its own: now and then a Ctrl+C in that of the tests ended it.
+                .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .unwrap();
             assert!(made.status.success(), "{made:?}");
