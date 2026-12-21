@@ -6,11 +6,12 @@ mod limits;
 mod reason;
 mod records;
 mod requests;
+mod retention;
 mod service;
 mod voice;
 
 pub use limits::Uptime;
-pub use records::{Crashes, End, Ending, Who};
+pub use records::{Crashes, End, Ending, Say, Who};
 pub use requests::Requests;
 
 use crate::runtime::{Shared, error};
@@ -23,7 +24,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -67,16 +68,17 @@ pub struct Channel {
 }
 
 impl Channel {
-    /// Opens the socket in the folder `temp` and serves it until the end. A failure is in the log, and the run goes on
-    /// without a server.
+    /// Opens the socket in the folder `temp` and serves it until the end. `live` are the sockets there on which others
+    /// listen. A failure is in the log, and the run goes on without a server.
     pub fn start(
         temp: &Path,
+        live: &[String],
         crashes: &Arc<Crashes>,
         run: &RunId,
         shared: &Arc<Shared>,
         job: &Arc<Job>,
     ) -> Option<Self> {
-        Self::open(temp, crashes, run, shared, job)
+        Self::open(temp, live, crashes, run, shared, job)
             .map_err(|error| {
                 shared.log(
                     Level::Error,
@@ -91,6 +93,7 @@ impl Channel {
 
     fn open(
         temp: &Path,
+        live: &[String],
         crashes: &Arc<Crashes>,
         run: &RunId,
         shared: &Arc<Shared>,
@@ -98,7 +101,7 @@ impl Channel {
     ) -> Result<Self, ErrorObject> {
         let path = socket_path(temp, run)?;
         let bytes = path.len();
-        if clear_sockets(temp, shared).contains(&path) {
+        if live.contains(&path) {
             return Err(channel_failed(
                 "bind",
                 WSAEADDRINUSE as u32,
@@ -294,8 +297,8 @@ fn plain(path: &Path) -> &Path {
 }
 
 /// Removes the sockets that guardians left behind that did not end in order, and returns the paths at which one still
-/// listens.
-fn clear_sockets(temp: &Path, shared: &Shared) -> Vec<String> {
+/// listens, or may do so.
+pub fn clear_sockets(temp: &Path, shared: &Shared) -> Vec<String> {
     let stays = |path: &Path, failure: Failure| {
         shared.log(
             Level::Warn,
@@ -306,40 +309,40 @@ fn clear_sockets(temp: &Path, shared: &Shared) -> Vec<String> {
         );
     };
     let mut live = Vec::new();
-    let mut left = Vec::new();
-    let entries = fs::read_dir(plain(temp))
-        .map_err(|error| stays(temp, Failure::new("FindFirstFileW", &error)));
-    for entry in entries.into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        if !name.to_str().is_some_and(is_socket_name) {
-            continue;
-        }
-        let path = entry.path();
+    let mut is_dead = |path: &PathBuf| {
         match Connection::probe(path.as_os_str()) {
-            Probe::Refused => left.push(path),
-            Probe::Live => {
-                shared.log(
-                    Level::Warn,
-                    "crash.liveSocket",
-                    "Another guardian uses the same data folder.",
-                    json!({"file": name.to_string_lossy()}),
-                    None,
-                );
-                live.extend(path.into_os_string().into_string());
-            }
+            Probe::Refused => return true,
+            Probe::Live => shared.log(
+                Level::Warn,
+                "crash.liveSocket",
+                "Another guardian uses the same data folder.",
+                json!({"file": path.file_name().map(OsStr::to_string_lossy)}),
+                None,
+            ),
             // Neither ours to use nor known to be dead.
             Probe::Other(error) => {
                 let error = io::Error::from_raw_os_error(error);
-                stays(&path, Failure::new("connect", &error));
+                stays(path, Failure::new("connect", &error));
             }
         }
-    }
+        live.push(path.to_string_lossy().into_owned());
+        false
+    };
+    let entries = fs::read_dir(plain(temp))
+        .map_err(|error| stays(temp, Failure::new("FindFirstFileW", &error)));
+    let mut left: Vec<_> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_socket_name))
+        .map(|entry| entry.path())
+        .filter(&mut is_dead)
+        .collect();
     if !left.is_empty() {
         thread::sleep(SECOND_LOOK);
+        left.retain(is_dead);
         for path in left {
-            if Connection::probe(OsStr::new(&path)) == Probe::Refused
-                && let Err(error) = fs::remove_file(&path)
-            {
+            if let Err(error) = fs::remove_file(&path) {
                 stays(&path, Failure::new("DeleteFileW", &error));
             }
         }

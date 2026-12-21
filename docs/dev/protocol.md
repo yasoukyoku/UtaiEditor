@@ -585,9 +585,11 @@ t, lvl, role, pid, tid, run, evt, msg, f and optional code, task, qpc. Timestamp
 carry local UTC offset and milliseconds. Candidate rotation is 16 MiB; retention,
 stdio placement, run sentinels and shell logging route need measurements. Raw
 device/path values versus escaped non-ASCII values remain a logging choice.
-Dump sidecars carry identity, exit decoding, trigger, log tail and size; caps,
-retention and dump flags remain open. Dumps may contain sensitive application
-data and stay within the project's controlled storage.
+Dump sidecars carry identity, exit decoding, trigger, log tail and size. How long
+and how much is kept is provisional
+([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)); dump flags
+remain open. Dumps may contain sensitive application data and stay within the
+project's controlled storage.
 
 `DumpMetadata` is the record of one crash. Only role, pid and logTail are always
 there; any other field that is absent is not known, as the end of a process that

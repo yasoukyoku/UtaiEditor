@@ -29,6 +29,12 @@ impl Folder {
         self.shared.clone()
     }
 
+    /// Writes into the log.
+    pub fn say(&self) -> impl Fn(Level, &str, &str, Value, Option<&str>) + use<> {
+        let shared = self.shared();
+        move |level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code)
+    }
+
     /// The lines of the log so far.
     pub fn lines(&self) -> Vec<Value> {
         fs::read_to_string(self.shared.log.current_path().unwrap())
@@ -40,7 +46,7 @@ impl Folder {
     }
 
     /// Without what the crates say: they have one logger for the process, so it can come from the server of another test.
-    fn own_lines(&self) -> Vec<Value> {
+    pub fn own_lines(&self) -> Vec<Value> {
         let mut lines = self.lines();
         lines.retain(|line| line["evt"] != "crash.library");
         lines
@@ -62,8 +68,9 @@ impl Folder {
     }
 
     fn try_channel(&self, job: &Arc<Job>) -> Option<Channel> {
-        let crashes = Arc::new(Crashes::new(self.path.join("crash")));
-        Channel::start(&self.path, &crashes, &self.run, &self.shared, job)
+        let live = clear_sockets(&self.path, &self.shared);
+        let crashes = Arc::new(Crashes::new(self.path.join("crash"), live.is_empty()));
+        Channel::start(&self.path, &live, &crashes, &self.run, &self.shared, job)
     }
 
     fn channel(&self, job: &Arc<Job>) -> Channel {
@@ -285,8 +292,10 @@ fn a_socket_that_cannot_be_checked_or_removed_is_in_the_log() {
         .open(&held)
         .unwrap();
     let none = folder.path.join("none");
-    clear_sockets(&folder.path, &folder.shared);
-    clear_sockets(&none, &folder.shared);
+    // Another guardian may use the one that cannot be checked.
+    let live = clear_sockets(&folder.path, &folder.shared);
+    assert_eq!(live, [guarded.to_str().unwrap()]);
+    assert!(clear_sockets(&none, &folder.shared).is_empty());
     let said: Vec<_> = folder
         .own_lines()
         .iter()

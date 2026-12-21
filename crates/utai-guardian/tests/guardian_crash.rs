@@ -16,8 +16,8 @@ use support::*;
 use utai_crash::{Connection, DUMP_WAIT_MS, DumpOutcome};
 use utai_crash_format::{
     Announcement, DUMP_SUFFIX, DumpFacts, PANIC_DUMP_CODE, RECORD_SUFFIX, SOCKET_PATH_MAX_BYTES,
-    Trigger, announcement_message, crash_frame, crash_request, filetime, panic_frame, parse_stem,
-    read_dump,
+    TICKS_PER_MS, Trigger, announcement_message, crash_frame, crash_request, filetime, panic_frame,
+    parse_stem, read_dump, stem,
 };
 use utai_ipc::RunId;
 use utai_protocol::{runtime::decode, types::DumpMetadata};
@@ -125,12 +125,13 @@ fn record(app: &App, name: &str) -> Value {
 
 /// The records of the crashes of this child, the oldest first.
 fn records(app: &App, instance: &str) -> Vec<Value> {
+    let is_of_it = |name: &&String| {
+        let stem = name.strip_suffix(RECORD_SUFFIX);
+        stem.is_some_and(|stem| parse_stem(stem).unwrap().instance == instance)
+    };
     let files = crash_files(app);
-    let records = files.iter().filter(|name| name.ends_with(RECORD_SUFFIX));
-    records
-        .map(|name| record(app, name))
-        .filter(|record| record["instance"] == instance)
-        .collect()
+    let names = files.iter().filter(is_of_it);
+    names.map(|name| record(app, name)).collect()
 }
 
 /// The only record of this child, which has to say the same as its `proc.ended`.
@@ -1040,5 +1041,149 @@ fn a_process_that_the_guardian_did_not_start_has_a_record_without_an_end() {
     assert_eq!(reasons, [None, failed, None, None, None, None, refused]);
     assert_eq!(records[6]["noDumpDetail"], "panicLimit");
     assert_eq!(records[6]["panicMessage"], "caught");
+    app.cleanup();
+}
+
+/// The lines of this start, without those of another one with the same folder.
+fn own_lines(app: &App) -> Vec<Value> {
+    let mut lines = app.logs();
+    lines.retain(|line| line["run"] == app.run.as_str());
+    lines
+}
+
+/// A name of a crash so many days ago.
+fn days_ago(days: u64, instance: &str) -> String {
+    let day = 24 * 60 * 60 * 1000 * TICKS_PER_MS;
+    stem(instance, filetime(SystemTime::now()) - days * day, 7)
+}
+
+#[test]
+fn the_next_start_finishes_what_the_last_guardian_left() {
+    let test = Test::new(60);
+    let children = vec![
+        entry("av", &["accessViolation"], false),
+        entry("panic", &["panic"], false),
+    ];
+    let app = App::start(&test, children, false);
+    ends_well(&app, &test);
+    let crashes = app.root.join("logs").join("crash");
+    let [av, panic] = ["av", "panic"].map(|instance| {
+        let record = only_record(&app, instance);
+        let dump = record["dumpFile"].as_str().unwrap().to_owned();
+        let stem = dump.strip_suffix(DUMP_SUFFIX).unwrap().to_owned();
+        // As if the guardian had ended before it wrote the record.
+        fs::remove_file(crashes.join(format!("{stem}.json"))).unwrap();
+        stem
+    });
+    let whole = fs::read(crashes.join(format!("{av}.dmp"))).unwrap();
+    // And before the dump had its name.
+    fs::rename(
+        crashes.join(format!("{av}.dmp")),
+        crashes.join(format!("{av}.dmp.part")),
+    )
+    .unwrap();
+    let cut = crashes.join(days_ago(0, "cut") + ".dmp.part");
+    fs::write(cut, &whole[..whole.len() / 2]).unwrap();
+    fs::write(crashes.join(days_ago(31, "old") + ".json"), b"{}").unwrap();
+    let young = days_ago(29, "young") + ".json";
+    fs::write(crashes.join(&young), b"{}").unwrap();
+
+    let children = vec![entry("seven", &["exitCode", "7"], false)];
+    let run = RunId::generate().unwrap();
+    let app = App::start_in(app.root, run, &test, children, false, &[]);
+    ends_well(&app, &test);
+    let mut expected = BTreeSet::from([young]);
+    for stem in [&av, &panic] {
+        expected.extend([format!("{stem}.dmp"), format!("{stem}.json")]);
+    }
+    assert_eq!(crash_files(&app), expected);
+    assert_eq!(fs::read(crashes.join(format!("{av}.dmp"))).unwrap(), whole);
+    let lines = own_lines(&app);
+    let previous = events(&lines, "crash.previousDump");
+    assert_eq!(previous.len(), 2);
+    for (stem, code, trigger) in [
+        (&av, "0xC0000005", None),
+        (&panic, "0x20550020", Some("panicHook")),
+    ] {
+        let record = record(&app, &format!("{stem}.json"));
+        assert_eq!(record["role"], "unknown");
+        assert_eq!(record["exceptionCode"], code);
+        assert_eq!(record.get("trigger").and_then(Value::as_str), trigger);
+        assert!(previous.contains(&json!({
+            "file": record["dumpFile"], "instance": record["instance"], "pid": record["pid"],
+            "dumpBytes": record["dumpBytes"], "exceptionCode": code,
+        })));
+    }
+    let trimmed = events(&lines, "crash.folderTrimmed");
+    assert_eq!(trimmed.len(), 1);
+    assert_eq!(trimmed[0]["files"], 2);
+    // All of it comes before the first child, whose own crash could be among it otherwise.
+    let place = |event: &str| lines.iter().position(|line| line["evt"] == event).unwrap();
+    assert!(place("crash.folderTrimmed") < place("proc.started"));
+    app.cleanup();
+}
+
+#[test]
+fn a_second_guardian_removes_nothing_from_the_folder_of_the_first() {
+    let test = Test::new(60);
+    let (first, _) = idling(&test, &["idle"]);
+    socket(&first, &test);
+    let crashes = first.root.join("logs").join("crash");
+    fs::create_dir_all(&crashes).unwrap();
+    let left = [
+        days_ago(100, "old") + ".json",
+        days_ago(0, "part") + ".dmp.part",
+        days_ago(0, "part") + ".json.part",
+    ];
+    for name in &left {
+        fs::write(crashes.join(name), b"{}").unwrap();
+    }
+    let start = || {
+        let children = vec![entry("quiet", &["exitCode", "0xC0000005"], false)];
+        let run = RunId::generate().unwrap();
+        App::start_in(first.root.clone(), run, &test, children, false, &[])
+    };
+    let second = start();
+    assert!(
+        second
+            .process
+            .wait(&test, Duration::from_secs(45))
+            .success()
+    );
+    let lines = own_lines(&second);
+    assert_eq!(events(&lines, "crash.liveSocket").len(), 1);
+    assert_eq!(events(&lines, "crash.folderTrimmed"), [json!(null); 0]);
+    let files = crash_files(&second);
+    assert!(left.iter().all(|name| files.contains(name)), "{files:?}");
+    // It still writes its own.
+    assert_eq!(records(&second, "quiet").len(), 1);
+
+    first.stop();
+    let third = start();
+    assert!(third.process.wait(&test, Duration::from_secs(45)).success());
+    let lines = own_lines(&third);
+    assert_eq!(events(&lines, "crash.liveSocket"), [json!(null); 0]);
+    assert_eq!(events(&lines, "crash.folderTrimmed")[0]["files"], 3);
+    let files = crash_files(&third);
+    assert!(!left.iter().any(|name| files.contains(name)), "{files:?}");
+    assert_eq!(records(&third, "quiet").len(), 2);
+    third.cleanup();
+}
+
+#[test]
+fn a_start_goes_on_when_the_crash_folder_cannot_be_there() {
+    let test = Test::new(60);
+    let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
+    fs::create_dir(root.join("logs")).unwrap();
+    fs::write(root.join("logs").join("crash"), b"in the way").unwrap();
+    let children = vec![entry("av", &["accessViolation"], false)];
+    let run = RunId::generate().unwrap();
+    let app = App::start_in(root, run, &test, children, false, &[]);
+    let lines = ends_well(&app, &test);
+    let ended = ended_fields(&app, "av");
+    assert_eq!(ended["endClass"], "nativeCrash");
+    assert_eq!(ended["noDumpReason"], "writeFailed");
+    assert_eq!(events(&lines, "crash.recordFailed").len(), 1);
+    assert_eq!(events(&lines, "crash.folderTrimmed"), [json!(null); 0]);
     app.cleanup();
 }
