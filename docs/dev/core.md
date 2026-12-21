@@ -23,8 +23,8 @@ and handshakes that never reached Ready have no line. A strong registry keeps
 links until their reports are written, including links not yet dispatched.
 
 `link.stats` is the only sign that a link's counts were written.
-`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded`, `proc.ended` and
-`guardian.exiting` can precede it. When ending processes in order, wait in the
+`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded` and `proc.ended`
+can precede it. When ending processes in order, wait in the
 surviving process's log for the `link.stats` with the ended peer's `peerPid`
 before ending that process. Read the guardian log to its end only after the
 guardian process has exited. A process terminated from outside writes nothing,
