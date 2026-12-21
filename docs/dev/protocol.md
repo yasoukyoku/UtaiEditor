@@ -1,6 +1,6 @@
-# Protocol contract 0.4
+# Protocol contract 0.5
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 4.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 5.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -588,6 +588,25 @@ device/path values versus escaped non-ASCII values remain a logging choice.
 Dump sidecars carry identity, exit decoding, trigger, log tail and size; caps,
 retention and dump flags remain open. Dumps may contain sensitive application
 data and stay within the project's controlled storage.
+
+`DumpMetadata` is the record of one crash. Only role, pid and logTail are always
+there; any other field that is absent is not known, as the end of a process that
+caught a panic and still runs. `dumpFile` is the name of the dump and not its
+path. A crash without a dump has `noDumpReason`, and in `noDumpDetail` an English
+text such as a failed call with its error number. An end without a crash code, a
+request or a dump gets no record. `ProcEnded` has the same reason; its `dumpPath`
+names the dump of the crash handler, or else the last dump of a panic. Nothing
+writes these records, these two fields or a dump yet: this revision only
+describes them.
+
+| `noDumpReason` | Meaning |
+| --- | --- |
+| `noChannel` | The process had no channel to the crash server, or the server was down. |
+| `notRequested` | The channel was there, but no request for a dump came, for example because the process ended with a fast-fail, which runs no code in it. |
+| `refused` | The server refused the request. |
+| `interrupted` | A request was accepted, but no dump was finished before the process ended. |
+| `writeFailed` | Writing the dump failed. |
+| `notStarted` | The process never ran its own code: the loader ended it, for example with 0xC0000135 or 0xC0000142. |
 
 Clock snapshots use the source's exact layout and CRC. Writer stores seqBegin,
 then a release fence, payload and checksum, then seqEnd with release ordering.

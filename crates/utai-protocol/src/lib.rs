@@ -67,4 +67,79 @@ mod tests {
         assert!(runtime::project("Role", json!("futureRole")).is_ok());
         assert!(runtime::project("TaskState", json!("futureState")).is_err());
     }
+    /// Reads `value` as a `T` and writes it again; every field of `value` must be known and come back.
+    fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned>(
+        name: &str,
+        value: &serde_json::Value,
+    ) {
+        let (decoded, ignored): (T, _) =
+            runtime::decode(name, &serde_json::to_vec(value).unwrap()).unwrap();
+        assert_eq!(ignored, 0, "{value}");
+        let wire = runtime::encode(name, &decoded).unwrap();
+        assert_eq!(
+            &serde_json::from_slice::<serde_json::Value>(&wire).unwrap(),
+            value
+        );
+    }
+    #[test]
+    fn a_crash_record_names_its_dump_or_the_reason_for_none() {
+        // A record of the contract before the reasons, which had to have every field but the message of a panic.
+        let old = json!({
+            "role":"audio","pid":41,"processStartTime":"134098765432109876","exitCode":"0xC0000005",
+            "exitCodeName":"STATUS_ACCESS_VIOLATION","endClass":"nativeCrash","trigger":"crashHandler",
+            "logTail":["last line"],"dumpBytes":1024
+        });
+        round_trip::<DumpMetadata>("DumpMetadata", &old);
+        let mut with_dump = old.clone();
+        for (field, value) in [
+            ("instance", json!("audio-1")),
+            ("exceptionCode", json!("0xC0000005")),
+            ("dumpFile", json!("audio.41.dmp")),
+        ] {
+            with_dump[field] = value;
+        }
+        round_trip::<DumpMetadata>("DumpMetadata", &with_dump);
+        // A panic that was caught: the process has no end yet.
+        round_trip::<DumpMetadata>(
+            "DumpMetadata",
+            &json!({"role":"core","pid":42,"trigger":"panicHook","panicMessage":"index out of range","logTail":[],
+                "dumpFile":"core.42.dmp","dumpBytes":2048}),
+        );
+        round_trip::<DumpMetadata>(
+            "DumpMetadata",
+            &json!({"role":"worker","instance":"worker-1","pid":43,"exitCode":"0xC0000135","logTail":[],
+                "noDumpReason":"notStarted","noDumpDetail":"The loader ended the process."}),
+        );
+        for required in ["role", "pid", "logTail"] {
+            let mut short = old.clone();
+            short.as_object_mut().unwrap().remove(required);
+            assert!(
+                runtime::project("DumpMetadata", short).is_err(),
+                "{required}"
+            );
+        }
+    }
+    #[test]
+    fn an_end_carries_each_reason_for_a_missing_dump() {
+        let end = json!({
+            "role":"audio","instance":"audio-1","pid":41,"exitCode":"0xC0000409","exitCodeName":"STATUS_STACK_BUFFER_OVERRUN",
+            "endClass":"nativeCrash","stdioLogPath":"logs/audio-1.log","lastLogLines":[]
+        });
+        round_trip::<ProcEnded>("ProcEnded", &end);
+        for reason in [
+            "noChannel",
+            "notRequested",
+            "refused",
+            "interrupted",
+            "writeFailed",
+            "notStarted",
+        ] {
+            let mut end = end.clone();
+            end["noDumpReason"] = json!(reason);
+            round_trip::<ProcEnded>("ProcEnded", &end);
+        }
+        let mut unknown = end;
+        unknown["noDumpReason"] = json!("anotherReason");
+        assert!(runtime::project("ProcEnded", unknown).is_err());
+    }
 }

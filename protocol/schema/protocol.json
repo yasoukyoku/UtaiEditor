@@ -397,6 +397,10 @@
           "type": "string",
           "optional": true
         },
+        "noDumpReason": {
+          "type": "DumpAbsence",
+          "optional": true
+        },
         "stdioLogPath": {
           "type": "string"
         },
@@ -2095,9 +2099,21 @@
       "values": [
         "crashHandler",
         "panicHook",
-        "werModule",
         "hangWatchdog"
       ]
+    },
+    "DumpAbsence": {
+      "kind": "enum",
+      "values": [
+        "noChannel",
+        "notRequested",
+        "refused",
+        "interrupted",
+        "writeFailed",
+        "notStarted"
+      ],
+      "candidate": true,
+      "note": "The reasons are settled by crashing every process in every way that the dumps have to cover."
     },
     "DumpMetadata": {
       "kind": "object",
@@ -2105,23 +2121,36 @@
         "role": {
           "type": "Role"
         },
+        "instance": {
+          "type": "string",
+          "optional": true
+        },
         "pid": {
           "type": "u32"
         },
         "processStartTime": {
-          "type": "decimal"
+          "type": "decimal",
+          "optional": true
         },
         "exitCode": {
-          "type": "string"
+          "type": "string",
+          "optional": true
         },
         "exitCodeName": {
-          "type": "string"
+          "type": "string",
+          "optional": true
         },
         "endClass": {
-          "type": "EndClass"
+          "type": "EndClass",
+          "optional": true
+        },
+        "exceptionCode": {
+          "type": "string",
+          "optional": true
         },
         "trigger": {
-          "type": "DumpTrigger"
+          "type": "DumpTrigger",
+          "optional": true
         },
         "panicMessage": {
           "type": "string",
@@ -2130,12 +2159,25 @@
         "logTail": {
           "type": "string[]"
         },
+        "dumpFile": {
+          "type": "string",
+          "optional": true
+        },
         "dumpBytes": {
-          "type": "u64"
+          "type": "u64",
+          "optional": true
+        },
+        "noDumpReason": {
+          "type": "DumpAbsence",
+          "optional": true
+        },
+        "noDumpDetail": {
+          "type": "string",
+          "optional": true
         }
       },
       "candidate": true,
-      "note": "Settled by crash-dump size and retention measurements."
+      "note": "An absent field is not known. Settled by crash-dump size and retention measurements."
     },
     "RestartPolicy": {
       "kind": "object",
@@ -3847,7 +3889,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 4,
+      "value": 5,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
