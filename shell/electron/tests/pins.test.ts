@@ -123,16 +123,19 @@ test("the environment must name the bundled runtime and nothing else", () => {
 
 test("only the arguments of the launch plan pass", () => {
   const folder = "--user-data-dir=webview/electron-45";
+  // The shell turns on the pages' accessibility tree itself; the switch would lock the engine's mode, with a value or
+  // without one, in a test plan as well.
   const accessibility = "--force-renderer-accessibility=complete";
   assert.equal(checkArguments([folder], VERSION), null);
-  assert.equal(checkArguments([folder, accessibility], VERSION), null);
   for (const refused of [
     [],
+    [folder, accessibility],
+    [folder, "--force-renderer-accessibility"],
+    [folder, "--force-renderer-accessibility=basic"],
     [accessibility],
     [accessibility, folder],
     [folder, folder],
     [folder, accessibility, accessibility],
-    [folder, "--force-renderer-accessibility"],
     [folder, "--no-sandbox"],
     [folder, "--remote-debugging-port=0"],
     [folder, accessibility, "--no-sandbox"],

@@ -1482,7 +1482,7 @@ fn round_inner(
         let filtered = without_own_losses(lines, &attempted);
         findings.extend(app_judge::events(&filtered, ending));
         let (pins, pinned) =
-            app_judge::pins(lines, root_text, env!("CARGO_PKG_VERSION"), &engine.pins);
+            app_judge::engine_checks(lines, root_text, env!("CARGO_PKG_VERSION"), &engine.pins);
         checks.extend(pins);
         versions = pinned;
     }

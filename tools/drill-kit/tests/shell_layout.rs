@@ -97,17 +97,18 @@ fn assembled_shell_entries_and_single_change_refusals() {
                 refuse();
             }
         } else {
-            assert_eq!(
-                layout.args,
-                [
-                    "--user-data-dir=webview/electron-45",
-                    "--force-renderer-accessibility=complete"
-                ]
-            );
+            // The shell turns on its accessibility itself: the kit's plan has the data folder alone.
+            assert_eq!(layout.args, ["--user-data-dir=webview/electron-45"]);
             assert_eq!(layout.stdout, Stdout::JsonLines);
             assert_eq!(layout.user_data.as_deref(), Some("webview/electron-45"));
             for (field, value) in [
-                ("args", json!(layout.args)),
+                (
+                    "args",
+                    json!([
+                        "--user-data-dir=webview/electron-45",
+                        "--force-renderer-accessibility=complete"
+                    ]),
+                ),
                 ("stdout", json!("text")),
                 ("exe", json!(format!("{folder}/utai-ui.exe"))),
                 ("args", json!(["--user-data-dir=elsewhere"])),

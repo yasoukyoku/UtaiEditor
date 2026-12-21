@@ -51,14 +51,11 @@ function userDataFolder(bundledVersion: string): string {
 
 /**
  * The arguments behind the program's name. Every switch of Chromium acts when it comes from outside, so the list must be
- * the one of the launch plan: the data folder, and in test plans the switch that shows the pages to UI Automation.
+ * the one of the launch plan: the data folder alone, in test plans too. The pages' accessibility tree is turned on by the
+ * shell itself (src/plain/accessibility.ts); a switch for it would lock the engine's mode, so it is refused as well.
  */
 export function checkArguments(given: readonly string[], bundledVersion: string): Refusal | null {
-  const [folder, accessibility, ...others] = given;
-  const planned =
-    folder === `--user-data-dir=${userDataFolder(bundledVersion)}` &&
-    (accessibility === undefined || accessibility === "--force-renderer-accessibility=complete") &&
-    others.length === 0;
+  const planned = given.length === 1 && given[0] === `--user-data-dir=${userDataFolder(bundledVersion)}`;
   return planned ? null : pinRefusal("arguments", `the arguments are ${JSON.stringify(given)}`);
 }
 
