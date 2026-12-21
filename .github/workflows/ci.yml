@@ -165,7 +165,7 @@ jobs:
       - name: Check that the shipped Rust programs and the test child import no Visual C++ runtime DLL
         run: |
           $built = Join-Path $env:CARGO_TARGET_DIR 'debug'
-          python -X utf8 -I -B tools/ci/check_crt_imports.py --programs $built (Join-Path $built 'test-child.exe') (Join-Path $built 'test-missing-dll.exe')
+          python -X utf8 -I -B tools/ci/check_crt_imports.py --programs $built (Join-Path $built 'test-child.exe') (Join-Path $built 'test-missing-dll.exe') (Join-Path $built 'test-third-party.exe')
 
       - name: Security advisories
         run: cargo deny --locked check advisories

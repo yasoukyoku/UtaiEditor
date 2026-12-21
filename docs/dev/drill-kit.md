@@ -839,8 +839,8 @@ slice-e2e crash --programs DIR --out DIR [--cells NAME,...] [--rounds N]
 The matrix lets processes of ours end in every way that a test can produce, and
 judges what is left ([crash-capture.md](crash-capture.md)). It needs no desktop
 of its own, no shell and no sound device. DIR of `--programs` is the folder of a
-build with the diagnostic guardian, core and audio engine and both programs of
-`workers/test-child`; the programs may be moved to another machine together with
+build with the diagnostic guardian, core and audio engine and `test-child` and
+`test-missing-dll` of `workers/test-child`; the programs may be moved to another machine together with
 `slice-e2e.exe`. DIR of `--out` must exist and have at most 70 bytes, like the
 parent of the harness's run folders. Without `--cells` every cell runs, in
 the order of `src/matrix/cells.rs`.

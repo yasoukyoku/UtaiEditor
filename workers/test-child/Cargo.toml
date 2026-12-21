@@ -17,6 +17,12 @@ name = "test-missing-dll"
 path = "src/missing_dll.rs"
 test = false
 
+# A program that is not ours, so it has no use for the dependencies below. tests/test_child_third_party.rs is its test.
+[[bin]]
+name = "test-third-party"
+path = "src/third_party.rs"
+test = false
+
 [dependencies]
 serde_json.workspace = true
 utai-crash = { path = "../../crates/utai-crash" }

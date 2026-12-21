@@ -6,6 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -216,6 +217,17 @@ pub fn test_program(name: &str) -> PathBuf {
 pub fn entry(instance: &str, args: &[&str], connects: bool) -> Value {
     json!({"role":"test","instance":instance,"exe":test_child(),"args":args,"connects":connects})
 }
+/// A connected child that does what [`App::command`] tells it.
+pub fn commanded(instance: &str) -> Value {
+    let commands = format!("{instance}.commands");
+    entry(instance, &["connect", "--commands", &commands], true)
+}
+/// A program that is not ours.
+pub fn third_party(instance: &str, args: &[&str]) -> Value {
+    let mut entry = entry(instance, args, false);
+    entry["exe"] = json!(test_program("test-third-party.exe"));
+    entry
+}
 /// Makes a folder for an app. `name` makes its name of a random number, and is asked again if that name is taken.
 pub fn new_root(name: impl Fn(&RunId) -> String) -> PathBuf {
     loop {
@@ -330,6 +342,21 @@ impl App {
             .into_iter()
             .map(|p| fs::read_to_string(p).unwrap())
             .collect()
+    }
+    /// Gives a child of [`commanded`] one command and returns when the child has taken it. docs/dev/guardian.md lists them.
+    pub fn command(&self, test: &Test, instance: &str, command: &str) {
+        let line = format!("out command {command}");
+        let taken = |output: &str| output.lines().filter(|l| *l == line).count();
+        let before = taken(&self.output(instance));
+        let mut commands = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join(format!("{instance}.commands")))
+            .unwrap();
+        commands
+            .write_all(format!("{command}\n").as_bytes())
+            .unwrap();
+        self.output_until(test, instance, |output| taken(output) > before);
     }
     pub fn output_until(
         &self,

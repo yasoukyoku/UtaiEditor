@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a test tells a connected process while it runs. The guardian gives its children no input, so the commands stand in
+//! a file, one in each line, and the test adds lines to it.
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::PathBuf,
+    time::Duration,
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Sends no more heartbeats.
+    Silent,
+    /// Sends a heartbeat now and goes on with one each second.
+    Beat,
+    /// Sends a heartbeat that announces a long step of this length, and no more after it.
+    Busy(Duration),
+    /// Ends in order.
+    Done,
+}
+
+fn parse(line: &str) -> Result<Command, String> {
+    Ok(match line.split_once(' ') {
+        None if line == "silent" => Command::Silent,
+        None if line == "beat" => Command::Beat,
+        None if line == "done" => Command::Done,
+        Some(("busy", time)) => Command::Busy(crate::connect::timer(time)?),
+        _ => return Err(format!("unknown command {line}")),
+    })
+}
+
+pub struct Commands {
+    path: PathBuf,
+    /// The bytes that were read already.
+    read: u64,
+}
+
+impl Commands {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, read: 0 }
+    }
+
+    /// The next whole line that nobody has read yet, which is repeated on stdout. The file may come later than the process.
+    /// Only what was added to it since is read. A test adds lines, so a file that got shorter is an error.
+    pub fn next(&mut self) -> Result<Option<Command>, String> {
+        let cannot = |error: io::Error| format!("the commands cannot be read: {error}");
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(cannot(error)),
+        };
+        if file.metadata().map_err(cannot)?.len() < self.read {
+            return Err("the commands file got shorter".into());
+        }
+        let mut new = Vec::new();
+        file.seek(SeekFrom::Start(self.read))
+            .and_then(|_| file.read_to_end(&mut new))
+            .map_err(cannot)?;
+        let Some(end) = new.iter().position(|byte| *byte == b'\n') else {
+            return Ok(None);
+        };
+        self.read += end as u64 + 1;
+        let line = String::from_utf8_lossy(&new[..end]);
+        let command = parse(&line)?;
+        println!("command {line}");
+        Ok(Some(command))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn only_whole_lines_are_commands_and_each_is_taken_once() {
+        let path = std::env::temp_dir().join(format!("test-child-{}.commands", std::process::id()));
+        let mut commands = Commands::new(path.clone());
+        assert_eq!(commands.next(), Ok(None));
+        fs::write(&path, "silent\nbusy 50").unwrap();
+        assert_eq!(commands.next(), Ok(Some(Command::Silent)));
+        assert_eq!(commands.next(), Ok(None));
+        fs::write(&path, "silent\nbusy 5000\nbeat\ndone\nbusy\n").unwrap();
+        let busy = Command::Busy(Duration::from_secs(5));
+        for command in [busy, Command::Beat, Command::Done] {
+            assert_eq!(commands.next(), Ok(Some(command)));
+        }
+        assert_eq!(commands.next(), Err("unknown command busy".into()));
+        // As if the child looked in the moment in which a test writes the file anew.
+        fs::write(&path, "beat\n").unwrap();
+        let shorter = commands.next();
+        fs::remove_file(path).unwrap();
+        assert_eq!(shorter, Err("the commands file got shorter".into()));
+    }
+}

@@ -564,6 +564,41 @@ fn the_next_child_starts_when_the_process_before_has_exited() {
 }
 
 #[test]
+fn a_test_can_tell_a_running_child_what_to_do() {
+    let test = Test::new(60);
+    let app = App::start(&test, vec![commanded("told")], false);
+    for command in ["silent", "beat", "busy 1000", "silent", "done"] {
+        app.command(&test, "told", command);
+    }
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert_eq!(ended_fields(&app, "told")["endClass"], "cleanExit");
+    app.cleanup();
+}
+
+#[test]
+fn a_program_that_is_not_ours_can_start_others() {
+    let test = Test::new(60);
+    let tree = third_party("tree", &["tree", "2", "clearMode"]);
+    let app = App::start(&test, vec![tree], false);
+    // The mode that the guardian handed down over three processes, without the flag that the last one takes away.
+    let output = app.output_until(&test, "tree", |text| {
+        text.lines().any(|line| line == "out error-mode 0x8001")
+    });
+    let mut pids: Vec<_> = (0..=2)
+        .rev()
+        .zip(output.lines())
+        .map(|(depth, line)| {
+            let pid = line.strip_prefix(&format!("out tree {depth} "));
+            pid.unwrap_or_else(|| panic!("{output}")).to_owned()
+        })
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    assert_eq!(pids.len(), 3, "{output}");
+    app.cleanup();
+}
+
+#[test]
 fn a_child_can_hand_over_its_log_on_stdout() {
     let event =
         r#"{"t":"now","lvl":"info","evt":"a.b","msg":"\u00e9 caf_"}"#.replace('_', "\u{e9}");

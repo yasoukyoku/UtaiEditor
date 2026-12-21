@@ -387,7 +387,7 @@ builds in a command of its own,
 selected as in its test step, its dependencies get the same features and are
 reused, which a build together with the other three programs could change. The
 other jobs have not compiled Tauri, so there the check would cost a build of it.
-The two programs of the test child, which an earlier step built, are checked as
+The three programs of the test child, which an earlier step built, are checked as
 file arguments.
 
 The `ui` job runs the check on the program of shell B that
@@ -640,7 +640,7 @@ The last ten cover the `diag` features of the shell, the guardian and core,
 which accept the diagnostic methods of the contract, and of the audio engine,
 which admits a test session and records its output to a file. None is ever part
 of a release; the workspace commands build all four without the feature. The
-guardian's tests start the two programs of the test child from the same target
+guardian's tests start the three programs of the test child from the same target
 folder, so they are built first. One test of core starts the guardian with the
 stand-in audio process, so both are built before core's tests.
 

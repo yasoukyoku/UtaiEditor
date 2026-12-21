@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sacrificial process used only by tests. The triggers in `crash` end it on purpose.
+mod commands;
 mod connect;
 mod crash;
+mod hang;
 mod request;
+use hang::Hang;
 use std::{
     io::{self, Write},
     os::windows::{
@@ -25,7 +28,7 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll. Other contract modes are not implemented.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
 
 enum Mode {
     Connect(connect::Options),
@@ -64,7 +67,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     let mode = args.next().ok_or("a mode is required")?;
     let parsed = match mode.as_str() {
         "--help" | "help" => Mode::Help,
-        "connect" => return connect::parse(args).map(Mode::Connect),
+        "connect" => return connect::parse(None, args).map(Mode::Connect),
+        "busyLoop" => Mode::Connect(connect::Options::hanging(Hang::BusyLoop)),
+        "holdLock" => Mode::Connect(connect::Options::hanging(Hang::HoldLock)),
+        "longNativeCall" => {
+            let time = args.next().ok_or("longNativeCall needs a time")?;
+            let time = time.parse().map_err(|_| "invalid time of a call")?;
+            return connect::parse(Some(Hang::LongNativeCall(time)), args).map(Mode::Connect);
+        }
         "exitCode" => Mode::Exit(number(&args.next().ok_or("exitCode needs a number")?)?),
         "idle" => Mode::Idle(match args.next().as_deref() {
             Some("--exit-after-ms") => {
