@@ -65,8 +65,8 @@ without an exception, a pid or a thread list is not refused; those facts are the
 false, that is, when something that was asked for is missing. `leavesDumps` says in one word whether a crash that reaches
 the callback would leave a dump.
 
-No program calls `start` or `report_panics` yet. The audio process already marks its recoverable regions
-([audio.md](audio.md)).
+So far only test-child calls `start` and `report_panics` ([below](#the-test-child)). The audio process already marks its
+recoverable regions ([audio.md](audio.md)).
 
 ### In a crash
 
@@ -75,15 +75,23 @@ the announcement over the waiting connection and waits for the server's answer. 
 whatever the answer was; `on_crash` in `src/handler.rs` is the one place that decides this. So a process ends with the
 same code as without the client:
 
-| Crash | Exit code | Exception code of the dump |
-| --- | --- | --- |
-| Access violation | 0xC0000005 | the same |
-| Stack overflow | 0xC00000FD | the same |
-| Heap corruption | 0xC0000374 | the same |
-| `abort` of the C runtime | 0xC0000409 | 0x40000015 |
-| Pure virtual call | 0xC0000409 | 0xC0000025 |
-| Invalid parameter of the C runtime | 0xC0000409 | 0xC000000D |
-| Fast-fail, also `std::process::abort` | 0xC0000409 | no callback, so no dump |
+| Crash | Trigger of test-child | Exit code | Exception code of the dump |
+| --- | --- | --- | --- |
+| Access violation | `accessViolation` | 0xC0000005 | the same |
+| Stack overflow | `stackOverflow`, `stackOverflow --thread` | 0xC00000FD | the same |
+| Heap corruption | `heapCorruption` | 0xC0000374 | the same |
+| `abort` of the C runtime | `abort` | 0xC0000409 | 0x40000015 |
+| Pure virtual call | `purecall` | 0xC0000409 | 0xC0000025 |
+| Invalid parameter of the C runtime | `invalidParameter` | 0xC0000409 | 0xC000000D |
+| Exception with the code of C++ that nothing handles | `cppException` | 0xE06D7363 | the same |
+| `throw;` of C++ without an exception to throw again | `cppException --rethrow` | 0xC0000409 | 0xE06D7363 |
+| C++ exception with a type on a thread where nothing catches it | `cppException --thread` | 0xC0000409 | 0xE06D7363 |
+| Fast-fail, also `std::process::abort` | `fastFail`, `rustAbort` | 0xC0000409 | no callback, so no dump |
+
+Whether an exception that compiled C++ throws leaves a dump depends on the thread. The first Rust frame that catches
+panics, for example the start of `main` or of a thread of the standard library, ends the process with a fast-fail, which
+leaves no dump (measured: no request in 20 of 20 runs). A thread that native code started has no such frame. There the
+callback runs and asks for a dump, and then the C runtime ends the process.
 
 | Limit | Value | Meaning |
 | --- | --- | --- |
@@ -165,3 +173,30 @@ program that did so three times in an hour. The build script links the test prog
 
 A socket's path has at most 107 bytes. The tests put theirs into the temporary folder and into the target folder of cargo
 and say so when one is too long.
+
+## The test child
+
+`test-child` ends itself in every way of the table above, and by a panic, so that tests see what the client and the
+guardian make of it. [guardian.md](guardian.md) lists its modes. It starts the client in each of them. With `--no-client`
+a trigger only sets the same error mode, so it leaves no report of Windows either; a trigger refuses to run in any other
+mode. Before it crashes it writes `trigger <thread id> <trigger>` to stdout, so a test can tell a crash from a process
+that never came so far.
+
+Three choices need a reason:
+
+- No trigger needs a C++ compiler. `cppException` raises the exception of Windows that carries every C++ exception, but
+  without the object and the type. `cppException --thread` throws one that has them: on Windows the standard library
+  unwinds a panic with a C++ exception of its own type. The other C runtime failures call the functions that compiled C++
+  calls.
+- `stackOverflow --thread` uses a thread that the standard library did not make, because native code starts such threads
+  and they keep no stack back. With a server that listens the callback worked on it every time (measured: 260 of 260 in
+  a debug build and as many in a release build).
+- `heapCorruption` in a test runs a fresh copy of the program, for the reason above.
+
+`requestDump` crashes nothing. It asks the server for a dump of the living process, by default as a panic does. Its
+options change what the announcement claims, or leave the announcement out, so that a test sees what the server refuses.
+
+The contract mode `missingDll` is a program of its own, `test-missing-dll`: Windows ends it with 0xC0000135 before any
+code of it runs. The declaration in `src/missing_dll.rs` alone makes the import (`raw-dylib`), so a build needs neither
+the DLL nor an import library. Whoever starts it needs the error mode of our programs, because the child inherits it: the
+guardian has it, and a test that starts the program itself sets it first. Without the mode Windows can show a dialog.

@@ -6,8 +6,7 @@
 #![allow(dead_code)] // Every test program uses a part of it.
 use crate::support::DEADLINE;
 use std::{
-    env, fs,
-    io::Read,
+    env, fs, io,
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::{self, Command, ExitStatus, Stdio},
@@ -64,8 +63,12 @@ pub struct Ended {
     pub started: u64,
     pub status: ExitStatus,
     pub time: Duration,
-    /// What it wrote for the test.
+    /// What it wrote for the test, after `MARK`.
     pub said: Vec<String>,
+    /// All of stdout.
+    pub output: String,
+    /// All of stderr.
+    pub errors: String,
 }
 
 impl Ended {
@@ -107,13 +110,8 @@ pub fn run(mut command: Command) -> Ended {
         thread::sleep(Duration::from_millis(5));
     };
     let time = begin.elapsed();
-    let mut output = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut output)
-        .unwrap();
+    let output = io::read_to_string(child.stdout.take().unwrap()).unwrap();
+    let errors = io::read_to_string(child.stderr.take().unwrap()).unwrap();
     let said = output
         .lines()
         .filter_map(|line| Some(line.split_once(MARK)?.1.to_owned()))
@@ -124,6 +122,8 @@ pub fn run(mut command: Command) -> Ended {
         status,
         time,
         said,
+        output,
+        errors,
     }
 }
 

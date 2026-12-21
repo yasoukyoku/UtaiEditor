@@ -221,7 +221,8 @@ Other nonzero codes have no class; diagnostic kills are not a separate class.
 
 | Mode | Effect |
 | --- | --- |
-| `accessViolation`, `fastFail`, `heapCorruption`, `stackOverflow` | Set `GetErrorMode() \| SEM_NOGPFAULTERRORBOX`, then deliberately trigger the four measured native failures. The flag keeps the crashes that reach the unhandled-exception filter (access violation, stack overflow) from waiting at a crash dialog or a just-in-time debugger prompt; fail-fast ends (`fastFail`, `heapCorruption`) do not pass through that filter. |
+| `accessViolation`, `stackOverflow [--thread]`, `heapCorruption`, `fastFail [--code <n>]`, `abort`, `purecall`, `cppException [--rethrow\|--thread]` | Print `trigger <thread id> <trigger>` and crash. [crash-capture.md](crash-capture.md) tells what each one is and how it ends. `--thread` crashes on a second thread, as native code starts them. `--code` is the code of the fast-fail, by default 2 (a failed stack check). `--no-client` crashes without the crash client. |
+| `missingDll` | Not a mode of `test-child` but the program `test-missing-dll`, which Windows cannot start. |
 | `floodStdout <bytes>` | Write lines and a final `floodStdout done <bytes>` line. |
 | `spawnGrandchild` | Print `console-window none` or `console-window present`, start an inherited-output, windowless `idle` grandchild (which also prints its console line), then print `grandchild <pid> <creation time>`. |
 | `clockWriter --kind static\|sequence --section <name>` | Publish vector record 42, or the shared `clock_pattern::record(n)` at full speed. Print `ready <name>` and remain alive. |
@@ -230,6 +231,10 @@ These additional modes are test-only and are not added to the contract:
 
 | Mode | Effect |
 | --- | --- |
+| `invalidParameter`, `rustAbort`, `panic` | Crash like the triggers above, with `--no-client` as well. `rustAbort` is `std::process::abort`. |
+| `requestDump` | Ask the dump server of `UTAI_CRASH_SOCKET` for a dump without crashing, print `trigger <thread id> requestDump` and then `dump <outcome>` for each request, and exit zero. Without a server exit 1. |
+| `requestDump --trigger crashHandler\|panicHook`, `--pid <n>`, `--start <FILETIME>` | What the announcement says; by default `panicHook` and the truth about the process. |
+| `requestDump --count <n>`, `--silent`, `--exit <n>` | Ask that many times, leave the announcement out, exit with that code. |
 | `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. |
 | `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
@@ -242,8 +247,14 @@ These additional modes are test-only and are not added to the contract:
 | `printLines <text>...` | Print each argument as a line on stdout and exit. |
 | `zeroWrite` | Call `WriteFile` directly on stdout with zero bytes, write at least 70000 bytes in lines, print `zeroWrite done` last, and exit zero. |
 
+In every mode without `--no-client` the crash client writes its events to stderr,
+one line each with the name and the fields as JSON: `crash.capture` only when
+something that was asked for is missing, such as a dump server that does not
+answer, and `test.panic` and `crash.panicDump` for a panic.
+
 Every unknown or unimplemented mode, missing mode and bad argument exits 2;
-command-line errors are printed on stderr. Connect's results are below; the
+command-line errors are printed on stderr. A trigger that does not end the
+process exits 1 and says so on stderr. Connect's results are below; the
 exit-0 and exit-2 cases print nothing on stdout:
 
 | Printed line or condition | Exit |
@@ -263,12 +274,13 @@ publication. Sequence readers check every field against the same function that
 the IPC stress tests re-export. The wrong-sequence comparison is a positive
 control. The shared function is public, doc-hidden and built unconditionally.
 
-Guardian tests find `test-child.exe` beside `CARGO_BIN_EXE_UtaiEditor`.
-Supervisor tests find the profile folder above their test executable. The pinned
-Cargo can put tests under `build/<package>/<hash>/out`, so the lookup recognizes
-both layouts and checks only the profile folder. Missing executables fail with
+Guardian tests find `test-child.exe` and `test-missing-dll.exe` beside
+`CARGO_BIN_EXE_UtaiEditor`. Supervisor tests find the profile folder above their
+test executable. The pinned Cargo can put tests under
+`build/<package>/<hash>/out`, so the lookup recognizes both layouts and checks
+only the profile folder. Missing executables fail with
 `cargo build -p utai-test-child`. Select `-p utai-test-child` with guardian tests
-so that Cargo builds it before execution, including in an empty target folder.
+so that Cargo builds both before execution, including in an empty target folder.
 Tests use separate marked app roots, held process guards, bounded waits and
 watchdogs that terminate only their own processes. Successful roots are removed;
 failed roots remain for inspection. Heavy tests share a poison-tolerant mutex.

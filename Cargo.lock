@@ -4110,7 +4110,11 @@ dependencies = [
 name = "utai-test-child"
 version = "0.0.0"
 dependencies = [
+ "minidumper",
  "serde_json",
+ "static_vcruntime",
+ "utai-crash",
+ "utai-crash-format",
  "utai-ipc",
  "utai-protocol",
  "windows-sys 0.101.0",
