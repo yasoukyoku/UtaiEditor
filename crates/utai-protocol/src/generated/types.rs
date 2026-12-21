@@ -664,6 +664,14 @@ pub struct SettingsSet {
     #[serde(rename = "value")]
     pub value: serde_json::Value,
 }
+/// Candidate: One setting as the file now has it. Settled by the first settings page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsChanged {
+    #[serde(rename = "key")]
+    pub key: String,
+    #[serde(rename = "value")]
+    pub value: serde_json::Value,
+}
 /// Candidate: A settings file whose content was bad, the name under which it was kept, and the reason in English, without a value of the user. Settled by the first settings page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsSetAside {

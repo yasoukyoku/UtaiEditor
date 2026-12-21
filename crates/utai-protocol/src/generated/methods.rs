@@ -260,6 +260,15 @@ impl Method for SettingsSetMethod {
     const NAME: &'static str = SETTINGS_SET;
     const NOTIFICATION: bool = false;
 }
+/// Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
+pub const SETTINGS_CHANGED: &str = "settings.changed";
+pub struct SettingsChangedMethod;
+impl Method for SettingsChangedMethod {
+    type Params = SettingsChanged;
+    type Result = ();
+    const NAME: &'static str = SETTINGS_CHANGED;
+    const NOTIFICATION: bool = true;
+}
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 pub const LOG_SOURCES: &str = "log.sources";
 pub struct LogSourcesMethod;
@@ -675,6 +684,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (DOC_NEW_TEST_PROJECT, "TestProject", Some("Revision")),
     (SETTINGS_GET, "SettingsGet", Some("SettingsResult")),
     (SETTINGS_SET, "SettingsSet", Some("Empty")),
+    (SETTINGS_CHANGED, "SettingsChanged", None),
     (LOG_SOURCES, "Empty", Some("LogSources")),
     (LOG_READ, "LogRead", Some("LogReadResult")),
     (LOG_APPENDED, "LogAppended", None),

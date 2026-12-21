@@ -156,21 +156,24 @@ python tools/ci/run_ui.py --work WORK
 python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNTIME --ui WORK/dist
 ```
 
-`WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, stops, exports
-and opens windows. Then start everything with `ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to
-`ROOT/logs/`. Closing the window ends only the shell so far: the guardian, core and audio stay until the guardian is
-ended, which ends them too. The shell can also be started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables
-above. Start the root once through the guardian first: it gives the engine's helper processes the access to `webview2/` that
-Windows 10 asks for (docs/dev/guardian.md). `shell/tauri/icons/icon.ico` is a placeholder until the application icon is drawn.
+`WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, stops, exports,
+opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). Only that choice and what the page
+says about the settings are translated; the rest of the page is English. Then start everything with
+`ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to `ROOT/logs/`. Closing the window ends only the
+shell so far: the guardian, core and audio stay until the guardian is ended, which ends them too. The shell can also be
+started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables above. Start the root once through the guardian
+first: it gives the engine's helper processes the access to `webview2/` that Windows 10 asks for (docs/dev/guardian.md).
+`shell/tauri/icons/icon.ico` is a placeholder until the application icon is drawn.
 
 The real core (`crates/utai-core`, docs/dev/core.md) answers play and stop only while an audio process is connected (the
 audio process of `crates/utai-audio-engine`, docs/dev/audio.md, or the test-only `workers/stand-in-audio`), and export
 only when the document also has a format and clips. The slice page creates no project, so with audio connected and an
 absolute output path its export, which sends no range, gets `EXPORT_RANGE_EMPTY`. For hand runs of the shell alone,
 `workers/stand-in-core` (test builds only) still takes core's place: `stand-in-core --run-id RUN` serves the core pipe
-of that run, answers play, stop and export as the slice page expects, and refuses every other request. Start it first
-and give the shell the same `UTAI_RUN_ID`. Its options `--answer-delay-ms`, `--close-after-ms`, `--role` and `--major`
-make it slow, drop the connection, or announce a peer that the shell refuses.
+of that run, answers play, stop and export as the slice page expects, gives no value for any setting, and refuses every
+other request. Start it first and give the shell the same `UTAI_RUN_ID`. It never sends `engine.status`, so a page that
+had asked for the settings in vain before it started keeps its message. Its options `--answer-delay-ms`,
+`--close-after-ms`, `--role` and `--major` make it slow, drop the connection, or announce a peer that the shell refuses.
 
 ## Driving the windows in tests
 

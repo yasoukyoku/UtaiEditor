@@ -724,10 +724,19 @@ impl Core {
                 }
             }
             SETTINGS_SET => {
-                let request: SettingsSet = decode(params);
-                match self.settings.set(&request.key, &request.value) {
-                    Ok(()) => self.reply::<SettingsSetMethod>(session, id, &Empty {}),
-                    Err(error) => self.error(session, id, error),
+                let SettingsSet { key, value } = decode(params);
+                let written = match self.settings.set(&key, &value) {
+                    Ok(()) => {
+                        self.reply::<SettingsSetMethod>(session, id, &Empty {});
+                        true
+                    }
+                    Err(refused) => {
+                        self.error(session, id, refused.error);
+                        refused.written
+                    }
+                };
+                if written {
+                    self.fanout::<SettingsChangedMethod>(&SettingsChanged { key, value });
                 }
             }
             EXPORT_START => self.start_export(session, id, decode(params)),

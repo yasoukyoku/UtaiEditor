@@ -15,6 +15,7 @@ use utai_harness::{
 pub fn table() -> Table {
     let mut table = verdict::table();
     let test = &table[&Pair::new("core", "test")];
+    let settings = table[&Pair::new("core", "shell")].methods["settings.get"].base;
     let mut methods = BTreeMap::new();
     for (name, base, paths) in [
         ("shell.qpcSync", 188, 0), // page: shellBridge.ts clock resync; relay.rs answers it.
@@ -22,6 +23,7 @@ pub fn table() -> Table {
         ("transport.command", 198, 0), // page: SlicePage.tsx play/stop; hop.rs TO_CORE.
         ("transport.stateChanged", 234, 0), // core: hop.rs FROM_CORE, fanned out by views.rs.
         ("export.start", 334, 1),  // page: SlicePage.tsx float WAV export; hop.rs TO_CORE.
+        ("settings.get", settings, 0), // page: language.ts of the slice page; hop.rs TO_CORE.
         ("task.updated", test.methods["task.updated"].base, 0), // core: hop.rs FROM_CORE.
         ("engine.status", test.methods["engine.status"].base, 0), // core: hop.rs FROM_CORE.
         ("doc.changed", test.methods["doc.changed"].base, 0), // core: hop.rs FROM_CORE.

@@ -932,6 +932,19 @@
       "candidate": true,
       "note": "The draft omits this shape; this minimal definition is settled by service integration."
     },
+    "SettingsChanged": {
+      "kind": "object",
+      "fields": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "JsonValue"
+        }
+      },
+      "candidate": true,
+      "note": "One setting as the file now has it. Settled by the first settings page."
+    },
     "SettingsSetAside": {
       "kind": "object",
       "fields": {
@@ -3157,6 +3170,16 @@
       "diagnostic": false,
       "candidate": true,
       "note": "The draft omits this shape; this minimal definition is settled by service integration."
+    },
+    {
+      "name": "settings.changed",
+      "params": "SettingsChanged",
+      "result": null,
+      "notification": true,
+      "route": "core->ui",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "Sent to every window after the answer to settings.set. Settled by the first settings page."
     },
     {
       "name": "log.sources",

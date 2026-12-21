@@ -46,6 +46,21 @@ pub(crate) struct Settings {
     no_wait_until: Option<Instant>,
 }
 
+/// Why `Settings::set` is an error.
+pub(crate) struct Refused {
+    pub error: ErrorObject,
+    /// The file has the value all the same: only the last flush failed.
+    pub written: bool,
+}
+impl From<ErrorObject> for Refused {
+    fn from(error: ErrorObject) -> Self {
+        Self {
+            error,
+            written: false,
+        }
+    }
+}
+
 /// What the file holds. The text of every value that no request changes is kept byte for byte, also of what this
 /// version does not know.
 struct Content {
@@ -102,12 +117,12 @@ impl Settings {
         })
     }
 
-    /// Changes one key. An error means that the file is as it was, unless only the last flush failed.
-    pub fn set(&mut self, key: &str, value: &Value) -> Result<(), ErrorObject> {
+    /// Changes one key.
+    pub fn set(&mut self, key: &str, value: &Value) -> Result<(), Refused> {
         // Otherwise the next read would find a bad file. The decoder of the request has checked all the rest.
         if !nests_at_most(MAX_NESTING, value) {
             let detail = format!("A setting has at most {MAX_NESTING} nested containers.");
-            return Err(utai_ipc::malformed("core", detail));
+            return Err(utai_ipc::malformed("core", detail).into());
         }
         let until = self.deadline();
         loop {
@@ -119,18 +134,30 @@ impl Settings {
             content.values.insert(key.into(), setting);
             let bytes = content.bytes();
             if bytes.len() > MAX_BYTES {
-                return Err(self.refused(ErrorCode::StorageCannotWrite, ERROR_FILE_TOO_LARGE));
+                return Err(self
+                    .refused(ErrorCode::StorageCannotWrite, ERROR_FILE_TOO_LARGE)
+                    .into());
             }
             match slot.write(&bytes, until) {
                 Ok(waited) => {
                     self.held(waited, true);
-                    // The value is the user's business; the log gets only the key.
-                    self.log(Level::Info, "settings.changed", json!({"key":key}), None);
+                    self.changed(key);
                     return Ok(());
+                }
+                Err(NotWritten::Failed(failure)) if failure.replaced => {
+                    self.changed(key);
+                    return Err(Refused {
+                        error: self.failed(ErrorCode::StorageCannotWrite, &failure),
+                        written: true,
+                    });
                 }
                 Err(error) => self.again(error, until, ErrorCode::StorageCannotWrite)?,
             }
         }
+    }
+    /// The value is the user's business; the log gets only the key.
+    fn changed(&self, key: &str) {
+        self.log(Level::Info, "settings.changed", json!({"key":key}), None);
     }
 
     /// The content with the right to write it. A bad file goes aside first, and then there is none.

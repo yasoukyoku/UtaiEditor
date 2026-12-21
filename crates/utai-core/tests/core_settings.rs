@@ -457,6 +457,31 @@ fn the_read_and_the_write_of_one_request_wait_one_second_together() {
     test.shutdown();
 }
 
+#[test]
+fn every_window_hears_of_a_change_after_its_answer_and_of_no_other() {
+    let test = Fixture::new(false, None);
+    let (mut one, mut two) = (test.client("shell"), test.client("shell"));
+    let path = put(&test, r#"{"format":2}"#);
+    set(&mut one, "a", json!("refused")).unwrap_err();
+    fs::remove_file(path).unwrap();
+    set(&mut one, "a", json!({"b":[1]})).unwrap();
+    let is_change = |message: &utai_ipc::Envelope| matches!(message, utai_ipc::Envelope::Notification { method, .. } if method == SETTINGS_CHANGED);
+    assert!(
+        !one.saved.iter().any(is_change),
+        "the answer comes before the notification"
+    );
+    for client in [&mut one, &mut two] {
+        assert_eq!(
+            client.notice::<SettingsChangedMethod>(5),
+            SettingsChanged {
+                key: "a".into(),
+                value: json!({"b":[1]}),
+            }
+        );
+    }
+    test.shutdown();
+}
+
 /// The contract allows 100 nested containers in a value of any type. In an answer the map of all settings is one of
 /// them, so a request could carry one more than an answer.
 #[test]

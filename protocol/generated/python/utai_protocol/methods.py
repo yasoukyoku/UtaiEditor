@@ -50,6 +50,8 @@ DOC_NEW_TEST_PROJECT = "doc.newTestProject"
 SETTINGS_GET = "settings.get"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 SETTINGS_SET = "settings.set"
+# Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
+SETTINGS_CHANGED = "settings.changed"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 LOG_SOURCES = "log.sources"
 LOG_READ = "log.read"
@@ -150,6 +152,7 @@ DOC_CHANGED: (T.DocChanged, None),
 DOC_NEW_TEST_PROJECT: (T.TestProject, T.Revision),
 SETTINGS_GET: (T.SettingsGet, T.SettingsResult),
 SETTINGS_SET: (T.SettingsSet, T.Empty),
+SETTINGS_CHANGED: (T.SettingsChanged, None),
 LOG_SOURCES: (T.Empty, T.LogSources),
 LOG_READ: (T.LogRead, T.LogReadResult),
 LOG_APPENDED: (T.LogAppended, None),

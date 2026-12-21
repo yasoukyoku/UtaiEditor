@@ -66,6 +66,8 @@ fn rule(entries: &[(&str, u64, u64)], required: &[&str], measured: bool) -> Link
                             "doc.changed" => 160,
                             "engine.status" => 432,
                             "export.start" => 304,
+                            // Room for a coded error: the page asks at its start, and core may not be there yet.
+                            "settings.get" => 1024,
                             "task.updated" => 592,
                             _ => 2048,
                         },
@@ -164,6 +166,7 @@ pub fn table() -> Table {
                 ("session.hello", 0, 0),          // shell: core connection startup.
                 ("transport.command", 0, 0), // shell: ui/test-pages/slice/SlicePage.tsx play and stop.
                 ("export.start", 1, 0),      // shell: same page's export.
+                ("settings.get", 0, 0),      // shell: same page asks for its language.
                 ("engine.status", 0, 0),     // core: status sent to every client.
                 ("doc.changed", 0, 0), // core: document broadcast, including harness-made projects.
                 ("transport.stateChanged", 0, 0), // core: audio state broadcast.
