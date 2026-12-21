@@ -98,6 +98,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --offline --workspace --all-targets -- -D warnings
 
+      # Virtual disks with NTFS, FAT32 and exFAT; each is also filled up and pulled out in use (docs/dev/storage.md).
+      - name: File tests on small volumes
+        run: python -X utf8 -I -B tools/ci/run_storage_volumes.py --work (Join-Path $env:RUNNER_TEMP 'storage-volumes-work')
+
       - name: Clippy of the shell with the diagnostic methods
         run: cargo clippy --locked --offline -p utai-shell-tauri --features diag --all-targets -- -D warnings
 

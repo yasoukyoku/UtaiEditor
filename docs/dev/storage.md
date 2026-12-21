@@ -66,13 +66,28 @@ What the rename does to the target (measured on NTFS):
 
 Other places:
 
-- **FAT32 and exFAT: not known.** Microsoft's rules for a rename say that "a file cannot be renamed if it has any open
-  handles" (documented: `FILE_RENAME_INFORMATION`). NTFS renames our open file all the same. The source of Microsoft's
-  FAT driver, published as a sample, has no such check for a file, refuses a target that is open anywhere, and
-  answers a read-only target with another error than NTFS (183 instead of 5, inferred from its status code). There
-  is no published source for exFAT.
+- **FAT32 and exFAT** (measured on virtual disks, on Windows 11 build 26300 and Windows 10 build 19045, with the same
+  answers): our open file is renamed over the target as on NTFS, and a reader that opens the file again and again never
+  meets a missing or half-written one. Two answers differ. A target that another program has open is refused with error 5
+  after the deadline, also when that program shares it for deletion. A read-only target is refused with error 183 instead
+  of 5. Neither file system has hard or symbolic links. A real USB stick was not tried.
 - **Network drives: not known** under load. `MoveFileExW` and `FlushFileBuffers` are supported over SMB 3.0 (documented).
-- **A drive that is gone**: error 3 at the first step, and nothing is created.
+- **A drive that is gone**: error 3 at the first step, and nothing is created (measured with a letter that no drive has,
+  and with a disk that is detached between a read and a write).
+- **A full disk**: error 112, and the old file stays (measured on NTFS, FAT32 and exFAT). On NTFS the space of a deleted
+  file can come back a little later: on Windows 11 a write right after the deletion was still refused (measured once).
+
+`tools/ci/run_storage_volumes.py` runs the tests of the crate on virtual disks with NTFS, FAT32 and exFAT in CI, fills
+each of them and detaches it between a read and a write ([ci.md](ci.md)). On every file system the tests ask that a write
+that fails leaves the old content and no partial file, and that a reader never meets a missing or half-written file. On
+FAT32 and exFAT they accept four things that they do not accept on NTFS, and print what happened:
+
+- a target that is open and shared for deletion is refused;
+- a read-only target is refused with error 183 instead of 5;
+- no hard or symbolic link can be made, so that nothing is tested about links;
+- fewer than four writes get past a reader that opens the file again and again for half a second.
+
+Another test that fails there corrects the rows above; it is not loosened.
 
 After a power loss: once `write` or `replace` has returned, content and name are on the disk as far as Windows controls it
 (documented); a disk may ignore a flush (documented: `CreateFileW`). That a power loss *during* the rename leaves the old

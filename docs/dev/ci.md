@@ -531,6 +531,19 @@ diagnostic audio tests, preceded by Clippy of the harness with `diag-programs`
 and of audio with `diag,leak-samples`, with its work folder in the runner's
 temporary folder.
 
+The file tests on other file systems are:
+
+```sh
+python -X utf8 -I -B tools/ci/run_storage_volumes.py --work ../storage-volumes-work
+```
+
+It makes one virtual disk of 300 MB after the other with `diskpart`, formatted with NTFS, FAT32 and exFAT, and runs the
+tests of `utai-storage` on each. The two tests that the crate ignores otherwise follow: one fills the disk, the other
+detaches it. A test that fails, or a run without a test, is a finding. Without administrator rights, or when a disk cannot
+be made, the result is NOT RUN with the reason (exit 2). The disk is detached and its image deleted in every case. The
+`baseline` job runs it, since the hosted runner has the rights; `run_all.py` does not. `--tests FILE` takes a built test
+program instead of building one, for a machine without Rust.
+
 ```sh
 python -I -B -m unittest discover -s tools/ci/tests -v
 cargo build --locked --offline --workspace
@@ -623,8 +636,8 @@ job:
    id and whether a desktop shell is running;
 7. runs `cargo fetch --locked`, then `run_all.py --range HEAD` (including
    locked, offline resolution, test counts and cargo-deny for every listed
-   workspace), format, Clippy,
-   Clippy and the tests of the shell with its `diag` feature, Clippy of the
+   workspace), format, Clippy, the file tests on small volumes
+   (`run_storage_volumes.py`), Clippy and the tests of the shell with its `diag` feature, Clippy of the
    guardian with its `diag` feature, the build of the test child, the tests of
    the guardian with its `diag` feature, Clippy of core with its `diag`
    feature, the build of the guardian and the stand-in audio, the tests of core
