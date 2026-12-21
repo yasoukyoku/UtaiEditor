@@ -779,7 +779,9 @@ panic-abort profile.
   float32, and float64 sources are cast down.
 - A rate change ends an active recording; multi-rate diagnostic capture is open.
 - Cleanup ownership for temporary files left by a dead audio process is undecided.
-- Heartbeats are sent, but nobody checks their deadlines yet.
+- The guardian reports a dispatcher that sends no heartbeat for
+  `heartbeatTimeoutMs` ([guardian.md](guardian.md)). A control thread that is stuck
+  while the dispatcher goes on is not seen.
 - Exit can exceed shutdown deadlineMs by up to 1.2 s for a committing export,
   plus the 200 ms minimum drains of session links and session.done and 100 ms
   loader/render joins. Guardian shutdown handling still has to allow for this.

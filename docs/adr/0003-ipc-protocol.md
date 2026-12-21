@@ -39,7 +39,9 @@ External precedents (2026-12):
 
 3. Connections carry heartbeats. Heartbeat loss is acted on by the guardian's watchdog; which process receives each worker's heartbeats is open (ADR-0002). The interval and timeout values are set in ADR-0013.
 
-4. Protocol messages and heartbeats travel on named pipes of their own, never on stdout or stderr; whether heartbeats get a dedicated channel is open (see Open questions). Each child's stdout and stderr are drained continuously on dedicated threads into rolling logs, as ADR-0002 assigns to the guardian, so a full pipe can never block a child.
+3a. Heartbeats of core, the audio process and the shell's main process travel on the protocol connection between that process and the guardian. No large reply travels on it, each connection is read by a thread of its own, and a sender never waits for the pipe. The guardian tells in its log the longest silence of each process. (settled on 2026-12-22)
+
+4. Protocol messages and heartbeats travel on named pipes of their own, never on stdout or stderr; whether the heartbeats of Python workers get a dedicated channel is open (see Open questions). Each child's stdout and stderr are drained continuously on dedicated threads into rolling logs, as ADR-0002 assigns to the guardian, so a full pipe can never block a child.
 
 5. Every long operation is a task:
    - it has an id, reports progress, and can be cancelled;
@@ -103,7 +105,7 @@ Risks and how we watch them:
 
 - Which schema language and generator form the single source of message definitions? Python workers also speak the protocol; are Python types generated from the same source?
 - How `{code, params, englishDetail}` maps onto the JSON-RPC error object, whose numeric code field reserves -32768 to -32000.
-- Whether control messages and heartbeats need a dedicated channel per connection, as in Jupyter, or share the protocol pipe with a reader thread that is never blocked by compute.
+- Whether Python workers need a dedicated channel for control messages and heartbeats, as in Jupyter, or share the protocol pipe with a reader thread that is never blocked by compute.
 - Cancellation semantics. Research suggests two stages: a cooperative cancel, then a hard kill of the worker after a deadline. Research also suggests latest-wins coalescing of automatic re-renders.
 - The exact difference between the terminal states failed and lost.
 - Compatibility rules for message evolution: whether unknown fields and message types are allowed, as Jupyter recommends, and whether a version mismatch refuses the connection or disables features.

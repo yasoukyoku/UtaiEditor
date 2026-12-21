@@ -570,15 +570,15 @@ products travel by content hash and file reference. The tile URI scheme refuses
 audio content types and PCM-sized bodies; CSP and scheme origin are shell work.
 
 Candidate heartbeats are 1 second, with 10-second deadlines for core, audio and
-shell and 30 seconds for workers. Core sends from dispatch, shell from its event
-loop, workers from a dedicated thread. Audio compares a nonblocking control-loop
-sender against a liveness thread observing control progress; neither uses the
-device thread. Device recovery and resume rebuild advertise busy deadlines
-covering the 10-second operation limit plus a measured margin. Suspend freezes
-deadlines; resume restarts them with a measured grace period. An unbiased clock
-is a second guard against sleep accounting, with Modern Standby still to measure.
-The initial low-traffic guardian connection carries heartbeats. Third-party
-executables may have role-specific liveness policies without heartbeats.
+shell and 30 seconds for workers. Core sends from dispatch, audio from its
+dispatcher and never from the device thread, shell from its event loop, workers
+from a dedicated thread. A step that keeps the sender from beating is announced
+with `busy` in the heartbeat before it, and at most `readinessTimeoutMs` of it
+counts. The guardian counts only the time in which its own loop ran on schedule,
+so sleep needs neither another clock nor a grace period; Modern Standby is still
+to measure. [guardian.md](guardian.md) has the whole rule. The low-traffic
+guardian connection carries the heartbeats. Third-party executables send none and
+are not judged by them.
 
 Diagnostics require both a compile-time feature and runtime opt-in; release
 availability needs review. `diag.inject` goes over the link to the process that
@@ -749,9 +749,10 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   or restores the transport position, a failed task carries no worker
   diagnostic. Core clears the lost audio's transport state; later sessions
   receive engine status alone until the current audio link sends a new state.
-- Heartbeats: core sends them to the guardian; neither the guardian nor core
-  checks any heartbeat deadline, and the shell sends none. The guardian sends no
-  `session.shutdown` and no `proc.*` notifications yet.
+- Heartbeats: core and audio send them to the guardian, which reports a silent
+  process in its log and does not end it. The shell sends none, and core checks no
+  heartbeat deadline of its sessions. The guardian sends no `session.shutdown` and
+  no `proc.*` notifications yet.
 - Elsewhere: the guardian restarts no process, the shell included, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
   does not infer the hang or Python-error end classes. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)

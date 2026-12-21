@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Watches a child by its heartbeats and writes down when it hangs (docs/dev/guardian.md). `utai_supervise::Watch` decides.
+use crate::{
+    crash::Say,
+    plan::Entry,
+    runtime::{Record, State},
+};
+use serde_json::{Value, json};
+use std::{sync::PoisonError, time::Duration};
+use utai_log::Level;
+use utai_protocol::{
+    constants::{HEARTBEAT_TIMEOUT_MS, WORKER_HEARTBEAT_TIMEOUT_MS},
+    types::Heartbeat,
+};
+use utai_supervise::{Beat, Stopped, Verdict, Watch};
+
+/// The shortest limit of a silence. A healthy child beats every second and its silence is counted in looks about half a
+/// second apart, so with a shorter limit a child that is well could be found to hang.
+pub const SHORTEST_LIMIT_MS: u64 = 3000;
+
+/// How long a child of this entry may be silent before its handshake. A short `readyTimeoutMs` lets the next child start
+/// early, but gives no verdict in the first seconds.
+fn limit_of_the_start(entry: &Entry) -> Duration {
+    Duration::from_millis(entry.ready_timeout_ms.max(SHORTEST_LIMIT_MS))
+}
+
+/// How long a child of this entry may be silent once it is ready.
+fn limit(entry: &Entry) -> Duration {
+    let of_the_role = match entry.role.0.as_str() {
+        "worker" => WORKER_HEARTBEAT_TIMEOUT_MS,
+        _ => HEARTBEAT_TIMEOUT_MS,
+    };
+    Duration::from_millis(entry.heartbeat_timeout_ms.unwrap_or(of_the_role))
+}
+
+/// What a heartbeat says. Both times of an announcement and the frequency are those of the sender, so the clocks of two
+/// processes are never compared.
+pub fn beat(heartbeat: &Heartbeat, frequency: i64) -> Beat {
+    let busy = heartbeat.busy.as_ref().and_then(|busy| {
+        let ticks = i128::from(busy.until_qpc) - i128::from(heartbeat.sent_qpc);
+        let nanos = (ticks * 1_000_000_000).checked_div(i128::from(frequency))?;
+        Some(Duration::from_nanos(nanos.clamp(0, u64::MAX.into()) as u64))
+    });
+    Beat { busy }
+}
+
+/// The watch of one child that has a link to the guardian.
+pub struct Watched {
+    watch: Watch,
+    ready: bool,
+}
+
+impl Watched {
+    pub fn new(entry: &Entry) -> Self {
+        Self {
+            watch: Watch::new(limit_of_the_start(entry)),
+            ready: false,
+        }
+    }
+
+    /// One look at the child, `elapsed` after the one before.
+    pub fn look(&mut self, record: &Record, elapsed: Duration, say: Say<'_>) {
+        let (beat, ready) = {
+            let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let State {
+                ready, done, beat, ..
+            } = &mut *state;
+            // It has said goodbye, and nothing more has to come.
+            if *done {
+                return;
+            }
+            (beat.take(), *ready)
+        };
+        if ready && !self.ready {
+            self.ready = true;
+            // Its handshake shows that it runs.
+            if let Verdict::Recovered { silent } = self.watch.connected(limit(&record.entry)) {
+                recovered(record, silent, "The child has finished its handshake.", say);
+            }
+        }
+        // Without an answer the process is judged by its silence alone, and later.
+        let cpu = record.process.processor_time().ok();
+        let stopped = || record.process.stopped().ok().flatten();
+        match self.watch.step(elapsed, beat, cpu, stopped) {
+            Verdict::Fine => {}
+            Verdict::Unwatched(why) => {
+                let reason = match why {
+                    Stopped::Debugger => "debugger",
+                    Stopped::Suspended => "suspended",
+                };
+                say(
+                    Level::Info,
+                    "proc.unwatched",
+                    "The child cannot run, so its silence says nothing.",
+                    with(record.fields(), json!({"reason": reason})),
+                    None,
+                );
+            }
+            // An end that the loop has not heard of yet is no hang.
+            Verdict::Hung { .. } if !record.process.is_running().unwrap_or(true) => {}
+            Verdict::Hung { silent, cpu } => {
+                let mut fields = with(
+                    record.fields(),
+                    json!({"silentMs": millis(silent), "action": "report"}),
+                );
+                if let Some(cpu) = cpu {
+                    fields["cpuMs"] = millis(cpu);
+                }
+                say(
+                    Level::Error,
+                    "proc.hang",
+                    "The child no longer sends heartbeats.",
+                    fields,
+                    None,
+                );
+            }
+            Verdict::Recovered { silent } => {
+                recovered(record, silent, "The child sends heartbeats again.", say);
+            }
+        }
+    }
+
+    pub fn longest_silence(&self) -> Value {
+        millis(self.watch.longest())
+    }
+}
+
+/// A child that was reported to hang has shown that it runs. `silent` is its whole silence.
+fn recovered(record: &Record, silent: Duration, msg: &str, say: Say<'_>) {
+    let fields = with(record.fields(), json!({"silentMs": millis(silent)}));
+    say(Level::Info, "proc.recovered", msg, fields, None);
+}
+
+fn millis(time: Duration) -> Value {
+    (time.as_millis() as u64).into()
+}
+
+fn with(mut fields: Value, more: Value) -> Value {
+    if let (Some(fields), Value::Object(more)) = (fields.as_object_mut(), more) {
+        fields.extend(more);
+    }
+    fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crash::tests::{Folder, idle_child};
+    use std::time::Instant;
+    use utai_protocol::types::Busy;
+    use utai_supervise::{Child, Job};
+
+    const LOOK: Duration = Duration::from_millis(500);
+
+    /// A child that does nothing, and the watch of it. What it would tell stands in its record.
+    struct Bench {
+        folder: Folder,
+        _job: Job,
+        _child: Child,
+        record: Record,
+        watched: Watched,
+    }
+    impl Bench {
+        /// `more` are fields of its plan entry.
+        fn new(more: Value) -> Self {
+            let folder = Folder::new();
+            let job = Job::new().unwrap();
+            let child = idle_child(&job, &folder, "idle");
+            let entry = json!({"role": "core", "instance": "idle", "exe": "idle.exe", "readyTimeoutMs": 3000});
+            let entry: Entry = serde_json::from_value(with(entry, more)).unwrap();
+            Self {
+                watched: Watched::new(&entry),
+                record: Record::new(entry, child.process.clone(), None),
+                _child: child,
+                _job: job,
+                folder,
+            }
+        }
+        /// Looks until something is said, for `seconds` at most, and gives the time that this took and what was said.
+        fn look(&mut self, seconds: u64) -> Option<(f64, Value)> {
+            for look in 1..=seconds * 2 {
+                let before = self.folder.own_lines().len();
+                let say = self.folder.say();
+                self.watched.look(&self.record, LOOK, &say);
+                if let Some(line) = self.folder.own_lines().get(before) {
+                    let line = json!({"lvl": line["lvl"], "evt": line["evt"], "f": line["f"]});
+                    return Some((look as f64 / 2.0, line));
+                }
+            }
+            None
+        }
+        fn tell(&self, change: impl FnOnce(&mut State)) {
+            change(&mut self.record.state.lock().unwrap());
+        }
+        /// A line about the child. Its processor time is not known, so it is left out.
+        fn line(&self, level: &str, evt: &str, more: Value) -> Value {
+            json!({"lvl": level, "evt": evt, "f": with(self.record.fields(), more)})
+        }
+    }
+    /// Takes the processor time out of the fields, which must be there.
+    fn without_cpu((at, mut line): (f64, Value)) -> (f64, Value) {
+        let cpu = line["f"].as_object_mut().unwrap().remove("cpuMs");
+        assert!(cpu.is_some_and(|cpu| cpu.is_u64()), "{line}");
+        (at, line)
+    }
+
+    #[test]
+    fn a_child_has_the_limit_of_its_start_and_then_that_of_its_role() {
+        let mut bench = Bench::new(json!({}));
+        // The first look only begins to count.
+        let hung = json!({"silentMs": 3000, "action": "report"});
+        assert_eq!(
+            bench.look(60).map(without_cpu),
+            Some((3.5, bench.line("error", "proc.hang", hung)))
+        );
+        assert_eq!(bench.look(60), None);
+
+        // The handshake ends the hang without a beat, and the limit of the role begins.
+        bench.tell(|state| state.ready = true);
+        let (at, line) = bench.look(1).unwrap();
+        assert_eq!((at, &line["evt"]), (0.5, &json!("proc.recovered")));
+        assert_eq!(line["f"]["silentMs"], 63_000);
+        let hung = json!({"silentMs": 10_000, "action": "report"});
+        assert_eq!(
+            bench.look(60).map(without_cpu),
+            Some((10.0, bench.line("error", "proc.hang", hung)))
+        );
+        bench.tell(|state| state.beat = Some(Beat::default()));
+        let recovered = json!({"silentMs": 10_000});
+        let recovered = bench.line("info", "proc.recovered", recovered);
+        assert_eq!(bench.look(60), Some((0.5, recovered)));
+        assert_eq!(bench.watched.longest_silence(), 10_000);
+    }
+
+    #[test]
+    fn a_short_limit_of_the_start_gives_no_verdict_in_the_first_seconds() {
+        for ready_timeout_ms in [0, 100, 2999] {
+            let mut bench = Bench::new(json!({"readyTimeoutMs": ready_timeout_ms}));
+            let hung = json!({"silentMs": 3000, "action": "report"});
+            let line = bench.line("error", "proc.hang", hung);
+            assert_eq!(
+                bench.look(60).map(without_cpu),
+                Some((3.5, line)),
+                "{ready_timeout_ms}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_is_expected_after_the_end_of_the_session_or_of_the_process() {
+        let mut bench = Bench::new(json!({}));
+        bench.tell(|state| state.ready = true);
+        assert_eq!(bench.look(9), None);
+        bench.tell(|state| state.done = true);
+        assert_eq!(bench.look(60), None);
+        assert_eq!(bench.watched.longest_silence(), 8500);
+
+        let mut bench = Bench::new(json!({}));
+        bench.record.process.terminate(1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(bench.record.process.wait_until(deadline).unwrap());
+        assert_eq!(bench.look(60), None);
+    }
+
+    #[test]
+    fn each_role_has_its_limit_and_a_plan_can_give_another() {
+        let of = |entry: Value| {
+            let mut whole = json!({"instance": "one", "exe": "one.exe"});
+            whole = with(whole, entry);
+            limit(&serde_json::from_value(whole).unwrap()).as_secs()
+        };
+        for role in ["core", "audio", "shell", "test"] {
+            assert_eq!(of(json!({"role": role})), 10, "{role}");
+        }
+        assert_eq!(of(json!({"role": "worker"})), 30);
+        for role in ["core", "worker"] {
+            let entry = json!({"role": role, "heartbeatTimeoutMs": 3000});
+            assert_eq!(of(entry), 3, "{role}");
+        }
+    }
+
+    #[test]
+    fn an_announcement_has_the_length_that_the_clock_of_its_sender_gives() {
+        let of = |sent_qpc, until_qpc, frequency| {
+            let reason = "a long step".into();
+            let busy = Some(Busy { reason, until_qpc });
+            let heartbeat = Heartbeat {
+                seq: 1,
+                sent_qpc,
+                busy,
+            };
+            beat(&heartbeat, frequency).busy
+        };
+        let ms = Duration::from_millis;
+        assert_eq!(of(5_000, 5_000 + 25_000_000, 10_000_000), Some(ms(2500)));
+        assert_eq!(of(5_000, 5_000 + 25_000_000, 1_000_000), Some(ms(25_000)));
+        // It is over already, or it cannot be true.
+        assert_eq!(of(5_000, 4_000, 10_000_000), Some(ms(0)));
+        assert_eq!(of(5_000, 6_000, -1), Some(ms(0)));
+        assert_eq!(of(5_000, 6_000, 0), None);
+        assert_eq!(
+            of(i64::MIN, i64::MAX, 1),
+            Some(Duration::from_nanos(u64::MAX))
+        );
+        let plain = Heartbeat {
+            seq: 1,
+            sent_qpc: 5,
+            busy: None,
+        };
+        assert_eq!(beat(&plain, 10_000_000), Beat::default());
+    }
+}

@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Children that stop sending heartbeats. No test measures a time: that nothing happens to a child is shown beside another one
+//! that is silent without an excuse.
+mod support;
+use serde_json::{Value, json};
+use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    time::Duration,
+};
+use support::*;
+use windows_sys::Win32::{
+    Foundation::{HANDLE, NTSTATUS},
+    System::{
+        Diagnostics::Debug::{
+            DebugActiveProcess, DebugActiveProcessStop, DebugSetProcessKillOnExit,
+        },
+        Threading::{OpenProcess, PROCESS_SUSPEND_RESUME},
+    },
+};
+
+/// The shortest limit that beats of one second keep with room to spare.
+const LIMIT_MS: u64 = 3000;
+/// A child that uses the processor now and then is judged after three limits, and the machine can be loaded.
+const JUDGED: Duration = Duration::from_secs(45);
+
+/// A plan entry with this limit.
+fn limited(mut entry: Value) -> Value {
+    entry["heartbeatTimeoutMs"] = LIMIT_MS.into();
+    entry
+}
+
+/// The fields of the events of this kind about this child.
+fn about(lines: &[Value], event: &str, instance: &str) -> Vec<Value> {
+    lines
+        .iter()
+        .filter(|line| line["evt"] == event && line["f"]["instance"] == instance)
+        .map(|line| line["f"].clone())
+        .collect()
+}
+
+/// Waits for the first event of this kind about this child and gives its fields.
+fn first(app: &App, test: &Test, event: &str, instance: &str) -> Value {
+    let lines = app.until_within(test, JUDGED, |lines| {
+        !about(lines, event, instance).is_empty()
+    });
+    about(&lines, event, instance).remove(0)
+}
+
+fn ready(app: &App, test: &Test, instances: &[&str]) {
+    app.until(test, |lines| {
+        instances
+            .iter()
+            .all(|instance| !about(lines, "proc.ready", instance).is_empty())
+    });
+}
+
+#[test]
+fn a_child_that_falls_silent_is_reported_and_so_is_its_return() {
+    let test = Test::new(120);
+    let app = App::start(&test, vec![limited(commanded("child"))], false);
+    ready(&app, &test, &["child"]);
+    app.command(&test, "child", "silent");
+    let hang = first(&app, &test, "proc.hang", "child");
+    assert_eq!(hang["action"], "report");
+    assert!(hang["silentMs"].as_u64().unwrap() >= LIMIT_MS, "{hang}");
+    assert!(hang["cpuMs"].is_u64(), "{hang}");
+    app.command(&test, "child", "beat");
+    let recovered = first(&app, &test, "proc.recovered", "child");
+    // Nothing happened to the process meanwhile.
+    let started = app.started(&test, 1).remove(0);
+    for field in ["pid", "processStartTime"] {
+        assert_eq!(hang[field], started[field]);
+        assert_eq!(recovered[field], started[field]);
+    }
+    app.command(&test, "child", "done");
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let lines = app.logs();
+    assert_eq!(about(&lines, "proc.started", "child").len(), 1);
+    assert_eq!(about(&lines, "proc.hang", "child").len(), 1);
+    let ended = ended_fields(&app, "child");
+    assert_eq!(ended["endClass"], "cleanExit");
+    let longest = ended["longestSilenceMs"].as_u64().unwrap();
+    assert!(longest >= LIMIT_MS, "{ended}");
+    app.cleanup();
+}
+
+#[test]
+fn a_child_that_never_connects_has_the_time_of_its_start() {
+    let test = Test::new(120);
+    let mut mute = entry("mute", &["idle"], true);
+    mute["readyTimeoutMs"] = LIMIT_MS.into();
+    let app = App::start(&test, vec![mute], false);
+    let hang = first(&app, &test, "proc.hang", "mute");
+    assert!(hang["silentMs"].as_u64().unwrap() >= LIMIT_MS, "{hang}");
+    app.cleanup();
+}
+
+/// Holds all threads of a process of the test until it is dropped.
+struct Suspended(OwnedHandle);
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
+    fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
+}
+impl Suspended {
+    fn new(pid: u32) -> Self {
+        // SAFETY: The pid is that of a running child of the test, and the handle is owned below.
+        let raw = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+        assert!(!raw.is_null(), "OpenProcess");
+        // SAFETY: A successful open gives a new handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: The handle has the right for this call.
+        assert_eq!(unsafe { NtSuspendProcess(process.as_raw_handle()) }, 0);
+        Self(process)
+    }
+}
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        // SAFETY: As above. The process may have ended.
+        unsafe { NtResumeProcess(self.0.as_raw_handle()) };
+    }
+}
+
+/// Is the debugger of a process of the test until it is dropped, on the same thread. It takes no event of the process, so the
+/// process stands still from the start.
+struct Debugged(u32);
+impl Debugged {
+    fn new(pid: u32) -> Self {
+        // SAFETY: The pid is that of a running child of the test, and the two calls have no other conditions.
+        unsafe {
+            assert_ne!(DebugActiveProcess(pid), 0, "DebugActiveProcess");
+            DebugSetProcessKillOnExit(0);
+        }
+        Self(pid)
+    }
+}
+impl Drop for Debugged {
+    fn drop(&mut self) {
+        // SAFETY: This thread attached to the process.
+        unsafe { DebugActiveProcessStop(self.0) };
+    }
+}
+
+#[test]
+fn only_a_silence_without_an_excuse_is_a_hang() {
+    let test = Test::new(120);
+    let mut children: Vec<_> = ["held", "debugged", "busy", "control"]
+        .map(|instance| limited(commanded(instance)))
+        .into();
+    children.push(limited(entry("outside", &["idle"], false)));
+    let app = App::start(&test, children, false);
+    let excused = ["held", "debugged", "busy", "outside"];
+    ready(&app, &test, &excused);
+    let pid = |instance: &str| {
+        let started = about(&app.logs(), "proc.started", instance).remove(0);
+        started["pid"].as_u64().unwrap() as u32
+    };
+    app.command(&test, "busy", "busy 3600000");
+    let held = Suspended::new(pid("held"));
+    let debugged = Debugged::new(pid("debugged"));
+    app.command(&test, "control", "silent");
+
+    first(&app, &test, "proc.hang", "control");
+    let lines = app.logs();
+    for instance in excused {
+        for event in ["proc.hang", "proc.recovered"] {
+            assert_eq!(about(&lines, event, instance), [json!(null); 0], "{event}");
+        }
+    }
+    let reason = |instance| -> Vec<_> {
+        let told = about(&lines, "proc.unwatched", instance);
+        told.iter().map(|fields| fields["reason"].clone()).collect()
+    };
+    assert_eq!(reason("held"), ["suspended"]);
+    assert_eq!(reason("debugged"), ["debugger"]);
+    for instance in ["busy", "control", "outside"] {
+        assert_eq!(reason(instance), [json!(null); 0], "{instance}");
+    }
+    drop((held, debugged));
+    app.cleanup();
+}

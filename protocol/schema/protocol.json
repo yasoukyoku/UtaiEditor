@@ -302,7 +302,8 @@
           "type": "string"
         },
         "untilQpc": {
-          "type": "i64"
+          "type": "i64",
+          "note": "The sender may send no heartbeat from sentQpc until then. At most readinessTimeoutMs of this time counts."
         }
       }
     },

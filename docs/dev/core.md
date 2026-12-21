@@ -64,6 +64,10 @@ initial heartbeat. The dispatcher sends increasing heartbeat sequences from 1
 at `HEARTBEAT_INTERVAL_MS`; audio availability does not delay readiness.
 A heartbeat with `NoRoom` is skipped. Any other send error logs
 `core.forwardFailed {component: guardian, reason}` and exits 1, just as Ended does.
+The guardian reports core as a process that hangs when no heartbeat comes for
+`heartbeatTimeoutMs` ([guardian.md](guardian.md)). So a turn of the dispatcher that
+can take more than one second on a machine without load moves to another thread, or
+a heartbeat before it announces it with `busy`.
 Pump, accept and audio-link threads use fallible thread creation. A failed pump
 closes its connection and returns any admission place, with a failure log;
 failed startup threads exit 1. Shutdown falls back to closing on the calling

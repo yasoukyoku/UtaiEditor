@@ -135,8 +135,9 @@ first one gets no answer. When two threads crash in the same moment, now and the
 
 Only for `abort` of the C runtime crash-handler leaves its handlers in place. A second thread then waits for the lock that
 crash-handler holds during the callback. But a fault in the callback itself waits for that lock too, which its own thread
-holds: such a process does not end by itself and leaves no dump. Ending it is left to the limit for a process that hangs,
-which the guardian does not watch yet.
+holds: such a process does not end by itself, and it has a dump of its crash only if the server wrote one before the
+fault. If the stuck thread is the one that sends the heartbeats, the guardian reports it as one that hangs
+([guardian.md](guardian.md)). If another thread goes on beating, nobody notices. The guardian does not end it.
 
 The callback allocates nothing, takes no lock of ours, formats nothing and logs nothing. The head of `src/handler.rs`
 lists the functions of Windows that it calls, and which of them use the heap of the process. A test measures the stack
