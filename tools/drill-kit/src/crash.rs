@@ -3,7 +3,9 @@
 use crate::{
     Check, Error, Status, app_judge,
     dump::{self, Dump},
-    page_links, processes, readings,
+    engine, page_links,
+    processes::{self, Identity},
+    readings,
     stacked::{self, Reading, WindowResult},
 };
 use serde_json::json;
@@ -291,6 +293,84 @@ pub fn log_findings(lines: &[Line], lost: &[String], ending: i64) -> Result<Vec<
         ending,
     ));
     Ok(findings)
+}
+
+/// Crashes exactly this process: a new thread in it runs ntdll's `strlen` on address 8, which nobody can read. Gives
+/// the thread's id, which the engine's dump names as the crashed one.
+///
+/// ntdll lies at the same address in every process of one start of Windows. A thread at an address without code does
+/// not serve: Control Flow Guard checks its start address first and ends a renderer of either engine with the fast-fail
+/// 0xC0000409, which leaves no dump (measured on Windows 11 build 26300 and Windows 10 build 19045).
+pub fn crash(target: Identity) -> Result<u32, Error> {
+    use std::{
+        ffi::c_void,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr,
+    };
+    use windows_sys::{
+        Win32::{
+            Foundation::GetLastError,
+            System::{
+                LibraryLoader::{GetModuleHandleW, GetProcAddress},
+                Threading::{
+                    CreateRemoteThread, OpenProcess, PROCESS_CREATE_THREAD,
+                    PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+                    PROCESS_VM_WRITE,
+                },
+            },
+        },
+        core::{s, w},
+    };
+    let failed = |call: &'static str| {
+        // SAFETY: Read the immediately preceding error on this thread.
+        Error::os("renderer crash", call, unsafe { GetLastError() })
+    };
+    // SAFETY: Null-terminated constants; ntdll is loaded in every process, and without it the second call fails.
+    let Some(strlen) = (unsafe { GetProcAddress(GetModuleHandleW(w!("ntdll.dll")), s!("strlen")) })
+    else {
+        return Err(failed("GetProcAddress"));
+    };
+    // SAFETY: Asks for the rights that Microsoft documents for the last call below, and for no other.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_CREATE_THREAD
+                | PROCESS_QUERY_INFORMATION
+                | PROCESS_VM_OPERATION
+                | PROCESS_VM_READ
+                | PROCESS_VM_WRITE,
+            0,
+            target.pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(failed("OpenProcess"));
+    }
+    // SAFETY: Successful OpenProcess transferred a new owned handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    engine::same_start(&process, target.start)?;
+    let mut id = 0;
+    // SAFETY: The handle is the process just compared, and the id is a valid out pointer. Neither the function nor the
+    // parameter is used in this process: both are for the thread in the other one.
+    let raw = unsafe {
+        CreateRemoteThread(
+            process.as_raw_handle(),
+            ptr::null(),
+            0,
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(*mut c_void) -> u32,
+            >(strlen)),
+            ptr::without_provenance(8),
+            0,
+            &mut id,
+        )
+    };
+    if raw.is_null() {
+        return Err(failed("CreateRemoteThread"));
+    }
+    // SAFETY: Successful CreateRemoteThread transferred a new owned handle, which is closed here.
+    drop(unsafe { OwnedHandle::from_raw_handle(raw) });
+    Ok(id)
 }
 
 /// Every `*.dmp` below the folder, and an entry for each folder that could not be read.

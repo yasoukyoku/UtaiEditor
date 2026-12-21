@@ -586,6 +586,69 @@ fn explicit_handle_launcher_preserves_environment_streams_and_end() {
     );
 }
 
+/// It does not show that the start address works in an engine: this child has no Control Flow Guard.
+#[test]
+fn only_the_process_with_the_given_start_is_crashed() {
+    use utai_drill_kit::{crash::crash, processes::Identity};
+    use utai_harness::{
+        end::ManagedProcess,
+        process::{PreparedStart, command_line, filtered_environment},
+    };
+    // The child sets the same mode itself. Here it stays for the whole test program and every child of its tests, so it
+    // is never set back; no test of the kit or the harness reads it.
+    // SAFETY: The call has no conditions.
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x8003) };
+    let wait = Deadline::after(
+        "crash one child",
+        "its end with the code of the crash",
+        Duration::from_secs(20),
+    );
+    let run = utai_ipc::RunId::generate().unwrap();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("crash-child-{run}"));
+    fs::create_dir(&folder).unwrap();
+    let program = binary("test-child.exe");
+    let args = vec!["idle".into()];
+    let started = PreparedStart {
+        command_line: command_line(program.as_os_str(), &args),
+        program,
+        args,
+        environment: filtered_environment(std::env::vars_os(), false),
+        current_dir: folder.clone(),
+        stdout: fs::File::create(folder.join("stdout.log")).unwrap(),
+        stderr: fs::File::create(folder.join("stderr.log")).unwrap(),
+    }
+    .spawn(&wait)
+    .unwrap();
+    let child = ManagedProcess::watch(started, &wait).unwrap();
+    // From this line on the child has its error mode.
+    while !fs::read_to_string(folder.join("stderr.log"))
+        .unwrap()
+        .contains("idle ready")
+    {
+        wait.pause().unwrap();
+    }
+    let pid = child.process().pid;
+    let start = child
+        .process()
+        .creation_time(&wait)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let refused = crash(Identity {
+        pid,
+        start: start + 1,
+    })
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("same creation time"),
+        "{refused}"
+    );
+    assert_eq!(child.process().exit_code(&wait).unwrap(), None);
+    assert_ne!(crash(Identity { pid, start }).unwrap(), 0);
+    assert_eq!(child.process().wait(&wait).unwrap(), 0xC000_0005);
+    fs::remove_dir_all(folder).unwrap();
+}
+
 fn rehearsal(
     mode: utai_drill_kit::application::Mode,
     ignore_stop: bool,
