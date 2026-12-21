@@ -3,6 +3,8 @@
 import { app, crashReporter, Menu, net, protocol, session } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { accessibilityCall } from "../plain/accessibility.ts";
+import type { AccessibilityMode } from "../plain/accessibility.ts";
 import { SCHEME, serve } from "../plain/files.ts";
 import type { Engine } from "../plain/pins.ts";
 import { log } from "./ending.ts";
@@ -40,6 +42,18 @@ export function prepare(): void {
   Menu.setApplicationMenu(null);
   const privileges = { standard: true, secure: true, supportFetchAPI: true };
   protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges }]);
+}
+
+/**
+ * Turns on the accessibility that the mode asks for (src/plain/accessibility.ts) and logs what the engine then has on.
+ * It needs the engine to be ready, and comes before the first window, so that every page has its tree from the first
+ * query.
+ */
+export function startAccessibility(mode: AccessibilityMode): void {
+  const call = accessibilityCall(mode);
+  if (call.kind === "features") app.setAccessibilitySupportFeatures([...call.features]);
+  else if (call.kind === "complete") app.setAccessibilitySupportEnabled(true);
+  log("shell.accessibility", { features: app.getAccessibilitySupportFeatures() });
 }
 
 function answer(method: string, address: string): Promise<Response> {

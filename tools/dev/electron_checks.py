@@ -224,15 +224,20 @@ class Checks:
         data[len(data) // 2] ^= 1
         file.write_bytes(data)
         # The detail of the hash comparison (src/plain/pins.ts), not that of any other refusal of the module.
-        self.refused('a changed module is not loaded', 'module', self.start(root), detail=f'{MODULE}: its SHA-256 is ')
-        # Without the damage the start goes past the check, to the pages, which an app root here does not have.
+        changed = self.start(root)
+        self.refused('a changed module is not loaded', 'module', changed, detail=f'{MODULE}: its SHA-256 is ')
+        # The engine's accessibility is turned on only after the check (src/main/main.ts).
+        self.expect('a changed module is refused before the accessibility is turned on',
+                    '"shell.accessibility"' not in changed[1], changed)
+        # Without the damage the start goes past the check, to the accessibility and the pages, which an app root here
+        # does not have.
         result = code, out, _ = self.start(self.shell)
         last = last_event(out)
         error = last.get('f', {}).get('error', {})
         self.expect('the module that the archive names is loaded, and the start goes on to the pages',
                     code == 1 and last.get('evt') == 'shell.failed' and error.get('code') == 'SHELL_WINDOW_FAILED'
                     and error.get('englishDetail') == 'the pages of the UI are missing'
-                    and 'shell.refused' not in out, result)
+                    and 'shell.refused' not in out and '"shell.accessibility"' in out, result)
 
     def faults(self):
         thrown = f'\nthrow new Error("cannot open {DRIVE}/folder/song");\n'
