@@ -512,9 +512,10 @@ The UI reaches core through a ShellBridge and the shell's pipe relay. A rebuilt
 window refetches state. Snapshot/range queries page large document data; edits
 have client sequence and durable revision acknowledgements. Settings live in
 `config/settings.json`, which core alone writes: `settings.get` answers all
-values or the one of a key, `settings.set` answers once the file is written.
-`setAside` in an answer says that the file was bad and where it was kept; core
-repeats it until it ends (docs/dev/core.md, "Settings"). A setting cannot be
+values or the one of a key, `settings.set` answers once the file is written, and
+then `settings.changed` gives every window the key with its new value. `setAside`
+in an answer says that the file was bad and where it was kept; core repeats it
+until it ends (docs/dev/core.md, "Settings"). A setting cannot be
 removed, because the wire takes no null for a required field; a key that needs
 "as if it were not set" gets a value for it. Logs are read from disk by offset.
 Exports are core tasks. Transport and audition have identical types whether core

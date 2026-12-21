@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Play, stop and export through the whole chain of processes. The automated tests find the controls and the readings by
-// their ids, which UI Automation shows as automation ids. Not part of the product, so its text is not translated.
+// their ids, which UI Automation shows as automation ids. Not part of the product, so its text is not translated and says
+// that it is English, whatever the language of the window; only the choice of the language is (LanguageSetting.tsx).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
 import type { Task, TransportChanged, TransportOp } from "../../src/generated/protocol/types.ts";
+import { LanguageSetting } from "./LanguageSetting";
 
 function Reading({ id, label, children }: { id: string; label: string; children: ReactNode }) {
   return (
-    <div className="reading">
+    <div className="reading" lang="en">
       <span>{label}</span>
       <output id={id} aria-label={label}>
         {children}
@@ -45,8 +47,8 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
 
   if (shell === null || bridge === undefined) return <main className="slice">This page runs in the shell only.</main>;
 
-  // The number of requests of this page that have no answer yet: the drill waits for it before it ends a page that
-  // holds a request.
+  // The number of requests of the controls below that have no answer yet: the drill waits for it before it ends a page
+  // that holds a request. The language setting does not count, so that the drill sees its own request alone.
   const run = (request: Promise<unknown>) => {
     setFailure("none");
     setInFlight((count) => count + 1);
@@ -68,7 +70,8 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
 
   return (
     <main className="slice">
-      <div className="actions">
+      <LanguageSetting bridge={bridge} />
+      <div className="actions" lang="en">
         <button id="play" onClick={() => command("play")}>
           Play
         </button>
@@ -79,7 +82,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
           Open a window
         </button>
       </div>
-      <div className="actions">
+      <div className="actions" lang="en">
         <label htmlFor="export-path">Export to</label>
         <input id="export-path" value={exportPath} onChange={(event) => setExportPath(event.target.value)} />
         <button id="export" onClick={startExport}>

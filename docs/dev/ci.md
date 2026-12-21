@@ -114,8 +114,8 @@ Node.js 26.14.0 (the version in `.node-version`) and the packages of
 python -I -B tools/ci/run_ui.py --work <folder outside the repository>
 ```
 
-It copies the tracked files of `ui/`, the clock vectors of `protocol/vectors/`, `docs/design/mockups/kit.css`,
-`docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
+It copies the tracked files of `ui/` and `locales/`, the clock vectors of `protocol/vectors/`,
+`docs/design/mockups/kit.css`, `docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
 with `npm ci --ignore-scripts` (add `--offline` to use only the npm cache), and
 then runs, continuing after a failure so that one run lists every problem:
 
@@ -160,7 +160,9 @@ then runs, continuing after a failure so that one run lists every problem:
 8. the tripwire tests (`node --test`);
 9. the bridge tests (`node --test`), which read the clock vectors of
    `protocol/vectors/`;
-10. the lint controls once more with a scratch folder inside the package, which
+10. the tests of the slice test page (`node --test`), which read the texts of
+    `locales/`;
+11. the lint controls once more with a scratch folder inside the package, which
     they must refuse before writing anything.
 
 A step that does not end within 15 minutes is ended with everything it started and counts as failed.

@@ -92,6 +92,7 @@ fn send_typed<M: Method>(
 /// and task.updated, whose route is not written as one.
 pub const FROM_CORE: &[&str] = &[
     DOC_CHANGED,
+    SETTINGS_CHANGED,
     LOG_APPENDED,
     ENGINE_STATUS,
     RENDER_PHRASE_STATE,

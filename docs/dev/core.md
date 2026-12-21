@@ -87,7 +87,7 @@ only when it handles Ended. Other peers receive `CORE_PEER_REFUSED {role, pid}`.
 Refusals drain on their own connection threads for up to one second. Job
 membership checks and heartbeat deadlines for sessions come later.
 
-Ready shell and test sessions receive `doc.changed`, `task.updated`,
+Ready shell and test sessions receive `doc.changed`, `settings.changed`, `task.updated`,
 `transport.stateChanged` and `engine.status` in production order. Probe sessions
 receive none. The session that connects first and every session that connects
 after it receive current engine status before the last transport state from the
@@ -177,6 +177,12 @@ nothing writes an answer back.
 - **A write that fails** answers `STORAGE_CANNOT_WRITE {path, os_error}`, with 223
   when the new file would be larger than 256 KiB. The file is then as it was, unless
   only the last flush failed ([storage.md](storage.md)).
+- **`settings.changed {key, value}`** follows the answer whenever the file has a new
+  value, so also when only the last flush failed. Every shell and test session gets
+  it, the one that asked included. Only a request leads to it. After an edit by hand,
+  or when a new window finds a bad file, the windows that are open show what they had
+  read until they read again, which the slice test page does at each change of any
+  setting.
 - **A value with more than 99 nested containers** is refused with
   `IPC_FRAME_MALFORMED` before the file is touched, because no answer could carry it.
 
@@ -185,6 +191,10 @@ vain, the requests of the next 5 seconds try only once: core answers everything 
 one thread, so that many requests for a file that stays held would otherwise stop
 playback commands and heartbeats for a second each. If the file changes while a
 write waits, core reads it again and changes the key in the new content.
+
+The first setting is `ui.language`: `en`, `ja`, `zh`, or `system` for the language
+of Windows, which is also what a missing or unknown value means (ADR-0016 item 17).
+Core does not know the keys; a window that reads one decides what its values mean.
 
 The log has `settings.changed {key}`, never the value; `settings.setAside` with the
 fields of `setAside`; `settings.refused` with the code and its parameters; and

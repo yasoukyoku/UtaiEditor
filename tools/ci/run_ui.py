@@ -4,7 +4,8 @@ The script copies the tracked files of ui/, and the files of the rest of the rep
 into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
 the whole output for media, rule 10), the CSP check of the built pages, the build of the slice test page into
-WORK/slice-page and its CSP check, the lint controls, the tripwire tests and the bridge tests.
+WORK/slice-page and its CSP check, the lint controls, the tripwire tests, the bridge tests and the tests of the slice
+test page.
 Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it. A step
 that does not end within its time limit is ended with all its processes and counts as failed.
 
@@ -34,9 +35,10 @@ STAMP = 'node_modules.stamp'
 # Seconds for one step. The slowest takes about a minute; an install over a slow line may take longer.
 STEP_LIMIT = 900
 # What the UI checks read, as the starts of paths. Outside ui/: the design kit is linted with the UI style sheets, the
-# lint controls compare the rule lists of the documentation with the implementation, and the bridge tests read the
-# clock vectors that the Rust writer produced.
-INPUTS = ('ui/', 'docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version', 'protocol/vectors/clock-')
+# lint controls compare the rule lists of the documentation with the implementation, the bridge tests read the clock
+# vectors that the Rust writer produced, and the slice test page and its tests read the texts for users.
+INPUTS = ('ui/', 'docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version', 'protocol/vectors/clock-',
+          'locales/')
 # What node --test prints at its end; its lines start with a symbol. It exits 0 when it finds no test file.
 NODE_TESTS = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
 
@@ -238,6 +240,7 @@ def main():
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], NODE_TESTS),
         ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], NODE_TESTS),
+        ('UI_SLICE_TESTS', 'tests of the slice test page', [npm, 'run', 'test:slice'], NODE_TESTS),
     ]
     for code, label, command, expected in steps:
         if code in outputs and not outputs[code].is_dir():

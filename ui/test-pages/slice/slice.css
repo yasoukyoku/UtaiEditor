@@ -8,18 +8,21 @@ body {
 
 .slice {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 24px;
 }
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
 
 .slice button,
-.slice input {
+.slice input,
+.slice select {
   padding: 6px 12px;
   border: 1px solid var(--c-border-default);
   background: var(--c-surface-control);
@@ -31,7 +34,13 @@ body {
   flex: 1;
 }
 
-.slice button:hover {
+/* Each language has its own fonts, and the element's own language decides. */
+.slice [lang] {
+  font-family: var(--f-family-ui);
+}
+
+.slice button:hover,
+.slice select:hover {
   background: var(--c-surface-hover);
 }
 
@@ -39,9 +48,19 @@ body {
   outline: 2px solid var(--c-border-focus);
 }
 
+/* A path has no spaces to break at. */
+.notice,
+.reading {
+  overflow-wrap: anywhere;
+}
+
+.notice p {
+  margin: 0 0 4px;
+}
+
 .reading {
   display: grid;
-  grid-template-columns: 120px 1fr;
+  grid-template-columns: 120px minmax(0, 1fr);
 }
 
 .reading span {

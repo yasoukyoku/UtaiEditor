@@ -127,6 +127,24 @@ fn unexpected_method_is_a_finding() {
     lines[1].value["f"]["stats"]["byMethod"]["bad.method"] = row;
     only(&lines, &pages(), "LINK_METHOD");
 }
+/// The slice page asks for its language at its start, when core may not be there yet; the ids are the largest of a page.
+#[test]
+fn a_page_may_ask_for_its_language_and_get_a_coded_error() {
+    let id = 9_007_199_254_740_991_u64;
+    let detail = "not sent: core was not reachable for 5000 ms: the pipe of core does not exist";
+    let error =
+        json!({"code":"IPC_PEER_GONE","params":{"component":"core"},"englishDetail":detail});
+    for message in [
+        json!({"jsonrpc":"2.0","id":id,"method":"settings.get","params":{"key":"ui.language"}}),
+        json!({"jsonrpc":"2.0","id":id,"error":{"code":1,"message":detail,"data":error}}),
+    ] {
+        for pair in [Pair::new("shell", "page"), Pair::new("core", "shell")] {
+            let limit = &page_links::table()[&pair].methods["settings.get"];
+            assert!(message.to_string().len() as u64 <= limit.ceiling(0, 0));
+            assert!(!limit.measured, "{pair:?}");
+        }
+    }
+}
 #[test]
 fn one_byte_above_ceiling_is_a_finding() {
     let mut lines = page_lines();

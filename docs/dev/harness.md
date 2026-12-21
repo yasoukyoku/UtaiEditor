@@ -173,7 +173,9 @@ allowance per path; the smoke uses the longest possible path in its media
 folder, including the temporary export suffix. `diag.jobMembers` uses base 128
 plus 320 bytes per member. Optional `session.done` has a source-derived 128-byte
 ceiling and was not observed in diagnostic-kill runs. The shell link uses the
-same-method test-client measurements and is explicitly not yet measured.
+same-method test-client measurements and is explicitly not yet measured. Its
+`settings.get`, which no test client sends, has room for a coded error: the page
+asks at its start, and core may not be there yet.
 
 | Method | Largest measured body | Base ceiling | Path count |
 | --- | ---: | ---: | ---: |
@@ -193,6 +195,7 @@ same-method test-client measurements and is explicitly not yet measured.
 | engine.status | 212 | 432 | 0 |
 | export.start | 318 (150 without path) | 304 | 1 |
 | task.updated | 291 | 592 | 0 |
+| settings.get | not measured | 1024 | 0 |
 
 The exact allowed and required method sets are in `verdict::table`, with sender
 comments beside entries. To change a ceiling, establish the source of the new

@@ -51,6 +51,8 @@ interface Definitions {
 "settings.get": {params:T.SettingsGet; result:T.SettingsResult; notification:false};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 "settings.set": {params:T.SettingsSet; result:T.Empty; notification:false};
+  // Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
+"settings.changed": {params:T.SettingsChanged; result:void; notification:true};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 "log.sources": {params:T.Empty; result:T.LogSources; notification:false};
 "log.read": {params:T.LogRead; result:T.LogReadResult; notification:false};
@@ -156,6 +158,7 @@ export const DOC_CHANGED = "doc.changed" as const;
 export const DOC_NEW_TEST_PROJECT = "doc.newTestProject" as const;
 export const SETTINGS_GET = "settings.get" as const;
 export const SETTINGS_SET = "settings.set" as const;
+export const SETTINGS_CHANGED = "settings.changed" as const;
 export const LOG_SOURCES = "log.sources" as const;
 export const LOG_READ = "log.read" as const;
 export const LOG_APPENDED = "log.appended" as const;
@@ -232,6 +235,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "doc.newTestProject": ["TestProject", "Revision"],
 "settings.get": ["SettingsGet", "SettingsResult"],
 "settings.set": ["SettingsSet", "Empty"],
+"settings.changed": ["SettingsChanged", null],
 "log.sources": ["Empty", "LogSources"],
 "log.read": ["LogRead", "LogReadResult"],
 "log.appended": ["LogAppended", null],

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A stand-in for core, for runs of a shell before core exists. Only for test builds; end-to-end tests drive the real
-//! core (ADR-0002). It serves the core pipe of one run, one connection after another, answers play, stop and export
-//! the way the slice page expects, refuses every other request, and can misbehave on purpose.
+//! core (ADR-0002). It serves the core pipe of one run, one connection after another, answers play, stop, export and
+//! the reading of the settings the way the slice page expects, refuses every other request, and can misbehave on
+//! purpose.
 //!
 //! stand-in-core --run-id <32 hex digits> [--answer-delay-ms N] [--close-after-ms N] [--role ROLE] [--major N]
 //!
@@ -225,6 +226,15 @@ fn answer(sender: &Sender, id: Id, method: &str, params: Value, task: u64) {
             }
             started
         }
+        // No setting was ever changed.
+        SETTINGS_GET => sender.send_response::<SettingsGetMethod>(
+            id,
+            &SettingsResult {
+                values: Default::default(),
+                set_aside: None,
+            },
+            wait,
+        ),
         _ => refuse(sender, id, method, "the stand-in does not serve it"),
     };
     if let Err(error) = sent {
@@ -396,6 +406,11 @@ mod tests {
             .unwrap();
         let seen = until(&shell, |text| text == TASK_UPDATED);
         assert_eq!(seen, ["answer Number(4)", TASK_UPDATED]);
+        let id = sender.allocate_request_id().unwrap();
+        sender
+            .send_request::<SettingsGetMethod>(id, &SettingsGet { key: None }, wait)
+            .unwrap();
+        until(&shell, |text| text == "answer Number(5)");
         shell.close(Duration::from_secs(1));
         served.join().unwrap();
     }
