@@ -65,8 +65,10 @@ without an exception, a pid or a thread list is not refused; those facts are the
 false, that is, when something that was asked for is missing. `leavesDumps` says in one word whether a crash that reaches
 the callback would leave a dump.
 
-So far only test-child calls `start` and `report_panics` ([below](#the-test-child)). The audio process already marks its
-recoverable regions ([audio.md](audio.md)).
+So far the guardian and test-child call `start` and `report_panics` ([below](#the-test-child)). The guardian gives no
+socket, because it writes the dumps of the others and has nobody to write its own: its `leavesDumps` is false, and
+`guardian.panic` always says `noChannel`. The audio process already marks its recoverable regions
+([audio.md](audio.md)).
 
 ### In a crash
 
