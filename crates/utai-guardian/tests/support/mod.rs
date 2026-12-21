@@ -223,7 +223,8 @@ impl App {
     }
     pub fn with_env(test: &Test, children: Vec<Value>, diag: bool, env: &[(&str, &str)]) -> Self {
         let run = RunId::generate().unwrap();
-        let root = std::env::temp_dir().join(format!("guardian-test-{run}"));
+        // Short, because the path of the crash socket in the app root may have only CRASH_SOCKET_MAX_BYTES.
+        let root = std::env::temp_dir().join(format!("ug-{}", &run.as_str()[..8]));
         fs::create_dir(&root).unwrap();
         fs::write(root.join("test-owned"), b"utai-guardian").unwrap();
         fs::write(

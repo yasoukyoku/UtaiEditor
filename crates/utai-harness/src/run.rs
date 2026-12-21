@@ -15,8 +15,46 @@ use std::{
     path::{Path, PathBuf},
 };
 use utai_ipc::RunId;
+use utai_protocol::constants::CRASH_SOCKET_MAX_BYTES;
 
 const MARKER: &str = "harness.marker";
+/// Names the parent of the run folders that tests create, see `tests_parent`.
+pub const RUNS_VARIABLE: &str = "UTAI_HARNESS_RUNS";
+/// The most bytes that the parent of a run folder may have in UTF-8. The contract keeps the path of the crash socket
+/// within CRASH_SOCKET_MAX_BYTES, and its place is `data\temp` in the app root, which here is the run folder.
+pub const RUN_PARENT_MAX_BYTES: usize = 70;
+const _: () = assert!(
+    RUN_PARENT_MAX_BYTES + r"\h.01234567".len() + r"\data\temp\c-01234567.sock".len()
+        == CRASH_SOCKET_MAX_BYTES as usize
+);
+
+/// The parent of the run folders of tests: the folder that UTAI_HARNESS_RUNS names, otherwise `target`, the
+/// CARGO_TARGET_TMPDIR of the test. A target folder can be too deep, and a test program takes no argument of ours.
+pub fn tests_parent(target: &str) -> PathBuf {
+    named_or(std::env::var_os(RUNS_VARIABLE), target)
+}
+fn named_or(named: Option<OsString>, target: &str) -> PathBuf {
+    named
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| target.into(), PathBuf::from)
+}
+/// Refuses a canonical parent that leaves no room for the crash socket. The extended prefix of a drive path does not
+/// count, because the same path works without it; a network path has no shorter form of that kind.
+fn check_parent(parent: &Path, wait: &Deadline) -> Result<()> {
+    let bytes = parent.as_os_str().as_encoded_bytes();
+    let bytes = bytes
+        .strip_prefix(br"\\?\")
+        .filter(|rest| rest.get(1) == Some(&b':'))
+        .unwrap_or(bytes)
+        .len();
+    if bytes > RUN_PARENT_MAX_BYTES {
+        return Err(wait.fail(format!(
+            "the parent of the run folders has {bytes} bytes and may have {RUN_PARENT_MAX_BYTES}, so that the crash \
+             socket of a run stays within {CRASH_SOCKET_MAX_BYTES} bytes; name a shorter one, for tests in {RUNS_VARIABLE}"
+        )));
+    }
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct RunFolder {
@@ -34,10 +72,15 @@ fn exclusive(path: &Path, wait: &Deadline) -> Result<File> {
         .map_err(|e| wait.os("CreateFileW exclusive run file", e))
 }
 impl RunFolder {
+    /// Creates the new run folder `h.<run8>` in an existing parent of at most RUN_PARENT_MAX_BYTES; its marker holds
+    /// the whole run id. Two runs with the same first eight digits cannot share a folder: the second one fails.
     pub fn create(parent: &Path, wait: &Deadline) -> Result<Self> {
+        let parent = fs::canonicalize(parent).map_err(|e| wait.os("canonicalize run parent", e))?;
+        check_parent(&parent, wait)?;
         let run = RunId::generate().map_err(|e| wait.os("BCryptGenRandom run id", e))?;
-        Self::create_at(&parent.join(format!("harness.{run}")), run, wait)
+        Self::create_at(&parent.join(format!("h.{}", logs::run8(&run))), run, wait)
     }
+    /// Takes the caller's name for the folder and does not check its length; `assembled` does not either.
     pub fn create_at(root: &Path, run: RunId, wait: &Deadline) -> Result<Self> {
         // Exclusive creation refuses even an empty existing folder and never takes ownership of it.
         fs::create_dir(root)
@@ -507,6 +550,47 @@ mod tests {
     }
     fn wait() -> Deadline {
         Deadline::after("start", "shell.ready", Duration::from_secs(1))
+    }
+    #[test]
+    fn the_parent_of_a_run_folder_may_have_seventy_bytes() {
+        let drive = format!("{}{}", 'C', ':');
+        let filled =
+            |start: &str, bytes: usize| format!(r"{start}\{}", "x".repeat(bytes - start.len() - 1));
+        for (parent, bytes) in [
+            (filled(&drive, 70), None),
+            (filled(&drive, 71), Some(71)),
+            // Windows' canonical form of a drive path has four more bytes, which do not count.
+            (filled(&format!(r"\\?\{drive}"), 74), None),
+            (filled(&format!(r"\\?\{drive}"), 75), Some(71)),
+            (filled(r"\\?\UNC\server", 70), None),
+            (filled(r"\\?\UNC\server", 71), Some(71)),
+            // Bytes count, not characters: these two have 25 and 26 characters.
+            (format!(r"{drive}\{}", "\u{30a6}".repeat(22)), None),
+            (format!(r"{drive}\{}", "\u{30a6}".repeat(23)), Some(72)),
+        ] {
+            let result = check_parent(Path::new(&parent), &wait());
+            match bytes {
+                None => assert!(result.is_ok(), "{result:?}"),
+                Some(bytes) => {
+                    let detail = result.unwrap_err().detail;
+                    assert!(detail.contains(&format!("has {bytes} bytes")), "{detail}");
+                    assert!(detail.contains("may have 70"), "{detail}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_named_parent_goes_before_the_target_folder() {
+        for (named, expected) in [
+            (None, "target"),
+            (Some(""), "target"),
+            (Some("short"), "short"),
+        ] {
+            assert_eq!(
+                named_or(named.map(OsString::from), "target"),
+                Path::new(expected)
+            );
+        }
     }
     #[test]
     fn start_waits_for_childs_own_ready_event() {

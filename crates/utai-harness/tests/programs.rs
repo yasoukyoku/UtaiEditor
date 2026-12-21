@@ -12,7 +12,7 @@ use utai_harness::{
     end,
     members::{ExpectedProgram, HeldMember, HeldMembers, Opened, open_process},
     plan::Program,
-    run::{App, PreparedRun, RunFolder},
+    run::{App, PreparedRun, RunFolder, tests_parent},
     smoke,
     verdict::ExpectedEnd,
 };
@@ -55,7 +55,7 @@ fn child(instance: &str, args: &[&str], connects: bool) -> Program {
 }
 fn prepared(children: Vec<Program>) -> PreparedRun {
     let overall = deadline("whole test run", 30);
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     PreparedRun::new(
         folder,
         &program("UtaiEditor.exe", "utai-guardian --features diag"),

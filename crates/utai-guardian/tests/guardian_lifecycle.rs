@@ -449,7 +449,8 @@ fn a_child_can_hand_over_its_log_on_stdout() {
 fn the_folder_of_the_web_engine_is_checked_before_the_shell_starts() {
     let test = Test::new(60);
     let run = utai_ipc::RunId::generate().unwrap();
-    let root = std::env::temp_dir().join(format!("guardian-engine-test-{run}"));
+    let root = std::env::temp_dir().join(format!("ue-{}", &run.as_str()[..8]));
+    fs::create_dir(&root).unwrap();
     fs::create_dir_all(root.join("webview2").join("locales")).unwrap();
     fs::write(root.join("webview2").join("engine.dll"), "engine").unwrap();
     let program = root.join("test-child.exe");

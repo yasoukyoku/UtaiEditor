@@ -22,6 +22,15 @@ with `diag-programs,machine`, diagnostic prerequisites, plain tests, `programs`
 and cargo-deny. It never runs `machine` tests. Timeouts and other missing
 evidence are not successful checks.
 
+Several tests create run folders with the harness, whose parent may have at most
+70 bytes (see [harness.md](harness.md)). It is Cargo's temporary folder in the
+target folder, unless `--runs FOLDER` or the variable `UTAI_HARNESS_RUNS` names a
+shorter one outside the repository. The runner refuses a parent that is too long
+before its first step. Unlike those of the harness, these tests leave their run
+folders `h.<8 digits>` there even when they pass, about 650 MB for each full
+run. Delete them when no run is active, above all in a folder that you named,
+because that one does not go away with the target folder.
+
 The library's application judges distinguish pass, finding and could not
 judge. A finding is observed behavior that violates a rule; could not judge
 means that evidence was unavailable or incomplete and never counts as pass.

@@ -18,6 +18,10 @@ EXPECTED_CONTROL = [('audio<->core', 'transport.stateChanged'), ('core<->test', 
 BUILD_LIMIT = 900
 TEST_LIMIT = 180
 SMOKE_LIMIT = 150  # Longer than the program's own 120-second watchdog.
+# As in crates/utai-harness/src/run.rs, which refuses a longer parent itself.
+RUNS_VARIABLE = 'UTAI_HARNESS_RUNS'
+RUN_PARENT_MAX_BYTES = 70
+RUNS_HELP = f'a short folder outside the repository for the run folders, made if it is missing; without it {RUNS_VARIABLE} names one'
 
 
 def os_failure(call, error):
@@ -38,6 +42,30 @@ def prepare(root, work, *, marker=MARKER, marker_text=MARKER_TEXT):
     if not (work / marker).exists():
         with (work / marker).open('x', encoding='utf-8', newline='\n') as output:
             output.write(marker_text)
+
+
+def runs_folder(root, named):
+    """The folder that --runs or the variable names for run folders, or None if neither does."""
+    named = named or os.environ.get(RUNS_VARIABLE)
+    if not named:
+        return None
+    runs = Path(named).resolve()
+    if runs.is_relative_to(root):
+        raise CouldNotRun('the folder of the runs must be outside the repository')
+    runs.mkdir(parents=True, exist_ok=True)
+    return runs
+
+
+def check_parent(parent):
+    """Refuses before the builds what the harness would refuse after them."""
+    text = str(parent)
+    size = len(os.fsencode(text))
+    # The harness counts a network path in its extended form, \\?\UNC\server, which has six bytes more than \\server.
+    if text.startswith('\\\\') and not text.startswith('\\\\?\\'):
+        size += 6
+    if size > RUN_PARENT_MAX_BYTES:
+        raise CouldNotRun(f'the parent of the run folders has {size} bytes and may have {RUN_PARENT_MAX_BYTES}, so that the '
+                          'crash socket of a run fits; name a shorter folder with --runs')
 
 
 def redact(text, roots):
@@ -79,13 +107,19 @@ def step(command, root, output, environment, limit, roots):
 
 
 def load_result(parent):
-    folders = list(parent.glob('harness.*'))
+    folders = list(parent.glob('h.*'))
     if len(folders) != 1 or not folders[0].is_dir():
         raise CouldNotRun('SMOKE_RESULT_MISSING: expected one new harness run folder')
     folder = folders[0]
-    expected_run = folder.name.removeprefix('harness.')
-    if re.fullmatch('[0-9a-f]{32}', expected_run) is None:
-        raise CouldNotRun('SMOKE_RESULT_RUN: harness folder has no valid run id')
+    # The name of the folder has the first eight digits of the run id, its marker all of them.
+    try:
+        marker = (folder / 'harness.marker').read_text(encoding='utf-8')
+    except (OSError, UnicodeError) as error:
+        raise CouldNotRun('SMOKE_RESULT_RUN: the marker of the harness folder cannot be read') from error
+    named = re.fullmatch('utai-harness\n([0-9a-f]{32})\n', marker)
+    if named is None or folder.name != f'h.{named[1][:8]}':
+        raise CouldNotRun('SMOKE_RESULT_RUN: the marker of the harness folder does not name its run')
+    expected_run = named[1]
     try:
         result = json.loads((folder / 'result.json').read_text(encoding='utf-8'))
     except FileNotFoundError as error:
@@ -167,6 +201,7 @@ def remove_passed(parent, work):
 def main(run_step=step):
     arguments = parser(__doc__)
     arguments.add_argument('--work', required=True, type=Path)
+    arguments.add_argument('--runs', type=Path, help=RUNS_HELP)
     args = arguments.parse_args()
     root, work = args.root.resolve(), args.work.resolve()
     prepare(root, work)
@@ -178,6 +213,15 @@ def main(run_step=step):
     identifier = uuid.uuid4().hex
     environment = os.environ.copy()
     environment['CARGO_TARGET_DIR'] = str(target)
+    runs = runs_folder(root, args.runs)
+    if runs is not None:
+        environment[RUNS_VARIABLE] = str(runs)
+        roots.append((runs, '<runs>'))
+    holder = runs or work
+    parents = {name: holder / f'r.{identifier[:8]}.{name}' for name in ('green', 'control')}
+    # The harness tests put their run folders into cargo's temporary folder of the target if no folder is named.
+    for parent in (runs or target / 'tmp', *parents.values()):
+        check_parent(parent)
 
     def execute(name, command, limit, env=environment):
         code, timed_out = run_step(command, root, work / f'step.{identifier}.{name}.log', env, limit, roots)
@@ -205,13 +249,11 @@ def main(run_step=step):
         code, expired = execute('tests', tests, TEST_LIMIT)
         if code and not expired:
             report.add('tools/ci/run_ipc_smoke.py', 1, 'SMOKE_HARNESS_TESTS', f'harness tests exited {code}')
-    parents = []
     executable = target / 'debug' / 'ipc-bytes-smoke.exe'
     for name, judge, extra in [('green', assess_green, []), ('control', assess_control, ['--audio', str(target / 'leak-control' / 'debug' / 'audio.exe')])]:
-        parent = work / f'run.{identifier}.{name}'
+        parent = parents[name]
         parent.mkdir()
         (parent / RUN_MARKER).write_text(identifier + '\n', encoding='utf-8', newline='\n')
-        parents.append(parent)
         code, expired = execute(name, [str(executable), '--programs', str(target / 'debug'), '--runs', str(parent), '--keep', *extra], SMOKE_LIMIT)
         if code == 3:
             report.error(f'{name} checks could not begin (exit 3)')
@@ -224,8 +266,8 @@ def main(run_step=step):
         except CouldNotRun as error:
             report.error(str(error))
     if not report.findings and not report.errors:
-        for parent in parents:
-            remove_passed(parent, work)
+        for parent in parents.values():
+            remove_passed(parent, holder)
     return report.finish()
 
 

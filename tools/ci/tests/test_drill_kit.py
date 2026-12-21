@@ -1,6 +1,7 @@
 """Step controls for the drill command; no application or desktop is needed."""
 import contextlib
 import io
+import os
 import sys
 from unittest import mock
 from support import CheckTest, ROOT
@@ -36,8 +37,8 @@ class DrillKitTests(CheckTest):
             self.assertEqual(len(report.errors), 1)
             self.assertIn(name + ' exceeded its deadline', report.errors[0])
 
-    def test_commands_cwd_features_and_always_build(self):
-        work = self.scratch()
+    def run_main(self, work, *arguments, limit=1000):
+        """The steps of a run in which each one passes; the length of this machine's folders plays no part by default."""
         calls = []
 
         def step(command, directory, output, environment, limit, roots):
@@ -49,9 +50,32 @@ class DrillKitTests(CheckTest):
                 output.write_text(f'Running tests/{name}.rs (target/{name}-abcd.exe)\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n', encoding='utf-8')
             return 0, False
 
-        for _ in range(2):
-            with mock.patch.object(sys, 'argv', ['run_drill_kit.py', '--work', str(work)]), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(kit.main(step), 0)
+        with (mock.patch.object(sys, 'argv', ['run_drill_kit.py', '--work', str(work), *arguments]),
+              mock.patch.object(smoke, 'RUN_PARENT_MAX_BYTES', limit), mock.patch.dict(os.environ, {smoke.RUNS_VARIABLE: ''}),
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(kit.main(step), 0)
+        return calls
+
+    def test_the_named_folder_for_runs_reaches_every_step(self):
+        work = self.scratch()
+        for call in self.run_main(work):
+            self.assertEqual(call[3][smoke.RUNS_VARIABLE], '')
+        runs = work / 'runs'
+        for call in self.run_main(work, '--runs', str(runs)):
+            self.assertEqual(call[3][smoke.RUNS_VARIABLE], str(runs.resolve()))
+            self.assertIn((runs.resolve(), '<runs>'), call[5])
+        self.assertTrue(runs.is_dir())
+
+    def test_a_parent_above_the_limit_is_refused_before_the_first_step(self):
+        work = self.scratch()
+        for arguments in ((), ('--runs', str(work / 'runs'))):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(kit.CouldNotRun, 'may have 8,.* with --runs'):
+                self.run_main(work, *arguments, limit=8)
+        self.assertEqual(list(work.glob('step.*')), [])
+
+    def test_commands_cwd_features_and_always_build(self):
+        work = self.scratch()
+        calls = self.run_main(work) + self.run_main(work)
         self.assertEqual(len(calls), 20)
         self.assertEqual(len({call[2] for call in calls}), 20)
         for command, directory, output, environment, limit, roots in calls:

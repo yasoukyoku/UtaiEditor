@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{fs, path::Path, time::Duration};
+use std::{fs, time::Duration};
 use utai_harness::{
     Deadline,
-    run::RunFolder,
+    run::{RunFolder, tests_parent},
     wav::{self, Part, Wav},
 };
 
@@ -10,7 +10,7 @@ fn wait() -> Deadline {
     Deadline::after("WAV control", "bit comparison", Duration::from_secs(5))
 }
 fn folder() -> RunFolder {
-    RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap()
+    RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap()
 }
 fn read_written(folder: &RunFolder, name: &str, samples: &[f32]) -> Wav {
     let path = folder.media.join(name);
