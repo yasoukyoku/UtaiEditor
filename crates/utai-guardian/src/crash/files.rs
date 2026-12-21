@@ -10,9 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
-use utai_crash_format::{
-    Announcement, DUMP_SUFFIX, PART_SUFFIX, RECORD_SUFFIX, TICKS_PER_MS, stem,
-};
+use utai_crash_format::{DUMP_SUFFIX, PART_SUFFIX, RECORD_SUFFIX, TICKS_PER_MS, stem};
 use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
 /// How many milliseconds a file moves on when its name is taken, before the guardian gives up.
@@ -53,13 +51,14 @@ impl Files {
     }
 
     /// Creates the file for a dump of this process, and the folder if it is not there. An error has the name of its call.
+    /// `time` is that of the request or, for a process that hangs, that of the verdict.
     pub fn create(
         &self,
         instance: &str,
-        announcement: &Announcement,
+        time: u64,
+        pid: u32,
     ) -> Result<(File, PathBuf), (&'static str, io::Error)> {
         let folder = self.make().map_err(|error| ("CreateDirectoryW", error))?;
-        let (time, pid) = (announcement.request_time, announcement.pid);
         first_free(instance, time, pid, |stem| {
             new_file(folder.join(stem + DUMP_SUFFIX + PART_SUFFIX))
         })
@@ -67,14 +66,8 @@ impl Files {
     }
 
     /// Gives a whole dump its name, that of the process that it shows, and returns that name.
-    pub fn publish(
-        &self,
-        part: &Path,
-        instance: &str,
-        announcement: &Announcement,
-    ) -> io::Result<String> {
+    pub fn publish(&self, part: &Path, instance: &str, time: u64, pid: u32) -> io::Result<String> {
         let mut held = self.held();
-        let (time, pid) = (announcement.request_time, announcement.pid);
         let stem = name_dump(part, instance, time, pid)?;
         held.insert(stem.clone(), pid);
         Ok(stem + DUMP_SUFFIX)
@@ -201,43 +194,35 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
-    use utai_crash_format::{Trigger, parse_stem};
+    use utai_crash_format::parse_stem;
 
     #[test]
     fn a_dump_gets_its_name_when_it_is_whole_and_replaces_nothing() {
         let folder = Folder::new();
         // Longer than Windows takes a path without the prefix for extended ones.
         let files = Files::new(folder.path.join("a".repeat(200)).join("crash"));
-        let announcement = Announcement {
-            trigger: Trigger::PanicHook,
-            pid: 7,
-            thread_id: 8,
-            process_start_time: 9,
-            request_time: 134_000_000_000_000_000,
-            exception_code: 10,
-        };
+        let first = 134_000_000_000_000_000;
         let mut names = Vec::new();
         for round in 0_u8..3 {
-            let (mut file, part) = files.create("first", &announcement).unwrap();
+            let (mut file, part) = files.create("first", first, 7).unwrap();
             assert!(part.to_str().unwrap().ends_with(".dmp.part"));
             file.write_all(&[round]).unwrap();
             drop(file);
             // The dump turned out to be that of another process than the file was made for.
-            let name = files.publish(&part, "second", &announcement).unwrap();
+            let name = files.publish(&part, "second", first, 7).unwrap();
             assert!(!part.exists());
             assert_eq!(fs::read(files.folder().join(&name)).unwrap(), [round]);
             let read = parse_stem(name.strip_suffix(DUMP_SUFFIX).unwrap()).unwrap();
             assert_eq!((read.instance.as_str(), read.pid), ("second", 7));
             names.push(read.filetime);
         }
-        let first = announcement.request_time;
         assert_eq!(
             names,
             [first, first + TICKS_PER_MS, first + 2 * TICKS_PER_MS]
         );
         // A dump that is still being written keeps its name too.
-        let (_file, one) = files.create("first", &announcement).unwrap();
-        let (_other, two) = files.create("first", &announcement).unwrap();
+        let (_file, one) = files.create("first", first, 7).unwrap();
+        let (_other, two) = files.create("first", first, 7).unwrap();
         assert_ne!(one, two);
     }
 
@@ -246,19 +231,11 @@ mod tests {
         let folder = Folder::new();
         let files = Files::new(folder.path.join("crash"));
         let time = 134_000_000_000_000_000;
-        let announcement = Announcement {
-            trigger: Trigger::PanicHook,
-            pid: 7,
-            thread_id: 8,
-            process_start_time: 9,
-            request_time: time,
-            exception_code: 10,
-        };
         let dump = |content: &[u8]| {
-            let (mut file, part) = files.create("all", &announcement).unwrap();
+            let (mut file, part) = files.create("all", time, 7).unwrap();
             file.write_all(content).unwrap();
             drop(file);
-            files.publish(&part, "all", &announcement).unwrap()
+            files.publish(&part, "all", time, 7).unwrap()
         };
         // Everything happens in the same millisecond.
         files.record_alone("all", time, 7, b"alone").unwrap();
@@ -313,19 +290,11 @@ mod tests {
         let folder = Folder::new();
         let files = Arc::new(Files::new(folder.path.join("crash")));
         let time = 134_000_000_000_000_000;
-        let announcement = Announcement {
-            trigger: Trigger::CrashHandler,
-            pid: 7,
-            thread_id: 8,
-            process_start_time: 9,
-            request_time: time,
-            exception_code: 10,
-        };
         let held = files.held();
         let writer = thread::spawn({
             let files = files.clone();
             move || {
-                files.create("all", &announcement).unwrap();
+                files.create("all", time, 7).unwrap();
                 files.record_alone("all", time, 7, b"whole").unwrap();
             }
         });
@@ -360,17 +329,7 @@ mod tests {
         // An error names the call that failed.
         let crashes = folder.path.join("crash");
         fs::write(&crashes, b"in the way").unwrap();
-        let announcement = Announcement {
-            trigger: Trigger::CrashHandler,
-            pid: 7,
-            thread_id: 8,
-            process_start_time: 9,
-            request_time: 0,
-            exception_code: 10,
-        };
-        let (call, _) = Files::new(crashes)
-            .create("none", &announcement)
-            .unwrap_err();
+        let (call, _) = Files::new(crashes).create("none", 0, 7).unwrap_err();
         assert_eq!(call, "CreateDirectoryW");
     }
 }

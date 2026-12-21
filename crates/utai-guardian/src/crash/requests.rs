@@ -4,6 +4,7 @@
 use std::{
     fmt::{self, Display, Formatter},
     io, mem,
+    path::Path,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -171,6 +172,13 @@ impl Failure {
         }
         failure
     }
+
+    /// Adds that the dump is whole and only lacks its name.
+    pub fn but_stays(mut self, part: &Path) -> Self {
+        let name = part.file_name().unwrap_or_default().display();
+        self.detail += &format!(", so the whole dump stays as {name}");
+        self
+    }
 }
 
 impl Display for Failure {
@@ -220,6 +228,13 @@ impl Requests {
         let outcome = verdict.map_or_else(Outcome::Refused, |()| Outcome::Accepted);
         keep(&mut kept, Request::new(announcement, text, outcome));
         verdict
+    }
+
+    /// Whether the process has crashed: its callback asked for a dump and passed the check. Its other threads can run on.
+    pub fn has_crashed(&self) -> bool {
+        self.lock().iter().any(|request| {
+            request.announcement.trigger == Trigger::CrashHandler && !request.is_refused()
+        })
     }
 
     /// Notes a request that was refused for another reason.

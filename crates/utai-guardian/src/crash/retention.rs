@@ -327,7 +327,7 @@ mod tests {
         },
         process::Command,
     };
-    use utai_crash_format::{Announcement, Trigger, stem};
+    use utai_crash_format::stem;
     use windows_sys::Win32::{
         Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ},
         System::Threading::CREATE_NO_WINDOW,
@@ -375,19 +375,12 @@ mod tests {
 
     /// What the server does for a process that crashes: a dump of this size gets its name.
     fn crash(crashes: &Crashes, instance: &str, pid: u32, bytes: u64) -> String {
-        let announcement = Announcement {
-            trigger: Trigger::CrashHandler,
-            pid,
-            thread_id: 1,
-            process_start_time: 1,
-            // The later a pid, the later its crash.
-            request_time: filetime(SystemTime::now()) - (1000 - u64::from(pid)) * MINUTE,
-            exception_code: 1,
-        };
-        let (file, part) = crashes.files.create(instance, &announcement).unwrap();
+        // The later a pid, the later its crash.
+        let time = filetime(SystemTime::now()) - (1000 - u64::from(pid)) * MINUTE;
+        let (file, part) = crashes.files.create(instance, time, pid).unwrap();
         file.set_len(bytes).unwrap();
         drop(file);
-        let name = crashes.files.publish(&part, instance, &announcement);
+        let name = crashes.files.publish(&part, instance, time, pid);
         name.unwrap().strip_suffix(DUMP_SUFFIX).unwrap().to_owned()
     }
 

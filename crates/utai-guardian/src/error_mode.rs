@@ -16,15 +16,21 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    pub fn look(&mut self, job: &Job, say: Say<'_>) {
-        self.note(job.repair_error_modes(), say);
+    /// `is_dumping`: a process that hangs is being dumped, so its clone can be in the job, and the failure of a member says
+    /// nothing about a real process. Such a failure is left out, and one that is not that of a clone comes again in a later
+    /// pass. A list that cannot be read is not the clone's doing.
+    pub fn look(&mut self, job: &Job, is_dumping: bool, say: Say<'_>) {
+        self.note(job.repair_error_modes(), is_dumping, say);
     }
 
-    fn note(&mut self, pass: Result<ErrorModes>, say: Say<'_>) {
-        let (pass, no_list) = match pass {
+    fn note(&mut self, pass: Result<ErrorModes>, is_dumping: bool, say: Say<'_>) {
+        let (mut pass, no_list) = match pass {
             Ok(pass) => (pass, None),
             Err(error) => (ErrorModes::default(), Some((None, error))),
         };
+        if is_dumping {
+            pass.failed.clear();
+        }
         for RepairedErrorMode { pid, image_name } in pass.repaired {
             if self.repaired.insert(image_name.clone()) {
                 say(
@@ -98,8 +104,8 @@ mod tests {
                     })
                     .into(),
             };
-            keeper.note(Ok(pass), say);
-            keeper.note(Err(error("list", 5)), say);
+            keeper.note(Ok(pass), false, say);
+            keeper.note(Err(error("list", 5)), false, say);
         }
         let lines = lines.into_inner();
         let of = |evt: &str, field: fn(&Value) -> Value| -> Vec<Value> {
@@ -131,5 +137,38 @@ mod tests {
             (&json!("warn"), &json!("PROC_CALL_FAILED"))
         );
         assert_eq!(lines.len(), 6);
+    }
+
+    #[test]
+    fn while_a_clone_can_be_in_the_job_no_member_failed() {
+        let lines = RefCell::new(Vec::new());
+        let say: Say<'_> =
+            &|_, evt, _, fields, _| lines.borrow_mut().push((evt.to_owned(), fields));
+        let pass = || ErrorModes {
+            repaired: vec![RepairedErrorMode {
+                pid: 1,
+                image_name: Some("a.exe".into()),
+            }],
+            failed: vec![MemberSkip {
+                pid: 2,
+                error: error("open", 5),
+            }],
+        };
+        let mut keeper = Keeper::default();
+        keeper.note(Ok(pass()), true, say);
+        // The clone cannot be why the list is missing.
+        keeper.note(Err(error("list", 5)), true, say);
+        // Not even remembered: once the dump is over, the failure is written.
+        keeper.note(Ok(pass()), false, say);
+        let lines = lines.into_inner().into_iter();
+        let events: Vec<_> = lines
+            .map(|(evt, fields)| (evt, fields["pid"].clone()))
+            .collect();
+        let expected = [
+            ("proc.errorModeRepaired", json!(1)),
+            ("proc.errorModeFailed", json!(null)),
+            ("proc.errorModeFailed", json!(2)),
+        ];
+        assert_eq!(events, expected.map(|(evt, pid)| (evt.to_owned(), pid)));
     }
 }

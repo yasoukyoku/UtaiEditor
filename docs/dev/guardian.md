@@ -142,13 +142,13 @@ what does not need a process or a clock: which instance runs and which one start
 next. The loop ends as soon as nothing runs and nothing is left to start, without
 waiting for its next look. The waiter thread of each child waits for its process
 and its output. The loop itself writes the crash records of an end and then
-`proc.ended`; after that the guardian lets go of the process. It also trims the
-crash folder, ends a start that failed (up to five seconds) and checks the folder
-of the web engine before a shell starts. Every other start, look and end waits
-meanwhile, so a disk that does not answer holds up the whole supervision. An end
-also waits while the dump server trims the folder after the dump of a process
-that the guardian did not start. The server names the dump of a crash without
-holding up the loop.
+`proc.ended`; after that the guardian lets go of the process. It also names the
+dump of a child that hangs and writes its record, trims the crash folder, ends a
+start that failed (up to five seconds) and checks the folder of the web engine
+before a shell starts. Every other start, look and end waits meanwhile, so a disk
+that does not answer holds up the whole supervision. An end also waits while the
+dump server trims the folder after the dump of a process that the guardian did
+not start. The server names the dump of a crash without holding up the loop.
 
 No failure of one child ends the loop. If the waiter thread cannot be started,
 the child is ended through its handle and the start has failed: `proc.startFailed`
@@ -184,7 +184,9 @@ clock:
   judged. The guardian asks for this from half the limit on, and its silence then
   begins again. So a child that is let go has at least half its limit to beat.
 
-`proc.hang` says once per silence that a child hangs, at the level error because
+`proc.hang` says once per silence that a child hangs, and once more after each
+dump that waited for its file or its turn or was stopped for a request, as far as
+dumps are left (see below). It has the level error because
 no healthy child does. `silentMs` is its silence, `cpuMs` its processor time in
 it, which is missing if it is not known, and `action` is always `report`: the
 guardian ends no child because it hangs. `proc.recovered` has the whole
@@ -196,6 +198,18 @@ it. `longestSilenceMs` in `proc.ended` is the longest silence since the
 handshake, or since the start for a child that never made it, in steps of about
 half a second, and shows how near a healthy child comes to its limit. The shells have no link to the guardian yet, so nobody
 watches them.
+
+After `proc.hang` the guardian writes a dump of the child from outside, at most
+`PANIC_DUMPS_MAX` for each child, on a thread of its own and for at most
+`DUMP_WAIT_MS` and one second, counted in looks
+([crash-capture.md](crash-capture.md#the-dump-of-a-process-that-hangs) tells how,
+and what follows a dump). The child runs on meanwhile, and its beats count as
+before. A child whose crash request was accepted has no beat any more: one of its
+threads can hold it in its crash while another one goes on beating, so it stays
+reported and gets no dump of a hang. The end of a child waits for a dump that is
+being written, at most until that limit, so that its record has the end.
+`guardian.exiting` stays the last line also when a dump thread never comes back,
+because that thread writes nothing into the log.
 
 When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
@@ -253,7 +267,9 @@ produce a `skipped` entry with pid and `error`, plus the existing
 `job.memberSkipped` warning. `skipped` is empty for a complete successful query.
 Processes outside the guardian's job never appear in the answer, so the two
 membership flags cannot reveal a process that escaped. Nested-job members are
-included in the outer job's list.
+included in the outer job's list. While the dump of a child that hangs is being
+written, the list has one process more: the clone of that child, with its image
+name.
 `diag.kill` requires `pid` and decimal FILETIME `processStartTime`, and takes an
 optional decimal or `0x` hexadecimal 32-bit `exitCode`. Without it the process
 ends with `diagKillDefaultExitCode` (1), which has no end class. Direct

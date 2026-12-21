@@ -678,7 +678,7 @@ export interface LogRecord {
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 export type DumpTrigger = "crashHandler" | "panicHook" | "hangWatchdog";
-// Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover.
+// Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover. interrupted also stands for the dump of a hang that was stopped: by its limit, by the end of the process, or for a process that asked for its own dump; noDumpDetail tells which.
 export type DumpAbsence = "noChannel" | "notRequested" | "refused" | "interrupted" | "writeFailed" | "notStarted";
 // Candidate: An absent field is not known. Settled by crash-dump size and retention measurements.
 export interface DumpMetadata {

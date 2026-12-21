@@ -13,8 +13,9 @@ pub use process::{
     Child, EndFailure, EndReport, ErrorModes, Job, Member, MemberSkip, MemberSnapshot, Process,
     RepairedErrorMode, Spawn, TargetError,
 };
+pub use snapshot::{DumpError, DumpSource};
 use std::{fmt, io};
-pub use watch::{Beat, Stopped, Verdict, Watch};
+pub use watch::{Beat, LATE, Stopped, Verdict, Watch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {

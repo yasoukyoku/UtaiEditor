@@ -102,11 +102,12 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// minidumper does not say whose dump it writes. If ending the first process does not help within the limit, the next
-    /// one is ended. `report` gets the place of each one that was ended.
+    /// minidumper does not say whose dump it writes. The first process is ended after `first`. If that does not help within
+    /// `step`, the next one is ended, and so on. `report` gets the place of each one that was ended.
     pub fn start(
         processes: Vec<Arc<Process>>,
-        limit: Duration,
+        first: Duration,
+        step: Duration,
         report: impl Fn(usize) + Send + 'static,
     ) -> io::Result<Self> {
         let ended = Arc::new(Mutex::new(None));
@@ -115,6 +116,7 @@ impl Watch {
             let ended = ended.clone();
             move || {
                 for (place, process) in processes.iter().enumerate() {
+                    let limit = if place == 0 { first } else { step };
                     if is_over.recv_timeout(limit) != Err(RecvTimeoutError::Timeout) {
                         return;
                     }
@@ -244,7 +246,7 @@ mod tests {
         let start = |processes: &[&Child]| {
             let processes = processes.iter().map(|child| child.process.clone());
             let report = report.clone();
-            Watch::start(processes.collect(), limit, move |place| {
+            Watch::start(processes.collect(), limit, limit, move |place| {
                 report.send(place).unwrap();
             })
             .unwrap()

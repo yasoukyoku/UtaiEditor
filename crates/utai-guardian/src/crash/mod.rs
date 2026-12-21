@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The dump server of the guardian (docs/dev/crash-capture.md): minidumper's server on a thread of its own, and a new one
 //! whenever one ends. Without it the app runs on, and a crash leaves no dump.
+//!
+//! [`Outside`] writes the dumps of the processes that hang and so cannot ask.
 mod files;
 mod limits;
+mod outside;
 mod reason;
 mod records;
 mod requests;
 mod retention;
 mod service;
+mod turns;
 mod voice;
 
 pub use limits::Uptime;
+pub use outside::{Hang, HangDump, Outside, WriteDump};
 pub use records::{Crashes, End, Ending, Say, Who};
 pub use requests::{Request, Requests};
 
@@ -19,7 +24,7 @@ use limits::{Repeats, Worker, pause};
 use minidumper::{Server, SocketName};
 use requests::Failure;
 use serde_json::json;
-use service::{Handler, Service};
+use service::{Handler, Service, TURN_LIMIT};
 use std::{
     ffi::OsStr,
     fs, io,
@@ -42,11 +47,12 @@ use utai_supervise::Job;
 use voice::{Voice, hear_libraries};
 use windows_sys::Win32::Networking::WinSock::{WSAEADDRINUSE, WSAEINVAL};
 
-/// The longest time that Windows may hold a process to write its dump. The client no longer waits by then, and the
-/// process does not yet count as one that hangs.
+/// The longest time from the request for a dump to its end. After it, the process that Windows still holds is ended. The
+/// client no longer waits by then, and the process does not yet count as one that hangs.
 const DUMP_LIMIT: Duration = Duration::from_secs(8);
 const _: () = assert!(
-    DUMP_LIMIT.as_millis() > DUMP_WAIT_MS as u128
+    TURN_LIMIT.as_millis() < DUMP_WAIT_MS as u128
+        && DUMP_LIMIT.as_millis() > DUMP_WAIT_MS as u128
         && DUMP_LIMIT.as_millis() < HEARTBEAT_TIMEOUT_MS as u128
 );
 /// How long the end of the guardian waits for the server's thread. The thread looks for its end every 10 ms.

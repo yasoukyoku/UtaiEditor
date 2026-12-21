@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The service without a server: each test calls what minidumper calls, in an order of its own.
 use super::*;
-use crate::crash::tests::{Folder, idle_child, whole_dump};
-use std::{io::Write, time::SystemTime};
+use crate::crash::{
+    Outside, WriteDump,
+    tests::{Folder, idle_child, whole_dump},
+    turns::{Reason, Stop, Turns, held_by_one_left_behind},
+};
+use std::{io::Write, sync::mpsc, thread, time::SystemTime};
 use utai_crash_format::{
     PANIC_DUMP_CODE, PANIC_DUMPS_MAX, TICKS_PER_MS, announcement_message, filetime,
 };
 use utai_supervise::Child;
+use windows_sys::Win32::Foundation::ERROR_CANCELLED;
 
 const LONG: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_millis(200);
@@ -410,4 +415,185 @@ fn a_dump_fails_because_its_process_ended_only_if_the_limit_did_not_end_it() {
     until_ended(&c);
     bench.fail();
     assert!(matches!(outcome(&of_c), Outcome::Failed(_)));
+}
+
+/// The turn of a dump of a process that hangs, which gives it up when a process asks.
+fn hang_dump(turns: &Arc<Turns>) -> (Arc<Stop>, thread::JoinHandle<()>) {
+    let stop = Arc::new(Stop::default());
+    let turn = turns.patient(&stop).unwrap();
+    let asked = stop.clone();
+    let thread = thread::spawn(move || {
+        let deadline = Instant::now() + LONG;
+        while asked.reason().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(turn);
+    });
+    (stop, thread)
+}
+
+#[test]
+fn a_process_that_asks_goes_before_one_that_hangs_and_both_turns_end_with_their_dumps() {
+    let bench = Bench::new(LONG);
+    let (a, of_a) = bench.child("a");
+    let turns = &bench.handler.0.crashes.turns;
+    let (stop, thread) = hang_dump(turns);
+    bench.announce(&crash(&a));
+    bench.dump(a.process.pid());
+    assert!(matches!(outcome(&of_a), Outcome::Written { .. }));
+    assert_eq!(stop.reason(), Some(Reason::Request));
+    thread.join().unwrap();
+    assert!(turns.urgent(Duration::ZERO).is_ok());
+
+    // The server ends in the middle of a dump.
+    bench.announce(&crash(&a));
+    drop(bench.handler.create_minidump_file().unwrap());
+    assert!(turns.urgent(Duration::ZERO).is_err());
+    bench.handler.0.reset();
+    assert!(turns.urgent(Duration::ZERO).is_ok());
+}
+
+#[test]
+fn a_request_whose_turn_does_not_come_has_no_dump_and_the_next_one_has() {
+    let bench = Bench::new(LONG);
+    let (a, of_a) = bench.child("a");
+    let turns = &bench.handler.0.crashes.turns;
+    // This one does not give way.
+    let stop = Arc::new(Stop::default());
+    let turn = turns.patient(&stop).unwrap();
+    bench.announce(&crash(&a));
+    assert!(bench.handler.create_minidump_file().is_err());
+    let late = failure(&of_a);
+    assert_eq!(late.os_error, ERROR_TIMEOUT);
+    let detail = "the dump of a process that hangs did not end within 3000 ms";
+    assert_eq!(late.detail, detail);
+    let failed = bench.events("crash.dumpFailed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["instance"], "a");
+    // Not even its file was made.
+    assert!(!bench.folder.path.join("crash").exists());
+    // Then it is given up and left to its thread, and the next request does not wait for nothing.
+    turns.left_behind(&stop);
+    bench.announce(&crash(&a));
+    let begun = Instant::now();
+    assert!(bench.handler.create_minidump_file().is_err());
+    assert!(begun.elapsed() < TURN_LIMIT);
+    assert_eq!(failure(&of_a), held_by_one_left_behind());
+    drop(turn);
+    bench.announce(&crash(&a));
+    bench.dump(a.process.pid());
+    assert!(matches!(outcome(&of_a), Outcome::Written { .. }));
+}
+
+#[test]
+fn the_wait_for_the_turn_is_part_of_the_limit_of_a_dump() {
+    let limit = Duration::from_secs(1);
+    let bench = Bench::new(limit);
+    let (a, _) = bench.child("a");
+    // The dump of a process that hangs gives way only after the whole limit.
+    let turn = bench
+        .handler
+        .0
+        .crashes
+        .turns
+        .patient(&Arc::new(Stop::default()))
+        .unwrap();
+    let given = thread::spawn(move || {
+        thread::sleep(limit + Duration::from_millis(500));
+        drop(turn);
+    });
+    bench.announce(&crash(&a));
+    let begun = Instant::now();
+    let (file, _) = bench.handler.create_minidump_file().unwrap();
+    assert!(begun.elapsed() >= limit);
+    // Nothing of the limit is left, so the process is ended at once and not a whole limit later.
+    assert!(a.process.wait_until(Instant::now() + limit / 2).unwrap());
+    given.join().unwrap();
+    drop(file);
+    let cut = io::Error::from_raw_os_error(0x8007_012B_u32.cast_signed());
+    bench.handler.on_minidump_created(Err(cut.into()));
+    let ended = json!({"role": "test", "instance": "a", "pid": a.process.pid(), "limitMs": 1000});
+    assert_eq!(bench.events("crash.dumpTimeout"), [ended]);
+}
+
+#[test]
+fn the_wait_for_the_turn_shortens_only_the_limit_of_the_first_process_that_is_ended() {
+    let limit = Duration::from_secs(2);
+    let bench = Bench::new(limit);
+    let ((a, _), (b, _)) = (bench.child("a"), bench.child("b"));
+    // The dump of a process that hangs gives way after three quarters of the limit.
+    let stop = Arc::new(Stop::default());
+    let turn = bench.handler.0.crashes.turns.patient(&stop).unwrap();
+    let given = thread::spawn(move || {
+        thread::sleep(limit * 3 / 4);
+        drop(turn);
+    });
+    bench.announce(&crash(&a));
+    bench.announce(&crash(&b));
+    let (file, _) = bench.handler.create_minidump_file().unwrap();
+    until_ended(&a);
+    let after_a = Instant::now();
+    // The dump goes on, so it is that of the other one, which has the whole limit from now on.
+    let early = b.process.wait_until(after_a + limit / 2).unwrap();
+    until_ended(&b);
+    given.join().unwrap();
+    drop(file);
+    let cut = io::Error::from_raw_os_error(0x8007_012B_u32.cast_signed());
+    bench.handler.on_minidump_created(Err(cut.into()));
+    assert!(!early, "it was ended after {:?}", after_a.elapsed());
+    let ended = bench.events("crash.dumpTimeout");
+    let instances: Vec<_> = ended.iter().map(|fields| &fields["instance"]).collect();
+    assert_eq!(instances, ["a", "b"]);
+}
+
+#[test]
+fn a_process_that_crashes_while_it_is_dumped_for_its_hang_has_the_dump_of_its_crash() {
+    let bench = Bench::new(LONG);
+    let (a, of_a) = bench.child("a");
+    let (began, begins) = mpsc::channel();
+    let began = Mutex::new(began);
+    let crashes = bench.handler.0.crashes.clone();
+    // A dump that computes, so only the question whether it is still wanted stops it.
+    let write: WriteDump = Arc::new(move |_, _, is_stopped| {
+        began.lock().unwrap().send(()).unwrap();
+        let deadline = Instant::now() + LONG;
+        while !is_stopped() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Err(utai_supervise::Error {
+            call: "MiniDumpWriteDump",
+            os_error: 0x8007_04C7,
+            cleanup: vec![],
+        }
+        .into())
+    });
+    let outside = Outside::new(crashes, write, LONG);
+    let mut dump = outside.start(&of_a, || {});
+    begins.recv_timeout(LONG).unwrap();
+    bench.announce(&crash(&a));
+    bench.dump(a.process.pid());
+    assert!(matches!(outcome(&of_a), Outcome::Written { .. }));
+    let deadline = Instant::now() + LONG;
+    let hang = loop {
+        let say = bench.folder.say();
+        if let Some(hang) = outside.look(&mut dump, &of_a, Duration::ZERO, &say) {
+            break hang;
+        }
+        assert!(Instant::now() < deadline, "the dump goes on");
+        thread::sleep(Duration::from_millis(5));
+    };
+    let Outcome::Interrupted(failure) = hang.outcome else {
+        panic!("{:?}", hang.outcome);
+    };
+    let detail = "a process asked for its own dump, which goes first";
+    assert_eq!(
+        (failure.os_error, failure.detail.as_str()),
+        (ERROR_CANCELLED, detail)
+    );
+    let written = bench.events("crash.dumpWritten");
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["trigger"], "crashHandler");
+    let failed = bench.events("crash.dumpFailed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["trigger"], "hangWatchdog");
 }

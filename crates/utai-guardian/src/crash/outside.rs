@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The dump of a process that hangs. It cannot ask for one, so the guardian writes it from outside, on a thread of its own:
+//! a disk that does not answer while the dump is written must not hold up the loop that looks after all processes. That
+//! thread logs nothing. So one that never comes back can be left to itself, and the last line of the guardian stays the last
+//! one. The loop gives a dump its name and logs what became of it.
+use super::{
+    records::{Crashes, Say, say_failed, say_written},
+    requests::{Failure, Outcome},
+    turns::{NoTurn, Reason, Stop, Turns, held_by_one_left_behind},
+};
+use crate::runtime::Record;
+use serde_json::json;
+use std::{
+    fs::{self, File},
+    io,
+    os::windows::io::AsRawHandle,
+    path::PathBuf,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime},
+};
+use utai_crash_format::{filetime, read_dump};
+use utai_protocol::types::DumpTrigger;
+use utai_supervise::{DumpError, DumpSource, LATE, Process};
+use windows_sys::Win32::{
+    Foundation::{ERROR_CANCELLED, ERROR_INVALID_DATA, ERROR_TIMEOUT},
+    System::IO::CancelSynchronousIo,
+};
+
+/// A dump that was stopped at its limit has this long to end.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// Writes a dump into the file, until the last argument says that nobody wants it any more. A test can take another one.
+pub type WriteDump =
+    Arc<dyn Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError> + Send + Sync>;
+
+/// Whoever writes the dumps of the processes that hang.
+pub struct Outside {
+    crashes: Arc<Crashes>,
+    write: WriteDump,
+    limit: Duration,
+    /// Each thread has a copy until its end.
+    #[cfg(test)]
+    working: Arc<()>,
+    /// Each dump that the loop looks after has a copy.
+    open: Arc<()>,
+}
+
+/// A dump that is being written.
+pub struct HangDump {
+    time: u64,
+    begun: Instant,
+    limit: Duration,
+    /// The part of the limit that is over.
+    spent: Duration,
+    stop: Arc<Stop>,
+    result: Receiver<Result<Whole, Unwritten>>,
+    thread: Option<JoinHandle<()>>,
+    waited_for_its_file: bool,
+    never_began: bool,
+    gave_way: bool,
+    _open: Arc<()>,
+}
+
+/// What became of the dump of a process that hung.
+pub struct Hang {
+    /// When it was found to hang.
+    pub time: u64,
+    pub outcome: Outcome,
+}
+
+/// A dump that has everything but its name.
+struct Whole {
+    part: PathBuf,
+    bytes: u64,
+    source: DumpSource,
+}
+
+/// A dump that is not there, and why there was no snapshot if it was to be that of the process itself.
+struct Unwritten {
+    outcome: Outcome,
+    without_snapshot: Option<utai_supervise::Error>,
+}
+
+impl From<Outcome> for Unwritten {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            without_snapshot: None,
+        }
+    }
+}
+
+impl Outside {
+    pub fn new(crashes: Arc<Crashes>, write: WriteDump, limit: Duration) -> Self {
+        Self {
+            crashes,
+            write,
+            limit,
+            #[cfg(test)]
+            working: Arc::default(),
+            open: Arc::default(),
+        }
+    }
+
+    /// Whether the loop looks after a dump, from its start until its limit and the second after it at most. Then the clone of
+    /// a process can be in the job. A thread that was left to itself can keep its clone longer.
+    pub fn is_dumping(&self) -> bool {
+        Arc::strong_count(&self.open) > 1
+    }
+
+    /// Whether a thread still writes a dump, also one that was left to itself.
+    #[cfg(test)]
+    pub fn is_working(&self) -> bool {
+        Arc::strong_count(&self.working) > 1
+    }
+
+    /// Begins the dump of this process. `over` is called on its thread when there is a result.
+    pub fn start(&self, record: &Record, over: impl FnOnce() + Send + 'static) -> HangDump {
+        let time = filetime(SystemTime::now());
+        let stop = Arc::new(Stop::default());
+        let work = Work {
+            crashes: self.crashes.clone(),
+            write: self.write.clone(),
+            limit: self.limit,
+            process: record.process.clone(),
+            instance: record.entry.instance.clone(),
+            time,
+            stop: stop.clone(),
+        };
+        #[cfg(test)]
+        let working = self.working.clone();
+        let (tell, result) = mpsc::channel();
+        let without_a_thread = tell.clone();
+        let thread = thread::Builder::new()
+            .name("hang dump".into())
+            .spawn(move || {
+                #[cfg(test)]
+                let _working = working;
+                // If it was left to itself, nobody listens. A dump that is whole all the same waits for the next start.
+                let _ = tell.send(work.dump());
+                over();
+            })
+            .map_err(|error| {
+                let failure = Failure::new("CreateThread", &error);
+                let _ = without_a_thread.send(Err(Outcome::Failed(failure).into()));
+            });
+        HangDump {
+            time,
+            begun: Instant::now(),
+            limit: self.limit,
+            spent: Duration::ZERO,
+            stop,
+            result,
+            thread: thread.ok(),
+            waited_for_its_file: false,
+            never_began: false,
+            gave_way: false,
+            _open: self.open.clone(),
+        }
+    }
+
+    /// One look at a dump, `elapsed` after the one before. When it is over, this gives a whole dump its name and says in the
+    /// log what became of it.
+    pub fn look(
+        &self,
+        dump: &mut HangDump,
+        record: &Record,
+        elapsed: Duration,
+        say: Say<'_>,
+    ) -> Option<Hang> {
+        let result = dump.look(elapsed, &self.crashes.turns)?;
+        let (instance, pid) = (&record.entry.instance, record.process.pid());
+        let mut fields = record.fields();
+        fields["trigger"] = json!(DumpTrigger::HangWatchdog);
+        let without_snapshot = match &result {
+            Ok(Whole {
+                source: DumpSource::Process(error),
+                ..
+            }) => Some(error),
+            Ok(_) => None,
+            Err(unwritten) => unwritten.without_snapshot.as_ref(),
+        };
+        let without_snapshot = without_snapshot.map(ToString::to_string);
+        if let Some(why) = &without_snapshot {
+            fields["snapshotFailed"] = why.as_str().into();
+        }
+        let mut outcome = match result {
+            Ok(Whole { part, bytes, .. }) => {
+                let named = self.crashes.files.publish(&part, instance, dump.time, pid);
+                match named {
+                    Ok(file) => Outcome::Written { file, bytes },
+                    Err(error) => {
+                        Outcome::Failed(Failure::new("MoveFileExW", &error).but_stays(&part))
+                    }
+                }
+            }
+            Err(unwritten) => unwritten.outcome,
+        };
+        if let Outcome::Failed(failure) | Outcome::Interrupted(failure) = &mut outcome {
+            // So that the record says it as well.
+            if let Some(why) = &without_snapshot {
+                failure.detail += &format!("; there was no snapshot: {why}");
+            }
+        }
+        // A process that asked for its own dump stopped this one: the process that hangs is not to blame.
+        dump.gave_way = matches!(outcome, Outcome::Interrupted(_))
+            && dump.stop.reason() == Some(Reason::Request);
+        if let Outcome::Written { file, bytes } = &outcome {
+            say_written(fields, file, *bytes, dump.begun, say);
+        } else if let Outcome::Failed(failure) | Outcome::Interrupted(failure) = &outcome {
+            say_failed(&record.entry.role.0, fields, failure, say);
+        }
+        Some(Hang {
+            time: dump.time,
+            outcome,
+        })
+    }
+}
+
+impl HangDump {
+    /// Whether it waited for its file when its limit was over, so that the disk may be to blame and not the process.
+    pub fn waited_for_its_file(&self) -> bool {
+        self.waited_for_its_file
+    }
+
+    /// Whether it had not begun when its limit was over: it waited for its turn behind another dump, or for its file to be
+    /// made. Then the process is not to blame either.
+    pub fn never_began(&self) -> bool {
+        self.never_began
+    }
+
+    /// Whether a process that asked for its own dump stopped it. Then the process that hangs is not to blame either.
+    pub fn gave_way(&self) -> bool {
+        self.gave_way
+    }
+
+    fn look(&mut self, elapsed: Duration, turns: &Turns) -> Option<Result<Whole, Unwritten>> {
+        match self.result.try_recv() {
+            Ok(result) => return Some(result),
+            Err(TryRecvError::Disconnected) => {
+                let failure = Failure {
+                    call: "hang dump",
+                    os_error: ERROR_INVALID_DATA,
+                    detail: "its thread panicked".into(),
+                };
+                return Some(Err(Outcome::Failed(failure).into()));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        // As for every silence, only time in which the loop itself ran counts.
+        if elapsed <= LATE {
+            self.spent += elapsed;
+        }
+        let is_late = self.spent >= self.limit;
+        if is_late {
+            self.never_began |= turns.stop_at_limit(&self.stop);
+        }
+        let reason = self.stop.reason()?;
+        // The question whether to go on reaches only a dump that computes, and this call only one that waits for its file.
+        let cancel = || {
+            self.thread.as_ref().is_some_and(|thread| {
+                // SAFETY: The handle is that of the thread, which nobody joins, and it has every right.
+                unsafe { CancelSynchronousIo(thread.as_raw_handle()) != 0 }
+            })
+        };
+        // A request needs DbgHelp, and nothing else: a dump that has given the turn back flushes and reads its file in peace.
+        let waited = if is_late {
+            cancel()
+        } else {
+            turns.while_held(&self.stop, cancel)
+        };
+        self.waited_for_its_file |= waited && is_late;
+        if self.spent < self.limit + GRACE {
+            return None;
+        }
+        turns.left_behind(&self.stop);
+        let mut failure = stopped(reason, self.limit);
+        failure.detail += "; it did not stop when it was asked to";
+        Some(Err(Outcome::Interrupted(failure).into()))
+    }
+}
+
+/// Removes the part of a dump that is not handed on, also when the writer panics.
+struct Part(Option<PathBuf>);
+
+impl Part {
+    fn hand_on(mut self) -> PathBuf {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some(part) = self.0.take() {
+            let _ = fs::remove_file(part);
+        }
+    }
+}
+
+/// What the thread needs.
+struct Work {
+    crashes: Arc<Crashes>,
+    write: WriteDump,
+    limit: Duration,
+    process: Arc<Process>,
+    instance: String,
+    time: u64,
+    stop: Arc<Stop>,
+}
+
+impl Work {
+    fn dump(&self) -> Result<Whole, Unwritten> {
+        let (file, part) = self
+            .crashes
+            .files
+            .create(&self.instance, self.time, self.process.pid())
+            .map_err(|(call, error)| self.failed(Failure::new(call, &error)))?;
+        let part = Part(Some(part));
+        // After the part, so that it is closed before the part is removed.
+        let mut file = file;
+        let written = self.write_into(&mut file);
+        drop(file);
+        let (bytes, source) = written?;
+        Ok(Whole {
+            part: part.hand_on(),
+            bytes,
+            source,
+        })
+    }
+
+    fn write_into(&self, file: &mut File) -> Result<(u64, DumpSource), Unwritten> {
+        let turn = self
+            .crashes
+            .turns
+            .patient(&self.stop)
+            .map_err(|no_turn| match no_turn {
+                NoTurn::Late => Outcome::Interrupted(Failure {
+                    call: "MiniDumpWriteDump",
+                    os_error: ERROR_TIMEOUT,
+                    detail: format!(
+                        "the dump waited more than {} ms for its turn",
+                        self.limit.as_millis()
+                    ),
+                }),
+                NoTurn::LeftBehind => Outcome::Failed(held_by_one_left_behind()),
+            })?;
+        let is_stopped = || self.stop.reason().is_some();
+        let written = (self.write)(&self.process, file, &is_stopped);
+        drop(turn);
+        let source = written.map_err(|failed| {
+            let error = failed.error;
+            let system = io::Error::from_raw_os_error(error.os_error.cast_signed());
+            let mut failure = Failure::new(error.call, &system);
+            let outcome = if is_stopped() || self.process.is_running().unwrap_or(true) {
+                self.failed(failure)
+            } else {
+                failure.detail = format!("the process ended meanwhile, {}", failure.detail);
+                Outcome::Interrupted(failure)
+            };
+            Unwritten {
+                outcome,
+                without_snapshot: failed.without_snapshot,
+            }
+        })?;
+        // The turn is given back, so a request no longer stops what follows. Only the limit does.
+        let after_the_turn = |failure| Unwritten {
+            outcome: self.failed_after_the_turn(failure),
+            without_snapshot: match &source {
+                DumpSource::Process(error) => Some(error.clone()),
+                DumpSource::Snapshot => None,
+            },
+        };
+        file.sync_all()
+            .map_err(|error| after_the_turn(Failure::new("FlushFileBuffers", &error)))?;
+        let facts =
+            read_dump(file).map_err(|error| after_the_turn(Failure::new("read_dump", &error)))?;
+        Ok((facts.bytes, source))
+    }
+
+    /// After a dump was stopped, every failure comes from that.
+    fn failed(&self, failure: Failure) -> Outcome {
+        match self.stop.reason() {
+            Some(reason) => Outcome::Interrupted(stopped(reason, self.limit)),
+            None => Outcome::Failed(failure),
+        }
+    }
+
+    /// The same once the dump has given the turn back: only its limit stops it then.
+    fn failed_after_the_turn(&self, failure: Failure) -> Outcome {
+        if self.stop.is_late() {
+            return Outcome::Interrupted(stopped(Reason::Limit, self.limit));
+        }
+        Outcome::Failed(failure)
+    }
+}
+
+/// Why a dump was stopped.
+fn stopped(reason: Reason, limit: Duration) -> Failure {
+    let (os_error, detail) = match reason {
+        Reason::Limit => (
+            ERROR_TIMEOUT,
+            format!("the dump took more than {} ms", limit.as_millis()),
+        ),
+        Reason::Request => (
+            ERROR_CANCELLED,
+            "a process asked for its own dump, which goes first".into(),
+        ),
+    };
+    Failure {
+        call: "MiniDumpWriteDump",
+        os_error,
+        detail,
+    }
+}
+
+#[cfg(test)]
+mod tests;

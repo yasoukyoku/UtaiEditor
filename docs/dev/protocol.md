@@ -624,7 +624,7 @@ Manager ends have such a code. The end then carries the code and no class
 | `noChannel` | The process had no channel to the crash server, or the server was down. |
 | `notRequested` | The channel was there, but no request for a dump came, for example because the process ended with a fast-fail, which runs no code in it. |
 | `refused` | The server refused the request. |
-| `interrupted` | The process asked for a dump, but none was finished before it ended. |
+| `interrupted` | The process asked for a dump, but none was finished before it ended. For the dump of a process that hangs (`hangWatchdog`): it was stopped by its limit, by the end of the process, or for a process that asked for its own dump; `noDumpDetail` tells which. |
 | `writeFailed` | Writing the dump failed. |
 | `notStarted` | The process never ran its own code: the loader ended it, for example with 0xC0000135 or 0xC0000142. |
 

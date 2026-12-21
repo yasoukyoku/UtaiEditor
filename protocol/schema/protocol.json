@@ -2116,7 +2116,7 @@
         "notStarted"
       ],
       "candidate": true,
-      "note": "The reasons are settled by crashing every process in every way that the dumps have to cover."
+      "note": "The reasons are settled by crashing every process in every way that the dumps have to cover. interrupted also stands for the dump of a hang that was stopped: by its limit, by the end of the process, or for a process that asked for its own dump; noDumpDetail tells which."
     },
     "DumpMetadata": {
       "kind": "object",

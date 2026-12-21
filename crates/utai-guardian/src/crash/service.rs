@@ -7,11 +7,12 @@
 //! whose it is.
 use super::{
     limits::{Repeats, Watch},
-    records::{Crashes, Say, Who},
+    records::{Crashes, Say, Who, say_failed, say_written},
     requests::{Failure, Outcome, Refusal, Requests},
+    turns::{NoTurn, Turn, held_by_one_left_behind},
     voice::Voice,
 };
-use crate::runtime::{Record, Shared, error};
+use crate::runtime::{Record, Shared};
 use minidumper::{LoopAction, MinidumpBinary, ServerHandler};
 use serde_json::{Value, json};
 use std::{
@@ -23,10 +24,13 @@ use std::{
     time::{Duration, Instant},
 };
 use utai_crash_format::{ANNOUNCEMENT_MESSAGE_KIND, Announcement, DumpFacts, Trigger, read_dump};
-use utai_errors::ErrorCode;
 use utai_log::Level;
 use utai_supervise::{Job, Process, TargetError};
 use windows_sys::Win32::Foundation::ERROR_TIMEOUT;
+
+/// How long the dump of a process that hangs has to give way. It is part of the limit for the dump that waits, so that the
+/// client gets its answer in time as before.
+pub const TURN_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long an announcement can be ahead of its request. A client sends both at once, so only the dumps of other
 /// processes come in between.
@@ -147,6 +151,8 @@ struct Dump {
     part: PathBuf,
     begun: Instant,
     watch: Watch,
+    /// Also for a server that ends in the middle of a dump.
+    turn: Turn,
 }
 
 impl Waiting {
@@ -355,9 +361,9 @@ impl Service {
         self.refused(pid, Refusal::NotAnnounced.into());
     }
 
-    /// Watches over the dump that begins now. A process that has crashed is lost anyway, so the limit ends it before one
-    /// that would live on.
-    fn watch(&self, state: &State) -> io::Result<Watch> {
+    /// Watches over the dump that begins now and has this much of its limit left. A process that has crashed is lost anyway, so
+    /// the limit ends it before one that would live on. Each further one has the whole limit: the wait for the turn is over.
+    fn watch(&self, state: &State, left: Duration) -> io::Result<Watch> {
         let mut waiting: Vec<_> = state.waiting().collect();
         waiting.sort_by_key(|waiting| waiting.announcement.trigger != Trigger::CrashHandler);
         let mut askers: Vec<Asker> = Vec::new();
@@ -369,7 +375,7 @@ impl Service {
         }
         let processes = askers.iter().map(|asker| asker.process.clone()).collect();
         let (voice, limit) = (self.voice.clone(), self.limit);
-        Watch::start(processes, limit, move |place| {
+        Watch::start(processes, left, limit, move |place| {
             let mut fields = askers[place].fields();
             fields["limitMs"] = (limit.as_millis() as u64).into();
             voice.log(
@@ -390,10 +396,32 @@ impl Service {
             return Err(io::Error::other("no announcement was accepted"));
         };
         let begun = Instant::now();
+        let turn = match self.crashes.turns.urgent(TURN_LIMIT) {
+            Ok(turn) => turn,
+            Err(no_turn) => {
+                let failure = if no_turn == NoTurn::LeftBehind {
+                    held_by_one_left_behind()
+                } else {
+                    Failure {
+                        call: "MiniDumpWriteDump",
+                        os_error: ERROR_TIMEOUT,
+                        detail: format!(
+                            "the dump of a process that hangs did not end within {} ms",
+                            TURN_LIMIT.as_millis()
+                        ),
+                    }
+                };
+                let error = io::Error::other(failure.to_string());
+                self.one_failed(state, None, failure);
+                return Err(error);
+            }
+        };
+        let left = self.limit.saturating_sub(begun.elapsed());
+        let (time, pid) = (first.announcement.request_time, first.announcement.pid);
         let files = &self.crashes.files;
         let started = files
-            .create(&first.asker.instance, &first.announcement)
-            .and_then(|(file, part)| match self.watch(&state) {
+            .create(&first.asker.instance, time, pid)
+            .and_then(|(file, part)| match self.watch(&state, left) {
                 Ok(watch) => Ok((file, part, watch)),
                 Err(error) => {
                     drop(file);
@@ -407,6 +435,7 @@ impl Service {
                     part: part.clone(),
                     begun,
                     watch,
+                    turn,
                 });
                 Ok((file, part))
             }
@@ -419,11 +448,17 @@ impl Service {
 
     fn end(&self, result: Result<MinidumpBinary, minidumper::Error>) {
         let mut state = self.lock();
-        let Some(Dump { part, begun, watch }) = state.dump.take() else {
+        let Some(Dump {
+            part,
+            begun,
+            watch,
+            turn,
+        }) = state.dump.take()
+        else {
             return;
         };
         let ended = watch.ended();
-        drop(watch);
+        drop((watch, turn));
         let mut read = result.map_err(|error| Failure::of_a_dump(&error)).and_then(
             |MinidumpBinary { mut file, .. }| {
                 file.sync_all()
@@ -458,12 +493,15 @@ impl Service {
         self.settle(state);
         let publish = || {
             let files = &self.crashes.files;
-            let name = files.publish(&part, &owner.asker.instance, &owner.announcement)?;
+            let Announcement {
+                request_time, pid, ..
+            } = owner.announcement;
+            let name = files.publish(&part, &owner.asker.instance, request_time, pid)?;
             self.log_dump(&owner, &name, facts.bytes, begun);
             Ok(name)
         };
         let requests = &owner.asker.requests;
-        let mut failure = match requests.written(&owner.announcement, facts.bytes, publish) {
+        let failure = match requests.written(&owner.announcement, facts.bytes, publish) {
             Some(Ok(_)) => return self.record_without_an_end(&owner.asker),
             Some(Err(error)) => Failure::new("MoveFileExW", &error),
             None => Failure {
@@ -472,9 +510,7 @@ impl Service {
                 detail: "the process ended too long ago".into(),
             },
         };
-        let name = part.file_name().unwrap_or_default().display();
-        failure.detail += &format!(", so the whole dump stays as {name}");
-        self.failed(&owner, Outcome::Failed, failure);
+        self.failed(&owner, Outcome::Failed, failure.but_stays(&part));
     }
 
     /// The dump of one of the requests failed, and minidumper does not say which one it was. It is known when there was only
@@ -495,7 +531,8 @@ impl Service {
             return self.failed(&owner, outcome, failure);
         }
         let waiting: Vec<_> = state.waiting().map(|w| w.asker.fields()).collect();
-        self.log_failure("unknown", json!({"waiting": waiting}), &failure);
+        let fields = json!({"waiting": waiting});
+        say_failed("unknown", fields, &failure, &self.say());
         failure.detail += &format!(", for one of {} requests", state.expected.len());
         for Waiting {
             asker,
@@ -512,40 +549,19 @@ impl Service {
     fn log_dump(&self, owner: &Waiting, name: &str, bytes: u64, begun: Instant) {
         let mut fields = owner.fields();
         fields["processStartTime"] = owner.asker.process.process_start_time().into();
-        fields["file"] = name.into();
-        fields["dumpBytes"] = bytes.into();
-        fields["ms"] = (begun.elapsed().as_millis() as u64).into();
-        self.voice.log(
-            Level::Info,
-            "crash.dumpWritten",
-            "A dump was written.",
-            fields,
-            None,
-        );
+        say_written(fields, name, bytes, begun, &self.say());
     }
 
     fn failed(&self, owner: &Waiting, outcome: impl FnOnce(Failure) -> Outcome, failure: Failure) {
         let asker = &owner.asker;
-        self.log_failure(&asker.role, owner.fields(), &failure);
+        say_failed(&asker.role, owner.fields(), &failure, &self.say());
         // After its line, because the end of the process waits for this and has a line as well.
         asker.requests.finish(&owner.announcement, outcome(failure));
         self.record_without_an_end(asker);
     }
 
-    fn log_failure(&self, role: &str, mut fields: Value, failure: &Failure) {
-        let error = error(
-            ErrorCode::CrashDumpFailed,
-            json!({"role": role, "call": failure.call, "os_error": failure.os_error}),
-            format!("{failure}."),
-        );
-        fields["error"] = json!(error);
-        self.voice.log(
-            Level::Error,
-            "crash.dumpFailed",
-            "A dump could not be written.",
-            fields,
-            Some(&error.code),
-        );
+    fn say(&self) -> impl Fn(Level, &str, &str, Value, Option<&str>) {
+        |level, evt, msg, fields, code| self.voice.log(level, evt, msg, fields, code)
     }
 
     /// The record of a child is written when its end is known. Nobody waits for the end of another process, so each of its
@@ -560,10 +576,10 @@ impl Service {
             pid: asker.process.pid(),
             process_start_time: Some(asker.process.process_start_time()),
         };
-        let say: Say<'_> =
-            &|level, evt, msg, fields, code| self.voice.log(level, evt, msg, fields, code);
+        let say: Say<'_> = &self.say();
         for request in asker.requests.done() {
-            self.crashes.record(&who, Some(&request), None, &[], say);
+            let wanted = Some((&request).into());
+            self.crashes.record(&who, wanted, None, &[], say);
         }
         self.crashes.let_go(who.pid, say);
     }
