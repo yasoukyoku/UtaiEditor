@@ -3,12 +3,14 @@ mod support;
 use serde_json::json;
 use std::{
     fs,
+    os::windows::process::CommandExt,
     sync::PoisonError,
     time::{Duration, Instant},
 };
 use support::*;
 use utai_ipc::SendError;
 use utai_protocol::{constants::*, runtime::decode, types::ProcEnded};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[test]
 fn end_decoding_uses_process_handles_and_session_done() {
@@ -572,6 +574,8 @@ fn the_folder_of_the_web_engine_is_checked_before_the_shell_starts() {
             let denied = std::process::Command::new("icacls")
                 .arg(root.join("webview2").join("engine.dll"))
                 .args(["/deny", "*S-1-15-2-1:(RX)"])
+                // With a console of its own, so that a Ctrl+C in that of the tests cannot end it.
+                .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .unwrap();
             assert!(denied.status.success(), "{denied:?}");
