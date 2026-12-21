@@ -124,6 +124,29 @@ export const errorCodes = {
     ],
     "fluentId": "error-proc-call-failed"
   },
+  "CRASH_CHANNEL_PATH_TOO_LONG": {
+    "params": [
+      "path",
+      "bytes",
+      "limit"
+    ],
+    "fluentId": "error-crash-channel-path-too-long"
+  },
+  "CRASH_CHANNEL_FAILED": {
+    "params": [
+      "call",
+      "os_error"
+    ],
+    "fluentId": "error-crash-channel-failed"
+  },
+  "CRASH_DUMP_FAILED": {
+    "params": [
+      "role",
+      "call",
+      "os_error"
+    ],
+    "fluentId": "error-crash-dump-failed"
+  },
   "DIAG_TARGET_NOT_IN_JOB": {
     "params": [
       "pid"

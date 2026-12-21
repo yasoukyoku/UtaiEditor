@@ -71,7 +71,10 @@ to `data/temp`; `UTAI_DIAG=1` is added only when diagnostics are active. Shell
 children also receive `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` pointing to `webview2`
 beside their executable (ADR-0015 item 8). Plan environment entries are applied
 last and cannot name any of these variables or removed prefixes.
-`UTAI_CRASH_SOCKET` is not set.
+`UTAI_CRASH_SOCKET` is the socket of the dump server in `data/temp`, and is not
+set while no server listens. `crashChannel` in `proc.started` says whether the
+child got it. The server, its files, limits and events are in
+[crash-capture.md](crash-capture.md#the-dump-server-in-the-guardian).
 
 Right before a shell child is started, the guardian checks the `webview2` folder
 beside its executable, if there is one (ADR-0015 item 10): `S-1-15-2-1` and
@@ -118,10 +121,10 @@ means the guardian handshake completed, or Running for a non-connecting child.
 The next child starts after Ready, actual process exit, or the readiness timeout
 measured immediately after the `proc.started` write. A timeout does not terminate
 the child. Start failures count as ended and the next entry is attempted. When
-all planned children have ended, the guardian closes the pipe server and then
-the job, which ends their descendants; it does not wait for their end. It then
-writes `guardian.exiting` as the last line of its log and exits 0, or 1 if a
-child waiter failed. A guardian that gives up earlier, after a
+all planned children have ended, the guardian closes the dump server, the pipe
+server and then the job, which ends their descendants; it does not wait for their
+end. It then writes `guardian.exiting` as the last line of its log and exits 0,
+or 1 if a child waiter failed. A guardian that gives up earlier, after a
 `guardian.failed`, exits 1 without that line.
 
 The pipe exists before spawning. Hello admission requires the pipe client PID
@@ -189,9 +192,10 @@ clients are refused. RPC application errors include the English detail and an
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.startFailed`, `proc.ended`, `listener.acceptFailed`,
-`session.refused`, `session.ended`, `session.replyFailed`, `job.memberSkipped`
-and `shell.runtimeAccess`. Process events contain role, instance, PID and `processStartTime`; start failures
-instead contain role, instance, call and OS error. End events add
+`session.refused`, `session.ended`, `session.replyFailed`, `job.memberSkipped`,
+`shell.runtimeAccess` and those of the dump server. Process events contain role,
+instance, PID and `processStartTime`; start failures instead contain role,
+instance, call and OS error. End events add
 `exitCode`, `exitCodeName`, optional `endClass`, `stdioLogPath` and `lastLogLines`.
 Start failures use `PROC_START_FAILED`; other supervision calls use
 `PROC_CALL_FAILED`. A process waiter reads the actual handle's exit code, then
@@ -293,6 +297,8 @@ so that Cargo builds both before execution, including in an empty target folder.
 Tests use separate marked app roots, held process guards, bounded waits and
 watchdogs that terminate only their own processes. Successful roots are removed;
 failed roots remain for inspection. Heavy tests share a poison-tolerant mutex.
+The names of the roots have five characters, so that the path of the socket in
+them fits when the folder for temporary files has a path of up to 75 bytes.
 
 All the following are candidates, not settled policy:
 
@@ -316,6 +322,7 @@ All the following are candidates, not settled policy:
 | Start failure logs and continues; timeout advances without terminating | Component startup/failure measurements; later. |
 | Event names and output filenames use instance instead of role | Log consumer integration, including repeated roles. |
 | Compile-time feature plus runtime opt-in for diagnostics | Diagnostic availability/release review; later. |
+| The limits, error codes and events of the dump server | Crash drills. |
 
 Additional implementation choices: instance uniqueness ignores ASCII case because
 Windows filenames do; plans cannot set hidden drive entries or NUL-containing
@@ -324,5 +331,4 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, restart, heartbeat deadlines, dumps, retention and the packaged
-default plan remain outside this implementation.
+Shutdown, restart, heartbeat deadlines, retention and the packaged default plan remain outside this implementation.

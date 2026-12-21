@@ -22,17 +22,51 @@ unicode-ident
 windows-link
 windows-sys
 zmij
-# Third-party crates of crash capture (ADR-0013), which the guardian reaches through utai-crash.
+# Third-party crates of crash capture (ADR-0013): minidumper, whose server the guardian runs, log, through which it speaks,
+# and what these two and utai-crash bring along.
+bitflags
 cfg-if
+concurrent-queue
 crash-context
 crash-handler
+crossbeam-utils
+debugid
+error-graph
+failspot
+goblin
 libc
 lock_api
+log
+minidump-common
+minidump-writer
+minidumper
+num-derive
+num-traits
 parking_lot
 parking_lot_core
+pin-project-lite
+plain
+polling
+range-map
 scopeguard
+scroll
+scroll_derive
 smallvec
+smart-default
+thiserror
+thiserror-impl
+uuid
 # The same for other systems: the check reads the graph of every target, and a build for Windows has none of these.
-bitflags
+byteorder
+errno
+hermit-abi
+hex
+linux-raw-sys
 mach2
+memmap2
+process-backend
+process-reader
+procfs-core
 redox_syscall
+rustix
+uds

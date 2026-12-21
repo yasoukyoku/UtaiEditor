@@ -59,6 +59,15 @@ error-proc-start-failed = UtaiEditor could not start its { $role } part ({ $call
 error-proc-call-failed = UtaiEditor could not manage its parts ({ $call } failed with system error { $os_error }).
     .action = Save your work and restart UtaiEditor. If it keeps happening, report the problem with the log files.
 
+error-crash-channel-path-too-long = If a part of UtaiEditor crashes, the details cannot be saved, because the path of the data folder is too long: { $path } has { $bytes } bytes, and at most { $limit } are possible.
+    .action = You can keep working. To have crash details for a report, close UtaiEditor, move the data folder to a shorter path and start UtaiEditor again. If the data folder is inside the folder of UtaiEditor, move that whole folder.
+
+error-crash-channel-failed = UtaiEditor could not prepare its data folder for saving the details of a crash ({ $call } failed with system error { $os_error }).
+    .action = You can keep working. Restart UtaiEditor to try again. If it keeps happening, check that UtaiEditor may write to its data folder, and report the problem with the log files.
+
+error-crash-dump-failed = UtaiEditor could not save the details of a crash or an error in its { $role } part ({ $call } failed with system error { $os_error }).
+    .action = Check that the disk has free space. If it happens again, report the problem with the log files.
+
 error-diag-target-not-in-job = Diagnostics: process { $pid } does not belong to this UtaiEditor, so it was not ended.
     .action = Name a process that this UtaiEditor started. This message appears only in diagnostic builds.
 

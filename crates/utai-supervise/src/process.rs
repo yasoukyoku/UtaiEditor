@@ -187,12 +187,9 @@ impl Job {
         }
         Ok(MemberSnapshot { members, skipped })
     }
-    pub fn terminate_member(
-        &self,
-        pid: u32,
-        start: &str,
-        code: u32,
-    ) -> std::result::Result<(), TargetError> {
+    /// Opens a running process of this job by its pid and its creation time. While the result is held, Windows gives the
+    /// pid to no other process.
+    pub fn open_member(&self, pid: u32, start: &str) -> std::result::Result<Process, TargetError> {
         // SAFETY: One open acquires the rights for identity, membership and termination.
         let raw = unsafe {
             OpenProcess(
@@ -201,27 +198,32 @@ impl Job {
                 pid,
             )
         };
-        let handle =
-            owned(raw, "OpenProcess diagnostic target").map_err(|_| TargetError::Mismatch)?;
-        let time = creation_time(&handle).map_err(TargetError::Call)?;
-        if time.to_string() != start {
+        let handle = owned(raw, "OpenProcess member").map_err(|_| TargetError::Mismatch)?;
+        let process = Process {
+            creation_time: creation_time(&handle).map_err(TargetError::Call)?,
+            handle,
+            pid,
+        };
+        // An ended process can still have the matching creation time while handles remain.
+        if process.process_start_time() != start
+            || !process.is_running().map_err(TargetError::Call)?
+        {
             return Err(TargetError::Mismatch);
         }
-        // SAFETY: The same opened handle grants synchronization. An ended
-        // process can still have the matching creation time while handles remain.
-        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
-            WAIT_OBJECT_0 => return Err(TargetError::Mismatch),
-            WAIT_TIMEOUT => {}
-            _ => {
-                return Err(TargetError::Call(Error::last(
-                    "WaitForSingleObject diagnostic target",
-                )));
-            }
-        }
-        if !in_job(&handle, self.handle.as_raw_handle()).map_err(TargetError::Call)? {
+        if !in_job(&process.handle, self.handle.as_raw_handle()).map_err(TargetError::Call)? {
             return Err(TargetError::NotInJob);
         }
-        terminate(&handle, code).map_err(TargetError::Call)
+        Ok(process)
+    }
+    pub fn terminate_member(
+        &self,
+        pid: u32,
+        start: &str,
+        code: u32,
+    ) -> std::result::Result<(), TargetError> {
+        self.open_member(pid, start)?
+            .terminate(code)
+            .map_err(TargetError::Call)
     }
     pub fn spawn(&self, spec: &Spawn) -> Result<Child> {
         self.spawn_registered(spec, |_| {})
@@ -546,7 +548,7 @@ impl Process {
         self.creation_time.to_string()
     }
     pub fn is_running(&self) -> Result<bool> {
-        // SAFETY: The process handle is retained from creation and grants synchronization.
+        // SAFETY: The handle is held since the process was created or opened, and grants synchronization.
         match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } {
             WAIT_TIMEOUT => Ok(true),
             WAIT_OBJECT_0 => Ok(false),

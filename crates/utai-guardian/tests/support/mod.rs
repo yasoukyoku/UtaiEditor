@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(dead_code)] // Every test program uses a part of it.
 use serde_json::{Value, json};
 #[cfg(feature = "diag")]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -216,6 +217,20 @@ pub fn test_program(name: &str) -> PathBuf {
 pub fn entry(instance: &str, args: &[&str], connects: bool) -> Value {
     json!({"role":"test","instance":instance,"exe":test_child(),"args":args,"connects":connects})
 }
+/// Makes a folder for an app. `name` makes its name of a random number, and is asked again if that name is taken.
+pub fn new_root(name: impl Fn(&RunId) -> String) -> PathBuf {
+    loop {
+        let root = std::env::temp_dir().join(name(&RunId::generate().unwrap()));
+        match fs::create_dir(&root) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => {
+                made.unwrap();
+                fs::write(root.join("test-owned"), b"utai-guardian").unwrap();
+                return root;
+            }
+        }
+    }
+}
 pub struct App {
     pub root: PathBuf,
     pub run: RunId,
@@ -226,11 +241,20 @@ impl App {
         Self::with_env(test, children, diag, &[])
     }
     pub fn with_env(test: &Test, children: Vec<Value>, diag: bool, env: &[(&str, &str)]) -> Self {
-        let run = RunId::generate().unwrap();
-        // Short, because the path of the crash socket in the app root may have only CRASH_SOCKET_MAX_BYTES.
-        let root = std::env::temp_dir().join(format!("ug-{}", &run.as_str()[..8]));
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("test-owned"), b"utai-guardian").unwrap();
+        // Short, because the path of the socket in it may have only SOCKET_PATH_MAX_BYTES, also where the folder for
+        // temporary files is a deep one.
+        let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
+        Self::start_in(root, RunId::generate().unwrap(), test, children, diag, env)
+    }
+    /// Starts the guardian in a folder of [`new_root`], where the test can have put something before.
+    pub fn start_in(
+        root: PathBuf,
+        run: RunId,
+        test: &Test,
+        children: Vec<Value>,
+        diag: bool,
+        env: &[(&str, &str)],
+    ) -> Self {
         fs::write(
             root.join("plan.json"),
             serde_json::to_vec(&json!({"children":children})).unwrap(),
@@ -308,7 +332,6 @@ impl App {
             .map(|p| fs::read_to_string(p).unwrap())
             .collect()
     }
-    #[cfg(feature = "diag")]
     pub fn output_until(
         &self,
         test: &Test,

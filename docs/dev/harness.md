@@ -15,7 +15,7 @@ There is no system temporary-folder default.
 
 The parent may have at most 70 bytes in UTF-8, or `create` refuses it and makes
 nothing. A socket path has at most `CRASH_SOCKET_MAX_BYTES` (107) bytes, and
-the crash socket of a run is to lie at `<app root>\data\temp\c-<run8>.sock`: 26
+the crash socket of a run lies at `<app root>\data\temp\c-<run8>.sock`: 26
 bytes after the app root, whose own name takes 11 with its separator. The prefix
 of an extended drive path does not count; a network path counts in its extended
 form, `\\?\UNC\server\...`. Rust tests take their parent from

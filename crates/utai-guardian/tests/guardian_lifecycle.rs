@@ -191,6 +191,8 @@ fn environment_case(diag: bool) {
         ],
     );
     assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let temp = app.root.join("data").join("temp");
+    let socket = temp.join(format!("c-{}.sock", &app.run.as_str()[..8]));
     for (instance, role) in [("envTest", "test"), ("envShell", "shell")] {
         let text = app.output(instance);
         let vars: std::collections::BTreeMap<_, _> = text
@@ -198,8 +200,9 @@ fn environment_case(diag: bool) {
             .map(|l| l.strip_prefix("out ").unwrap().split_once('=').unwrap())
             .collect();
         for (name, path) in [
-            ("TEMP", app.root.join("data").join("temp")),
-            ("TMP", app.root.join("data").join("temp")),
+            ("TEMP", temp.clone()),
+            ("TMP", temp.clone()),
+            ("UTAI_CRASH_SOCKET", socket.clone()),
             ("UTAI_APP_ROOT", app.root.clone()),
             ("UTAI_DATA_ROOT", app.root.join("data")),
             ("UTAI_LOG_DIR", app.root.join("logs")),
@@ -233,7 +236,6 @@ fn environment_case(diag: bool) {
             "GOOGLE_API_KEY",
             "SSLKEYLOGFILE",
             "Tz",
-            "UTAI_CRASH_SOCKET",
         ] {
             assert!(!vars.contains_key(name));
         }
@@ -264,6 +266,7 @@ fn environment_case(diag: bool) {
             "UTAI_APP_ROOT",
             "UTAI_DATA_ROOT",
             "UTAI_LOG_DIR",
+            "UTAI_CRASH_SOCKET",
         ]
         .into_iter()
         .chain((diag && cfg!(feature = "diag")).then_some("UTAI_DIAG"))

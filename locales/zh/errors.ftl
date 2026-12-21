@@ -59,6 +59,15 @@ error-proc-start-failed = 无法启动 UtaiEditor 的组成部分“{ $role }”
 error-proc-call-failed = UtaiEditor 无法管理它的组成部分（{ $call } 失败，系统错误 { $os_error }）。
     .action = 请保存工作并重新启动 UtaiEditor。如果反复出现，请附上日志文件报告问题。
 
+error-crash-channel-path-too-long = 数据文件夹的路径太长，UtaiEditor 的组成部分如果崩溃，将无法保存崩溃详情：{ $path } 有 { $bytes } 字节，而上限是 { $limit } 字节。
+    .action = 您可以继续工作。如需保留崩溃详情用于报告，请关闭 UtaiEditor，把数据文件夹移到更短的路径，然后重新启动。如果数据文件夹在 UtaiEditor 的文件夹里，请移动 UtaiEditor 的整个文件夹。
+
+error-crash-channel-failed = UtaiEditor 无法在数据文件夹中为保存崩溃详情做好准备（{ $call } 失败，系统错误 { $os_error }）。
+    .action = 您可以继续工作。请重新启动 UtaiEditor 再试一次。如果反复出现，请检查 UtaiEditor 能否写入数据文件夹，并附上日志文件报告问题。
+
+error-crash-dump-failed = 无法保存 UtaiEditor 的组成部分“{ $role }”的崩溃或错误详情（{ $call } 失败，系统错误 { $os_error }）。
+    .action = 请检查磁盘是否有剩余空间。如果再次出现，请附上日志文件报告问题。
+
 error-diag-target-not-in-job = 诊断：进程 { $pid } 不属于这个 UtaiEditor，因此没有结束它。
     .action = 请指定由这个 UtaiEditor 启动的进程。这条消息只在诊断版本中出现。
 

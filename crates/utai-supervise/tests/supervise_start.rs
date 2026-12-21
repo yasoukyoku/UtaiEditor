@@ -10,7 +10,9 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use utai_supervise::{Child, EndReport, Job, Process, Spawn, environment::Environment};
+use utai_supervise::{
+    Child, EndReport, Job, Process, Spawn, TargetError, environment::Environment,
+};
 
 /// Tests run in parallel threads of one process and can read the same clock value, so folder names also count.
 static NEXT_FOLDER: AtomicU64 = AtomicU64::new(0);
@@ -218,6 +220,34 @@ fn closing_the_job_ends_its_members() {
         "member outlived its closed job"
     );
     run.wait();
+    run.cleanup();
+}
+
+#[test]
+fn a_member_is_opened_only_with_its_own_start_time_and_while_it_runs() {
+    let mut run = Run::start(&["idle"]);
+    let (pid, start) = (run.process.pid(), run.process.process_start_time());
+    let opened = run.job.open_member(pid, &start).unwrap();
+    assert_eq!((opened.pid(), opened.process_start_time()), (pid, start));
+    let start = opened.process_start_time();
+    let other = (start.parse::<u64>().unwrap() + 1).to_string();
+    assert!(matches!(
+        run.job.open_member(pid, &other),
+        Err(TargetError::Mismatch)
+    ));
+    // Another job does not have it.
+    let empty = Job::new().unwrap();
+    assert!(matches!(
+        empty.open_member(pid, &start),
+        Err(TargetError::NotInJob)
+    ));
+    run.process.terminate(1).unwrap();
+    run.wait();
+    // The handle that is held keeps the pid, but the process has ended.
+    assert!(matches!(
+        run.job.open_member(pid, &start),
+        Err(TargetError::Mismatch)
+    ));
     run.cleanup();
 }
 

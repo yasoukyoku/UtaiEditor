@@ -19,6 +19,9 @@ STORAGE_CORRUPT	candidate	path	A file was read but failed parsing or validation;
 GUARDIAN_PEER_REFUSED	candidate	role,pid	The guardian refused a connection: the client is not a process it started, its hello does not match the pipe's client process, or it is a test client while diagnostics are off.
 PROC_START_FAILED	candidate	role,call,os_error	A child process could not be created, assigned to the job or resumed; a suspended child is ended through its handle.
 PROC_CALL_FAILED	candidate	call,os_error	Another system call of process supervision failed (job, pipe, output draining, termination); carries the OS error code.
+CRASH_CHANNEL_PATH_TOO_LONG	candidate	path,bytes,limit	The path of the dump server's socket is longer than the server takes; the run goes on without crash dumps (ADR-0013 item 2).
+CRASH_CHANNEL_FAILED	candidate	call,os_error	The dump server could not be started; the run goes on without crash dumps (ADR-0013 item 2).
+CRASH_DUMP_FAILED	candidate	role,call,os_error	A dump that the server accepted could not be written; the role is unknown when several processes asked at once.
 DIAG_TARGET_NOT_IN_JOB	candidate	pid	A diagnostic kill named a process outside the guardian's job; nothing was ended.
 DIAG_TARGET_MISMATCH	candidate	pid	A diagnostic kill named a process id and start time that match no running process; nothing was ended.
 DIAG_EXIT_CODE_INVALID	candidate	exit_code	A diagnostic kill gave an exit code that is neither decimal nor 0x hexadecimal within 32 bits; nothing was ended.
