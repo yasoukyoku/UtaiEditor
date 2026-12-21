@@ -8,7 +8,7 @@ mod server;
 use std::{ffi::OsString, path::PathBuf};
 use utai_ipc::RunId;
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
 };
 
 struct Options {
@@ -56,10 +56,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     })
 }
 fn main() {
-    // SAFETY: Set before argument parsing and any child starts; deliberately
-    // preserves WER (ADR-0013 item 5). The remaining flags are candidates.
+    // Before anything else: every child inherits the mode (ADR-0027 item 1).
+    // SAFETY: The call has no conditions.
     unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     }
     let options = match parse(std::env::args_os().skip(1)) {
         Ok(options) => options,

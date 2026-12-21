@@ -49,3 +49,81 @@ ours. Nobody replaces a file: a writer that finds its name taken moves on by one
 that the file names before it reads it. It refuses a file that is cut anywhere inside its header, its streams, the stacks
 and registers of its threads or the memory it lists, one of more than 4 GiB, and one whose numbers cannot be true. A dump
 without an exception, a pid or a thread list is not refused; those facts are then absent.
+
+## The client in each process
+
+`crates/utai-crash` is the part inside a process. Its `start` is the first call in `main` and does this, in this order:
+
+1. It sets the error mode to 0x8003 (`SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX`, `SEM_NOOPENFILEERRORBOX`), as a
+   whole value and not in addition to what the parent handed down.
+2. It attaches the callback with crash-handler.
+3. It connects to the guardian's dump server, whose path is in `UTAI_CRASH_SOCKET`. A process without that variable has no
+   server.
+
+`start` never fails. It returns a `StartReport`, whose `fields` are those of the event `crash.capture` in every process:
+`inheritedErrorMode`, `errorMode`, `handler`, `channel` and `leavesDumps`. The event is a warning when `complete` is
+false, that is, when something that was asked for is missing. `leavesDumps` says in one word whether a crash that reaches
+the callback would leave a dump.
+
+No program calls `start` yet.
+
+### In a crash
+
+The callback sets the error mode again, because a library in the process may have changed it. Then it sends the frame with
+the announcement over the waiting connection and waits for the server's answer. Then it leaves the crash to Windows,
+whatever the answer was; `on_crash` in `src/handler.rs` is the one place that decides this. So a process ends with the
+same code as without the client:
+
+| Crash | Exit code | Exception code of the dump |
+| --- | --- | --- |
+| Access violation | 0xC0000005 | the same |
+| Stack overflow | 0xC00000FD | the same |
+| Heap corruption | 0xC0000374 | the same |
+| `abort` of the C runtime | 0xC0000409 | 0x40000015 |
+| Pure virtual call | 0xC0000409 | 0xC0000025 |
+| Invalid parameter of the C runtime | 0xC0000409 | 0xC000000D |
+| Fast-fail, also `std::process::abort` | 0xC0000409 | no callback, so no dump |
+
+| Limit | Value | Meaning |
+| --- | --- | --- |
+| `DUMP_WAIT_MS` | 5000 ms | For the whole request, with every new try. It is shorter than `heartbeatTimeoutMs`, the limit for a process that hangs |
+| `CONNECT_WAIT_MS` | 250 ms | How long a refused connection is tried again, every 10 ms. The server has to be back within this time |
+
+A connection that breaks is replaced once and the same frame is sent again, because the server restarted. The new try
+comes after a pause of 10 ms, because a server that ends closes its connections before it stops to listen. After a time
+limit nothing is sent again, because the server has the request and may still write the dump. A connection serves one
+request and is closed after a time limit: otherwise a later request would read the late answer of the earlier one.
+"Acknowledged" means that the server dealt with the request, not that there is a dump.
+
+Windows now and then does not wake a `recv` on such a socket when the other end closes in the moment in which the wait
+begins (measured: 1 to 2 of 100). A wait that had lasted 5 ms was always woken. A process whose server ends in that
+moment waits for the whole limit and leaves no dump.
+
+A second thread that crashes meanwhile does not wait for the first one, because crash-handler takes its handlers away
+before it calls the callback. Windows ends the process at once with the code of the second crash, and the request of the
+first one gets no answer. When two threads crash in the same moment, now and then no request reaches the server at all
+(measured: 15 of 240).
+
+Only for `abort` of the C runtime crash-handler leaves its handlers in place. A second thread then waits for the lock that
+crash-handler holds during the callback. But a fault in the callback itself waits for that lock too, which its own thread
+holds: such a process does not end by itself and leaves no dump. Ending it is left to the limit for a process that hangs,
+which the guardian does not watch yet.
+
+The callback allocates nothing, takes no lock of ours, formats nothing and logs nothing. The head of `src/handler.rs`
+lists the functions of Windows that it calls, and which of them use the heap of the process. A test measures the stack
+that it needs, with everything below our own frames: at most 6 KB in a debug build and 4 KB in a release build. The main
+thread and the threads of the standard library keep about 20 KB back for a stack overflow. A thread that native code
+starts keeps nothing back. The callback works there too as a rule, but when no server listens and it has to connect, a
+debug build now and then overflows a second time. The process then ends with 0xC0000005.
+
+### Tests
+
+The tests use minidumper's own server, with answers that each test chooses: a dump, none, a late answer, or an end without
+an answer. `tests/crash_client.rs` starts itself again as a child that crashes. Such a child sets the error mode before
+anything else, with `start` or without it, so that it leaves no report of Windows on a developer's machine. A child that
+corrupts its heap is a fresh copy of the program, because Windows changes the heap of a program that did so three times in
+an hour. The build script links the test programs of the package like the shipped ones ([building.md](building.md)) and
+changes nothing for a program that uses the crate.
+
+A socket's path has at most 107 bytes. The tests put theirs into the temporary folder and into the target folder of cargo
+and say so when one is too long.

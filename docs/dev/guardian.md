@@ -4,8 +4,11 @@
 
 The plan is required. The app root defaults to the executable's folder and the
 run id defaults to `RunId::generate`. Invalid arguments exit with 1. The guardian
-sets `SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX` before parsing arguments;
-it preserves WER as required by ADR-0013 item 5.
+sets the error mode `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX`
+before parsing arguments. Its children inherit the mode, which keeps Windows
+Error Reporting away from a crash (ADR-0027 item 1). A child can change its own
+mode; the web engines of the shells do so in some of their processes (ADR-0027,
+Risks).
 
 A test harness chooses its own run id and passes `--run-id`, so it knows the
 pipe names before the guardian starts. This use of an explicit run id is settled.
@@ -218,7 +221,7 @@ Other nonzero codes have no class; diagnostic kills are not a separate class.
 
 | Mode | Effect |
 | --- | --- |
-| `accessViolation`, `fastFail`, `heapCorruption`, `stackOverflow` | Set `GetErrorMode() \| SEM_NOGPFAULTERRORBOX`, then deliberately trigger the four measured native failures. The flag keeps the crashes that reach the unhandled-exception filter (access violation, stack overflow) from waiting at a crash dialog or a just-in-time debugger prompt; fail-fast ends (`fastFail`, `heapCorruption`) do not pass through that filter. The guardian keeps its own two flags. |
+| `accessViolation`, `fastFail`, `heapCorruption`, `stackOverflow` | Set `GetErrorMode() \| SEM_NOGPFAULTERRORBOX`, then deliberately trigger the four measured native failures. The flag keeps the crashes that reach the unhandled-exception filter (access violation, stack overflow) from waiting at a crash dialog or a just-in-time debugger prompt; fail-fast ends (`fastFail`, `heapCorruption`) do not pass through that filter. |
 | `floodStdout <bytes>` | Write lines and a final `floodStdout done <bytes>` line. |
 | `spawnGrandchild` | Print `console-window none` or `console-window present`, start an inherited-output, windowless `idle` grandchild (which also prints its console line), then print `grandchild <pid> <creation time>`. |
 | `clockWriter --kind static\|sequence --section <name>` | Publish vector record 42, or the shared `clock_pattern::record(n)` at full speed. Print `ready <name>` and remain alive. |
@@ -287,7 +290,6 @@ All the following are candidates, not settled policy:
 | Clean/silent/native classification only; all other nonzero exits unclassified | Crash drills and ADR-0013's unclassified-exit decision. |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
-| Error mode contains only the two stated flags | Crash drill comparing WER reporting and fault UI (ADR-0013 item 5 and open questions). |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
 | Spawned/InJob/Running/Ready/Ended lifecycle and handshake readiness | Per-role readiness integration; later. |
 | Start failure logs and continues; timeout advances without terminating | Component startup/failure measurements; later. |
@@ -301,5 +303,5 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, restart, heartbeat deadlines, dumps, retention, WER configuration and
-the packaged default plan remain outside this implementation.
+Shutdown, restart, heartbeat deadlines, dumps, retention and the packaged
+default plan remain outside this implementation.
