@@ -41,7 +41,7 @@ test("the hello of the shell is valid and names this process with its exact star
   const pipe = configOf({ UTAI_RUN_ID: RUN, UTAI_INSTANCE: "ui-1" });
   assert.ok(pipe.kind === "pipe");
   assert.deepEqual(pipe.hello, {
-    protocol: { major: 0, minor: 4 },
+    protocol: { major: 0, minor: 5 },
     role: "shell",
     instance: "ui-1",
     pid: 4711,

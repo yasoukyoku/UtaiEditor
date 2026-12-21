@@ -273,6 +273,12 @@ pub struct ProcEnded {
     pub end_class: EndClass,
     #[serde(rename = "dumpPath", default, skip_serializing_if = "Option::is_none")]
     pub dump_path: Option<String>,
+    #[serde(
+        rename = "noDumpReason",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_dump_reason: Option<DumpAbsence>,
     #[serde(rename = "stdioLogPath")]
     pub stdio_log_path: String,
     #[serde(rename = "lastLogLines")]
@@ -1524,28 +1530,58 @@ pub enum DumpTrigger {
     CrashHandler,
     #[serde(rename = "panicHook")]
     PanicHook,
-    #[serde(rename = "werModule")]
-    WerModule,
     #[serde(rename = "hangWatchdog")]
     HangWatchdog,
 }
-/// Candidate: Settled by crash-dump size and retention measurements.
+/// Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DumpAbsence {
+    #[serde(rename = "noChannel")]
+    NoChannel,
+    #[serde(rename = "notRequested")]
+    NotRequested,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "interrupted")]
+    Interrupted,
+    #[serde(rename = "writeFailed")]
+    WriteFailed,
+    #[serde(rename = "notStarted")]
+    NotStarted,
+}
+/// Candidate: An absent field is not known. Settled by crash-dump size and retention measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DumpMetadata {
     #[serde(rename = "role")]
     pub role: Role,
+    #[serde(rename = "instance", default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
     #[serde(rename = "pid")]
     pub pid: u32,
-    #[serde(rename = "processStartTime")]
-    pub process_start_time: String,
-    #[serde(rename = "exitCode")]
-    pub exit_code: String,
-    #[serde(rename = "exitCodeName")]
-    pub exit_code_name: String,
-    #[serde(rename = "endClass")]
-    pub end_class: EndClass,
-    #[serde(rename = "trigger")]
-    pub trigger: DumpTrigger,
+    #[serde(
+        rename = "processStartTime",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub process_start_time: Option<String>,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<String>,
+    #[serde(
+        rename = "exitCodeName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exit_code_name: Option<String>,
+    #[serde(rename = "endClass", default, skip_serializing_if = "Option::is_none")]
+    pub end_class: Option<EndClass>,
+    #[serde(
+        rename = "exceptionCode",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exception_code: Option<String>,
+    #[serde(rename = "trigger", default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<DumpTrigger>,
     #[serde(
         rename = "panicMessage",
         default,
@@ -1554,8 +1590,27 @@ pub struct DumpMetadata {
     pub panic_message: Option<String>,
     #[serde(rename = "logTail")]
     pub log_tail: Vec<String>,
-    #[serde(rename = "dumpBytes", with = "safe_u64")]
-    pub dump_bytes: u64,
+    #[serde(rename = "dumpFile", default, skip_serializing_if = "Option::is_none")]
+    pub dump_file: Option<String>,
+    #[serde(
+        rename = "dumpBytes",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "safe_u64_option"
+    )]
+    pub dump_bytes: Option<u64>,
+    #[serde(
+        rename = "noDumpReason",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_dump_reason: Option<DumpAbsence>,
+    #[serde(
+        rename = "noDumpDetail",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_dump_detail: Option<String>,
 }
 /// Candidate: Numeric backoff arrays are forbidden; use named millisecond steps, settled by supervision measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -111,6 +111,7 @@ class ProcEnded(TypedDict):
     exitCodeName: str
     endClass: EndClass
     dumpPath: NotRequired[str]
+    noDumpReason: NotRequired[DumpAbsence]
     stdioLogPath: str
     lastLogLines: list[str]
     taskId: NotRequired[str]
@@ -557,19 +558,26 @@ class LogRecord(TypedDict):
     qpc: NotRequired[int]
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 LogLevel = Literal['trace', 'debug', 'info', 'warn', 'error']
-DumpTrigger = Literal['crashHandler', 'panicHook', 'werModule', 'hangWatchdog']
-# Candidate: Settled by crash-dump size and retention measurements.
+DumpTrigger = Literal['crashHandler', 'panicHook', 'hangWatchdog']
+# Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover.
+DumpAbsence = Literal['noChannel', 'notRequested', 'refused', 'interrupted', 'writeFailed', 'notStarted']
+# Candidate: An absent field is not known. Settled by crash-dump size and retention measurements.
 class DumpMetadata(TypedDict):
     role: Role
+    instance: NotRequired[str]
     pid: int
-    processStartTime: str
-    exitCode: str
-    exitCodeName: str
-    endClass: EndClass
-    trigger: DumpTrigger
+    processStartTime: NotRequired[str]
+    exitCode: NotRequired[str]
+    exitCodeName: NotRequired[str]
+    endClass: NotRequired[EndClass]
+    exceptionCode: NotRequired[str]
+    trigger: NotRequired[DumpTrigger]
     panicMessage: NotRequired[str]
     logTail: list[str]
-    dumpBytes: int
+    dumpFile: NotRequired[str]
+    dumpBytes: NotRequired[int]
+    noDumpReason: NotRequired[DumpAbsence]
+    noDumpDetail: NotRequired[str]
 # Candidate: Numeric backoff arrays are forbidden; use named millisecond steps, settled by supervision measurements.
 class RestartPolicy(TypedDict):
     maxRestarts: int

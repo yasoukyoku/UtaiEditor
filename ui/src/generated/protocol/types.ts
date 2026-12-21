@@ -128,6 +128,7 @@ export interface ProcEnded {
   exitCodeName: string;
   endClass: EndClass;
   dumpPath?: string;
+  noDumpReason?: DumpAbsence;
   stdioLogPath: string;
   lastLogLines: Array<string>;
   taskId?: string;
@@ -667,19 +668,26 @@ export interface LogRecord {
 }
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
-export type DumpTrigger = "crashHandler" | "panicHook" | "werModule" | "hangWatchdog";
-// Candidate: Settled by crash-dump size and retention measurements.
+export type DumpTrigger = "crashHandler" | "panicHook" | "hangWatchdog";
+// Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover.
+export type DumpAbsence = "noChannel" | "notRequested" | "refused" | "interrupted" | "writeFailed" | "notStarted";
+// Candidate: An absent field is not known. Settled by crash-dump size and retention measurements.
 export interface DumpMetadata {
   role: Role;
+  instance?: string;
   pid: number;
-  processStartTime: string;
-  exitCode: string;
-  exitCodeName: string;
-  endClass: EndClass;
-  trigger: DumpTrigger;
+  processStartTime?: string;
+  exitCode?: string;
+  exitCodeName?: string;
+  endClass?: EndClass;
+  exceptionCode?: string;
+  trigger?: DumpTrigger;
   panicMessage?: string;
   logTail: Array<string>;
-  dumpBytes: number;
+  dumpFile?: string;
+  dumpBytes?: number;
+  noDumpReason?: DumpAbsence;
+  noDumpDetail?: string;
 }
 // Candidate: Numeric backoff arrays are forbidden; use named millisecond steps, settled by supervision measurements.
 export interface RestartPolicy {
