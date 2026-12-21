@@ -558,6 +558,11 @@ impl Process {
     pub fn terminate(&self, code: u32) -> Result<()> {
         terminate(&self.handle, code)
     }
+    /// Ends the process because its start cannot be completed, and waits for that for up to five seconds. The error says why,
+    /// and then also what failed here.
+    pub fn undo_start(&self, error: Error) -> Error {
+        cleanup_start(&self.handle, error)
+    }
     pub fn wait_until(&self, deadline: Instant) -> Result<bool> {
         let millis = deadline
             .saturating_duration_since(Instant::now())
@@ -613,27 +618,35 @@ impl Child {
             last_log_lines,
         })
     }
-    /// Intended for one waiter thread per child. The callback shares the drain
-    /// deadline and supplies facts from a session without coupling this library to IPC.
+    /// Both steps of the end in one call. The guardian takes them one by one, with `wait_exit` and `report`.
     pub fn wait(self, session: impl FnOnce(Instant) -> bool) -> Result<EndReport> {
-        self.wait_report(session).map_err(|failure| failure.error)
+        self.report(self.wait_exit(), session)
+            .map_err(|failure| failure.error)
     }
-    /// Preserve the exit code if a later output snapshot fails.
-    pub fn wait_report(
-        self,
-        session: impl FnOnce(Instant) -> bool,
-    ) -> std::result::Result<EndReport, Box<EndFailure>> {
-        // SAFETY: This waiter owns a reference to the original process handle.
+    /// Waits for the process alone and gives its exit code. What it wrote last can still be on its way, and a grandchild can
+    /// keep its output open.
+    pub fn wait_exit(&self) -> Result<u32> {
+        // SAFETY: The child owns a reference to the original process handle.
         if unsafe { WaitForSingleObject(self.process.handle.as_raw_handle(), INFINITE) }
             != WAIT_OBJECT_0
         {
-            return Err(self.failure(Error::last("WaitForSingleObject"), None, false));
+            return Err(Error::last("WaitForSingleObject"));
         }
         let mut code = 0;
         // SAFETY: The process has ended and the output points to a live DWORD.
         if unsafe { GetExitCodeProcess(self.process.handle.as_raw_handle(), &mut code) } == 0 {
-            return Err(self.failure(Error::last("GetExitCodeProcess"), None, false));
+            return Err(Error::last("GetExitCodeProcess"));
         }
+        Ok(code)
+    }
+    /// Drains the output of a process that has ended, and says what is known about the end. `exit` comes from `wait_exit`.
+    /// The callback shares the drain deadline and supplies facts from a session without coupling this library to IPC.
+    pub fn report(
+        &self,
+        exit: Result<u32>,
+        session: impl FnOnce(Instant) -> bool,
+    ) -> std::result::Result<EndReport, Box<EndFailure>> {
+        let code = exit.map_err(|error| self.failure(error, None, false))?;
         let deadline = Instant::now() + DRAIN_GRACE;
         self.output.wait(deadline);
         let done = session(deadline);
@@ -642,8 +655,8 @@ impl Child {
             .snapshot()
             .map_err(|error| self.failure(error, Some(code), done))?;
         Ok(EndReport {
-            role: self.role,
-            instance: self.instance,
+            role: self.role.clone(),
+            instance: self.instance.clone(),
             pid: self.process.pid,
             process_start_time: self.process.process_start_time(),
             exit_code: code,

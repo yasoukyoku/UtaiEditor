@@ -5,6 +5,7 @@ mod crash;
 #[cfg(feature = "diag")]
 mod inject;
 mod plan;
+mod restart;
 mod runtime;
 mod runtime_access;
 mod server;

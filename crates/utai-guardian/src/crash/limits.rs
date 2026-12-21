@@ -262,7 +262,7 @@ mod tests {
         }
         assert_eq!(watch.ended(), Some(other.process.pid()));
         drop(watch);
-        let report = slow.wait_report(|_| false).unwrap();
+        let report = slow.wait(|_| false).unwrap();
         assert_eq!(report.exit_code, HANG_TERMINATED_EXIT as u32);
     }
 

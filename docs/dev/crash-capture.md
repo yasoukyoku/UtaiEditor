@@ -241,7 +241,7 @@ that waited. Whoever of them gets no dump afterwards has failed. An announcement
 | --- | --- |
 | `malformed` | The announcement cannot be read |
 | `unknownProcess` | No running process has the announced pid and start time, or the check failed (`detail`) |
-| `processEnded` | The child ended before the server read its announcement |
+| `processEnded` | The child ended before the server read its announcement, and its `proc.ended` is not written yet |
 | `notInJob` | The process does not belong to this guardian |
 | `panicLimit` | The process had its dumps for panics |
 | `notAnnounced` | The request came without an announcement, or for another process or thread than the announced one |
@@ -294,7 +294,8 @@ the last second before the end: a client that finds nobody gives up after 250 ms
 The guardian cannot tell which process sent a request without an announcement, or one that names another process. The
 sender's own crash then has the reason `notRequested`. So has a child that waited in vain while the server wrote the dump of
 another process, if the server reads its announcement only after its record is written. Then only `crash.requestRefused`
-with `processEnded` tells of it.
+with its pid tells of it, as a rule with `unknownProcess`, because the guardian lets go of a child once its end is
+written.
 
 A record is written as `.part`, flushed and renamed. If that fails, `crash.recordFailed` says why, and `proc.ended` is
 written all the same.

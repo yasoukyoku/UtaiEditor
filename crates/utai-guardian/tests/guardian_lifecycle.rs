@@ -529,6 +529,39 @@ fn start_failure_does_not_prevent_the_next_child() {
     assert_eq!(ended_fields(&app, "good")["exitCode"], "0x00000000");
     app.cleanup();
 }
+/// The next start waits for the process of the one before, not for the end of its output, which a grandchild can hold.
+#[test]
+fn the_next_child_starts_when_the_process_before_has_exited() {
+    let test = Test::new(60);
+    // It never becomes ready, and its grandchild keeps its output open after its end.
+    let mut holder = entry("holder", &["spawnGrandchild"], true);
+    holder["readyTimeoutMs"] = 60_000.into();
+    let app = App::start(
+        &test,
+        vec![holder, entry("next", &["exitCode", "0"], false)],
+        false,
+    );
+    let holder = app.started(&test, 1).remove(0);
+    app.output_until(&test, "holder", |text| {
+        text.lines().any(|line| line.starts_with("out grandchild "))
+    });
+    end(&holder, 7);
+    let lines = app.until(&test, |lines| {
+        lines
+            .iter()
+            .any(|v| v["evt"] == "proc.ended" && v["f"]["instance"] == "holder")
+    });
+    let at = |event: &str, instance: &str| {
+        lines
+            .iter()
+            .position(|v| v["evt"] == event && v["f"]["instance"] == instance)
+    };
+    // Its end waited for the output until DRAIN_GRACE was over.
+    let next = at("proc.started", "next").expect("the next child started");
+    assert!(next < at("proc.ended", "holder").unwrap());
+    assert_eq!(ended_fields(&app, "holder")["exitCode"], "0x00000007");
+    app.cleanup();
+}
 
 #[test]
 fn a_child_can_hand_over_its_log_on_stdout() {

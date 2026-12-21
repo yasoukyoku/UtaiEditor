@@ -12,7 +12,7 @@ mod voice;
 
 pub use limits::Uptime;
 pub use records::{Crashes, End, Ending, Say, Who};
-pub use requests::Requests;
+pub use requests::{Request, Requests};
 
 use crate::runtime::{Shared, error};
 use limits::{Repeats, Worker, pause};
