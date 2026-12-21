@@ -5,6 +5,8 @@ mod exit;
 mod output;
 mod process;
 pub mod quoting;
+mod snapshot;
+mod watch;
 pub use exit::{FAST_FAIL, classify, exit_code_name, exit_code_text, is_crash, never_started};
 pub use output::{DRAIN_GRACE, LAST_LINES, MAX_EVENT_BYTES, MAX_LINE_BYTES};
 pub use process::{
@@ -12,6 +14,7 @@ pub use process::{
     RepairedErrorMode, Spawn, TargetError,
 };
 use std::{fmt, io};
+pub use watch::{Beat, Stopped, Verdict, Watch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {

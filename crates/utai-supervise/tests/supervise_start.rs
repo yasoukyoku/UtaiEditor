@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use utai_supervise::{
-    Child, EndReport, Job, Process, Spawn, TargetError, environment::Environment,
+    Child, EndReport, Job, Process, Spawn, Stopped, TargetError, environment::Environment,
 };
 
 /// Tests run in parallel threads of one process and can read the same clock value, so folder names also count.
@@ -270,6 +270,53 @@ fn a_member_gets_the_missing_flag_of_its_error_mode_and_nothing_else() {
     said(&["0x0001", "0x0003", "0x0001", "0x0003"]);
     // Nothing is missing any more.
     assert_eq!(repaired(), None);
+    run.process.terminate(1).unwrap();
+    run.wait();
+    run.cleanup();
+}
+
+#[test]
+fn a_process_that_is_held_or_debugged_is_stopped() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{HANDLE, NTSTATUS},
+        System::{
+            Diagnostics::Debug::{
+                DebugActiveProcess, DebugActiveProcessStop, DebugSetProcessKillOnExit,
+            },
+            Threading::{OpenProcess, PROCESS_SUSPEND_RESUME},
+        },
+    };
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
+        fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
+    }
+    let mut run = Run::start(&["idle"]);
+    let pid = run.process.pid();
+    let stopped = || run.process.stopped().expect("questions about the child");
+    assert_eq!(stopped(), None);
+    // SAFETY: The pid is that of the child, whose handle the run holds, and the result is owned.
+    let child = unsafe {
+        let raw = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+        assert!(!raw.is_null(), "OpenProcess");
+        OwnedHandle::from_raw_handle(raw)
+    };
+    // SAFETY: The handle has the right for these calls.
+    unsafe {
+        assert_eq!(NtSuspendProcess(child.as_raw_handle()), 0);
+        assert_eq!(stopped(), Some(Stopped::Suspended));
+        assert_eq!(NtResumeProcess(child.as_raw_handle()), 0);
+    }
+    assert_eq!(stopped(), None);
+    // SAFETY: This thread stays the debugger until it lets the child go, and the child would outlive it.
+    unsafe {
+        assert_ne!(DebugActiveProcess(pid), 0, "DebugActiveProcess");
+        assert_ne!(DebugSetProcessKillOnExit(0), 0);
+        assert_eq!(stopped(), Some(Stopped::Debugger));
+        assert_ne!(DebugActiveProcessStop(pid), 0, "DebugActiveProcessStop");
+    }
+    assert_eq!(stopped(), None);
     run.process.terminate(1).unwrap();
     run.wait();
     run.cleanup();
