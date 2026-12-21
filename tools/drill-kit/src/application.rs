@@ -639,7 +639,7 @@ impl Page for TestPage {
         guardian: &mut Client,
         wait: &Deadline,
     ) -> Result<()> {
-        end::by_guardian(guardian, shell.pid, &shell.start.to_string(), 0, wait)
+        end::by_guardian(guardian, shell.pid, &shell.start.to_string(), Some(0), wait)
     }
     fn finish(&mut self, _wait: &Deadline) -> Result<()> {
         if self.fail_finish {

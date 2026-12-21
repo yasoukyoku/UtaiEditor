@@ -368,7 +368,7 @@ pub fn orderly_end(
     let (audio_instance, audio) = planned_member(app, held, "audio", wait)?;
     let (core_instance, core_process) = planned_member(app, held, "core", wait)?;
     app.mark_external(&audio_instance);
-    end::by_guardian(guardian, audio.pid, &audio.start, 0, wait)?;
+    end::by_guardian(guardian, audio.pid, &audio.start, Some(0), wait)?;
     while !audio.ended(wait)? {
         wait.pause()?;
     }
@@ -433,7 +433,7 @@ pub fn orderly_end(
             .find(|m| m.pid == pid)
             .ok_or_else(|| wait.fail("planned client has no retained member handle"))?;
         app.mark_external(&program.instance);
-        end::by_guardian(guardian, pid, &member.start, 0, wait)?;
+        end::by_guardian(guardian, pid, &member.start, Some(0), wait)?;
         while !member.ended(wait)? {
             wait.pause()?;
         }
@@ -453,7 +453,13 @@ pub fn orderly_end(
         wait_link(app, link, wait)?;
     }
     app.mark_external(&core_instance);
-    let answer = end::by_guardian(guardian, core_process.pid, &core_process.start, 0, wait);
+    let answer = end::by_guardian(
+        guardian,
+        core_process.pid,
+        &core_process.start,
+        Some(0),
+        wait,
+    );
     if let Err(error) = answer
         && !matches!(error.code.as_deref(), Some("IPC_PEER_GONE") | None)
     {

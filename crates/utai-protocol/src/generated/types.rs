@@ -435,15 +435,14 @@ pub struct JobMembers {
     #[serde(rename = "skipped")]
     pub skipped: Vec<JobMemberSkip>,
 }
-/// Candidate: No default exit code until termination measurements establish it; callers must supply it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiagKill {
     #[serde(rename = "pid")]
     pub pid: u32,
     #[serde(rename = "processStartTime")]
     pub process_start_time: String,
-    #[serde(rename = "exitCode")]
-    pub exit_code: String,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<String>,
 }
 /// Candidate: Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

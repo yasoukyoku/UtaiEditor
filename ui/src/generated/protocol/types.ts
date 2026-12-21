@@ -202,11 +202,10 @@ export interface JobMembers {
   members: Array<JobMember>;
   skipped: Array<JobMemberSkip>;
 }
-// Candidate: No default exit code until termination measurements establish it; callers must supply it.
 export interface DiagKill {
   pid: number;
   processStartTime: string;
-  exitCode: string;
+  exitCode?: string;
 }
 // Candidate: Settled by process supervision and restart measurements.
 export type Fault = "renderBusyWaitMs" | "renderSleepAtPhrase" | "failPhrase" | "diskFull" | "writerPanic" | "pauseClockPublisher" | "panicOutsideCatch" | "fastFail" | "hangControlThread" | "deviceRecoveryBackoff" | "resumeRebuild" | "blockingCallMs" | "journalDiskFull" | "panicInTask" | "panicInHandler" | "hangDispatchLoop" | "hangEventLoop" | "epFailure" | "deviceLost" | "missingHeaders" | "driverVersionUnreadable" | "computeCapabilityUnreadable" | "hang" | "accessViolation" | "heapCorruption" | "stackOverflow" | "abort" | "purecall" | "cppException";

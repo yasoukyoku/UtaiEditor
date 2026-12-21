@@ -17,7 +17,7 @@ export const INTERNAL_ERROR = -32603;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const PROTOCOL_MAJOR = 0;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-export const PROTOCOL_MINOR = 3;
+export const PROTOCOL_MINOR = 4;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const HANDSHAKE_TIMEOUT_MS = 5000;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -58,6 +58,7 @@ export const SHELL_PIN_REFUSED_EXIT = 542441473;
 export const SHELL_RUNTIME_MISSING_EXIT = 542441474;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const HANG_TERMINATED_EXIT = 542441488;
+export const DIAG_KILL_DEFAULT_EXIT_CODE = 1;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const CONTROL_TRAFFIC_BYTES_PER_SEC = 64000;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

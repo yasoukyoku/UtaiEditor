@@ -641,7 +641,7 @@ fn run_inner(
                         &mut guardian,
                         process.pid,
                         &process.start.to_string(),
-                        1,
+                        Some(1),
                         &overall,
                     )?;
                 }

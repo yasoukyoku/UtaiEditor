@@ -1,6 +1,6 @@
-# Protocol contract 0.3
+# Protocol contract 0.4
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 3.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 4.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -490,9 +490,14 @@ are limited to 10 Hz; UI changes at most once per second. Import remains a
 candidate task kind. Cooperative cancellation followed by deadline termination,
 and failed versus lost classification, need supervision measurements. Guardian
 can start and kill workers using pid plus processStartTime, with explicit args,
-environment and nested-Job choice. Diagnostic kill requires an explicit exit
-code until measurements establish a default, and must verify identity and Job
-membership on the same held process handle. It never kills by pid alone.
+environment and nested-Job choice. Diagnostic kill takes an optional exit code
+and must verify identity and Job membership on the same held process handle. It
+never kills by pid alone. Without a code the process ends with
+`diagKillDefaultExitCode`, 1: the code that End task in Task Manager gave. This
+was measured in the Processes tab for a process whose window ignored the request
+to close (Windows 11 build 26300 and Windows 10 build 19045) and for one without
+a window (Windows 11), and in the Details tab for one with a window (Windows 11).
+A program that closed on the request of the Processes tab ended with its own code.
 
 Core restart replays durable commands, describes audio and reconciles transport
 and exports. Whether exports continue under new ownership remains open. The

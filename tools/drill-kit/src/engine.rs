@@ -818,7 +818,7 @@ fn run_browser_inner(
                         &mut guardian,
                         shell.pid,
                         &shell.start.to_string(),
-                        1,
+                        Some(1),
                         &overall,
                     )?;
                     break;
@@ -837,7 +837,7 @@ fn run_browser_inner(
                         &mut guardian,
                         target.pid,
                         &target.start.to_string(),
-                        1,
+                        Some(1),
                         &overall,
                     )?;
                 }

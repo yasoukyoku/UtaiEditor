@@ -67,7 +67,7 @@ OS failures expose the call and number, never localized OS text.
 
 All process-ending calls are confined to `src/end.rs`. A process is ended
 through the exact handle returned by its launcher, or through guardian
-`diag.kill` with pid, creation time and exit code. Giving up and the overall
+`diag.kill` with pid, creation time and an optional exit code. Giving up and the overall
 watchdog end the guardian through its retained handle. Only guardian holds its
 job. The harness never opens, creates or duplicates a job handle, or opens a
 process with a right to end it.

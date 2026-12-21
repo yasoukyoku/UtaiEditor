@@ -580,7 +580,7 @@ mod diagnostics {
                     &DiagKill {
                         pid: child_pid,
                         process_start_time: child["processStartTime"].as_str().unwrap().into(),
-                        exit_code: "1".into(),
+                        exit_code: Some("1".into()),
                     },
                 )
                 .unwrap();
@@ -717,7 +717,7 @@ mod diagnostics {
                 &DiagKill {
                     pid,
                     process_start_time: start.into(),
-                    exit_code: "1".into()
+                    exit_code: Some("1".into())
                 }
             )
             .unwrap()
@@ -729,7 +729,7 @@ mod diagnostics {
         let kill = DiagKill {
             pid,
             process_start_time: start.into(),
-            exit_code: "1".into(),
+            exit_code: Some("1".into()),
         };
         match request_or_end::<DiagKillMethod>(client, &kill) {
             Ok(answer) => {
@@ -981,13 +981,14 @@ mod diagnostics {
             (pid, "0".into(), "0xE0000001", "DIAG_TARGET_MISMATCH"),
             (grand_pid, "0".into(), "0xE0000001", "DIAG_TARGET_MISMATCH"),
             (pid, start.clone(), "banana", "DIAG_EXIT_CODE_INVALID"),
+            (pid, start.clone(), "", "DIAG_EXIT_CODE_INVALID"),
         ] {
             let failure = request::<DiagKillMethod>(
                 &client,
                 &DiagKill {
                     pid: target,
                     process_start_time: time,
-                    exit_code: code.into(),
+                    exit_code: Some(code.into()),
                 },
             )
             .unwrap_err();
@@ -996,7 +997,14 @@ mod diagnostics {
             assert!(alive(pid, &start));
             assert!(alive(grand_pid, &grand_start));
         }
-        missing_exit_code(&app, &test, pid, &start);
+        // A number is a malformed request, and not a request without a code.
+        let reply = raw_kill(
+            &app,
+            &test,
+            json!({"pid":pid,"processStartTime":start,"exitCode":1}),
+        );
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert_eq!(reply["error"]["data"]["code"], "IPC_FRAME_MALFORMED");
         assert!(alive(pid, &start));
         for (target, time) in [(grand_pid, grand_start.clone()), (pid, start.clone())] {
             assert!(
@@ -1005,7 +1013,7 @@ mod diagnostics {
                     &DiagKill {
                         pid: target,
                         process_start_time: time,
-                        exit_code: "0xE0000001".into()
+                        exit_code: Some("0xE0000001".into())
                     }
                 )
                 .unwrap()
@@ -1026,7 +1034,38 @@ mod diagnostics {
         client.close(Duration::ZERO);
         app.cleanup();
     }
-    fn missing_exit_code(app: &App, test: &Test, pid: u32, start: &str) {
+    #[test]
+    fn a_kill_without_an_exit_code_uses_the_default() {
+        let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+        let test = Test::new(60);
+        let app = tree(&test);
+        let identities = app.started(&test, 3);
+        // As in every optional field, null counts as absent.
+        for (instance, exit_code) in [("idle", None), ("connected", Some(Value::Null))] {
+            let child = identities
+                .iter()
+                .find(|f| f["instance"] == instance)
+                .unwrap();
+            let mut params =
+                json!({"pid":child["pid"],"processStartTime":child["processStartTime"]});
+            if let Some(value) = exit_code {
+                params["exitCode"] = value;
+            }
+            let reply = raw_kill(&app, &test, params);
+            assert_eq!(reply["result"]["killed"], true, "{reply}");
+            app.until(&test, |ls| {
+                ls.iter()
+                    .any(|v| v["evt"] == "proc.ended" && v["f"]["instance"] == instance)
+            });
+            let ended = ended_fields(&app, instance);
+            assert_eq!(ended["exitCode"], "0x00000001");
+            assert_eq!(ended["exitCodeName"], "unknown");
+            assert!(ended.get("endClass").is_none(), "{ended}");
+        }
+        app.cleanup();
+    }
+    /// Sends `params` as they are in a session of its own and returns the whole answer.
+    fn raw_kill(app: &App, test: &Test, params: Value) -> Value {
         let mut parts = app.stream(test).into_parts();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut endpoint = Endpoint::new(MAX_MESSAGE_BYTES as usize, 0, "test", Some("guardian"));
@@ -1046,7 +1085,10 @@ mod diagnostics {
                 break;
             }
         }
-        let body=serde_json::to_vec(&json!({"jsonrpc":"2.0","id":7,"method":"diag.kill","params":{"pid":pid,"processStartTime":start}})).unwrap();
+        let body = serde_json::to_vec(
+            &json!({"jsonrpc":"2.0","id":7,"method":"diag.kill","params":params}),
+        )
+        .unwrap();
         parts
             .writer
             .write_all(&Frame::Json(body).encode(), Some(deadline))
@@ -1059,10 +1101,8 @@ mod diagnostics {
                 if let Frame::Json(body) = frame.unwrap() {
                     let reply: Value = serde_json::from_slice(&body).unwrap();
                     if reply["id"] == 7 {
-                        assert_eq!(reply["error"]["code"], -32602);
-                        assert_eq!(reply["error"]["data"]["code"], "IPC_FRAME_MALFORMED");
                         parts.closer.close();
-                        return;
+                        return reply;
                     }
                 }
             }
