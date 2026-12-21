@@ -50,6 +50,9 @@ error-storage-cannot-read = 无法读取 { $path }（系统错误 { $os_error }�
 error-storage-corrupt = { $path } 已损坏，无法载入。
     .action = 如果有备份，请从备份恢复该文件。详细信息在日志文件中。
 
+error-storage-format-newer = { $path } 是由较新版本的 UtaiEditor 写入的（文件格式 { $format }）。当前版本无法使用该文件，会让它保持原样。
+    .action = 请使用较新版本的 UtaiEditor。如果想用当前版本重新开始，请先重命名该文件。
+
 error-guardian-peer-refused = 一个不是由 UtaiEditor 启动、或没有正确表明身份的程序（进程 { $pid }）试图以组成部分“{ $role }”的身份连接，连接已被拒绝。
     .action = 无需操作。如果反复出现，请附上日志文件报告问题。
 

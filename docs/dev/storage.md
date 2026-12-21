@@ -2,8 +2,8 @@
 
 `crates/utai-storage` holds the rules of ADR-0014, items 10 to 12, 14 and 16, for the files that UtaiEditor writes. It
 uses the standard library only, has no `unsafe` code and depends on no other crate. The audio engine commits exports with
-`replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. `read`, `Slot::write`
-and `Bad::set_aside` have no caller yet: they are for the settings, which do not exist yet.
+`replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. Core keeps the
+settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings").
 
 Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
 repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on
@@ -114,14 +114,16 @@ Error 5 also means a missing right or a read-only file, where waiting is useless
 target that is held with 5 (measured). Errors 2 and 3 are not repeated: for a file that may be missing they are the
 normal answer, and waiting would cost a second at each first start.
 
-`retry` sleeps, so it belongs on a thread that no other work waits for. The dispatcher of the audio engine is the one
-exception: it removes the temporary file of an export that is cancelled before it runs, that cannot start, or that ends
-with the session, and waits up to one second when that file is held.
+`retry` sleeps, so it belongs on a thread that no other work waits for. There are two exceptions. The dispatcher of the
+audio engine removes the temporary file of an export that is cancelled before it runs, that cannot start, or that ends
+with the session, and waits up to one second when that file is held. The dispatcher of core reads and writes the
+settings; after a wait in vain it tries only once per request for 5 seconds, so that many requests do not add up.
 
 Windows does not say who holds a file. The texts of `STORAGE_CANNOT_READ` and `STORAGE_CANNOT_WRITE` therefore name
 security software as one possible cause among others (ADR-0014 item 16). The caller logs each wait as `storage.held`, and
 a source file that is not there as `storage.missing` ([audio.md](audio.md)): this shows whether one second is enough on
-real machines, and whether error 2 should be repeated for files that must be there.
+real machines, and whether error 2 should be repeated for files that must be there. A `read` that waited and then
+succeeded does not say so, so that such a wait is in no log.
 
 ## What does not go through the crate
 
@@ -159,5 +161,3 @@ the guardian for the instance names of its plan, which become names of log files
 | 13, recursive delete with an ownership marker | Nothing that the product installs can be removed yet; the code comes with the first component that can. Two results of a trial for it: the marker has to be deleted last but one and the folder last, and a folder that is empty and has lost its marker has to be removable, or a delete that was interrupted between these two steps can never go on. `remove_dir_all` on the whole folder may delete the marker first |
 | 15, models from bytes or through wide-character calls | no model is loaded yet |
 | 5, 18 and 19, checks for writes outside the two roots and in the registry | not written yet |
-
-The crate has no settings yet either: `config/` is empty (ADR-0014 item 1).

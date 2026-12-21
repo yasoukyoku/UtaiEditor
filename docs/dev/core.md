@@ -41,6 +41,7 @@ Core reads only its environment, with no command-line options:
 | `UTAI_ROLE` | `core`. |
 | `UTAI_INSTANCE` | 1-32 ASCII letters, digits, underscores or hyphens. |
 | `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO` | Protocol pipe prefix, run id, hyphen and corresponding suffix, exactly. |
+| `UTAI_APP_ROOT` | Absolute folder path; never created. The settings lie below it. |
 | `UTAI_LOG_DIR` | Absolute folder path; created if missing. |
 | `UTAI_DIAG` | `1` enables diagnostics only with the Cargo feature `diag`. |
 | `UTAI_CRASH_SOCKET` | Optional: the guardian's dump server ([crash-capture.md](crash-capture.md)). Core runs without it. |
@@ -109,13 +110,87 @@ with a repeat count.
 | `export.start` | Creates an export task after validating audio, path and range, in that order. |
 | `task.cancel` | Forwards cancellation of a running export while audio is ready; otherwise answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
+| `settings.get`, `settings.set` | Read the settings or change one ("Settings" below). |
 
 Core relays only `transport.command` to audio for now, together with its own
-load-project, export-run and task-cancel requests. Settings, log, hardware,
+load-project, export-run and task-cancel requests. Log, hardware,
 audition, device, engine-counter and other requests receive
 `envelope::unknown_request` (-32601, `IPC_METHOD_NOT_FOUND`, component `core`).
 All session notifications, `audition.stop`, `preview.start` and `preview.stop`
 among them, are accepted and ignored.
+
+## Settings
+
+The settings of the user are one JSON file, `config/settings.json` below
+`UTAI_APP_ROOT`. Core alone writes it. It is UTF-8, indented and sorted by key,
+so that a person can read and edit it, and has at most 256 KiB, so that an answer
+with all of it fits into a message:
+
+```json
+{
+  "format": 1,
+  "values": {
+    "ui.language": "ja"
+  }
+}
+```
+
+Core knows no key. Whoever uses a setting checks its type and takes its default
+when it does not fit, because an edit by hand can write anything.
+
+Core keeps no copy. `settings.get {key?}` reads the file and answers all values,
+or the one with this key if it is there. `settings.set {key, value}` reads the
+file, changes one key, writes the file and then answers. So an edit by hand counts
+from the next request on, and no old copy is written back over it. The text of a
+value that a request does not change is kept byte for byte. Keys and fields that
+core does not know are kept too: an older version that runs after a newer one must
+not delete the settings of the newer one. Not kept are the spaces and line breaks
+around the values, a byte order mark at the start, and how a name was escaped:
+`"a\/b"` becomes `"a/b"`, which is the same name. An answer goes through
+`serde_json`'s numbers and can differ from the file in the last place of a double;
+nothing writes an answer back.
+
+| `config/settings.json` | `settings.get` | `settings.set` |
+| --- | --- | --- |
+| absent | no values; nothing is created | creates folder and file |
+| good | its values | writes, then answers |
+| held or not permitted, or the app root is gone | `STORAGE_CANNOT_READ {path, os_error}` | the same; nothing is written |
+| larger than 256 KiB | `STORAGE_CANNOT_READ` with OS error 223 | the same; nothing is written |
+| bad | kept as `settings.json.corrupt-<n>`; no values, and `setAside` | the same, then writes a new file with this one key |
+| bad, and cannot be renamed | `STORAGE_CANNOT_READ` with the error of the rename | the same; nothing is written |
+| of a newer format | `STORAGE_FORMAT_NEWER {path, format}`; the file stays | the same |
+
+- **Bad** is a file that is not a JSON object, comments included; whose `format` is
+  missing or not an integer from 1 to 2^32 - 1; whose `values` is missing or not an
+  object; in which a field or a key stands twice, because the next write would keep
+  only one of the two; or that holds a value which no message can carry
+  (docs/dev/protocol.md): an integer above 2^53 - 1, a number out of range, half of a
+  surrogate pair, or more than 99 nested containers. The contract allows 100, and the
+  map of all settings in an answer is one of them.
+- **`setAside {path, keptAs, detail}`** names the bad file, the copy and the reason
+  in English. The reason has the place of the mistake or a name from the file, never
+  a value. Core repeats `setAside` in every answer to `settings.get` until it ends,
+  because one answer reaches one window and can be lost with it. Core does not
+  announce it: a window that is open hears of it with its next `settings.get`.
+- **`format`** rises only when an older program would misread the file. A new key
+  never raises it. It is read before anything else.
+- **A write that fails** answers `STORAGE_CANNOT_WRITE {path, os_error}`, with 223
+  when the new file would be larger than 256 KiB. The file is then as it was, unless
+  only the last flush failed ([storage.md](storage.md)).
+- **A value with more than 99 nested containers** is refused with
+  `IPC_FRAME_MALFORMED` before the file is touched, because no answer could carry it.
+
+A request waits up to one second for a program that holds the file. If that was in
+vain, the requests of the next 5 seconds try only once: core answers everything on
+one thread, so that many requests for a file that stays held would otherwise stop
+playback commands and heartbeats for a second each. If the file changes while a
+write waits, core reads it again and changes the key in the new content.
+
+The log has `settings.changed {key}`, never the value; `settings.setAside` with the
+fields of `setAside`; `settings.refused` with the code and its parameters; and
+`storage.held` for a wait, as in [audio.md](audio.md). Two waits leave no line,
+because `utai-storage` does not report them: one after which a read succeeded, and
+one that ended because somebody else had changed the file.
 
 ## Document and commands
 
@@ -271,7 +346,8 @@ Core logs to `<instance>.<run8>.<n>.jsonl`. Event names are `link.stats`, `core.
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docCommitted`
 (debug), `task.started`, `task.ended`, `core.forwardFailed`,
-`core.fanoutDropped`, `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
+`core.fanoutDropped`, `settings.changed`, `settings.setAside`, `settings.refused`,
+`storage.held`, `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
 `crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus
 received process lifecycle event names. Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8. The first event is `core.started`,
@@ -356,6 +432,7 @@ not settled by this implementation.
 | Audio request limit 10 seconds; 1024 pending forwarded requests | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
+| Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 | Event names above, ASCII program text with unchanged UTF-8 data values | ADR-0013 log-format and English-only scope decisions. |
 

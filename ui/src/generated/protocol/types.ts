@@ -298,9 +298,16 @@ export interface SettingsSet {
   key: string;
   value: JsonValue;
 }
+// Candidate: A settings file whose content was bad, the name under which it was kept, and the reason in English, without a value of the user. Settled by the first settings page.
+export interface SettingsSetAside {
+  path: string;
+  keptAs: string;
+  detail: string;
+}
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export interface SettingsResult {
   values: Record<string, JsonValue>;
+  setAside?: SettingsSetAside;
 }
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export interface LogSource {

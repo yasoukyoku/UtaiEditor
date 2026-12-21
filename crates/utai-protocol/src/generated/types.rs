@@ -664,11 +664,23 @@ pub struct SettingsSet {
     #[serde(rename = "value")]
     pub value: serde_json::Value,
 }
+/// Candidate: A settings file whose content was bad, the name under which it was kept, and the reason in English, without a value of the user. Settled by the first settings page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsSetAside {
+    #[serde(rename = "path")]
+    pub path: String,
+    #[serde(rename = "keptAs")]
+    pub kept_as: String,
+    #[serde(rename = "detail")]
+    pub detail: String,
+}
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsResult {
     #[serde(rename = "values")]
     pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(rename = "setAside", default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<SettingsSetAside>,
 }
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

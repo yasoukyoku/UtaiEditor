@@ -219,6 +219,7 @@ pub fn core_command(run: &RunId, folder: &Path, diag: bool) -> Command {
             "UTAI_PIPE_AUDIO",
             format!("{PIPE_PREFIX}{run}-{PIPE_AUDIO_SUFFIX}"),
         )
+        .env("UTAI_APP_ROOT", folder)
         .env("UTAI_LOG_DIR", folder.join("logs"));
     if diag {
         command.env("UTAI_DIAG", "1");

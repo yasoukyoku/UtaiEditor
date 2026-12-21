@@ -50,6 +50,9 @@ error-storage-cannot-read = UtaiEditor cannot read { $path } (system error { $os
 error-storage-corrupt = { $path } is damaged and cannot be loaded.
     .action = Restore the file from a backup if you have one. The details are in the log files.
 
+error-storage-format-newer = { $path } was written by a newer version of UtaiEditor (file format { $format }). This version cannot use the file and leaves it as it is.
+    .action = Use the newer version of UtaiEditor. To start afresh with this version, rename the file first.
+
 error-guardian-peer-refused = A program (process { $pid }) tried to connect to UtaiEditor as its { $role } part and was refused, because UtaiEditor did not start it or it did not identify itself correctly.
     .action = No action is needed. If this keeps happening, report the problem with the log files.
 

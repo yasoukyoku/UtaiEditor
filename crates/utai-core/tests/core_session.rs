@@ -1071,9 +1071,7 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
 fn known_but_unserved_methods_return_method_not_found() {
     let test = Fixture::new(false, None);
     let mut client = test.client("shell");
-    let error = client
-        .call::<SettingsGetMethod>(&SettingsGet { key: None })
-        .unwrap_err();
+    let error = client.call::<DeviceListMethod>(&Empty {}).unwrap_err();
     assert_eq!(
         (error.code, error.data.code.as_str()),
         (-32601, IPC_METHOD_NOT_FOUND)

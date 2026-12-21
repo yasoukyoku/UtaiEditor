@@ -50,6 +50,9 @@ error-storage-cannot-read = { $path } を読み込めません（システムエ
 error-storage-corrupt = { $path } は破損しているため、読み込めません。
     .action = バックアップがあれば、そこからファイルを復元してください。詳しい情報はログファイルにあります。
 
+error-storage-format-newer = { $path } は、より新しいバージョンの UtaiEditor で書き込まれています（ファイル形式 { $format }）。このバージョンではこのファイルを使用できないため、変更せずにそのまま残します。
+    .action = 新しいバージョンの UtaiEditor を使用してください。このバージョンで新しく始める場合は、先にこのファイルの名前を変更してください。
+
 error-guardian-peer-refused = UtaiEditor が起動していないか、正しく名乗らなかったプログラム（プロセス { $pid }）が、構成要素「{ $role }」として接続しようとしたため、接続を拒否しました。
     .action = 操作は必要ありません。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。
 

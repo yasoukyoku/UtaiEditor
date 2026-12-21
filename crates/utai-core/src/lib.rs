@@ -5,4 +5,5 @@ mod crash;
 mod links;
 pub mod platform;
 mod runtime;
+mod settings;
 pub use runtime::run;
