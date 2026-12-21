@@ -20,7 +20,7 @@ GUARDIAN_PEER_REFUSED	candidate	role,pid	The guardian refused a connection: the 
 PROC_START_FAILED	candidate	role,call,os_error	A child process could not be created, assigned to the job or resumed; a suspended child is ended through its handle.
 PROC_CALL_FAILED	candidate	call,os_error	Another system call of process supervision failed (job, pipe, output draining, termination); carries the OS error code.
 CRASH_CHANNEL_PATH_TOO_LONG	candidate	path,bytes,limit	The path of the dump server's socket is longer than the server takes; the run goes on without crash dumps (ADR-0013 item 2).
-CRASH_CHANNEL_FAILED	candidate	call,os_error	The dump server could not be started; the run goes on without crash dumps (ADR-0013 item 2).
+CRASH_CHANNEL_FAILED	candidate	call,os_error	The dump server could not be started, or a process could not connect to it at its start; both run on, and a crash may leave no dump (ADR-0013 item 2).
 CRASH_DUMP_FAILED	candidate	role,call,os_error	A dump that the server accepted could not be written; the role is unknown when several processes asked at once.
 DIAG_TARGET_NOT_IN_JOB	candidate	pid	A diagnostic kill named a process outside the guardian's job; nothing was ended.
 DIAG_TARGET_MISMATCH	candidate	pid	A diagnostic kill named a process id and start time that match no running process; nothing was ended.

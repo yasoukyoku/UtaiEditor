@@ -53,6 +53,23 @@ pub enum Probe {
     Other(i32),
 }
 
+/// A call of Windows that failed on the way to the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Failed {
+    pub(crate) call: &'static str,
+    pub(crate) os_error: i32,
+}
+
+impl Failed {
+    /// For a call of Winsock that failed just now.
+    fn now(call: &'static str) -> Self {
+        Self {
+            call,
+            os_error: last_error(),
+        }
+    }
+}
+
 /// A connection to the dump server, for one request: the server closes it after its answer, and an answer that came too
 /// late for one request would be taken for that of the next.
 #[derive(Debug)]
@@ -68,8 +85,9 @@ impl Connection {
                 WSAEINVAL
             }
         })?;
-        start_winsock()?;
-        Self::open(&address)
+        start_winsock()
+            .and_then(|()| Self::open(&address))
+            .map_err(|failed| failed.os_error)
     }
 
     /// Sends the frame and waits at most `wait_ms` for the answer.
@@ -87,19 +105,22 @@ impl Connection {
     }
 
     /// One try to connect. Runs inside a crash, so it does not start Winsock. A server that is busy does not hold it up.
-    pub(crate) fn open(address: &Address) -> Result<Self, i32> {
+    pub(crate) fn open(address: &Address) -> Result<Self, Failed> {
         // `socket` and not `WSASocketW`: without its overlapped flag that one makes a socket that ignores SO_RCVTIMEO.
         // SAFETY: The call takes no pointer.
         let raw = unsafe { socket(AF_UNIX.into(), SOCK_STREAM, 0) };
         if raw == INVALID_SOCKET {
-            return Err(last_error());
+            return Err(Failed::now("socket"));
         }
         let connection = Self(raw);
         // A child that inherited the socket would keep the connection open after the end of this process.
         // SAFETY: A socket is a handle, and this one is open.
         if unsafe { SetHandleInformation(raw as _, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            // SAFETY: The call has no conditions.
-            return Err(unsafe { GetLastError() } as i32);
+            return Err(Failed {
+                call: "SetHandleInformation",
+                // SAFETY: The call has no conditions.
+                os_error: unsafe { GetLastError() } as i32,
+            });
         }
         // SAFETY: The address is a whole SOCKADDR_UN, whose size is passed.
         let failed = unsafe {
@@ -110,7 +131,7 @@ impl Connection {
             )
         };
         if failed != 0 {
-            return Err(last_error());
+            return Err(Failed::now("connect"));
         }
         Ok(connection)
     }
@@ -235,14 +256,21 @@ fn last_error() -> i32 {
 }
 
 /// Starts Winsock once for the process and leaves it running, as the standard library does for its own sockets.
-pub(crate) fn start_winsock() -> Result<(), i32> {
+pub(crate) fn start_winsock() -> Result<(), Failed> {
     static STARTED: OnceLock<i32> = OnceLock::new();
-    let error = *STARTED.get_or_init(|| {
+    let os_error = *STARTED.get_or_init(|| {
         let mut data = WSADATA::default();
         // SAFETY: The structure is live and writable.
         unsafe { WSAStartup(0x0202, &mut data) }
     });
-    if error == 0 { Ok(()) } else { Err(error) }
+    if os_error == 0 {
+        Ok(())
+    } else {
+        Err(Failed {
+            call: "WSAStartup",
+            os_error,
+        })
+    }
 }
 
 #[cfg(test)]

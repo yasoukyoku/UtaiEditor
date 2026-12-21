@@ -2,7 +2,7 @@
 //! The way of this process to the dump server: the address, a connection that is made at the start so that a crash finds
 //! it open, and the rule for a server that restarts or hangs.
 use crate::Channel;
-use crate::connection::{Address, Connection, Deadline, DumpOutcome, start_winsock};
+use crate::connection::{Address, Connection, Deadline, DumpOutcome, Failed, start_winsock};
 use std::ffi::OsStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,7 +34,10 @@ impl Link {
     pub(crate) fn open(&self, path: &OsStr) -> Channel {
         let address = match Address::new(path) {
             Ok(address) => address,
-            Err(bytes) => return Channel::BadPath { bytes },
+            Err(bytes) => {
+                let path = path.to_string_lossy().into_owned();
+                return Channel::BadPath { path, bytes };
+            }
         };
         let connection = start_winsock().and_then(|()| {
             // From here on a crash can ask for its dump.
@@ -45,7 +48,7 @@ impl Link {
                 self.put(connection);
                 Channel::Connected
             }
-            Err(os_error) => Channel::Refused { os_error },
+            Err(Failed { call, os_error }) => Channel::Refused { call, os_error },
         }
     }
 

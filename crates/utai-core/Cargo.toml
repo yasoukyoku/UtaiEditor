@@ -14,6 +14,7 @@ diag = []
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+utai-crash = { path = "../utai-crash" }
 utai-doc = { path = "../utai-doc" }
 utai-errors = { path = "../utai-errors" }
 utai-ipc = { path = "../utai-ipc" }
@@ -29,10 +30,12 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 static_vcruntime.workspace = true
 
 [dev-dependencies]
+minidumper.workspace = true
 serde_json.workspace = true
+utai-crash-format = { path = "../utai-crash-format" }
 utai-ipc = { path = "../utai-ipc" }
 utai-protocol = { path = "../utai-protocol" }
 utai-stand-in-audio = { path = "../../workers/stand-in-audio" }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }

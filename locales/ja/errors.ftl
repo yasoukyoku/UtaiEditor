@@ -62,7 +62,7 @@ error-proc-call-failed = UtaiEditor が構成要素を管理できませんで�
 error-crash-channel-path-too-long = データフォルダーのパスが長すぎるため、UtaiEditor の構成要素がクラッシュしても、その詳細を保存できません。{ $path } は { $bytes } バイトですが、上限は { $limit } バイトです。
     .action = 作業は続けられます。報告用にクラッシュの詳細を残すには、UtaiEditor を終了し、データフォルダーをより短いパスに移してから、もう一度起動してください。データフォルダーが UtaiEditor のフォルダーの中にある場合は、UtaiEditor のフォルダー全体を移してください。
 
-error-crash-channel-failed = クラッシュの詳細を保存するための準備を、データフォルダーで行えませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。
+error-crash-channel-failed = UtaiEditor はクラッシュの詳細を保存する準備ができませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。
     .action = 作業は続けられます。もう一度試すには UtaiEditor を再起動してください。繰り返し起こる場合は、UtaiEditor がデータフォルダーに書き込めるか確認し、ログファイルを添えて問題を報告してください。
 
 error-crash-dump-failed = UtaiEditor の構成要素「{ $role }」で起きたクラッシュまたはエラーの詳細を保存できませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。

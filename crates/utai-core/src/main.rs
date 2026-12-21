@@ -3,9 +3,11 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
+    // First, so that a crash from here on leaves a dump.
+    let capture = utai_crash::start(utai_crash::Start::from_environment());
     let config = utai_core::config::Config::read().unwrap_or_else(|error| {
         eprintln!("{error}");
         std::process::exit(1);
     });
-    std::process::exit(utai_core::run(config));
+    std::process::exit(utai_core::run(config, &capture));
 }

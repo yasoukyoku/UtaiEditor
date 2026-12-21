@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     config::Config,
+    crash,
     links::{self, Control},
     platform,
 };
@@ -16,6 +17,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use utai_crash::StartReport;
 use utai_doc::Document;
 use utai_errors::ErrorCode;
 use utai_ipc::{
@@ -131,8 +133,8 @@ struct Core {
     listener_closer: PipeCloser,
 }
 
-/// Runs on the process's main thread, which is the single apply point.
-pub fn run(config: Config) -> i32 {
+/// Runs on the process's main thread, which is the single apply point. `capture` is what the start of crash capture did.
+pub fn run(config: Config, capture: &StartReport) -> i32 {
     if fs::create_dir_all(&config.log_dir).is_err() {
         eprintln!("UTAI_LOG_DIR could not be created");
         return 1;
@@ -149,24 +151,7 @@ pub fn run(config: Config) -> i32 {
             return 1;
         }
     };
-    let panic_log = log.clone();
-    std::panic::set_hook(Box::new(move |info| {
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .map(str::to_owned)
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic without message".into());
-        write_log(
-            &panic_log,
-            Level::Error,
-            "core.panic",
-            json!({"message":message,"location":info.location().map(|l|l.to_string())}),
-            None,
-        );
-        std::process::exit(101);
-    }));
+    crash::report_panics(log.clone());
     write_log(
         &log,
         Level::Info,
@@ -174,6 +159,7 @@ pub fn run(config: Config) -> i32 {
         json!({"run":config.run.as_str(),"instance":config.instance,"guardianPipe":config.guardian_pipe,"corePipe":config.core_pipe,"audioPipe":config.audio_pipe,"diag":config.diag}),
         None,
     );
+    crash::log_start(&log, capture);
     let registry = Arc::new(links::Registry::default());
     let start = (|| -> Result<_, ErrorObject> {
         let listener =
@@ -196,14 +182,7 @@ pub fn run(config: Config) -> i32 {
                 c.close(Duration::ZERO);
             }
             registry.report_closed(&log);
-            write_log(
-                &log,
-                Level::Info,
-                "core.exiting",
-                json!({"exitCode":1}),
-                None,
-            );
-            return 1;
+            return exiting(&log, 1);
         }
     };
     write_log(&log, Level::Info, "core.guardianReady", json!({}), None);
@@ -256,14 +235,7 @@ pub fn run(config: Config) -> i32 {
             json!({"error":error}),
             Some(&error.code),
         );
-        write_log(
-            &log,
-            Level::Info,
-            "core.exiting",
-            json!({"exitCode":1}),
-            None,
-        );
-        return 1;
+        return exiting(&log, 1);
     }
     let mut core = Core {
         #[cfg(feature = "diag")]
@@ -362,8 +334,20 @@ pub fn run(config: Config) -> i32 {
         connection.close(Duration::ZERO);
     }
     registry.report_closed(&core.log);
-    core.log(Level::Info, "core.exiting", json!({"exitCode":exit}), None);
-    exit
+    exiting(&core.log, exit)
+}
+
+/// The last line of a core that ends by itself, and its exit code.
+fn exiting(log: &Logger, code: i32) -> i32 {
+    let code = crash::exit_code(code);
+    write_log(
+        log,
+        Level::Info,
+        "core.exiting",
+        json!({"exitCode":code}),
+        None,
+    );
+    code
 }
 
 pub(crate) fn write_log(
@@ -391,6 +375,9 @@ pub(crate) fn write_log(
         "core.shutdown" => "Core received a shutdown notification.",
         "core.exiting" => "Core is exiting with the recorded code.",
         "core.panic" => "Core panicked.",
+        "crash.capture" => "Core prepared for a crash.",
+        "crash.channelFailed" => "Core could not connect to the dump server and runs without it.",
+        "crash.panicDump" => "The request for the dump of a panic ended.",
         _ => "Core received a process lifecycle notification.",
     };
     let _ = log.log(

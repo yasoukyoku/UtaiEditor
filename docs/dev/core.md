@@ -43,14 +43,18 @@ Core reads only its environment, with no command-line options:
 | `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO` | Protocol pipe prefix, run id, hyphen and corresponding suffix, exactly. |
 | `UTAI_LOG_DIR` | Absolute folder path; created if missing. |
 | `UTAI_DIAG` | `1` enables diagnostics only with the Cargo feature `diag`. |
+| `UTAI_CRASH_SOCKET` | Optional: the guardian's dump server ([crash-capture.md](crash-capture.md)). Core runs without it. |
 
 Missing or invalid configuration produces one English stderr line naming the
 variable and exits 1. Core writes nothing to stdout. Exit 0 follows shutdown;
 configuration, startup or guardian-link failure exits 1; a panic logs
-`core.panic` and exits 101. Panic capture and dumps come later.
+`core.panic`, asks for a dump and exits 101, also when a shutdown or the loss
+of the guardian ends core's work meanwhile; `core.exiting` is then not logged.
 
-Startup opens the rolling log, writes `core.started`, creates the core listener,
-then connects to the guardian. The listener therefore exists before the
+The first statement of `main` starts crash capture. Startup then reads the
+configuration, opens the rolling log, writes `core.started` and
+`crash.capture`, creates the core listener and connects to the
+guardian. The listener therefore exists before the
 guardian sees core Ready. Core's hello reports its actual PID, process creation
 FILETIME and QPC frequency, protocol version constants, no capabilities,
 `MAX_MESSAGE_BYTES`, and build id `utai-core`. After Ready it verifies the
@@ -267,7 +271,8 @@ Core logs to `<instance>.<run8>.<n>.jsonl`. Event names are `link.stats`, `core.
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docCommitted`
 (debug), `task.started`, `task.ended`, `core.forwardFailed`,
-`core.fanoutDropped`, `listener.acceptFailed`, `core.shutdown`, `core.exiting` and `core.panic`, plus
+`core.fanoutDropped`, `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
+`crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus
 received process lifecycle event names. Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8. The first event is `core.started`,
 including run, instance, pipe names and diagnostic mode. `core.sessionEnded`
@@ -351,7 +356,7 @@ not settled by this implementation.
 | Audio request limit 10 seconds; 1024 pending forwarded requests | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
-| Panic log followed by process exit 101 | ADR-0013 crash-path decision and crash-capture work. |
+| Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 | Event names above, ASCII program text with unchanged UTF-8 data values | ADR-0013 log-format and English-only scope decisions. |
 
 Known gaps: `committed: true` means in-memory application, without a durable
@@ -364,7 +369,7 @@ dead real audio process is undecided. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
 lanes, chord, key and section tracks) are absent. Journal, undo, recovery,
 project files, restart policy, hang detection and real audio remain later work.
-Panic behaviour is implemented but has no automated test yet. Failure runs
+Failure runs
 (audio link and listener; the guardian's listener likewise) do not report
 repeats counted after their last line when the run ends or its code changes;
 the per-session counts of notification send errors and fan-out drops lose theirs

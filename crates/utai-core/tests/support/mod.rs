@@ -225,6 +225,19 @@ pub fn core_command(run: &RunId, folder: &Path, diag: bool) -> Command {
     }
     command
 }
+/// Where a core that `core_command` starts has its log.
+pub fn log_path(run: &RunId, folder: &Path) -> PathBuf {
+    let name = format!("core-test.{}.0.jsonl", &run.as_str()[..8]);
+    folder.join("logs").join(name)
+}
+/// All lines that a core wrote until its end.
+pub fn log_lines(run: &RunId, folder: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(log_path(run, folder))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
 
 pub struct Fixture {
     pub run: RunId,
@@ -239,9 +252,14 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(diag: bool, audio: Option<Options>) -> Self {
-        Self::with_stdout(diag, audio, false)
+        Self::with_command(diag, audio, |_, _| {})
     }
-    pub fn with_stdout(diag: bool, audio: Option<Options>, stdout: bool) -> Self {
+    /// `change` gets the command that starts core, and the folder of the test.
+    pub fn with_command(
+        diag: bool,
+        audio: Option<Options>,
+        change: impl FnOnce(&mut Command, &Path),
+    ) -> Self {
         let watchdog = Watchdog::new();
         let run = RunId::generate().unwrap();
         let folder = Folder::new(&run, &watchdog);
@@ -253,9 +271,7 @@ impl Fixture {
         .unwrap();
         let audio = audio.map(|options| utai_stand_in_audio::start(run.clone(), options).unwrap());
         let mut command = core_command(&run, &folder.0, diag);
-        if stdout {
-            command.stdout(fs::File::create(folder.0.join("stdout.log")).unwrap());
-        }
+        change(&mut command, &folder.0);
         let core = watchdog.spawn(&mut command);
         let stream = listener
             .accept(Some(Instant::now() + Duration::from_secs(5)))
@@ -384,6 +400,10 @@ impl Fixture {
         }
     }
     pub fn shutdown(&self) {
+        self.shutdown_with(0);
+    }
+    /// Shuts core down, which must say that it is done and end with this code.
+    pub fn shutdown_with(&self, code: i32) {
         let until = Instant::now() + Duration::from_secs(4);
         self.guardian
             .sender()
@@ -412,7 +432,7 @@ impl Fixture {
             }
         }
         assert!(done, "session.done deadline");
-        assert_eq!(self.core.wait_until(until).code(), Some(0));
+        assert_eq!(self.core.wait_until(until).code(), Some(code));
     }
 }
 impl Drop for Fixture {
