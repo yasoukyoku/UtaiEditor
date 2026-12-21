@@ -538,7 +538,7 @@ pub fn window_handle(
 ) -> Check {
     check(
         "ENGINE_WINDOW_HANDLE",
-        before == after && old.id == new.id && old.kind == new.kind,
-        "renderer reload preserves the handle, window id and kind",
+        before == after && old == new,
+        "renderer reload preserves the handle, window id, kind and parameters",
     )
 }

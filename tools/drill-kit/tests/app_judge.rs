@@ -86,7 +86,7 @@ fn tap_export_comparison_and_ended_windows_have_isolated_controls() {
 }
 
 #[test]
-fn renderer_window_identity_includes_handle_id_and_kind() {
+fn renderer_window_identity_includes_handle_id_kind_and_parameters() {
     let handles = vec!["123".into()];
     let old = utai_drill_kit::readings::window("main main {}").unwrap();
     assert_eq!(
@@ -97,7 +97,7 @@ fn renderer_window_identity_includes_handle_id_and_kind() {
         app_judge::window_handle(&handles, &["124".into()], &old, &old).status,
         Status::Finding
     );
-    for text in ["w2 main {}", "main slice {}"] {
+    for text in ["w2 main {}", "main slice {}", "main main {\"from\":\"w2\"}"] {
         let new = utai_drill_kit::readings::window(text).unwrap();
         let check = app_judge::window_handle(&handles, &handles, &old, &new);
         assert_eq!(
