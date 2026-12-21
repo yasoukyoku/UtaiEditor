@@ -5,6 +5,8 @@ use crate::{
     exit_code_name,
     output::{DRAIN_GRACE, Output},
     quoting::command_line,
+    snapshot::Snapshot,
+    watch::Stopped,
 };
 use std::{
     ffi::{OsStr, OsString, c_void},
@@ -17,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use utai_log::TextLog;
 use utai_protocol::{constants::LOG_ROTATION_BYTES, types::EndClass};
@@ -30,8 +32,11 @@ use windows_sys::{
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::*,
         System::{
-            Diagnostics::Debug::SEM_NOGPFAULTERRORBOX, JobObjects::*, Pipes::CreatePipe,
-            ProcessStatus::*, Threading::*,
+            Diagnostics::Debug::{CheckRemoteDebuggerPresent, SEM_NOGPFAULTERRORBOX},
+            JobObjects::*,
+            Pipes::CreatePipe,
+            ProcessStatus::*,
+            Threading::*,
         },
     },
 };
@@ -648,6 +653,25 @@ impl Process {
             _ => Err(Error::last("WaitForSingleObject")),
         }
     }
+    /// What all threads of the process have used of the processors since its start.
+    pub fn processor_time(&self) -> Result<Duration> {
+        let [_, kernel, user] = times(&self.handle)?;
+        let time = kernel.saturating_add(user);
+        Ok(Duration::from_nanos(time.saturating_mul(100)))
+    }
+    /// Whether a native debugger is attached, or somebody holds every thread of the process, as a tool that suspends it does.
+    pub fn stopped(&self) -> Result<Option<Stopped>> {
+        let mut debugger = 0;
+        // SAFETY: The held handle grants queries, and the output is live.
+        if unsafe { CheckRemoteDebuggerPresent(self.handle.as_raw_handle(), &mut debugger) } == 0 {
+            return Err(Error::last("CheckRemoteDebuggerPresent"));
+        }
+        if debugger != 0 {
+            return Ok(Some(Stopped::Debugger));
+        }
+        let suspended = Snapshot::of_the_threads(&self.handle)?.is_suspended()?;
+        Ok(suspended.then_some(Stopped::Suspended))
+    }
 }
 pub struct Child {
     pub process: Arc<Process>,
@@ -741,7 +765,8 @@ impl Child {
         })
     }
 }
-fn creation_time(handle: &OwnedHandle) -> Result<u64> {
+/// The creation time as Windows gives it, and the processor time in the kernel and outside it, all in units of 100 ns.
+fn times(handle: &OwnedHandle) -> Result<[u64; 3]> {
     let (mut start, mut end, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -761,7 +786,11 @@ fn creation_time(handle: &OwnedHandle) -> Result<u64> {
     {
         return Err(Error::last("GetProcessTimes"));
     }
-    Ok(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
+    Ok([start, kernel, user]
+        .map(|time| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)))
+}
+fn creation_time(handle: &OwnedHandle) -> Result<u64> {
+    times(handle).map(|[start, ..]| start)
 }
 fn in_job(handle: &OwnedHandle, job: HANDLE) -> Result<bool> {
     let mut result = 0;
@@ -852,11 +881,9 @@ mod tests {
             assert_eq!(errors.len(), 1);
         }
     }
-    #[test]
-    fn a_process_outside_the_job_keeps_its_error_mode() {
-        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+    fn this_process() -> OwnedHandle {
         // SAFETY: The pseudo-handle of this process always works, and the copy is owned.
-        let this = unsafe {
+        unsafe {
             let mut raw = ptr::null_mut();
             let itself = GetCurrentProcess();
             let copied = DuplicateHandle(
@@ -870,7 +897,47 @@ mod tests {
             );
             assert_ne!(copied, 0, "DuplicateHandle");
             owned(raw, "DuplicateHandle").unwrap()
+        }
+    }
+    #[test]
+    fn a_process_that_works_uses_processor_time_and_runs_without_one_of_its_threads() {
+        let handle = this_process();
+        let this = Process {
+            creation_time: creation_time(&handle).unwrap(),
+            handle,
+            pid: std::process::id(),
         };
+        let (runs, running) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            runs.send(()).unwrap();
+            std::thread::park();
+        });
+        // Held only once it has started, so that it cannot hold the lock of the heap or of the loader, which the snapshot
+        // needs.
+        running.recv_timeout(Duration::from_secs(20)).unwrap();
+        // SAFETY: The join handle keeps the thread's handle, which has every right.
+        assert_eq!(unsafe { SuspendThread(thread.as_raw_handle()) }, 0);
+        let stopped = this.stopped();
+        // SAFETY: As above.
+        assert_eq!(unsafe { ResumeThread(thread.as_raw_handle()) }, 1);
+        thread.thread().unpark();
+        thread.join().unwrap();
+        assert_eq!(stopped, Ok(None));
+
+        let (begun, before) = (Instant::now(), this.processor_time().unwrap());
+        let used = || this.processor_time().unwrap() - before;
+        while used() < Duration::from_millis(200) {
+            assert!(begun.elapsed() < Duration::from_secs(60), "{:?}", used());
+        }
+        // Not more than all processors can give, with some room for how Windows counts.
+        let threads = std::thread::available_parallelism().unwrap().get() as u32;
+        let most = begun.elapsed() * threads + Duration::from_millis(100);
+        assert!(used() <= most, "{:?} of {most:?}", used());
+    }
+    #[test]
+    fn a_process_outside_the_job_keeps_its_error_mode() {
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let this = this_process();
         let before = error_mode(&this).unwrap();
         let without = before & !SEM_NOGPFAULTERRORBOX;
         set_error_mode(&this, without).unwrap();
