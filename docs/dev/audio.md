@@ -613,11 +613,14 @@ reported as Audio with result ok and emits no refusal line. mmcss_error
 retains the last failed call's HRESULT even after a successful fallback.
 
 The panic hook logs `audio.panic {message, location}` without exiting.
-`unwind::caught` is the common helper around loading, decoding, export rendering
-and thread entry. Recoverable panics become the errors above. An outer thread
-panic exits 101. Configuration/startup/guardian loss exits 1; shutdown exits 0.
-There is no panic-abort profile and no crash capture yet. Panics outside the
-recoverable regions are not exercised by these tests.
+`unwind::caught` is the common helper around loading, decoding and export
+rendering. Its panics become the errors above, and it marks its work as a
+recoverable region, whose panics ask for no dump
+([crash-capture.md](crash-capture.md)). `unwind::outer` is around the entry of
+each thread and marks nothing; a panic there exits 101.
+Configuration/startup/guardian loss exits 1; shutdown exits 0. There is no
+panic-abort profile, and the process does not start its crash capture yet.
+Panics outside the recoverable regions are not exercised by these tests.
 
 ## Candidate values awaiting evidence
 
