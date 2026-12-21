@@ -1,8 +1,9 @@
 # File storage
 
 `crates/utai-storage` holds the rules of ADR-0014, items 10 to 12, 14 and 16, for the files that UtaiEditor writes. It
-uses the standard library only, has no `unsafe` code and depends on no other crate. So far the programs use its check of
-names; no program reads or writes a file through it yet.
+uses the standard library only, has no `unsafe` code and depends on no other crate. The audio engine commits exports with
+`replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. `read`, `Slot::write`
+and `Bad::set_aside` have no caller yet: they are for the settings, which do not exist yet.
 
 Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
 repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on
@@ -70,7 +71,8 @@ Other places:
   answers): our open file is renamed over the target as on NTFS, and a reader that opens the file again and again never
   meets a missing or half-written one. Two answers differ. A target that another program has open is refused with error 5
   after the deadline, also when that program shares it for deletion. A read-only target is refused with error 183 instead
-  of 5. Neither file system has hard or symbolic links. A real USB stick was not tried.
+  of 5. Neither file system has hard or symbolic links. Exports to a USB stick depend on this rename; a real stick was not
+  tried.
 - **Network drives: not known** under load. `MoveFileExW` and `FlushFileBuffers` are supported over SMB 3.0 (documented).
 - **A drive that is gone**: error 3 at the first step, and nothing is created (measured with a letter that no drive has,
   and with a disk that is detached between a read and a write).
@@ -112,10 +114,31 @@ Error 5 also means a missing right or a read-only file, where waiting is useless
 target that is held with 5 (measured). Errors 2 and 3 are not repeated: for a file that may be missing they are the
 normal answer, and waiting would cost a second at each first start.
 
-`retry` sleeps, so it belongs on a thread that no other work waits for.
+`retry` sleeps, so it belongs on a thread that no other work waits for. The dispatcher of the audio engine is the one
+exception: it removes the temporary file of an export that is cancelled before it runs, that cannot start, or that ends
+with the session, and waits up to one second when that file is held.
 
 Windows does not say who holds a file. The texts of `STORAGE_CANNOT_READ` and `STORAGE_CANNOT_WRITE` therefore name
-security software as one possible cause among others (ADR-0014 item 16).
+security software as one possible cause among others (ADR-0014 item 16). The caller logs each wait as `storage.held`, and
+a source file that is not there as `storage.missing` ([audio.md](audio.md)): this shows whether one second is enough on
+real machines, and whether error 2 should be repeated for files that must be there.
+
+## What does not go through the crate
+
+ADR-0014 says that all disk access goes through it. These places do not, on purpose:
+
+- **Log files** are only appended to, with one write for each line.
+- **The folders for logs and temporary files** are made with `create_dir_all` by the guardian, core, the audio engine and
+  shell A. They lie below the app root, from which the programs themselves run, so its drive is there. Once the data root
+  can be moved to another drive, they have to be made only below a root that is there, as `Slot::write` does.
+- **The content of an export** is a stream of any size, which the engine writes itself. Its temporary name is made by core
+  and removed by the engine. The recording of the output in a diagnostic build is such a stream too, without a rename.
+- **The content of the user's audio** is read by the decoder from the file that `retry` opened. An error in the middle is
+  not repeated.
+- **Access rights** of the shell's runtime folder are not file content.
+- **The guardian's plan and the files of the UI** are part of the installed program, which nobody writes while it runs. The
+  guardian opens the plan once; a scanner that holds it at that moment stops the start with `STORAGE_CANNOT_READ`. An
+  open through `retry` is still to be done.
 
 ## Names
 

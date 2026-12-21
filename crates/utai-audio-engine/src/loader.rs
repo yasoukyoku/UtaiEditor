@@ -2,7 +2,7 @@
 //! Ordered loader queue and project-local decoded-file cache.
 use crate::{
     project::{self, Clip, Project, Track},
-    runtime::{Input, app_error},
+    runtime::{Input, app_error, log_held, write_log},
     unwind,
 };
 use serde_json::json;
@@ -12,12 +12,16 @@ use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 use utai_audio_decode::{DecodeError, Decoded};
 use utai_errors::ErrorCode;
 use utai_ipc::Id;
+use utai_log::{Level, Logger};
 use utai_protocol::types::{ErrorObject, LoadProject};
+/// How long loads do not wait for held sources after one that waited in vain. Core sends the whole project after every
+/// edit, so a source that stays held, or that may not be read, would cost each edit a second, and the loads would queue.
+const NO_WAIT: Duration = Duration::from_secs(5);
 #[derive(Hash, PartialEq, Eq)]
 struct Key {
     path: PathBuf,
@@ -48,12 +52,14 @@ pub struct Loaded {
 pub fn spawn(
     receive: mpsc::Receiver<Work>,
     send: mpsc::SyncSender<Input>,
+    log: Arc<Logger>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("audio loader".into())
         .spawn(move || {
             unwind::outer(|| {
                 let mut cache = Cache::new();
+                let mut waited_in_vain = None;
                 let mut current = None;
                 while let Ok(work) = receive.recv() {
                     match work {
@@ -61,8 +67,10 @@ pub fn spawn(
                             let result = if !(8000..=384000).contains(&load.sample_rate_hz) {
                                 Err(LoadFailure::InvalidRate)
                             } else {
-                                load_caught(|| prepare(&load, &mut cache))
-                                    .map_err(LoadFailure::Application)
+                                load_caught(|| {
+                                    prepare(&load, &mut cache, &mut waited_in_vain, &log)
+                                })
+                                .map_err(LoadFailure::Application)
                             };
                             if let Ok(loaded) = &result {
                                 current = Some(loaded.project.clone());
@@ -121,7 +129,18 @@ pub fn load_caught<T>(
         )))
     })
 }
-fn prepare(load: &LoadProject, cache: &mut Cache) -> Result<Loaded, Box<ErrorObject>> {
+fn prepare(
+    load: &LoadProject,
+    cache: &mut Cache,
+    waited_in_vain: &mut Option<Instant>,
+    log: &Logger,
+) -> Result<Loaded, Box<ErrorObject>> {
+    // For all held sources of the project together: a scanner that holds many must not add up to a long load.
+    let mut patience = if waited_in_vain.is_some_and(|at| at.elapsed() < NO_WAIT) {
+        Duration::ZERO
+    } else {
+        utai_storage::PATIENCE
+    };
     let mut retained = Cache::new();
     let mut decoded_files = 0;
     let mut tracks = Vec::new();
@@ -138,7 +157,26 @@ fn prepare(load: &LoadProject, cache: &mut Cache) -> Result<Loaded, Box<ErrorObj
                         &detail("source cannot be read"),
                     ))
                 };
-                let file = fs::File::open(path).map_err(read_error)?;
+                let (opened, waited) =
+                    utai_storage::retry(Instant::now() + patience, || fs::File::open(path));
+                patience = patience.saturating_sub(waited.map_or_default(|w| w.time));
+                log_held(log, path, waited, opened.is_ok());
+                if waited.is_some() && opened.is_err() {
+                    *waited_in_vain = Some(Instant::now());
+                }
+                if let Err(error) = &opened
+                    && error.raw_os_error() == Some(2)
+                {
+                    // Security software that removes a file, or hides it for a while, looks like this.
+                    write_log(
+                        log,
+                        Level::Warn,
+                        "storage.missing",
+                        json!({"path":path,"os_error":2}),
+                        None,
+                    );
+                }
+                let file = opened.map_err(read_error)?;
                 let canonical = fs::canonicalize(path)
                     .or_else(|_| std::path::absolute(path))
                     .map_err(read_error)?;
@@ -152,7 +190,7 @@ fn prepare(load: &LoadProject, cache: &mut Cache) -> Result<Loaded, Box<ErrorObj
                 {
                     decoded.clone()
                 } else {
-                    let decoded = match utai_audio_decode::decode_file(&key.path) {
+                    let decoded = match utai_audio_decode::decode(file) {
                         Err(error) => {
                             let (code, params) = match error {
                                 DecodeError::CannotRead { os_error } => (

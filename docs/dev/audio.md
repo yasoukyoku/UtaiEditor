@@ -177,6 +177,15 @@ details identify the clip and path. Source start and length must be nonnegative;
 their sum and timeline start plus length must fit `i64`; the source end cannot
 exceed the decoded frame count. Zero-length clips contribute nothing.
 
+A source that another program holds is waited for on the loader thread, for one
+second in all per load, however many sources are held; the time for decoding does
+not count. For five seconds after a load that waited in vain, loads try each open
+once: core sends the whole project after every edit, so a source that stays held,
+or that may not be read, would cost every edit a second, and the loads would
+queue up. A source is opened once and decoded from that handle. An open that fails
+with error 2 is not repeated, but logged as `storage.missing {path, os_error}`,
+because security software that has taken a file away looks like this.
+
 The cache key is canonical path, file size and last-write time. If
 canonicalization fails after a successful open, the absolute given path is used
 instead. Each clip's entire preparation runs inside the tested decode panic
@@ -201,8 +210,8 @@ The position, project and source rate change under one render-lock hold. A rate
 change ends an active tap. Small test sources load within core's ten-second
 request limit; large files may take longer.
 
-`utai-audio-decode::decode_file` returns the file rate, one or two channels,
-frame count and interleaved `f32` samples. Its format registry currently has WAV
+`utai-audio-decode::decode` takes an open file and returns its rate, one or two
+channels, frame count and interleaved `f32` samples. Its format registry currently has WAV
 only. Before Symphonia, preflight reads RIFF/WAVE and `fmt `, checks supported
 PCM/IEEE-float/extensible tags and verifies complete data and frame alignment.
 Unsupported tags, channel counts and sample widths are distinct from damage.
@@ -509,8 +518,13 @@ count. `WavWriter::finish` patches RIFF/data/fact sizes, flushes and calls
 leaves incomplete headers and never panics. `file_size` checks the full header,
 payload and padding against the maximum RIFF chunk size 4294967295.
 
-Workers write `tempPath`, finish and close it, then rename over `outputPath`.
-They never create output folders. A status compare-and-swap arbitrates commit
+Workers write `tempPath`, finish it, and rename it over `outputPath` with
+`utai_storage::replace` ([storage.md](storage.md)) while it is still open, so that
+there is no moment in which it is closed and has not got its name. A program that
+has opened it all the same is waited for. Then they flush the new name. When only
+that last flush fails, the export is in place and counts as completed, and
+`export.flushFailed {path, os_error}` is logged. An export that fails leaves the
+old file as it was. They never create output folders. A status compare-and-swap arbitrates commit
 against cancellation immediately before rename. A running task accepts Cancel
 only before that point; its answer precedes the cancelled notice. Failures and
 cancellation remove the temporary file. Thread completion atomically changes the
@@ -519,9 +533,10 @@ even if work failed concurrently. A thread-start failure uses `EXPORT_FAILED`
 with fixed English text and the numeric OS error, and removes its temporary
 file. Write/finish/rename errors always name the chosen `outputPath` in
 `STORAGE_CANNOT_WRITE`, retaining the OS error.
-Commit rename and cleanup removal retry Windows errors 5, 32 and 33 with short
-sleeps for at most about one second; shutdown removals also respect its shared
-deadline. Persistent removal failures log `export.cleanupFailed {path, os_error}`.
+Commit rename and cleanup removal wait for a file that another program holds, for
+at most about one second ([storage.md](storage.md), "Waiting for other programs");
+shutdown removals also respect its shared deadline. Each wait is logged as
+`storage.held`. Persistent removal failures log `export.cleanupFailed {path, os_error}`.
 Retries never run on the real-time thread. Progress is monotonic, at most once per
 100 ms apart from its mandatory final update. Completed tasks send total frames
 before `export.finished {completed}`. An output commit never passes through a
@@ -565,8 +580,11 @@ revision, clip count and decodedFiles), `audio.loadRefused` with its code,
 `audio.forwardFailed` (guardian heartbeat failure, a session pump that cannot
 start, or a message refused by a link that can still send), `audio.sendDropped`
 (counted `NoRoom` drops with role and pid), `export.cleanupFailed` (path and OS
-error), `export.commitUnfinished` (task id), and `audio.failed` for startup/link
-failures. Program text and keys are ASCII English; values remain unchanged.
+error), `export.commitUnfinished` (task id), `export.flushFailed` (path and OS
+error), `storage.held` (a file that another program held: `path`, `tries`,
+`waited_ms`, `os_error`, and in `ok` whether it came free in time),
+`storage.missing` (path and OS error of a source that is not there), and
+`audio.failed` for startup/link failures. Program text and keys are ASCII English; values remain unchanged.
 The real-time thread never logs.
 
 Output HRESULTs are formatted as `0x` plus eight upper-case hex digits, always
