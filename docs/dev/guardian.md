@@ -115,7 +115,11 @@ means the guardian handshake completed, or Running for a non-connecting child.
 The next child starts after Ready, actual process exit, or the readiness timeout
 measured immediately after the `proc.started` write. A timeout does not terminate
 the child. Start failures count as ended and the next entry is attempted. When
-all planned children end, the guardian exits 0 and job closure ends descendants.
+all planned children have ended, the guardian closes the pipe server and then
+the job, which ends their descendants; it does not wait for their end. It then
+writes `guardian.exiting` as the last line of its log and exits 0, or 1 if a
+child waiter failed. A guardian that gives up earlier, after a
+`guardian.failed`, exits 1 without that line.
 
 The pipe exists before spawning. Hello admission requires the pipe client PID
 to match the hello PID, a still-running held child process with that PID and
@@ -141,9 +145,10 @@ Counts are final only after the connection ended and was closed. Refused peers
 and handshakes that never reached Ready have no line. A strong registry keeps
 links until their reports are written, including links not yet dispatched.
 
-`link.stats` is the only sign that a link's counts were written.
-`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded`, `proc.ended` and
-`guardian.exiting` can precede it. When ending processes in order, wait in the
+`link.stats` is the only sign that a link's counts were written, except that
+`guardian.exiting` follows the counts of all the guardian's links.
+`core.audioDown`, `core.sessionEnded`, `audio.sessionEnded` and `proc.ended`
+can precede `link.stats`. When ending processes in order, wait in the
 surviving process's log for the `link.stats` with the ended peer's `peerPid`
 before ending that process. Read the guardian log to its end only after the
 guardian process has exited. A process terminated from outside writes nothing;
@@ -194,8 +199,9 @@ exit facts and error code, and makes the guardian exit nonzero after the plan.
 Failed reply sends are `session.replyFailed` warnings with the method and request id. Session event
 threads always send with `SendWait::NoWait`. Finished sessions release their
 connections after their link reports, and the listener joins finished session
-threads between accept attempts. At exit the main thread closes registered links
-and writes any missing reports; the server joins all session threads before exit.
+threads between accept attempts. After the last child has ended, the main thread
+closes registered links and writes any missing reports; the server joins all
+session threads before `guardian.exiting`.
 
 Listener accept errors are logged as `listener.acceptFailed` with their code. A
 failure that repeats is logged when it starts and then once a minute with a

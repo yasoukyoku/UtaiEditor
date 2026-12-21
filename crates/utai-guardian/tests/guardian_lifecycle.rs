@@ -642,6 +642,12 @@ mod diagnostics {
             let own = killing.stats().by_method["diag.kill"].clone();
             assert!(app.process.wait(&test, Duration::from_secs(15)).success());
             let lines = app.logs();
+            // The link of `killing` was open to the end; it too is counted before the last line.
+            assert_eq!(
+                lines.last().unwrap()["evt"],
+                "guardian.exiting",
+                "end path {end}"
+            );
             let reports: Vec<_> = lines
                 .iter()
                 .filter(|line| line["evt"] == "link.stats")

@@ -8,6 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs, io,
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +19,9 @@ use std::{
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, types::ErrorObject};
-use utai_supervise::{EndReport, Job, Process, Spawn, environment::Environment, exit_code_text};
+use utai_supervise::{
+    Child, EndReport, Job, Process, Spawn, environment::Environment, exit_code_text,
+};
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
     let params = params
@@ -257,28 +260,50 @@ pub fn run(options: Options) -> Result<(), ()> {
     let mut resolved = Vec::new();
     for entry in plan.children {
         let exe = options.app_root.join(&entry.exe);
-        let Some(parent) = exe.parent().filter(|_| exe.is_absolute()) else {
+        if !exe.is_absolute() || exe.parent().is_none() {
             shared.failed_call(error(
                 ErrorCode::StorageCorrupt,
                 json!({"path":options.plan}),
                 "A resolved executable must be absolute and have a parent folder.",
             ));
             return Err(());
-        };
-        let environment = child_environment(&options, &entry, parent, shared.diag);
-        resolved.push((entry, exe, environment));
+        }
+        resolved.push((entry, exe));
     }
+    supervise(&options, &shared, resolved)?;
+    // The child waiters and the threads of the pipe server have ended, so no line can follow this one.
+    shared.log(
+        Level::Info,
+        "guardian.exiting",
+        "Every planned child ended.",
+        json!({}),
+        None,
+    );
+    if shared.failed.load(Ordering::Acquire) {
+        Err(())
+    } else {
+        Ok(())
+    }
+}
+/// Starts the planned children and waits until each has ended. The pipe server and the job live only in here. When this
+/// returns, every link is closed and counted, and the job is closed, which ends what the children left running.
+fn supervise(
+    options: &Options,
+    shared: &Arc<Shared>,
+    resolved: Vec<(Entry, PathBuf)>,
+) -> Result<(), ()> {
+    let logs = options.app_root.join("logs");
     let job = Arc::new(Job::new().map_err(|e| shared.failed_call(call_error(e)))?);
     let _server = Server::start(&options.run, shared.clone(), job.clone())
         .map_err(|e| shared.failed_call(e))?;
     let mut waiters = Vec::new();
-    for (entry, exe, environment) in resolved {
-        if entry.role.0 == "shell"
-            && let Some(folder) = exe.parent().map(|p| p.join("webview2"))
-            && folder.is_dir()
-        {
-            check_runtime_access(&shared, &folder);
+    for (entry, exe) in resolved {
+        let parent = exe.parent().expect("checked before the first start");
+        let folder = parent.join("webview2");
+        if entry.role.0 == "shell" && folder.is_dir() {
+            check_runtime_access(shared, &folder);
         }
+        let environment = child_environment(options, &entry, parent, shared.diag);
         let mut registered = None;
         let mut started = Instant::now();
         let child = match job.spawn_registered(
@@ -331,47 +356,13 @@ pub fn run(options: Options) -> Result<(), ()> {
         };
         let record = registered.expect("successful start registered its identity");
         if !record.entry.connects {
-            record.ready(&shared);
+            record.ready(shared);
         }
         let waiter_record = record.clone();
         let waiter_shared = shared.clone();
         let waiter = thread::Builder::new()
             .name("child waiter".into())
-            .spawn(move || {
-                match child.wait_report(|deadline| waiter_record.session_done(deadline)) {
-                    Ok(report) => waiter_shared.ended(report),
-                    Err(e) => {
-                        waiter_shared.failed.store(true, Ordering::Release);
-                        let error = call_error(e.error);
-                        let mut fields = waiter_record.fields();
-                        if let Some(code) = e.exit_code {
-                            fields["exitCode"] = exit_code_text(code).into();
-                            fields["exitCodeName"] = utai_supervise::exit_code_name(code).into();
-                        }
-                        if let Some(class) = e.end_class {
-                            fields["endClass"] = class.into();
-                        }
-                        if let Some(path) = e.stdio_log_path {
-                            fields["stdioLogPath"] = json!(path);
-                        }
-                        fields["lastLogLines"] = json!(e.last_log_lines);
-                        fields["error"] = json!(error);
-                        waiter_shared.log(
-                            Level::Error,
-                            "proc.ended",
-                            "The child waiter failed.",
-                            fields,
-                            Some(&error.code),
-                        );
-                    }
-                }
-                let mut state = waiter_record
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                state.ended = true;
-                waiter_record.changed.notify_all();
-            })
+            .spawn(move || wait_for_end(child, &waiter_record, &waiter_shared))
             .map_err(|e| shared.failed_call(io_error("start waiter thread", e)))?;
         waiters.push(waiter);
         let deadline = started + Duration::from_millis(record.entry.ready_timeout_ms);
@@ -411,18 +402,40 @@ pub fn run(options: Options) -> Result<(), ()> {
             return Err(());
         }
     }
-    shared.log(
-        Level::Info,
-        "guardian.exiting",
-        "Every planned child ended.",
-        json!({}),
-        None,
-    );
-    if shared.failed.load(Ordering::Acquire) {
-        Err(())
-    } else {
-        Ok(())
+    Ok(())
+}
+/// Waits for the end of one child and logs what is known about it.
+fn wait_for_end(child: Child, record: &Record, shared: &Shared) {
+    match child.wait_report(|deadline| record.session_done(deadline)) {
+        Ok(report) => shared.ended(report),
+        Err(e) => {
+            shared.failed.store(true, Ordering::Release);
+            let error = call_error(e.error);
+            let mut fields = record.fields();
+            if let Some(code) = e.exit_code {
+                fields["exitCode"] = exit_code_text(code).into();
+                fields["exitCodeName"] = utai_supervise::exit_code_name(code).into();
+            }
+            if let Some(class) = e.end_class {
+                fields["endClass"] = class.into();
+            }
+            if let Some(path) = e.stdio_log_path {
+                fields["stdioLogPath"] = json!(path);
+            }
+            fields["lastLogLines"] = json!(e.last_log_lines);
+            fields["error"] = json!(error);
+            shared.log(
+                Level::Error,
+                "proc.ended",
+                "The child waiter failed.",
+                fields,
+                Some(&error.code),
+            );
+        }
     }
+    let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+    state.ended = true;
+    record.changed.notify_all();
 }
 
 #[cfg(test)]
