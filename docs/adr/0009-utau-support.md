@@ -128,7 +128,7 @@ Risks and how we watch them:
 - Whether a failed external resampler may fall back to the built-in engine, and if so how that fallback is shown.
 - Whether GPL-3.0 resamplers (macres, world4utau, the tn_fnds forks) may be bundled with the GPL-3.0-or-later application code (ADR-0017), and how to ship kuresampler (MPL-2.0). For each GPL-3.0 resampler, whether its licence is GPL-3.0-only or GPL-3.0-or-later is not recorded and must be checked: a binary that includes GPL-3.0-only code can be distributed only under GPL-3.0, as ADR-0017 item 10 shows for ASIO. Also open: whether shipping them as separate executables, started through the bridge, keeps the release GPL-3.0-or-later; the research suggested a separate optional download with source.
 - The trust prompt for external resampler executables. It is part of the plugin trust flow, which ADR-0004 owns.
-- If external resamplers and wavtools get a nested job of their own (open in ADR-0002), whether that job sets JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION. ADR-0013 owns the error-mode and job flags and keeps this open.
+- If external resamplers and wavtools get a nested job of their own (open in ADR-0002), whether that job sets JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION. ADR-0027 owns the error mode and the job limits that concern crashes, and keeps this open.
 - Voicebank archive extraction: path traversal checks and the code page of file names in zip archives (ADR-0012, ADR-0014).
 - Lyric-to-alias rules for CV, VCV, CVVC and VCCV banks (ADR-0005).
 - A Wine bridge for Windows resamplers in a community macOS port.

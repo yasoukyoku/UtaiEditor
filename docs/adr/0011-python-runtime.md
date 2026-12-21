@@ -1,6 +1,6 @@
 # ADR-0011: Python runtime
 
-- Status: Accepted
+- Status: Accepted; item 13 superseded by ADR-0027
 - Date: 2026-12-06
 
 ## Context
@@ -71,7 +71,7 @@ External facts as of 2026-12:
 
 ### Supervision (with ADR-0002 and ADR-0013)
 
-13. The guardian turns off system error dialogs at start, and Python workers inherit its error mode, within the flag rule of ADR-0013 (item 5). Windows Error Reporting therefore stays active for Python workers: their Application Error records are kept, and the WER runtime exception module can capture their fast-fail dumps if ADR-0013 decides that Python workers register it (an open question there).
+13. The guardian turns off system error dialogs at start, and Python workers inherit its error mode, within the flag rule of ADR-0013 (item 5). Windows Error Reporting therefore stays active for Python workers: their Application Error records are kept, and the WER runtime exception module can capture their fast-fail dumps if ADR-0013 decides that Python workers register it (an open question there). (superseded by ADR-0027)
 14. Each Python worker is created suspended, assigned to the guardian's kill-on-close Job Object, which allows no breakaway (ADR-0002), and then resumed. Grandchildren, such as DataLoader workers, stay in the job. Whether each worker also gets a nested job of its own is open in ADR-0002.
 15. Dedicated threads drain each worker's stdout and stderr into rolling log files at all times. The protocol and the heartbeat travel on named pipes, never on stdout (ADR-0003 item 4).
 16. The first line of the bootstrap enables faulthandler, writing to the worker's log file. The bootstrap then installs sys.excepthook, threading.excepthook and sys.unraisablehook.
