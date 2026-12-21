@@ -8,6 +8,7 @@
 use super::{
     files,
     limits::{Repeats, Watch},
+    records::{Crashes, Who},
     requests::{Failure, Outcome, Refusal, Requests},
     voice::Voice,
 };
@@ -37,7 +38,7 @@ pub struct Service {
     voice: Arc<Voice>,
     /// Not held: closing the job at the end of the guardian must not depend on this server.
     job: Weak<Job>,
-    folder: PathBuf,
+    crashes: Arc<Crashes>,
     /// The time for one dump, see [`Watch`].
     limit: Duration,
     state: Mutex<State>,
@@ -110,11 +111,22 @@ struct Asker {
     instance: String,
     process: Arc<Process>,
     requests: Arc<Requests>,
+    /// The guardian started it and waits for its end. For any other process nobody does.
+    is_child: bool,
 }
 
 impl Asker {
     fn fields(&self) -> Value {
         json!({"role": self.role, "instance": self.instance, "pid": self.process.pid()})
+    }
+
+    /// What a dump that failed means for a request of this process. `ended` is the process that the limit ended.
+    fn without_a_dump(&self, ended: Option<u32>, failure: Failure) -> Outcome {
+        if self.process.is_running().unwrap_or(true) || ended == Some(self.process.pid()) {
+            Outcome::Failed(failure)
+        } else {
+            Outcome::Interrupted(failure)
+        }
     }
 }
 
@@ -162,14 +174,14 @@ impl Service {
         shared: Arc<Shared>,
         voice: Arc<Voice>,
         job: Weak<Job>,
-        folder: PathBuf,
+        crashes: Arc<Crashes>,
         limit: Duration,
     ) -> Self {
         Self {
             shared,
             voice,
             job,
-            folder,
+            crashes,
             limit,
             state: Mutex::default(),
         }
@@ -209,7 +221,8 @@ impl Service {
         };
         let pid = announcement.pid;
         let verdict = self.identify(&announcement).and_then(|asker| {
-            asker.requests.accept(announcement, text.clone())?;
+            let verdict = asker.requests.accept(announcement, text.clone());
+            verdict.inspect_err(|_| self.record_without_an_end(&asker))?;
             Ok(asker)
         });
         let asker = match verdict {
@@ -259,6 +272,7 @@ impl Service {
         } in over
         {
             asker.requests.confirm(&announcement);
+            self.record_without_an_end(&asker);
         }
     }
 
@@ -279,6 +293,7 @@ impl Service {
                 instance: child.entry.instance.clone(),
                 process: child.process.clone(),
                 requests: child.requests.clone(),
+                is_child: true,
             });
         }
         let job = self.job.upgrade().ok_or(Refusal::UnknownProcess)?;
@@ -303,6 +318,7 @@ impl Service {
             instance: "unknown".into(),
             process: Arc::new(process),
             requests: Arc::default(),
+            is_child: false,
         };
         unknown.push(asker.clone());
         Ok(asker)
@@ -374,15 +390,17 @@ impl Service {
             return Err(io::Error::other("no announcement was accepted"));
         };
         let begun = Instant::now();
-        let started = files::create(&self.folder, &first.asker.instance, &first.announcement)
-            .and_then(|(file, part)| match self.watch(&state) {
+        let folder = self.crashes.folder();
+        let started = files::create(folder, &first.asker.instance, &first.announcement).and_then(
+            |(file, part)| match self.watch(&state) {
                 Ok(watch) => Ok((file, part, watch)),
                 Err(error) => {
                     drop(file);
                     let _ = fs::remove_file(part);
                     Err(("CreateThread", error))
                 }
-            });
+            },
+        );
         match started {
             Ok((file, part, watch)) => {
                 state.dump = Some(Dump {
@@ -438,15 +456,24 @@ impl Service {
             return self.not_announced(state, facts.pid);
         };
         self.settle(state);
-        match files::publish(&part, &owner.asker.instance, &owner.announcement) {
-            Ok(name) => self.written(&owner, name, facts.bytes, begun),
-            Err(error) => {
-                let mut failure = Failure::new("MoveFileExW", &error);
-                let name = part.file_name().unwrap_or_default().display();
-                failure.detail += &format!(", so the whole dump stays as {name}");
-                self.failed(&owner, failure);
-            }
-        }
+        let publish = || {
+            let name = files::publish(&part, &owner.asker.instance, &owner.announcement)?;
+            self.log_dump(&owner, &name, facts.bytes, begun);
+            Ok(name)
+        };
+        let requests = &owner.asker.requests;
+        let mut failure = match requests.written(&owner.announcement, facts.bytes, publish) {
+            Some(Ok(_)) => return self.record_without_an_end(&owner.asker),
+            Some(Err(error)) => Failure::new("MoveFileExW", &error),
+            None => Failure {
+                call: "publish",
+                os_error: ERROR_TIMEOUT,
+                detail: "the process ended too long ago".into(),
+            },
+        };
+        let name = part.file_name().unwrap_or_default().display();
+        failure.detail += &format!(", so the whole dump stays as {name}");
+        self.failed(&owner, Outcome::Failed, failure);
     }
 
     /// The dump of one of the requests failed, and minidumper does not say which one it was. It is known when there was only
@@ -463,26 +490,28 @@ impl Service {
         });
         if let Some(owner) = owner.and_then(|owner| owner.waiting) {
             self.settle(state);
-            return self.failed(&owner, failure);
+            let outcome = |failure| owner.asker.without_a_dump(ended, failure);
+            return self.failed(&owner, outcome, failure);
         }
         let waiting: Vec<_> = state.waiting().map(|w| w.asker.fields()).collect();
         self.log_failure("unknown", json!({"waiting": waiting}), &failure);
         failure.detail += &format!(", for one of {} requests", state.expected.len());
-        for waiting in state.waiting() {
-            let outcome = Outcome::Failed(failure.clone());
-            waiting
-                .asker
-                .requests
-                .suspect(&waiting.announcement, outcome);
+        for Waiting {
+            asker,
+            announcement,
+        } in state.waiting()
+        {
+            let outcome = asker.without_a_dump(ended, failure.clone());
+            asker.requests.suspect(announcement, outcome);
         }
         state.failed = state.expected.len().min(state.failed + 1);
         self.settle(state);
     }
 
-    fn written(&self, owner: &Waiting, name: String, bytes: u64, begun: Instant) {
+    fn log_dump(&self, owner: &Waiting, name: &str, bytes: u64, begun: Instant) {
         let mut fields = owner.fields();
         fields["processStartTime"] = owner.asker.process.process_start_time().into();
-        fields["file"] = name.as_str().into();
+        fields["file"] = name.into();
         fields["dumpBytes"] = bytes.into();
         fields["ms"] = (begun.elapsed().as_millis() as u64).into();
         self.voice.log(
@@ -492,19 +521,14 @@ impl Service {
             fields,
             None,
         );
-        // After its line, because the end of the process waits for this and has a line as well.
-        owner
-            .asker
-            .requests
-            .finish(&owner.announcement, Outcome::Written { file: name, bytes });
     }
 
-    fn failed(&self, owner: &Waiting, failure: Failure) {
-        self.log_failure(&owner.asker.role, owner.fields(), &failure);
-        owner
-            .asker
-            .requests
-            .finish(&owner.announcement, Outcome::Failed(failure));
+    fn failed(&self, owner: &Waiting, outcome: impl FnOnce(Failure) -> Outcome, failure: Failure) {
+        let asker = &owner.asker;
+        self.log_failure(&asker.role, owner.fields(), &failure);
+        // After its line, because the end of the process waits for this and has a line as well.
+        asker.requests.finish(&owner.announcement, outcome(failure));
+        self.record_without_an_end(asker);
     }
 
     fn log_failure(&self, role: &str, mut fields: Value, failure: &Failure) {
@@ -521,6 +545,27 @@ impl Service {
             fields,
             Some(&error.code),
         );
+    }
+
+    /// The record of a child is written when its end is known. Nobody waits for the end of another process, so each of its
+    /// requests gets its record when the server is done with it.
+    fn record_without_an_end(&self, asker: &Asker) {
+        if asker.is_child {
+            return;
+        }
+        let who = Who {
+            role: asker.role.clone(),
+            instance: asker.instance.clone(),
+            pid: asker.process.pid(),
+            process_start_time: asker.process.process_start_time(),
+        };
+        for request in asker.requests.done() {
+            if let Err(error) = self.crashes.record(&who, Some(&request), None, &[]) {
+                who.report(&error, |level, evt, msg, fields, code| {
+                    self.voice.log(level, evt, msg, fields, code);
+                });
+            }
+        }
     }
 }
 

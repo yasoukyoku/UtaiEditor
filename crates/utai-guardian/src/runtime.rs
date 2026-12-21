@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     Options,
-    crash::{Channel, Outcome, Requests},
+    crash::{Channel, Crashes, End, Ending, Requests, Uptime, Who},
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     runtime_access,
     server::Server,
@@ -22,8 +22,12 @@ use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, types::ErrorObject};
 use utai_supervise::{
-    Child, DRAIN_GRACE, EndReport, Job, Process, Spawn, environment::Environment, exit_code_text,
+    Child, DRAIN_GRACE, Job, Process, Spawn, environment::Environment, exit_code_name,
+    exit_code_text,
 };
+
+/// How often a waiter looks for a panic that its child outlived.
+const PANICS_EVERY: Duration = Duration::from_secs(1);
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
     let params = params
@@ -64,19 +68,19 @@ pub struct Record {
     pub process: Arc<Process>,
     pub state: Mutex<State>,
     pub changed: Condvar,
-    /// Whether the dump server listened when the child was started.
-    pub crash_channel: bool,
+    /// The dump server of which the child was told when it started.
+    server: Option<Arc<Uptime>>,
     /// What the child asked the dump server for.
     pub requests: Arc<Requests>,
 }
 impl Record {
-    pub fn new(entry: Entry, process: Arc<Process>, crash_channel: bool) -> Self {
+    pub fn new(entry: Entry, process: Arc<Process>, server: Option<Arc<Uptime>>) -> Self {
         Self {
             entry,
             process,
             state: Mutex::default(),
             changed: Condvar::new(),
-            crash_channel,
+            server,
             requests: Arc::default(),
         }
     }
@@ -155,22 +159,6 @@ impl Shared {
             json!({"error":e}),
             Some(&e.code),
         );
-    }
-    fn ended(&self, report: EndReport) {
-        let mut fields = json!({"role":report.role,"instance":report.instance,"pid":report.pid,"processStartTime":report.process_start_time,"exitCode":exit_code_text(report.exit_code),"exitCodeName":report.exit_code_name,"stdioLogPath":report.stdio_log_path,"lastLogLines":report.last_log_lines});
-        if let Some(class) = report.end_class {
-            fields["endClass"] = class.into();
-        }
-        self.log(
-            Level::Info,
-            "proc.ended",
-            "The child process ended.",
-            fields,
-            None,
-        );
-        if let Some(error) = report.output_error {
-            self.failed_call(call_error(error));
-        }
     }
 }
 fn child_environment(
@@ -355,10 +343,11 @@ fn supervise(
     let job = Arc::new(Job::new().map_err(|e| shared.failed_call(call_error(e)))?);
     let _server = Server::start(&options.run, shared.clone(), job.clone())
         .map_err(|e| shared.failed_call(e))?;
+    let crashes = Arc::new(Crashes::new(logs.join("crash")));
     // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
     let channel = Channel::start(
         &options.app_root.join("data").join("temp"),
-        &logs.join("crash"),
+        &crashes,
         &options.run,
         shared,
         &job,
@@ -370,7 +359,10 @@ fn supervise(
         if entry.role.0 == "shell" && folder.is_dir() {
             check_runtime_access(shared, &folder);
         }
-        let socket = channel.as_ref().and_then(Channel::socket);
+        let channel = channel
+            .as_ref()
+            .and_then(|channel| Some((channel.socket()?, channel.uptime())));
+        let (socket, uptime) = channel.unzip();
         let environment = child_environment(options, &entry, parent, shared.diag, socket);
         let mut registered = None;
         let mut started = Instant::now();
@@ -387,13 +379,9 @@ fn supervise(
                 run: options.run.to_string(),
             },
             |process| {
-                let record = Arc::new(Record::new(
-                    entry.clone(),
-                    process.clone(),
-                    socket.is_some(),
-                ));
+                let record = Arc::new(Record::new(entry.clone(), process.clone(), uptime));
                 let mut fields = record.fields();
-                fields["crashChannel"] = record.crash_channel.into();
+                fields["crashChannel"] = record.server.is_some().into();
                 let mut records = shared
                     .records
                     .lock()
@@ -429,9 +417,10 @@ fn supervise(
         }
         let waiter_record = record.clone();
         let waiter_shared = shared.clone();
+        let waiter_crashes = crashes.clone();
         let waiter = thread::Builder::new()
             .name("child waiter".into())
-            .spawn(move || wait_for_end(child, &waiter_record, &waiter_shared))
+            .spawn(move || wait_for_end(child, &waiter_record, &waiter_shared, &waiter_crashes))
             .map_err(|e| shared.failed_call(io_error("start waiter thread", e)))?;
         waiters.push(waiter);
         let deadline = started + Duration::from_millis(record.entry.ready_timeout_ms);
@@ -473,40 +462,95 @@ fn supervise(
     }
     Ok(())
 }
-/// Waits for the end of one child and logs what is known about it.
-fn wait_for_end(child: Child, record: &Record, shared: &Shared) {
+/// Waits for the end of one child, and writes and logs what is known about it.
+fn wait_for_end(child: Child, record: &Record, shared: &Shared, crashes: &Crashes) {
+    let who = Who {
+        role: record.entry.role.0.clone(),
+        instance: record.entry.instance.clone(),
+        pid: record.process.pid(),
+        process_start_time: record.process.process_start_time(),
+    };
+    let not_written = |error: ErrorObject| {
+        who.report(&error, |level, evt, msg, fields, code| {
+            shared.log(level, evt, msg, fields, code);
+        });
+    };
+    // An error comes up again below, where it is reported.
+    while matches!(
+        record.process.wait_until(Instant::now() + PANICS_EVERY),
+        Ok(false)
+    ) {
+        for request in record.requests.outlived(Instant::now()) {
+            let written = crashes.record(&who, Some(&request), None, &child.last_log_lines());
+            written.unwrap_or_else(&not_written);
+        }
+    }
+    let served = record
+        .server
+        .as_ref()
+        .is_some_and(|server| server.served(Instant::now()));
     let report = child.wait_report(|deadline| record.session_done(deadline));
+    let (exit_code, class, log_tail) = match &report {
+        Ok(report) => (
+            Some(report.exit_code),
+            &report.end_class,
+            &report.last_log_lines,
+        ),
+        Err(failure) => (
+            failure.exit_code,
+            &failure.end_class,
+            &failure.last_log_lines,
+        ),
+    };
+    let end = End {
+        exit_code,
+        class: class.clone(),
+        served,
+    };
     // The server finishes a dump before the process ends, unless something else ended the process meanwhile.
-    for request in record.requests.take(Instant::now() + DRAIN_GRACE) {
-        if request.outcome == Outcome::Accepted {
-            let mut fields = record.fields();
-            fields["trigger"] = request.announcement.trigger.name().into();
+    let requests = record.requests.take(Instant::now() + DRAIN_GRACE);
+    let Ending {
+        class,
+        dump_path,
+        no_dump_reason,
+        failures,
+    } = crashes.ended(&who, end, &requests, log_tail);
+    failures.into_iter().for_each(&not_written);
+    let mut fields = record.fields();
+    if let Some(code) = exit_code {
+        fields["exitCode"] = exit_code_text(code).into();
+        fields["exitCodeName"] = exit_code_name(code).into();
+    }
+    if let Some(class) = class {
+        fields["endClass"] = json!(class);
+    }
+    if let Some(path) = dump_path {
+        fields["dumpPath"] = json!(path);
+    }
+    if let Some(reason) = no_dump_reason {
+        fields["noDumpReason"] = reason.name().into();
+    }
+    fields["lastLogLines"] = json!(log_tail);
+    match report {
+        Ok(report) => {
+            fields["stdioLogPath"] = json!(report.stdio_log_path);
             shared.log(
-                Level::Warn,
-                "crash.dumpInterrupted",
-                "The child ended before its dump was finished.",
+                Level::Info,
+                "proc.ended",
+                "The child process ended.",
                 fields,
                 None,
             );
+            if let Some(error) = report.output_error {
+                shared.failed_call(call_error(error));
+            }
         }
-    }
-    match report {
-        Ok(report) => shared.ended(report),
-        Err(e) => {
+        Err(failure) => {
             shared.failed.store(true, Ordering::Release);
-            let error = call_error(e.error);
-            let mut fields = record.fields();
-            if let Some(code) = e.exit_code {
-                fields["exitCode"] = exit_code_text(code).into();
-                fields["exitCodeName"] = utai_supervise::exit_code_name(code).into();
-            }
-            if let Some(class) = e.end_class {
-                fields["endClass"] = class.into();
-            }
-            if let Some(path) = e.stdio_log_path {
+            let error = call_error(failure.error);
+            if let Some(path) = failure.stdio_log_path {
                 fields["stdioLogPath"] = json!(path);
             }
-            fields["lastLogLines"] = json!(e.last_log_lines);
             fields["error"] = json!(error);
             shared.log(
                 Level::Error,

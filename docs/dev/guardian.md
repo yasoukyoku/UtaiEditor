@@ -195,8 +195,9 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `session.refused`, `session.ended`, `session.replyFailed`, `job.memberSkipped`,
 `shell.runtimeAccess` and those of the dump server. Process events contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
-instance, call and OS error. End events add
-`exitCode`, `exitCodeName`, optional `endClass`, `stdioLogPath` and `lastLogLines`.
+instance, call and OS error. End events add `exitCode`, `exitCodeName`,
+`stdioLogPath` and `lastLogLines`, and optional `endClass`, `dumpPath` and
+`noDumpReason` ([crash-capture.md](crash-capture.md#the-record)).
 Start failures use `PROC_START_FAILED`; other supervision calls use
 `PROC_CALL_FAILED`. A process waiter reads the actual handle's exit code, then
 shares a two-second deadline between output draining and consuming session Ended.
@@ -226,9 +227,27 @@ as `session.ended` at debug. The guardian hello reports the system's actual
 Exit text is eight uppercase hex digits after `0x`. Known NTSTATUS values,
 `MSVC_CPP_EXCEPTION` and the three reserved protocol exits have symbolic names;
 others have name `unknown`. Code zero is `cleanExit` with `session.done` and
-`silentExit` without it. The specified native exception codes are `nativeCrash`.
-Other nonzero codes have no class; diagnostic kills are not a separate class.
-`hang` and `pythonError` are not inferred (ADR-0013 item 12 and open questions).
+`silentExit` without it. `nativeCrash` is one of these codes, and any end after
+the crash callback asked for a dump, unless the server refused the request as
+that of another process:
+
+- an error code of Windows itself (0xC0000000 to 0xC000FFFF, without 0xC000013A);
+- a wrong alignment, a breakpoint or a single step (0x80000002 to 0x80000004);
+- the exception of C++ (0xE06D7363), of its loader for late DLLs (0xC06D0000 to
+  0xC06DFFFF) or of .NET (0xE0434352).
+
+`hang` and `pythonError` are not inferred. Every other end has no class, because
+ADR-0013 item 12 names none and leaves this open:
+
+| Exit code | Who ends like this |
+| --- | --- |
+| 1 | `diag.kill` without a code, and the Task Manager |
+| Any small number | A program that gave up; 101 is a Rust program that panicked |
+| 0x20550001, 0x20550002 | A shell that could not start (`shellPinRefusedExit`, `shellRuntimeMissingExit`) |
+| 0x20550010 | A process that the guardian ended because the dump of its panic took too long (`hangTerminatedExit`) |
+| 0xC000013A | A program that Ctrl+C ended |
+| Any other large number | A program that ends with a number or an exception of its own, such as -1 |
+| None | The guardian could not read the code |
 
 `test-child <mode> [options]` supports these contract mode names:
 

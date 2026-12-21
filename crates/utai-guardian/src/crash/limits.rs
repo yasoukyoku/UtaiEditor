@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What keeps the dump server from holding anything up: a limit for a dump, for the end of the server's thread and for the
-//! lines in the log.
+//! lines in the log. And what is known about the times without a server.
 use std::{
     io, mem,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -16,6 +16,61 @@ use utai_supervise::Process;
 
 /// An event that repeats is logged when it starts and then at most this often, with its count.
 const REPORT_EVERY: Duration = Duration::from_secs(60);
+
+/// A process that could not reach the server ends at most this long after it gave up. Its client tries for
+/// `CONNECT_WAIT_MS`, and then Windows takes the process down.
+const GIVES_UP_WITHIN: Duration = Duration::from_secs(1);
+
+/// When there was no server.
+#[derive(Default)]
+pub struct Uptime(Mutex<Gap>);
+
+/// The last time without a server.
+#[derive(Default)]
+struct Gap {
+    begun: Option<Instant>,
+    /// `None` while it lasts.
+    over: Option<Instant>,
+    /// A new server could not start, so the gap can last.
+    blocked: bool,
+}
+
+impl Uptime {
+    fn lock(&self) -> MutexGuard<'_, Gap> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn lost(&self, now: Instant) {
+        *self.lock() = Gap {
+            begun: Some(now),
+            ..Gap::default()
+        };
+    }
+
+    pub fn blocked(&self) {
+        self.lock().blocked = true;
+    }
+
+    pub fn back(&self, now: Instant) {
+        let mut gap = self.lock();
+        gap.over = Some(now);
+        gap.blocked = false;
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.lock().blocked
+    }
+
+    /// Whether a process that ended at this time could reach the server when it crashed.
+    pub fn served(&self, end: Instant) -> bool {
+        let gap = self.lock();
+        let before = gap.begun.is_none_or(|begun| end < begun);
+        let after = gap
+            .over
+            .is_some_and(|over| end.saturating_duration_since(over) > GIVES_UP_WITHIN);
+        before || after
+    }
+}
 
 /// Decides which occurrences of an event get a line.
 #[derive(Default)]
@@ -149,6 +204,32 @@ mod tests {
             .map(|second| repeats.next(begin + Duration::from_secs(second)))
             .into();
         assert_eq!(lines, [Some(1), None, None, Some(3), None, Some(2)]);
+    }
+
+    #[test]
+    fn a_process_that_ends_during_a_gap_or_just_after_it_had_no_server() {
+        let uptime = Uptime::default();
+        let begin = Instant::now();
+        let after = |millis| begin + Duration::from_millis(millis);
+        assert!(uptime.served(begin));
+        uptime.lost(after(100));
+        uptime.blocked();
+        assert!(uptime.is_blocked());
+        // It has ended before the server did.
+        assert!(uptime.served(after(99)));
+        assert!(!uptime.served(after(100)));
+        assert!(!uptime.served(after(60_000)));
+        uptime.back(after(300));
+        assert!(!uptime.is_blocked());
+        for (millis, served) in [
+            (99, true),
+            (100, false),
+            (300, false),
+            (1300, false),
+            (1301, true),
+        ] {
+            assert_eq!(uptime.served(after(millis)), served, "{millis}");
+        }
     }
 
     #[test]

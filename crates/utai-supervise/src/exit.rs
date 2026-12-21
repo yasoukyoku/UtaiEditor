@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use utai_protocol::constants::{
-    HANG_TERMINATED_EXIT, SHELL_PIN_REFUSED_EXIT, SHELL_RUNTIME_MISSING_EXIT,
+use utai_protocol::{
+    constants::{HANG_TERMINATED_EXIT, SHELL_PIN_REFUSED_EXIT, SHELL_RUNTIME_MISSING_EXIT},
+    types::EndClass,
 };
+/// The end of a fast-fail, which runs no code in the process any more.
+pub const FAST_FAIL: u32 = 0xC0000409;
+const CONTROL_C: u32 = 0xC000013A;
 pub fn exit_code_text(code: u32) -> String {
     format!("0x{code:08X}")
 }
@@ -9,12 +13,19 @@ pub fn exit_code_name(code: u32) -> &'static str {
     match code {
         0 => "STATUS_SUCCESS",
         0xC0000005 => "STATUS_ACCESS_VIOLATION",
-        0xC0000409 => "STATUS_STACK_BUFFER_OVERRUN",
+        0xC0000006 => "STATUS_IN_PAGE_ERROR",
+        0xC000001D => "STATUS_ILLEGAL_INSTRUCTION",
+        0xC000007B => "STATUS_INVALID_IMAGE_FORMAT",
+        0xC0000094 => "STATUS_INTEGER_DIVIDE_BY_ZERO",
+        0xC000012F => "STATUS_INVALID_IMAGE_NOT_MZ",
+        FAST_FAIL => "STATUS_STACK_BUFFER_OVERRUN",
         0xC0000374 => "STATUS_HEAP_CORRUPTION",
         0xC00000FD => "STATUS_STACK_OVERFLOW",
         0xC0000135 => "STATUS_DLL_NOT_FOUND",
+        0xC0000138 => "STATUS_ORDINAL_NOT_FOUND",
+        0xC0000139 => "STATUS_ENTRYPOINT_NOT_FOUND",
         0xC0000142 => "STATUS_DLL_INIT_FAILED",
-        0xC000013A => "STATUS_CONTROL_C_EXIT",
+        CONTROL_C => "STATUS_CONTROL_C_EXIT",
         0x80000003 => "STATUS_BREAKPOINT",
         0xE06D7363 => "MSVC_CPP_EXCEPTION",
         c if u64::from(c) == SHELL_PIN_REFUSED_EXIT => "SHELL_PIN_REFUSED_EXIT",
@@ -23,12 +34,35 @@ pub fn exit_code_name(code: u32) -> &'static str {
         _ => "unknown",
     }
 }
-/// ADR-0013 item 12 leaves other nonzero exits unclassified.
-pub fn classify(code: u32, done: bool) -> Option<&'static str> {
+/// Whether Windows ended the process because of an error in it. The code is then that of the exception that nothing
+/// handled, or of the check that failed: an error or a warning of Windows itself, or the exception of C++, of its loader
+/// for late DLLs or of .NET. A program can raise any other number too, but it can also end with it.
+pub fn is_crash(code: u32) -> bool {
     match code {
-        0 => Some(if done { "cleanExit" } else { "silentExit" }),
-        0xC0000005 | 0xC0000409 | 0xC0000374 | 0xC00000FD | 0xC0000135 | 0xC0000142
-        | 0x80000003 | 0xE06D7363 => Some("nativeCrash"),
+        CONTROL_C => false,
+        0xC0000000..=0xC000FFFF
+        | 0x80000002..=0x80000004
+        | 0xC06D0000..=0xC06DFFFF
+        | 0xE06D7363
+        | 0xE0434352 => true,
+        _ => false,
+    }
+}
+/// Whether the loader ended the program before any code of its own ran: a DLL was missing, was none for this program,
+/// lacked a function or refused to load. Each code was measured with a DLL of this kind.
+pub fn never_started(code: u32) -> bool {
+    matches!(
+        code,
+        0xC000007B | 0xC000012F | 0xC0000135 | 0xC0000138 | 0xC0000139 | 0xC0000142
+    )
+}
+/// The class of an end, as far as its code tells. The classes of ADR-0013 item 12 have no place for another code than 0
+/// that is no crash, such as that of a program that gave up or that somebody ended.
+pub fn classify(code: u32, done: bool) -> Option<EndClass> {
+    match code {
+        0 if done => Some(EndClass::CleanExit),
+        0 => Some(EndClass::SilentExit),
+        code if is_crash(code) => Some(EndClass::NativeCrash),
         _ => None,
     }
 }
@@ -41,29 +75,60 @@ mod tests {
         assert_eq!(exit_code_text(7), "0x00000007");
         for (code, name) in [
             (0xC0000005, "STATUS_ACCESS_VIOLATION"),
+            (0xC0000006, "STATUS_IN_PAGE_ERROR"),
+            (0xC000001D, "STATUS_ILLEGAL_INSTRUCTION"),
+            (0xC0000094, "STATUS_INTEGER_DIVIDE_BY_ZERO"),
             (0xC0000409, "STATUS_STACK_BUFFER_OVERRUN"),
             (0xC0000374, "STATUS_HEAP_CORRUPTION"),
             (0xC00000FD, "STATUS_STACK_OVERFLOW"),
-            (0xC0000135, "STATUS_DLL_NOT_FOUND"),
-            (0xC0000142, "STATUS_DLL_INIT_FAILED"),
             (0x80000003, "STATUS_BREAKPOINT"),
             (0xE06D7363, "MSVC_CPP_EXCEPTION"),
+            // Without a name here they are crashes all the same: a forbidden instruction, a wrong alignment, a single step,
+            // a DLL or a function that C++ loads late and does not find, and .NET.
+            (0xC0000096, "unknown"),
+            (0x80000002, "unknown"),
+            (0x80000004, "unknown"),
+            (0xC06D007E, "unknown"),
+            (0xC06D007F, "unknown"),
+            (0xE0434352, "unknown"),
         ] {
             assert_eq!(exit_code_name(code), name);
-            assert_eq!(classify(code, false), Some("nativeCrash"));
-            assert_eq!(classify(code, true), Some("nativeCrash"));
+            assert_eq!(classify(code, false), Some(EndClass::NativeCrash));
+            assert_eq!(classify(code, true), Some(EndClass::NativeCrash));
+            assert!(!never_started(code), "{name}");
         }
-        assert_eq!(classify(0, true), Some("cleanExit"));
-        assert_eq!(classify(0, false), Some("silentExit"));
+        for (code, name) in [
+            (0xC000007B, "STATUS_INVALID_IMAGE_FORMAT"),
+            (0xC000012F, "STATUS_INVALID_IMAGE_NOT_MZ"),
+            (0xC0000135, "STATUS_DLL_NOT_FOUND"),
+            (0xC0000138, "STATUS_ORDINAL_NOT_FOUND"),
+            (0xC0000139, "STATUS_ENTRYPOINT_NOT_FOUND"),
+            (0xC0000142, "STATUS_DLL_INIT_FAILED"),
+        ] {
+            assert_eq!(exit_code_name(code), name);
+            assert_eq!(classify(code, false), Some(EndClass::NativeCrash));
+            assert!(never_started(code), "{name}");
+        }
+        assert_eq!(classify(0, true), Some(EndClass::CleanExit));
+        assert_eq!(classify(0, false), Some(EndClass::SilentExit));
         for code in [
+            1,
             3,
             7,
+            // The end of a Rust program that panicked.
+            101,
             0xC000013A,
+            // Not of Windows itself: a number that a program chose, -1 among them.
+            0xC0010000,
+            0x80000001,
+            0xE0000001,
+            0xFFFFFFFF,
             SHELL_PIN_REFUSED_EXIT as u32,
             SHELL_RUNTIME_MISSING_EXIT as u32,
             HANG_TERMINATED_EXIT as u32,
         ] {
             assert_eq!(classify(code, true), None);
+            assert!(!is_crash(code) && !never_started(code));
         }
         assert_eq!(exit_code_name(7), "unknown");
         assert_eq!(exit_code_name(0), "STATUS_SUCCESS");

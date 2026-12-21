@@ -391,7 +391,8 @@
           "type": "string"
         },
         "endClass": {
-          "type": "EndClass"
+          "type": "EndClass",
+          "optional": true
         },
         "dumpPath": {
           "type": "string",

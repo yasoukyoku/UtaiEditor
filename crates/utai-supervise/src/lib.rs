@@ -5,7 +5,7 @@ mod exit;
 mod output;
 mod process;
 pub mod quoting;
-pub use exit::{classify, exit_code_name, exit_code_text};
+pub use exit::{FAST_FAIL, classify, exit_code_name, exit_code_text, is_crash, never_started};
 pub use output::{DRAIN_GRACE, LAST_LINES, MAX_EVENT_BYTES, MAX_LINE_BYTES};
 pub use process::{
     Child, EndFailure, EndReport, Job, Member, MemberSkip, MemberSnapshot, Process, Spawn,

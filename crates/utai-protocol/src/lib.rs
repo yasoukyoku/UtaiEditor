@@ -142,4 +142,12 @@ mod tests {
         unknown["noDumpReason"] = json!("anotherReason");
         assert!(runtime::project("ProcEnded", unknown).is_err());
     }
+    #[test]
+    fn an_end_with_a_code_of_the_program_has_no_class() {
+        round_trip::<ProcEnded>(
+            "ProcEnded",
+            &json!({"role":"worker","instance":"worker-1","pid":43,"exitCode":"0x00000007","exitCodeName":"unknown",
+                "stdioLogPath":"logs/worker-1.log","lastLogLines":[]}),
+        );
+    }
 }

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::{Barrier, PoisonError},
     thread,
@@ -14,11 +15,16 @@ use std::{
 use support::*;
 use utai_crash::{Connection, DUMP_WAIT_MS, DumpOutcome};
 use utai_crash_format::{
-    Announcement, DUMP_SUFFIX, DumpFacts, PANIC_DUMP_CODE, SOCKET_PATH_MAX_BYTES, Trigger,
-    announcement_message, crash_frame, crash_request, filetime, panic_frame, parse_stem, read_dump,
+    Announcement, DUMP_SUFFIX, DumpFacts, PANIC_DUMP_CODE, RECORD_SUFFIX, SOCKET_PATH_MAX_BYTES,
+    Trigger, announcement_message, crash_frame, crash_request, filetime, panic_frame, parse_stem,
+    read_dump,
 };
 use utai_ipc::RunId;
-use windows_sys::Win32::{Foundation::EXCEPTION_ACCESS_VIOLATION, System::Threading::*};
+use utai_protocol::{runtime::decode, types::DumpMetadata};
+use windows_sys::Win32::{
+    Foundation::{EXCEPTION_ACCESS_VIOLATION, WAIT_OBJECT_0},
+    System::Threading::*,
+};
 
 /// What the path of the socket has after the root of the app: `\data\temp\c-<run>.sock`.
 const SOCKET_TAIL_BYTES: usize = 26;
@@ -90,6 +96,104 @@ fn crash_files(app: &App) -> BTreeSet<String> {
             BTreeSet::new()
         }
     }
+}
+
+/// What is there of dumps, also of one that is not whole.
+fn dump_files(app: &App) -> BTreeSet<String> {
+    let mut files = crash_files(app);
+    files.retain(|name| !name.ends_with(RECORD_SUFFIX));
+    files
+}
+
+/// Reads a record and checks that the contract knows everything in it and that its name is that of its dump.
+fn record(app: &App, name: &str) -> Value {
+    let bytes = fs::read(app.root.join("logs").join("crash").join(name)).unwrap();
+    let (record, unknown) = decode::<DumpMetadata>("DumpMetadata", &bytes).unwrap();
+    assert_eq!(unknown, 0);
+    let stem = name.strip_suffix(RECORD_SUFFIX).unwrap();
+    let named = parse_stem(stem).unwrap();
+    assert_eq!(record.instance, Some(named.instance));
+    assert_eq!(record.pid, named.pid);
+    if let Some(file) = &record.dump_file {
+        assert_eq!(file, &format!("{stem}{DUMP_SUFFIX}"));
+        let path = app.root.join("logs").join("crash").join(file);
+        assert_eq!(record.dump_bytes, Some(fs::metadata(path).unwrap().len()));
+    }
+    assert!(record.dump_file.is_some() != record.no_dump_reason.is_some());
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// The records of the crashes of this child, the oldest first.
+fn records(app: &App, instance: &str) -> Vec<Value> {
+    let files = crash_files(app);
+    let records = files.iter().filter(|name| name.ends_with(RECORD_SUFFIX));
+    records
+        .map(|name| record(app, name))
+        .filter(|record| record["instance"] == instance)
+        .collect()
+}
+
+/// The only record of this child, which has to say the same as its `proc.ended`.
+fn only_record(app: &App, instance: &str) -> Value {
+    let mut records = records(app, instance);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = records.remove(0);
+    let ended = ended_fields(app, instance);
+    for field in [
+        "role",
+        "pid",
+        "processStartTime",
+        "exitCode",
+        "exitCodeName",
+        "endClass",
+    ] {
+        assert_eq!(record.get(field), ended.get(field), "{instance}: {field}");
+    }
+    // No panic ends a process with 0, so the end says nothing about one that was caught.
+    let was_caught = record["trigger"] == "panicHook" && record["exitCode"] == "0x00000000";
+    let reason = record.get("noDumpReason").filter(|_| !was_caught);
+    assert_eq!(ended.get("noDumpReason"), reason, "{instance}");
+    assert_eq!(record["logTail"], ended["lastLogLines"]);
+    let dump = record.get("dumpFile").map(|file| {
+        let crashes = app.root.join("logs").join("crash");
+        json!(crashes.join(file.as_str().unwrap()))
+    });
+    assert_eq!(ended.get("dumpPath"), dump.as_ref());
+    record
+}
+
+/// Ends a child as a crash with this code does. The guardian holds the child, so its pid belongs to nobody else.
+fn end(child: &Value, code: u32) {
+    let pid = child["pid"].as_u64().unwrap().try_into().unwrap();
+    // SAFETY: A successful call gives one handle, which this function owns from then on.
+    let process = unsafe {
+        let raw = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        assert!(!raw.is_null());
+        OwnedHandle::from_raw_handle(raw)
+    };
+    assert_eq!(
+        creation_time(process.as_raw_handle()),
+        child["processStartTime"].as_str().unwrap()
+    );
+    // SAFETY: The handle has the rights for both calls and is held.
+    unsafe {
+        assert_ne!(TerminateProcess(process.as_raw_handle(), code), 0);
+        // Until then Windows can still write a dump of it.
+        let ended = WaitForSingleObject(process.as_raw_handle(), 20_000);
+        assert_eq!(ended, WAIT_OBJECT_0);
+    }
+}
+
+fn until_ended(app: &App, test: &Test, instance: &str) {
+    app.until(test, |lines| {
+        events(lines, "proc.ended")
+            .iter()
+            .any(|fields| fields["instance"] == instance)
+    });
 }
 
 /// Reads the dump of a `crash.dumpWritten` and checks what that line says about it.
@@ -187,8 +291,11 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
             .parse()
             .unwrap();
         let (request, dumped) = (of(&requested, instance), of(&written, instance));
+        let record = only_record(&app, instance);
         let Some(exception) = exception else {
             assert_eq!((request, dumped), (None, None));
+            assert_eq!(record["noDumpReason"], "notRequested");
+            assert_eq!(record.get("trigger"), None);
             continue;
         };
         let (request, dumped) = (request.unwrap(), dumped.unwrap());
@@ -206,6 +313,13 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
         }
         let text = (instance == "panic").then_some("test-child panics because a test wants it");
         assert_eq!(request.get("message").and_then(Value::as_str), text);
+        assert_eq!(record.get("panicMessage").and_then(Value::as_str), text);
+        assert_eq!(record["trigger"], dumped["trigger"]);
+        assert_eq!(record["exceptionCode"], dumped["exceptionCode"]);
+        assert_eq!(record["dumpFile"], dumped["file"]);
+        // A program that panics chooses its code itself.
+        let class = (instance != "panic").then_some("nativeCrash");
+        assert_eq!(record.get("endClass").and_then(Value::as_str), class);
         assert_eq!(dumped["processStartTime"], child["processStartTime"]);
         let facts = dump(&app, &dumped);
         assert_eq!(facts.thread_id, Some(thread), "{instance}");
@@ -215,7 +329,8 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
     }
     assert_eq!(names.len(), 11);
     // Nothing else is there, such as a part of a dump.
-    assert_eq!(crash_files(&app), names);
+    assert_eq!(dump_files(&app), names);
+    assert_eq!(crash_files(&app).len(), names.len() + cases.len());
     app.cleanup();
     remove_folder(&copies);
 }
@@ -311,8 +426,11 @@ fn only_a_process_of_this_guardian_gets_a_dump_and_only_of_itself() {
         ])
     );
     assert_eq!(events(&lines, "crash.dumpRequested"), [json!(null); 0]);
-    // Nothing was written, not even for a moment: the server makes the folder with its first file.
-    assert!(!app.root.join("logs").join("crash").exists());
+    // The only file is the record of the child whose own request was refused.
+    assert_eq!(crash_files(&app).len(), 1);
+    let late = only_record(&app, "late");
+    assert_eq!(late["noDumpReason"], "refused");
+    assert_eq!(late["noDumpDetail"], "unknownProcess");
     // Each did ask, and was not held up.
     for instance in ["foreign", "late", "silent"] {
         let output = app.output(instance);
@@ -327,12 +445,12 @@ fn only_a_process_of_this_guardian_gets_a_dump_and_only_of_itself() {
     let mut frame = announcement_message(&idle, "");
     frame.extend(request(&other));
     assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
-    assert_eq!(crash_files(&app), BTreeSet::new());
+    assert_eq!(dump_files(&app), BTreeSet::new());
     // A process that is refused, while the first one still waits.
     other.process_start_time = 17;
     let frame = crash_frame(&other, NO_POINTERS);
     assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
-    assert_eq!(crash_files(&app), BTreeSet::new());
+    assert_eq!(dump_files(&app), BTreeSet::new());
     // The one that waits gets its dump.
     assert_eq!(send(&socket, &request(&idle)), DumpOutcome::Acknowledged);
     let lines = app.until(&test, |lines| {
@@ -377,7 +495,7 @@ fn a_process_gets_four_dumps_for_panics_and_still_one_for_its_crash() {
         events(&lines, "crash.requestRefused"),
         [json!({"pid": child["pid"], "reason": "panicLimit", "repeats": 1})]
     );
-    assert_eq!(crash_files(&app).len(), 5);
+    assert_eq!(dump_files(&app).len(), 5);
     app.cleanup();
 }
 
@@ -542,6 +660,23 @@ fn a_dump_that_fails_is_an_error_with_a_code_and_leaves_no_file() {
         failed.cloned().collect()
     };
     let lines = app.until(&test, |lines| failed(lines).len() == 2);
+    // The records cannot be written either, and the end is in the log all the same.
+    end(child, 0xC000_0005);
+    until_ended(&app, &test, "idle");
+    let ended = ended_fields(&app, "idle");
+    assert_eq!(ended["noDumpReason"], "writeFailed");
+    let not_written: Vec<_> = app
+        .logs()
+        .into_iter()
+        .filter(|line| line["evt"] == "crash.recordFailed")
+        .collect();
+    assert_eq!(not_written.len(), 2);
+    for line in not_written {
+        assert_eq!(line["lvl"], "error");
+        assert_eq!(line["code"], "STORAGE_CANNOT_WRITE");
+        assert_eq!(line["f"]["pid"], child["pid"]);
+        assert_eq!(line["f"]["error"]["params"]["path"], json!(folder));
+    }
     for (line, call) in failed(&lines)
         .iter()
         .zip(["MiniDumpWriteDump", "CreateDirectoryW"])
@@ -587,7 +722,7 @@ fn a_silent_client_does_not_hold_up_the_end_of_the_guardian() {
 }
 
 #[test]
-fn a_child_that_ends_before_its_dump_is_finished_is_noted() {
+fn a_child_that_ends_before_its_dump_is_finished_has_crashed_and_its_record_says_so() {
     let test = Test::new(60);
     let app = App::start(
         &test,
@@ -604,10 +739,306 @@ fn a_child_that_ends_before_its_dump_is_finished_is_noted() {
     let message = announcement_message(&announcement(child, Trigger::CrashHandler), "");
     let connection = Connection::connect(socket.as_os_str()).unwrap();
     assert_eq!(connection.request(&message, 10), DumpOutcome::TimedOut);
-    let lines = ends_well(&app, &test);
-    let interrupted = events(&lines, "crash.dumpInterrupted");
-    assert_eq!(interrupted.len(), 1);
-    assert_eq!(interrupted[0]["instance"], "short");
-    assert_eq!(interrupted[0]["trigger"], "crashHandler");
+    ends_well(&app, &test);
+    let record = only_record(&app, "short");
+    assert_eq!(record["noDumpReason"], "interrupted");
+    assert_eq!(record["trigger"], "crashHandler");
+    assert_eq!(record["exitCode"], "0x00000000");
+    assert_eq!(record["endClass"], "nativeCrash");
+    app.cleanup();
+}
+
+/// For each reason that a program can give by itself one that does, and next to it one that does nearly the same.
+#[test]
+fn each_reason_comes_from_a_real_end_and_a_close_one_gives_another_answer() {
+    let test = Test::new(60);
+    let refused = Some(("refused", Some("unknownProcess")));
+    let cases = [
+        // The same crash with the client and without it.
+        (
+            "quiet",
+            "accessViolation --no-client",
+            Some(("notRequested", None)),
+        ),
+        ("loud", "accessViolation", None),
+        // The same request with a start time that is not that of the process, and with its own.
+        (
+            "wrong",
+            "requestDump --trigger crashHandler --exit 0xC0000005 --start 17",
+            refused,
+        ),
+        (
+            "right",
+            "requestDump --trigger crashHandler --exit 0xC0000005",
+            None,
+        ),
+        // The same code from the loader and from a program that ran.
+        ("loader", "", Some(("notStarted", None))),
+        (
+            "ran",
+            "requestDump --trigger crashHandler --exit 0xC0000135 --start 17",
+            refused,
+        ),
+    ];
+    let mut children: Vec<_> = cases
+        .iter()
+        .map(|(instance, args, _)| {
+            entry(
+                instance,
+                &args.split_whitespace().collect::<Vec<_>>(),
+                false,
+            )
+        })
+        .collect();
+    children[4]["exe"] = json!(test_program("test-missing-dll.exe"));
+    // Four panics are allowed, and a fifth one is not.
+    let panics = ["requestDump", "--count", "5", "--exit", "101"];
+    children.push(entry("panics", &panics, false));
+    // Its panic was refused, and then it ended in order.
+    children.push(entry("caught", &["requestDump", "--start", "17"], false));
+    // An end that is no crash, and so has no record.
+    children.push(entry("seven", &["exitCode", "7"], false));
+    children.push(entry("zero", &["exitCode", "0"], false));
+    let app = App::start(&test, children, false);
+    ends_well(&app, &test);
+    for (instance, _, absence) in cases {
+        let record = only_record(&app, instance);
+        let found = record.get("noDumpReason").map(|reason| {
+            let detail = record.get("noDumpDetail").and_then(Value::as_str);
+            (reason.as_str().unwrap(), detail)
+        });
+        assert_eq!(found, absence, "{instance}");
+        assert_eq!(record["endClass"], "nativeCrash", "{instance}");
+    }
+    let panics = records(&app, "panics");
+    assert_eq!(panics.len(), 5);
+    for (number, record) in panics.iter().enumerate() {
+        assert_eq!(record.get("dumpFile").is_some(), number < 4);
+        assert_eq!(record["exitCode"], "0x00000065");
+        assert_eq!(record.get("endClass"), None);
+    }
+    assert_eq!(panics[4]["noDumpReason"], "refused");
+    assert_eq!(panics[4]["noDumpDetail"], "panicLimit");
+    let last = Path::new("logs")
+        .join("crash")
+        .join(panics[3]["dumpFile"].as_str().unwrap());
+    let ended = ended_fields(&app, "panics");
+    assert_eq!(ended["dumpPath"], json!(app.root.join(last)));
+    let caught = only_record(&app, "caught");
+    assert_eq!(caught["noDumpReason"], "refused");
+    assert_eq!(caught["exitCode"], "0x00000000");
+    for instance in ["panics", "caught", "seven", "zero"] {
+        assert_eq!(ended_fields(&app, instance).get("noDumpReason"), None);
+    }
+    for instance in ["seven", "zero"] {
+        assert_eq!(records(&app, instance), [json!(null); 0]);
+        assert_eq!(ended_fields(&app, instance).get("dumpPath"), None);
+    }
+    app.cleanup();
+}
+
+#[test]
+fn a_crash_in_a_run_without_a_server_has_a_record() {
+    let test = Test::new(60);
+    let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
+    let run = RunId::generate().unwrap();
+    let place = root
+        .join("data")
+        .join("temp")
+        .join(format!("c-{}.sock", &run.as_str()[..8]));
+    fs::create_dir_all(&place).unwrap();
+    let mut loader = entry("loader", &[], false);
+    loader["exe"] = json!(test_program("test-missing-dll.exe"));
+    let children = vec![
+        entry("av", &["accessViolation"], false),
+        entry("fast", &["fastFail"], false),
+        loader,
+        entry("panic", &["panic"], false),
+    ];
+    let app = App::start_in(root, run, &test, children, false, &[]);
+    assert!(app.process.wait(&test, Duration::from_secs(45)).success());
+    for (instance, reason) in [
+        ("av", "noChannel"),
+        ("fast", "noChannel"),
+        ("loader", "notStarted"),
+    ] {
+        assert_eq!(only_record(&app, instance)["noDumpReason"], reason);
+    }
+    // Its end is no crash, and nobody heard its request.
+    assert_eq!(records(&app, "panic"), [json!(null); 0]);
+    app.cleanup();
+}
+
+#[test]
+fn a_crash_while_the_server_is_down_says_so() {
+    let test = Test::new(60);
+    let (app, children) = idling(&test, &["before", "during"]);
+    let socket = socket(&app, &test);
+    end(&children[0], 0xC000_0005);
+    until_ended(&app, &test, "before");
+    assert_eq!(only_record(&app, "before")["noDumpReason"], "notRequested");
+    // The server ends, and no other one can listen at its place.
+    let connection = Connection::connect(socket.as_os_str()).unwrap();
+    fs::remove_file(&socket).unwrap();
+    fs::create_dir(&socket).unwrap();
+    let broken = [0, 0, 0, 0, 4, 0, 0, 0, 1, 2, 3, 4];
+    let outcome = connection.request(&broken, DUMP_WAIT_MS);
+    assert_eq!(outcome, DumpOutcome::ConnectionLost);
+    app.until(&test, |lines| {
+        !events(lines, "crash.channelStopped").is_empty()
+    });
+    end(&children[1], 0xC000_0005);
+    until_ended(&app, &test, "during");
+    assert_eq!(only_record(&app, "during")["noDumpReason"], "noChannel");
+    app.cleanup();
+}
+
+#[test]
+fn a_dump_that_fails_and_a_process_that_ends_meanwhile_are_told_apart() {
+    let test = Test::new(60);
+    let names = ["failed", "whole", "cut", "unheard"];
+    let (app, children) = idling(&test, &names);
+    let [failed, whole, cut, unheard] = children.try_into().unwrap();
+    let socket = socket(&app, &test);
+    let crash = |child: &Value, pointers| {
+        let frame = crash_frame(&announcement(child, Trigger::CrashHandler), pointers);
+        assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
+    };
+    // Windows cannot read the exception at this address of the process, which is there all the time.
+    crash(&failed, 16);
+    crash(&whole, NO_POINTERS);
+    // The process ends between the announcement and the request, or the request never comes.
+    for (child, comes) in [(&cut, true), (&unheard, false)] {
+        let asked = announcement(child, Trigger::CrashHandler);
+        let connection = Connection::connect(socket.as_os_str()).unwrap();
+        let message = announcement_message(&asked, "");
+        assert_eq!(connection.request(&message, 10), DumpOutcome::TimedOut);
+        app.until(&test, |lines| {
+            events(lines, "crash.dumpRequested")
+                .iter()
+                .any(|fields| fields["pid"] == child["pid"])
+        });
+        end(child, 0xC000_0005);
+        if comes {
+            let request = crash_request(NO_POINTERS, asked.pid, asked.thread_id, 0);
+            assert_eq!(send(&socket, &request), DumpOutcome::Acknowledged);
+        }
+    }
+    for child in [&failed, &whole] {
+        end(child, 0xC000_0005);
+    }
+    ends_well(&app, &test);
+    let detail = |record: &Value| {
+        let detail = record["noDumpDetail"].as_str().unwrap().to_owned();
+        assert!(detail.starts_with("MiniDumpWriteDump failed: "), "{detail}");
+    };
+    let record = only_record(&app, "failed");
+    assert_eq!(record["noDumpReason"], "writeFailed");
+    detail(&record);
+    assert!(only_record(&app, "whole").get("dumpFile").is_some());
+    let record = only_record(&app, "cut");
+    assert_eq!(record["noDumpReason"], "interrupted");
+    detail(&record);
+    let record = only_record(&app, "unheard");
+    assert_eq!(record["noDumpReason"], "interrupted");
+    assert_eq!(record.get("noDumpDetail"), None);
+    assert_eq!(dump_files(&app).len(), 1);
+    app.cleanup();
+}
+
+#[test]
+fn a_panic_in_a_process_that_lives_on_has_its_record_before_the_end() {
+    let test = Test::new(60);
+    let (app, children) = idling(&test, &["idle"]);
+    let child = &children[0];
+    let socket = socket(&app, &test);
+    let frame = panic_frame(
+        &announcement(child, Trigger::PanicHook),
+        "caught",
+        NO_POINTERS,
+    );
+    assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while records(&app, "idle").is_empty() {
+        assert!(Instant::now() < deadline, "no record of the panic");
+        test.check();
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(events(&app.logs(), "proc.ended"), [json!(null); 0]);
+    let record = records(&app, "idle").remove(0);
+    let written = &events(&app.logs(), "crash.dumpWritten")[0];
+    assert_eq!(
+        record,
+        json!({
+            "role": "test", "instance": "idle", "pid": child["pid"], "processStartTime": child["processStartTime"],
+            "exceptionCode": "0x20550020", "trigger": "panicHook", "panicMessage": "caught",
+            "logTail": record["logTail"], "dumpFile": written["file"], "dumpBytes": written["dumpBytes"],
+        })
+    );
+    let tail = record["logTail"].as_array().unwrap();
+    assert!(tail.contains(&json!("err idle ready")), "{tail:?}");
+    // The end that comes later is no part of it, and is no crash either.
+    end(child, 7);
+    ends_well(&app, &test);
+    assert_eq!(records(&app, "idle"), [record]);
+    let ended = ended_fields(&app, "idle");
+    assert_eq!(ended.get("noDumpReason"), None);
+    let path = ended["dumpPath"].as_str().unwrap();
+    assert!(path.ends_with(written["file"].as_str().unwrap()), "{path}");
+    app.cleanup();
+}
+
+#[test]
+fn a_process_that_the_guardian_did_not_start_has_a_record_without_an_end() {
+    let test = Test::new(60);
+    let app = App::start(
+        &test,
+        vec![
+            entry("parent", &["spawnGrandchild"], false),
+            entry("other", &["idle"], false),
+        ],
+        false,
+    );
+    let output = app.output_until(&test, "parent", |output| {
+        output.contains("out grandchild ") && output.contains("idle ready")
+    });
+    let line = output
+        .lines()
+        .find_map(|line| line.strip_prefix("out grandchild "))
+        .unwrap();
+    let (pid, start) = line.split_once(' ').unwrap();
+    let grandchild = json!({"pid": pid.parse::<u32>().unwrap(), "processStartTime": start});
+    let socket = socket(&app, &test);
+    let mut asked = announcement(&grandchild, Trigger::CrashHandler);
+    for pointers in [NO_POINTERS, 16] {
+        let frame = crash_frame(&asked, pointers);
+        assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
+        asked.request_time += 10_000;
+    }
+    // Four panics are allowed, and a fifth one is not.
+    asked.trigger = Trigger::PanicHook;
+    asked.exception_code = PANIC_DUMP_CODE;
+    for _ in 0..5 {
+        let frame = panic_frame(&asked, "caught", NO_POINTERS);
+        assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
+        asked.request_time += 10_000;
+    }
+    let records = records(&app, "unknown");
+    assert_eq!(records.len(), 7);
+    for record in &records {
+        assert_eq!(record["role"], "unknown");
+        assert_eq!(record["pid"], grandchild["pid"]);
+        assert_eq!(record["processStartTime"], grandchild["processStartTime"]);
+        assert_eq!(record.get("exitCode"), None);
+        assert_eq!(record["logTail"], json!([]));
+    }
+    let reasons: Vec<_> = records
+        .iter()
+        .map(|record| record.get("noDumpReason").and_then(Value::as_str))
+        .collect();
+    let (failed, refused) = (Some("writeFailed"), Some("refused"));
+    assert_eq!(reasons, [None, failed, None, None, None, None, refused]);
+    assert_eq!(records[6]["noDumpDetail"], "panicLimit");
+    assert_eq!(records[6]["panicMessage"], "caught");
     app.cleanup();
 }

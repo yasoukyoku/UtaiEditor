@@ -8,7 +8,7 @@ use std::{
 };
 use support::*;
 use utai_ipc::SendError;
-use utai_protocol::constants::*;
+use utai_protocol::{constants::*, runtime::decode, types::ProcEnded};
 
 #[test]
 fn end_decoding_uses_process_handles_and_session_done() {
@@ -98,6 +98,53 @@ fn end_decoding_uses_process_handles_and_session_done() {
     test.check();
     app.cleanup();
     remove_folder(&copies);
+}
+#[test]
+fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_has_no_class_and_no_record() {
+    let test = Test::new(60);
+    let codes = [
+        // Of diag.kill and of the Task Manager.
+        DIAG_KILL_DEFAULT_EXIT_CODE as u32,
+        // Of a program that gave up, and of a Rust program that panicked.
+        7,
+        101,
+        // Of the shells and of the limit for a process that hangs.
+        SHELL_PIN_REFUSED_EXIT as u32,
+        SHELL_RUNTIME_MISSING_EXIT as u32,
+        HANG_TERMINATED_EXIT as u32,
+        // Ctrl+C, an exception of a program and -1.
+        0xC000_013A,
+        0xE000_0001,
+        0xFFFF_FFFF,
+    ];
+    let names = codes.map(|code| format!("0x{code:08X}"));
+    let mut children: Vec<_> = names
+        .iter()
+        .map(|name| entry(name, &["exitCode", name], false))
+        .collect();
+    children.push(entry("crash", &["exitCode", "0xC0000005"], false));
+    let app = App::start(&test, children, false);
+    assert!(app.process.wait(&test, Duration::from_secs(45)).success());
+    for name in &names {
+        let ended = ended_fields(&app, name);
+        assert_eq!(ended["exitCode"], *name);
+        for field in ["endClass", "noDumpReason", "dumpPath"] {
+            assert!(ended.get(field).is_none(), "{ended}");
+        }
+        // The contract allows such an end.
+        let bytes = serde_json::to_vec(&ended).unwrap();
+        let (_, unknown) = decode::<ProcEnded>("ProcEnded", &bytes).unwrap();
+        assert_eq!(unknown, 1, "only processStartTime is not in it");
+    }
+    let records = fs::read_dir(app.root.join("logs").join("crash")).unwrap();
+    let records: Vec<_> = records
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        matches!(&records[..], [record] if record.starts_with("crash-")),
+        "{records:?}"
+    );
+    app.cleanup();
 }
 #[test]
 fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {

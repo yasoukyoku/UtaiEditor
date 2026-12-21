@@ -3,11 +3,15 @@
 //! whenever one ends. Without it the app runs on, and a crash leaves no dump.
 mod files;
 mod limits;
+mod reason;
+mod records;
 mod requests;
 mod service;
 mod voice;
 
-pub use requests::{Outcome, Requests};
+pub use limits::Uptime;
+pub use records::{Crashes, End, Ending, Who};
+pub use requests::Requests;
 
 use crate::runtime::{Shared, error};
 use limits::{Repeats, Worker, pause};
@@ -57,17 +61,17 @@ const SECOND_LOOK: Duration = Duration::from_millis(100);
 /// The way on which the processes of this guardian ask for a dump. Dropping it ends the server.
 pub struct Channel {
     path: String,
-    up: Arc<AtomicBool>,
+    uptime: Arc<Uptime>,
     voice: Arc<Voice>,
     worker: Worker,
 }
 
 impl Channel {
-    /// Opens the socket in the folder `temp` and serves it until the end. The dumps go into the folder `crashes`. A
-    /// failure is in the log, and the run goes on without a server.
+    /// Opens the socket in the folder `temp` and serves it until the end. A failure is in the log, and the run goes on
+    /// without a server.
     pub fn start(
         temp: &Path,
-        crashes: &Path,
+        crashes: &Arc<Crashes>,
         run: &RunId,
         shared: &Arc<Shared>,
         job: &Arc<Job>,
@@ -87,7 +91,7 @@ impl Channel {
 
     fn open(
         temp: &Path,
-        crashes: &Path,
+        crashes: &Arc<Crashes>,
         run: &RunId,
         shared: &Arc<Shared>,
         job: &Arc<Job>,
@@ -111,13 +115,13 @@ impl Channel {
             shared.clone(),
             voice.clone(),
             Arc::downgrade(job),
-            crashes.into(),
+            crashes.clone(),
             DUMP_LIMIT,
         ));
-        let up = Arc::new(AtomicBool::new(true));
+        let uptime = Arc::new(Uptime::default());
         let worker = Worker::start("dump server", {
-            let (path, up, voice) = (path.clone(), up.clone(), voice.clone());
-            move |stop| serve(server, &path, &service, &voice, &up, stop)
+            let (path, uptime, voice) = (path.clone(), uptime.clone(), voice.clone());
+            move |stop| serve(server, &path, &service, &voice, &uptime, stop)
         })
         .map_err(|error| failed(Failure::new("CreateThread", &error)))?;
         voice.log(
@@ -129,15 +133,19 @@ impl Channel {
         );
         Ok(Self {
             path,
-            up,
+            uptime,
             voice,
             worker,
         })
     }
 
-    /// The path of the socket while a server listens there.
+    /// The path of the socket for a child that starts now, unless the server cannot come back at the moment.
     pub fn socket(&self) -> Option<&str> {
-        self.up.load(Ordering::Acquire).then_some(&self.path)
+        (!self.uptime.is_blocked()).then_some(&self.path)
+    }
+
+    pub fn uptime(&self) -> Arc<Uptime> {
+        self.uptime.clone()
     }
 }
 
@@ -183,7 +191,7 @@ fn serve(
     path: &str,
     service: &Arc<Service>,
     voice: &Voice,
-    up: &AtomicBool,
+    uptime: &Uptime,
     stop: &AtomicBool,
 ) {
     let mut ends = Repeats::default();
@@ -193,6 +201,7 @@ fn serve(
         let handler = Box::new(Handler(service.clone()));
         // No limit for a silent client: the connection that waits for a crash is silent as long as its process lives.
         let ended = catch_unwind(AssertUnwindSafe(|| server.run(handler, stop, None)));
+        uptime.lost(Instant::now());
         if stop.load(Ordering::Acquire) {
             return;
         }
@@ -229,14 +238,13 @@ fn serve(
             match Server::with_name(SocketName::path(path)) {
                 Ok(server) => break server,
                 Err(error) => {
-                    // A child that starts now would find nobody.
-                    up.store(false, Ordering::Release);
+                    uptime.blocked();
                     said |= stopped(&Failure::new("", &error).detail);
                     delay = backoff.after(Duration::ZERO);
                 }
             }
         };
-        up.store(true, Ordering::Release);
+        uptime.back(Instant::now());
         if said {
             voice.log(
                 Level::Info,

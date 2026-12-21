@@ -126,7 +126,7 @@ export interface ProcEnded {
   pid: number;
   exitCode: string;
   exitCodeName: string;
-  endClass: EndClass;
+  endClass?: EndClass;
   dumpPath?: string;
   noDumpReason?: DumpAbsence;
   stdioLogPath: string;
