@@ -2,6 +2,7 @@
 use crate::{
     Options,
     crash::{Channel, Crashes, End, Ending, Request, Requests, Say, Uptime, Who, clear_sockets},
+    error_mode::Keeper,
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     restart::Instances,
     runtime_access,
@@ -427,6 +428,7 @@ fn supervise(
         instances: Instances::new(plan.len()),
         plan,
         children: Vec::new(),
+        error_modes: Keeper::default(),
         start_waiter,
         begun: Instant::now(),
     };
@@ -458,6 +460,7 @@ struct Supervision<'a> {
     plan: Vec<(Entry, PathBuf)>,
     instances: Instances,
     children: Vec<Running>,
+    error_modes: Keeper,
     start_waiter: StartWaiter,
     /// The times that `instances` gets count from here.
     begun: Instant,
@@ -515,11 +518,12 @@ impl Supervision<'_> {
         }
     }
 
-    /// Writes down the panics that a child has outlived.
-    fn look(&self) {
+    /// Looks after the error modes of all processes in the job, and writes down the panics that a child has outlived.
+    fn look(&mut self) {
         let shared = self.shared;
         let say: Say<'_> =
             &|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code);
+        self.error_modes.look(self.job, say);
         for Running { record, child, .. } in self.children.iter().filter(|child| !child.exited) {
             for request in record.requests.outlived(Instant::now()) {
                 let tail = child.last_log_lines();

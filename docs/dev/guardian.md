@@ -8,10 +8,11 @@ starts the crash client ([crash-capture.md](crash-capture.md)) before parsing
 arguments. That sets the error mode
 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX`. Its
 children inherit the mode, which keeps Windows Error Reporting away from a crash
-(ADR-0027 item 1). A child can change its own mode; the web engines of the
-shells do so in some of their processes (ADR-0027, Risks). A crash or a panic of
-the guardian itself leaves no dump, because the guardian is the one that writes
-the dumps. A panic is in its log as `guardian.panic`.
+(ADR-0027 item 1). A process can change its own mode; the web engines of the
+shells do so in some of their processes. The guardian gives the flag against the
+error reports back ([crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job)).
+A crash or a panic of the guardian itself leaves no dump, because the guardian is
+the one that writes the dumps. A panic is in its log as `guardian.panic`.
 
 A test harness chooses its own run id and passes `--run-id`, so it knows the
 pipe names before the guardian starts. This use of an explicit run id is settled.
@@ -131,19 +132,20 @@ the child. Start failures count as ended and the next entry is attempted.
 One loop on the main thread supervises (`Supervision` in `src/runtime.rs`). The
 other threads tell it over one channel that a child is ready, that its process
 has exited, and what belongs to its end. One turn takes everything that happened,
-looks after the children if 500 ms have passed since the last look
-(`LOOK_EVERY`), and starts one child at most. Then the loop waits for the next
-event or the next thing that is due. `src/restart.rs` holds what does not need a
-process or a clock: which instance runs and which one starts next. The loop ends
-as soon as nothing runs and nothing is left to start, without waiting for its next
-look. The waiter thread of each child waits for its process and its output. The
-loop itself writes the crash records of an end and then `proc.ended`; after that
-the guardian lets go of the process. It also trims the crash folder, ends a start
-that failed (up to five seconds) and checks the folder of the web engine before a
-shell starts. Every other start, look and end waits meanwhile, so a disk that does
-not answer holds up the whole supervision. An end also waits while the dump
-server trims the folder after the dump of a process that the guardian did not
-start. The server names the dump of a crash without holding up the loop.
+looks after the children and the error modes of the job if 500 ms have passed
+since the last look (`LOOK_EVERY`), and starts one child at most. Then the loop
+waits for the next event or the next thing that is due. `src/restart.rs` holds
+what does not need a process or a clock: which instance runs and which one starts
+next. The loop ends as soon as nothing runs and nothing is left to start, without
+waiting for its next look. The waiter thread of each child waits for its process
+and its output. The loop itself writes the crash records of an end and then
+`proc.ended`; after that the guardian lets go of the process. It also trims the
+crash folder, ends a start that failed (up to five seconds) and checks the folder
+of the web engine before a shell starts. Every other start, look and end waits
+meanwhile, so a disk that does not answer holds up the whole supervision. An end
+also waits while the dump server trims the folder after the dump of a process
+that the guardian did not start. The server names the dump of a crash without
+holding up the loop.
 
 No failure of one child ends the loop. If the waiter thread cannot be started,
 the child is ended through its handle and the start has failed: `proc.startFailed`
@@ -231,9 +233,13 @@ clients are refused. RPC application errors include the English detail and an
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `diag.injected`, `proc.started`, `proc.ready`,
-`proc.readyTimeout`, `proc.startFailed`, `proc.ended`, `listener.acceptFailed`,
-`session.refused`, `session.ended`, `session.replyFailed`, `job.memberSkipped`,
-`shell.runtimeAccess` and those of the dump server. Process events contain role,
+`proc.readyTimeout`, `proc.startFailed`, `proc.ended`, `proc.errorModeRepaired`,
+`proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
+`session.ended`, `session.replyFailed`, `job.memberSkipped`,
+`shell.runtimeAccess` and those of the dump server. The two events of the error
+mode can be about any process of the job, and
+[crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
+fields. The other process events contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
 instance, call and OS error. End events add `exitCode`, `exitCodeName`,
 `stdioLogPath` and `lastLogLines`, and optional `endClass`, `dumpPath` and

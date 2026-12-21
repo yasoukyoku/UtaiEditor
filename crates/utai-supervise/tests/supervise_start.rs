@@ -35,6 +35,10 @@ fn cleanup_error(detail: &str) {
 }
 impl Run {
     fn start(args: &[&str]) -> Self {
+        Self::start_program("test-child.exe", args)
+    }
+    /// `program` is one of the package utai-test-child.
+    fn start_program(program: &str, args: &[&str]) -> Self {
         let folder = std::env::temp_dir().join(format!(
             "supervise start caf\u{e9} {}-{}-{}",
             std::process::id(),
@@ -47,7 +51,7 @@ impl Run {
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("test-owned"), b"utai-supervise").unwrap();
         let executable = folder.join("test child caf\u{e9}.exe");
-        fs::copy(test_child(), &executable).unwrap();
+        fs::copy(test_program(program), &executable).unwrap();
         let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
         let child = job
             .spawn(&Spawn {
@@ -141,6 +145,9 @@ impl Drop for Run {
     }
 }
 fn test_child() -> PathBuf {
+    test_program("test-child.exe")
+}
+fn test_program(name: &str) -> PathBuf {
     // Cargo may place hashed test executables below build/<package>/<hash>/out.
     // Recognize both Cargo layouts, and inspect only the profile folder.
     let this = std::env::current_exe().unwrap();
@@ -153,10 +160,10 @@ fn test_child() -> PathBuf {
         assert_eq!(folder.file_name().unwrap(), "deps", "Cargo artifact layout");
         folder.parent().unwrap()
     };
-    let path = profile.join("test-child.exe");
+    let path = profile.join(name);
     assert!(
         path.is_file(),
-        "test-child.exe is missing; run cargo build -p utai-test-child"
+        "{name} is missing; run cargo build -p utai-test-child"
     );
     path
 }
@@ -219,6 +226,51 @@ fn closing_the_job_ends_its_members() {
             .expect("WaitForSingleObject member"),
         "member outlived its closed job"
     );
+    run.wait();
+    run.cleanup();
+}
+
+#[test]
+fn a_member_gets_the_missing_flag_of_its_error_mode_and_nothing_else() {
+    // The process sets 0x1, waits for a change and says what it found, twice. Seen from outside this flag is the other way
+    // round, so a constant value would change it.
+    let mut run = Run::start_program("test-third-party.exe", &["clearMode", "0x1"]);
+    let path = run.folder.join("child.01234567.stdio.0.log");
+    let said = |expected: &[&str]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = fs::read_to_string(&path).unwrap();
+            let modes: Vec<_> = output
+                .lines()
+                .filter_map(|line| line.strip_prefix("out error-mode "))
+                .collect();
+            if modes.len() >= expected.len() {
+                return assert_eq!(modes, expected);
+            }
+            assert!(Instant::now() < deadline, "error mode deadline: {modes:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Headless console hosts can be in the job as well.
+    let repaired = || {
+        let pass = run
+            .job
+            .repair_error_modes()
+            .expect("QueryInformationJobObject");
+        assert!(pass.failed.is_empty(), "{:?}", pass.failed);
+        let mut pass = pass.repaired.into_iter();
+        pass.find(|one| one.pid == run.process.pid())
+            .map(|one| one.image_name)
+    };
+    let name = Some("test child caf\u{e9}.exe".to_owned());
+    said(&["0x0001"]);
+    assert_eq!(repaired(), Some(name.clone()));
+    said(&["0x0001", "0x0003", "0x0001"]);
+    assert_eq!(repaired(), Some(name));
+    said(&["0x0001", "0x0003", "0x0001", "0x0003"]);
+    // Nothing is missing any more.
+    assert_eq!(repaired(), None);
+    run.process.terminate(1).unwrap();
     run.wait();
     run.cleanup();
 }

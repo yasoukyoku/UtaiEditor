@@ -598,6 +598,78 @@ fn a_program_that_is_not_ours_can_start_others() {
     app.cleanup();
 }
 
+/// A process that refuses the guardian is one failure in the log, and the pass goes on to the others.
+#[test]
+fn a_process_that_refuses_the_guardian_does_not_keep_the_others_from_the_flag() {
+    let test = Test::new(60);
+    let children = vec![
+        third_party("closed", &["refuse"]),
+        third_party("cleared", &["clearMode"]),
+    ];
+    let app = App::start(&test, children, false);
+    app.output_until(&test, "closed", |text| {
+        text.lines().any(|line| line.starts_with("out refuse "))
+    });
+    // The second one took the flag away twice and got it back each time. The second repair came a look after the first,
+    // long after the first child refused, which it does right at its start.
+    app.output_until(&test, "cleared", |text| {
+        let modes = text.lines().filter(|l| l.starts_with("out error-mode "));
+        modes.count() == 4
+    });
+    let lines = app.logs();
+    let closed = lines
+        .iter()
+        .find(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "closed")
+        .unwrap();
+    let failed: Vec<_> = lines
+        .iter()
+        .filter(|v| v["evt"] == "proc.errorModeFailed")
+        .map(|v| &v["f"])
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["pid"], closed["f"]["pid"]);
+    let error = &failed[0]["error"]["params"];
+    assert_eq!(error["call"], "OpenProcess error mode");
+    assert_eq!(error["os_error"], 5);
+    app.cleanup();
+}
+
+/// The flag is 0x2. The flag 0x1 has to stay as the process set it, although it reads the other way round from outside.
+#[test]
+fn every_process_of_the_job_gets_back_the_flag_against_error_reports() {
+    let test = Test::new(60);
+    let modes = [
+        ("inherited", &["clearMode"][..], ["0x8001", "0x8003"]),
+        ("one", &["clearMode", "0x1"], ["0x0001", "0x0003"]),
+        (
+            "none",
+            &["tree", "2", "clearMode", "0x0"],
+            ["0x0000", "0x0002"],
+        ),
+    ];
+    let children = modes.map(|(instance, args, _)| third_party(instance, args));
+    let app = App::start(&test, children.into(), false);
+    for (instance, _, mode) in modes {
+        // The process takes the flag away a second time, as a web engine did.
+        app.output_until(&test, instance, |text| {
+            let seen: Vec<_> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("out error-mode "))
+                .collect();
+            assert!([mode, mode].concat().starts_with(&seen), "{text}");
+            seen.len() == 4
+        });
+    }
+    let lines = app.logs();
+    // Six repairs in three processes of one image. A headless console host has a line of its own if it needed one.
+    let repaired = lines.iter().filter(|line| {
+        line["evt"] == "proc.errorModeRepaired" && line["f"]["imageName"] == "test-third-party.exe"
+    });
+    assert_eq!(repaired.count(), 1);
+    assert!(!lines.iter().any(|v| v["evt"] == "proc.errorModeFailed"));
+    app.cleanup();
+}
+
 #[test]
 fn a_child_can_hand_over_its_log_on_stdout() {
     let event =

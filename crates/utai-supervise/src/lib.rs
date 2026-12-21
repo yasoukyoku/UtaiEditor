@@ -8,8 +8,8 @@ pub mod quoting;
 pub use exit::{FAST_FAIL, classify, exit_code_name, exit_code_text, is_crash, never_started};
 pub use output::{DRAIN_GRACE, LAST_LINES, MAX_EVENT_BYTES, MAX_LINE_BYTES};
 pub use process::{
-    Child, EndFailure, EndReport, Job, Member, MemberSkip, MemberSnapshot, Process, Spawn,
-    TargetError,
+    Child, EndFailure, EndReport, ErrorModes, Job, Member, MemberSkip, MemberSnapshot, Process,
+    RepairedErrorMode, Spawn, TargetError,
 };
 use std::{fmt, io};
 

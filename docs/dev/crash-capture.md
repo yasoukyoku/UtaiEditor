@@ -55,7 +55,8 @@ without an exception, a pid or a thread list is not refused; those facts are the
 `crates/utai-crash` is the part inside a process. Its `start` is the first call in `main` and does this, in this order:
 
 1. It sets the error mode to 0x8003 (`SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX`, `SEM_NOOPENFILEERRORBOX`), as a
-   whole value and not in addition to what the parent handed down.
+   whole value and not in addition to what the parent handed down. If something in the process takes away the second flag
+   later, the guardian [puts it back](#the-error-mode-of-the-whole-job).
 2. It attaches the callback with crash-handler.
 3. It connects to the guardian's dump server, whose path is in `UTAI_CRASH_SOCKET`. A process without that variable has no
    server.
@@ -387,6 +388,28 @@ An event with `repeats` is logged when it happens and then at most once a minute
 crate. `repeats` counts what happened since its last line; what is counted after the last line of a run is not reported.
 The other fields are those of the occurrence that is logged, so a second process that is refused for the same reason within
 a minute is only counted.
+
+## The error mode of the whole job
+
+A process inherits the error mode that keeps Windows Error Reporting away, but it can set another one, and the web engines
+do. So the guardian looks at every process in its job each time it looks after its children, twice a second, and adds
+`SEM_NOGPFAULTERRORBOX` where it is missing (ADR-0027 item 6; `Job::repair_error_modes` and
+`crates/utai-guardian/src/error_mode.rs`). The list of the job has the processes that the children started as well, at any
+depth. A pass over 80 processes took 0.2 ms in the median (measured in a debug build).
+
+Windows documents no call for the mode of another process. `NtQueryInformationProcess` and `NtSetInformationProcess` have
+it as `ProcessDefaultHardErrorMode`, and there the lowest bit, `SEM_FAILCRITICALERRORS`, is the other way round: 0x8003 reads
+as 0x8002. So the guardian never writes a constant, but the value that it has read with the missing flag. What the process
+changes between the two calls is lost.
+
+A crash is safe only from the next look on. Until then, for about half a second after its start or after a change, and longer
+while the loop starts a child or finishes an end, a process can be without the flag, and a fast-fail leaves a record of
+Windows.
+
+| Event | Level | Fields |
+| --- | --- | --- |
+| `proc.errorModeRepaired` | info | `imageName`, `pid`: the first process of this image that got the flag back. Later ones are not logged. `imageName` is null if the name could not be read; all such processes share one line |
+| `proc.errorModeFailed` | warn | `pid`, `error`: the first process with which this call failed with this error. `pid` is null if the list of the job could not be read |
 
 ## The test child
 
