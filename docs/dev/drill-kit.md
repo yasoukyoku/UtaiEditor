@@ -784,7 +784,8 @@ While waiting for playing, stream.openFailed gives SOUND_OPEN_FAILED with the
 line's code, and a page failure gives PAGE_PLAY_FAILED with the reading's code.
 Page readings allow two seconds for the shell's notice relay and retain the
 last value and elapsed time. Renderer reload checks the same handle's window
-id and kind before and after; browser runs retain those readings as well.
+id, kind and parameters before and after; browser runs retain those readings
+as well.
 
 Every window command supplies the shell pid. The driver rejects an element
 whose ProcessId differs with notFound before reading or acting on it.
