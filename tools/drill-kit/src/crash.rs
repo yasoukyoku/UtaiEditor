@@ -77,7 +77,7 @@ impl NewDump {
                 .ok()
                 .flatten()
         });
-        json!({"name":self.path.file_name().map(|name|name.to_string_lossy()),"place":place,"size":self.bytes,"pid":dump.and_then(|dump|dump.pid),"thread":dump.map(|dump|dump.thread),"code":dump.map(|dump|format!("0x{:08X}",dump.code)),"problem":problem})
+        json!({"name":self.path.file_name().map(|name|name.to_string_lossy()),"place":place,"size":self.bytes,"pid":dump.and_then(|dump|dump.pid),"thread":dump.and_then(|dump|dump.thread),"code":dump.and_then(|dump|dump.code).map(|code|format!("0x{code:08X}")),"problem":problem})
     }
 }
 
@@ -107,7 +107,7 @@ impl Evidence {
             return None;
         };
         self.dumps.iter().find(|new| {
-            matches!(&new.content, Content::Complete(dump) if dump.pid == Some(self.pid) && dump.thread == *thread)
+            matches!(&new.content, Content::Complete(dump) if dump.pid == Some(self.pid) && dump.thread == Some(*thread))
         })
     }
 }
@@ -232,7 +232,9 @@ pub fn judge(evidence: &Evidence, lines: &[Line], folder: Option<&str>, root: &s
     }
 
     let unreadable = evidence.dumps.iter().find_map(|new| match &new.content {
-        Content::Unreadable(error) => Some(error),
+        Content::Unreadable(error) => Some(error.as_str()),
+        // The engine writes a dump only for an exception.
+        Content::Complete(dump) if dump.thread.is_none() => Some("no exception stream"),
         _ => None,
     });
     let unfinished = evidence

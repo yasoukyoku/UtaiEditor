@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What each cell does and how it has to end. The codes are those that Windows gives without the crash client, because
+//! the client leaves a crash to Windows (docs/dev/crash-capture.md). They are written down here and are not taken from
+//! the code of the guardian, which the matrix checks.
+use super::judge::{ENDS_WITHIN, Expected};
+use utai_protocol::types::Fault;
+
+/// The instance of the child that a cell is about.
+pub const CHILD: &str = "child";
+/// The instance of the child that asks for dumps until the guardian ends.
+pub const LEFT: &str = "left";
+/// The instance of the child that notices nothing when the guardian ends, so that only the guardian's job ends it.
+pub const DEAF: &str = "deaf";
+/// The instance of the child that ends the guardian and all others after a time if the kit is gone.
+pub const TIMER: &str = "timer";
+pub const GUARDIAN: &str = "guardian";
+
+const HANDLER: &str = "crashHandler";
+const PANIC: &str = "panicHook";
+/// The exception code with which the panic hook asks for a dump.
+const PANIC_DUMP: u32 = 0x2055_0020;
+
+#[derive(Clone, Debug)]
+pub struct Cell {
+    pub name: &'static str,
+    pub act: Act,
+    /// How the child ends, or the guardian in a cell that is about the guardian.
+    pub end: End,
+}
+
+#[derive(Clone, Debug)]
+pub enum Act {
+    /// test-child with these words says that it is about to do what they name, and does it.
+    Trigger(Words),
+    /// The same, but the root of the app is so long that no dump server can listen in it.
+    LongRoot(Words),
+    /// test-child with these arguments ends and says nothing before.
+    Quiet(&'static [&'static str]),
+    /// A program that Windows cannot start.
+    MissingDll,
+    /// The guardian ends the child on request, with this code or its default.
+    End(Option<u32>),
+    /// The guardian crashes after it has written a dump whose process lives on, and starts again.
+    Inject(Fault),
+    /// The kit ends the guardian while it writes dumps, and starts it again.
+    EndGuardian,
+    /// Core and the audio engine start, are ready and are ended by the guardian on request.
+    Product,
+}
+
+/// The command line of a test-child that says what it is about to do.
+#[derive(Clone, Copy, Debug)]
+pub struct Words {
+    /// What it says, which are also its first arguments.
+    pub says: &'static str,
+    /// The arguments that it does not repeat.
+    pub more: &'static [&'static str],
+}
+impl Words {
+    pub fn arguments(&self) -> Vec<&'static str> {
+        self.says
+            .split(' ')
+            .chain(self.more.iter().copied())
+            .collect()
+    }
+}
+const fn words(says: &'static str) -> Words {
+    Words { says, more: &[] }
+}
+/// The crash of the second start in a cell that is about the guardian.
+pub const CRASHES: Words = words("accessViolation");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct End {
+    pub exit: u32,
+    /// The name of the code in `proc.ended`.
+    pub name: &'static str,
+    /// The class of the end in `proc.ended`; most codes have none.
+    pub class: Option<&'static str>,
+    pub leaves: Leaves,
+}
+
+/// What an end leaves in the crash folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    /// Neither a dump nor a record.
+    Nothing,
+    /// Dumps with this trigger and this exception code, each with a record.
+    Dumps {
+        count: usize,
+        trigger: &'static str,
+        code: u32,
+        /// Whether the dump itself names the thread and the code. One that was asked for without an exception does not,
+        /// and only its record has the code.
+        names_thread: bool,
+    },
+    /// A record that says why there is no dump.
+    Reason(&'static str),
+}
+
+const fn dump(code: u32) -> Leaves {
+    Leaves::Dumps {
+        count: 1,
+        trigger: HANDLER,
+        code,
+        names_thread: true,
+    }
+}
+const fn crash(exit: u32, name: &'static str, leaves: Leaves) -> End {
+    End {
+        exit,
+        name,
+        class: Some("nativeCrash"),
+        leaves,
+    }
+}
+const fn access_violation(leaves: Leaves) -> End {
+    crash(0xC000_0005, "STATUS_ACCESS_VIOLATION", leaves)
+}
+const fn fast_fail(leaves: Leaves) -> End {
+    crash(0xC000_0409, "STATUS_STACK_BUFFER_OVERRUN", leaves)
+}
+const fn stack_overflow() -> End {
+    crash(0xC000_00FD, "STATUS_STACK_OVERFLOW", dump(0xC000_00FD))
+}
+/// An end that Windows and the guardian do not take for a crash.
+const fn plain(exit: u32) -> End {
+    End {
+        exit,
+        name: "unknown",
+        class: None,
+        leaves: Leaves::Nothing,
+    }
+}
+
+const NOT_REQUESTED: Leaves = Leaves::Reason("notRequested");
+const DUMPED: End = access_violation(dump(0xC000_0005));
+
+#[rustfmt::skip]
+pub const CELLS: &[Cell] = &[
+    Cell { name: "accessViolation", act: Act::Trigger(words("accessViolation")), end: DUMPED },
+    Cell { name: "stackOverflow", act: Act::Trigger(words("stackOverflow")), end: stack_overflow() },
+    Cell { name: "stackOverflowThread", act: Act::Trigger(words("stackOverflow --thread")), end: stack_overflow() },
+    Cell { name: "heapCorruption", act: Act::Trigger(words("heapCorruption")),
+        end: crash(0xC000_0374, "STATUS_HEAP_CORRUPTION", dump(0xC000_0374)) },
+    Cell { name: "abort", act: Act::Trigger(words("abort")), end: fast_fail(dump(0x4000_0015)) },
+    Cell { name: "purecall", act: Act::Trigger(words("purecall")), end: fast_fail(dump(0xC000_0025)) },
+    Cell { name: "invalidParameter", act: Act::Trigger(words("invalidParameter")), end: fast_fail(dump(0xC000_000D)) },
+    Cell { name: "cppRaised", act: Act::Trigger(words("cppException")),
+        end: crash(0xE06D_7363, "MSVC_CPP_EXCEPTION", dump(0xE06D_7363)) },
+    Cell { name: "cppRethrown", act: Act::Trigger(words("cppException --rethrow")), end: fast_fail(dump(0xE06D_7363)) },
+    Cell { name: "cppTyped", act: Act::Trigger(words("cppException --thread")), end: fast_fail(dump(0xE06D_7363)) },
+    // Neither runs code of the process any more, so nobody asks for a dump.
+    Cell { name: "fastFail", act: Act::Trigger(words("fastFail --code 2")), end: fast_fail(NOT_REQUESTED) },
+    Cell { name: "rustAbort", act: Act::Trigger(words("rustAbort")), end: fast_fail(NOT_REQUESTED) },
+    // Exit code 101 is no crash, but the panic hook asks for a dump.
+    Cell { name: "panic", act: Act::Trigger(words("panic")), end: End {
+        leaves: Leaves::Dumps { count: 1, trigger: PANIC, code: PANIC_DUMP, names_thread: true }, ..plain(101) } },
+    Cell { name: "missingDll", act: Act::MissingDll,
+        end: crash(0xC000_0135, "STATUS_DLL_NOT_FOUND", Leaves::Reason("notStarted")) },
+    // The process lives on after each dump and then ends without a word to the guardian.
+    Cell { name: "requestDumps", act: Act::Trigger(Words { says: "requestDump", more: &["--count", "3"] }), end: End {
+        exit: 0, name: "STATUS_SUCCESS", class: Some("silentExit"),
+        leaves: Leaves::Dumps { count: 3, trigger: PANIC, code: PANIC_DUMP, names_thread: false } } },
+    // Without the client there is no dump, so the dumps of the other cells come from it.
+    Cell { name: "noClient", act: Act::Trigger(Words { says: "accessViolation", more: &["--no-client"] }),
+        end: access_violation(NOT_REQUESTED) },
+    Cell { name: "exitOne", act: Act::Quiet(&["exitCode", "1"]), end: plain(1) },
+    Cell { name: "endDefault", act: Act::End(None), end: plain(1) },
+    Cell { name: "endOwnCode", act: Act::End(Some(0xE000_0001)), end: plain(0xE000_0001) },
+    Cell { name: "guardianAccessViolation", act: Act::Inject(Fault::AccessViolation), end: access_violation(Leaves::Nothing) },
+    Cell { name: "guardianFastFail", act: Act::Inject(Fault::FastFail), end: fast_fail(Leaves::Nothing) },
+    Cell { name: "guardianEnded", act: Act::EndGuardian, end: plain(1) },
+    Cell { name: "longRoot", act: Act::LongRoot(words("accessViolation")), end: access_violation(Leaves::Reason("noChannel")) },
+    Cell { name: "product", act: Act::Product, end: plain(1) },
+];
+
+impl Cell {
+    /// What each start of the guardian in this cell has to give, in their order.
+    pub fn expected(&self) -> Vec<Expected> {
+        let start = |ends: Vec<(&'static str, End)>| Expected {
+            within: ENDS_WITHIN,
+            windows: 0,
+            guardian: 0,
+            ends,
+            says: None,
+            captures: vec![(GUARDIAN, false)],
+            finished: None,
+        };
+        match self.act {
+            Act::Inject(_) | Act::EndGuardian => vec![
+                Expected {
+                    guardian: self.end.exit,
+                    ..start(Vec::new())
+                },
+                // The second start works like any other and has first put in order what the first one left.
+                Expected {
+                    says: Some(CRASHES.says),
+                    finished: Some("crash.previousDump"),
+                    ..start(vec![(CHILD, DUMPED)])
+                },
+            ],
+            Act::Product => vec![Expected {
+                captures: vec![(GUARDIAN, false), ("core", true), ("audio", true)],
+                ..start(vec![
+                    ("audio", self.end),
+                    ("core", self.end),
+                    (TIMER, self.end),
+                ])
+            }],
+            Act::Trigger(words) | Act::LongRoot(words) => vec![Expected {
+                says: Some(words.says),
+                ..start(vec![(CHILD, self.end)])
+            }],
+            Act::Quiet(_) | Act::MissingDll | Act::End(_) => vec![start(vec![(CHILD, self.end)])],
+        }
+    }
+}

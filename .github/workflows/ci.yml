@@ -294,5 +294,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'drill fetch failed' }
           } finally { Pop-Location }
 
-      - name: Drill workspace checks and real diagnostic rehearsals
+      - name: Drill workspace checks, real diagnostic rehearsals and the crash matrix
         run: python -X utf8 -I -B tools/ci/run_drill_kit.py --work $env:UTAI_DRILL_WORK
+
+      # The crash matrix also has to start on a clean Windows.
+      - name: Check that the program of the crash matrix imports no Visual C++ runtime DLL
+        run: python -X utf8 -I -B tools/ci/check_crt_imports.py (Join-Path $env:CARGO_TARGET_DIR 'debug\slice-e2e.exe')

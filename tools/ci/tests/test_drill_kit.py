@@ -76,8 +76,8 @@ class DrillKitTests(CheckTest):
     def test_commands_cwd_features_and_always_build(self):
         work = self.scratch()
         calls = self.run_main(work) + self.run_main(work)
-        self.assertEqual(len(calls), 20)
-        self.assertEqual(len({call[2] for call in calls}), 20)
+        self.assertEqual(len(calls), 22)
+        self.assertEqual(len({call[2] for call in calls}), 22)
         for command, directory, output, environment, limit, roots in calls:
             self.assertEqual(output.name.split('.')[0], 'step')
             # The runner resolves --work: a short (8.3) or linked TEMP has another form.
@@ -95,6 +95,21 @@ class DrillKitTests(CheckTest):
             if command[1] == 'clippy':
                 self.assertIn('diag-programs,machine', command)
                 self.assertEqual(command[-3:], ['--', '-D', 'warnings'])
+
+    def test_the_crash_matrix_uses_the_programs_and_the_folder_of_the_steps_before(self):
+        work = self.scratch()
+        target = work / 'target'
+        with mock.patch.dict(os.environ, {'CARGO_TARGET_DIR': str(target)}):
+            plain, named = self.run_main(work), self.run_main(work, '--runs', str(work / 'runs'))
+        for calls, out in ((plain, target / 'tmp'), (named, work / 'runs')):
+            commands = [call[0] for call in calls]
+            matrix = next(command for command in commands if command[1] == 'crash')
+            debug = target.resolve() / 'debug'
+            self.assertEqual(matrix, [str(debug / 'slice-e2e.exe'), 'crash', '--programs', str(debug), '--out', str(out.resolve())])
+            builds = [index for index, command in enumerate(commands) if command[1] == 'build' or '--no-run' in command]
+            self.assertGreater(commands.index(matrix), max(builds))
+        # The matrix ends by itself after at most three minutes, and then its own verdict has to be in the log.
+        self.assertGreater(kit.MATRIX_LIMIT, 180)
 
     def test_markers_cannot_be_used_by_the_other_command(self):
         work = self.scratch()

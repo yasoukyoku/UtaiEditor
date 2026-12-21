@@ -10,9 +10,11 @@ from run_ipc_smoke import BUILD_LIMIT, RUNS_HELP, RUNS_VARIABLE, TEST_LIMIT, che
 
 MARKER = '.utai-drill-kit-work'
 MARKER_TEXT = 'Work folder of tools/ci/run_drill_kit.py.\n'
+MATRIX_LIMIT = 240  # Longer than the three minutes after which the crash matrix ends by itself.
 
 
-def commands(root):
+def commands(root, target=None, runs=None):
+    target = target or root / 'target'
     candidates = [directory for _, directory in workspaces(root)
                   if (directory / 'Cargo.toml').is_file()
                   and toml(directory / 'Cargo.toml').get('package', {}).get('name') == 'utai-drill-kit']
@@ -32,6 +34,9 @@ def commands(root):
         ('machine-build', ['cargo', 'test', *locked, '--no-run', '--features', 'machine', '--test', 'machine'], kit, BUILD_LIMIT),
         ('tests', ['cargo', 'test', *locked], kit, TEST_LIMIT),
         ('programs', ['cargo', 'test', *locked, '--features', 'diag-programs', '--test', 'programs'], kit, TEST_LIMIT),
+        # The program and the folder are those of the steps before.
+        ('matrix', [str(target / 'debug/slice-e2e.exe'), 'crash', '--programs', str(target / 'debug'),
+                    '--out', str(runs or target / 'tmp')], kit, MATRIX_LIMIT),
         ('deny', ['cargo', 'deny', *locked, 'check', 'bans', 'licenses', 'sources'], kit, BUILD_LIMIT),
     ]
 
@@ -96,7 +101,7 @@ def main(run_step=step):
     identifier = uuid.uuid4().hex
     results = []
     outputs = {}
-    commands_to_run = commands(root)
+    commands_to_run = commands(root, target, runs)
     kit = next(directory for name, _, directory, _ in commands_to_run if name == 'tests')
     data = metadata(kit)
     for name, command, directory, limit in commands_to_run:

@@ -596,7 +596,8 @@ stand-in-core from the root, builds the exact plain and `programs` test
 configurations in separate steps under a 900-second build limit, and
 compile-checks `machine` in its own named step before running plain tests
 and `programs` under their 180-second
-limits, then runs cargo-deny bans, licences and sources. Cargo runs in the workspace it checks. It shares
+limits, then runs one round of the crash matrix (`slice-e2e crash`, under a 240-second limit) with the
+programs that it built, and cargo-deny bans, licences and sources. Cargo runs in the workspace it checks. It shares
 the smoke runner's bounded step runner, redaction, folder preparation and
 `--runs` option, using its own marker. New `step.<id>.<name>.log` files remain in WORK. A failed
 step is a finding; a deadline is NOT RUN. Machine tests are never run here.
@@ -672,9 +673,10 @@ that cannot encode them.
 The `drill-kit` job installs the pinned Python and Rust tools and the same
 checksum-verified cargo-deny archive as baseline, fetches both Cargo locks,
 and runs `run_drill_kit.py` with external build/work folders. It runs pure
-judges, real-file watches and diagnostic process rehearsals, including the
-PowerShell protocol tests. It never runs the `machine` target or drives a
-real WebView2 page in CI.
+judges, real-file watches, diagnostic process rehearsals, including the
+PowerShell protocol tests, and the crash matrix. Then it runs
+`check_crt_imports.py` on `slice-e2e.exe`. It never runs the `machine` target or
+drives a real WebView2 page in CI.
 
 Actions are pinned by full commit SHA with the release tag in a comment. A new
 action, runner label, Python or tool version is a reviewed change of the SHA or

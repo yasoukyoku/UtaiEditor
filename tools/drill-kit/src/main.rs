@@ -347,7 +347,8 @@ fn main() {
             .map_err(|error| error.to_string()),
         Some((command, arguments)) if command == "run" => run_application(arguments),
         Some((command, arguments)) if command == "engine" => engine_case(arguments),
-        _ => Err("arguments: slice-e2e record, list, run or engine is required".to_string()),
+        Some((command, arguments)) if command == "crash" => utai_drill_kit::matrix::run(arguments),
+        _ => Err("arguments: slice-e2e record, list, run, engine or crash is required".to_string()),
     };
     match result {
         Ok(code) => std::process::exit(i32::from(code)),

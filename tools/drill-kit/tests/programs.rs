@@ -586,6 +586,109 @@ fn explicit_handle_launcher_preserves_environment_streams_and_end() {
     );
 }
 
+/// With the evidence of real crashes, each check passes as the matrix expects them and fails alone as soon as one
+/// expectation of its own is wrong.
+#[test]
+fn each_check_of_the_crash_matrix_fails_when_its_expectation_is_wrong() {
+    use utai_drill_kit::matrix::{
+        cells::{CELLS, GUARDIAN, Leaves},
+        drive::{self, Place},
+        judge::{Expected, judge},
+        new_folder,
+    };
+    let parent = fs::canonicalize(tests_parent(env!("CARGO_TARGET_TMPDIR"))).unwrap();
+    let folder = new_folder(&parent).unwrap();
+    binary("UtaiEditor.exe");
+    binary("test-child.exe");
+    let place = Place {
+        folder: &folder,
+        programs: &profile(),
+    };
+    type Wrong = fn(&mut Expected);
+    // The last start of each cell is the one that is judged.
+    let cells: [(&str, &[(&str, Wrong)]); 3] = [
+        (
+            "accessViolation",
+            &[
+                ("CELL_ENDED", |expected| expected.within = Duration::ZERO),
+                ("CELL_WINDOW", |expected| expected.windows = 1),
+                ("CELL_TRIGGER", |expected| {
+                    expected.says = Some("accessViolation --thread");
+                }),
+                ("CELL_EXIT", |expected| {
+                    expected.ends[0].1.exit = 0xC000_0374
+                }),
+                ("CELL_EXIT", |expected| expected.guardian = 1),
+                ("CELL_CLASS", |expected| expected.ends[0].1.class = None),
+                ("CELL_CLASS", |expected| expected.ends[0].1.name = "unknown"),
+                ("CELL_DUMP", |expected| {
+                    if let Leaves::Dumps { code, .. } = &mut expected.ends[0].1.leaves {
+                        *code = 0xC000_0374;
+                    }
+                }),
+                ("CELL_DUMP", |expected| {
+                    if let Leaves::Dumps { count, .. } = &mut expected.ends[0].1.leaves {
+                        *count = 2;
+                    }
+                }),
+                ("CELL_RECORD", |expected| {
+                    if let Leaves::Dumps { trigger, .. } = &mut expected.ends[0].1.leaves {
+                        *trigger = "panicHook";
+                    }
+                }),
+                ("CELL_CAPTURE", |expected| {
+                    expected.captures = vec![(GUARDIAN, true)]
+                }),
+            ],
+        ),
+        (
+            "noClient",
+            &[("CELL_RECORD", |expected| {
+                expected.ends[0].1.leaves = Leaves::Reason("noChannel");
+            })],
+        ),
+        (
+            "guardianEnded",
+            &[("CELL_LEFT", |expected| {
+                expected.finished = Some("crash.folderTrimmed");
+            })],
+        ),
+    ];
+    let (mut codes, mut can_fail) = (Vec::new(), Vec::new());
+    for (number, (name, wrong)) in cells.into_iter().enumerate() {
+        let cell = CELLS.iter().find(|cell| cell.name == name).unwrap();
+        let (_, seen) = drive::cell(&place, cell, 1, number + 1);
+        let evidence = seen.last().unwrap().as_ref().unwrap();
+        let expected = cell.expected().pop().unwrap();
+        for check in judge(&expected, evidence) {
+            assert_eq!(
+                check.status,
+                Status::Pass,
+                "{name} {}: {}",
+                check.code,
+                check.detail
+            );
+            codes.push(check.code);
+        }
+        for (code, change) in wrong {
+            let mut expected = expected.clone();
+            change(&mut expected);
+            let failed: Vec<_> = judge(&expected, evidence)
+                .into_iter()
+                .filter(|check| check.status != Status::Pass)
+                .map(|check| (check.code, check.status))
+                .collect();
+            assert_eq!(failed, [(*code, Status::Finding)], "{name}");
+            can_fail.push(*code);
+        }
+    }
+    codes.retain(|code| !can_fail.contains(code));
+    assert!(
+        codes.is_empty(),
+        "nothing shows that these can fail: {codes:?}"
+    );
+}
+
 /// It does not show that the start address works in an engine: this child has no Control Flow Guard.
 #[test]
 fn only_the_process_with_the_given_start_is_crashed() {

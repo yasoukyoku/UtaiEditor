@@ -23,7 +23,7 @@ pub struct Options {
     /// When to ask for the access violation of `diag.inject`, which ends the guardian and its job.
     ask_inject: Option<Duration>,
 }
-fn timer(text: &str) -> Result<Duration, String> {
+pub fn timer(text: &str) -> Result<Duration, String> {
     let duration = Duration::from_millis(text.parse().map_err(|_| "invalid timer")?);
     Instant::now()
         .checked_add(duration)

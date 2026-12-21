@@ -8,6 +8,27 @@ use std::{
 };
 
 #[test]
+fn idle_ends_after_its_time_if_it_has_one() {
+    for (args, code) in [
+        (&["idle", "--exit-after-ms", "300"][..], 0),
+        (&["idle", "--exit-after-ms"], 2),
+        (&["idle", "--exit-after-ms", "x"], 2),
+        (&["idle", "--done-after-ms", "300"], 2),
+    ] {
+        let from = Instant::now();
+        let child = support::Guard::spawn(
+            Command::new(env!("CARGO_BIN_EXE_test-child"))
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        assert_eq!(child.wait().code(), Some(code), "{args:?}");
+        assert!(code != 0 || from.elapsed() >= Duration::from_millis(300));
+    }
+}
+
+#[test]
 fn missing_mode_exits_two() {
     let child = support::Guard::spawn(
         Command::new(env!("CARGO_BIN_EXE_test-child"))

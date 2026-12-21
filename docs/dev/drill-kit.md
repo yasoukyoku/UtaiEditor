@@ -2,7 +2,9 @@
 
 `tools/drill-kit` is a separate, unpublished Cargo workspace for checking the
 assembled Windows application. Its direct dependencies are limited to the
-harness, WAV, IPC and protocol crates, plus serde_json, wasapi and windows-sys.
+harness, WAV, IPC and protocol crates, plus serde_json, wasapi and windows-sys,
+and static_vcruntime for its build script: `slice-e2e` also has to start on a
+clean Windows ([building.md](building.md)).
 Its registry packages must already exist in the root lock with the same version
 and checksum. Licence and source policies are compared as parsed TOML values.
 The product workspace cannot reach a package in this workspace, through normal,
@@ -18,8 +20,9 @@ WORK is an external, command-owned folder. Each invocation creates new step
 logs; it keeps previous logs and uses the same external Cargo target folder for
 both workspaces. The diagnostic build always runs because a plain build can
 replace programs in that folder. The runner checks formatting, all-target Clippy
-with `diag-programs,machine`, diagnostic prerequisites, plain tests, `programs`
-and cargo-deny. It never runs `machine` tests. Timeouts and other missing
+with `diag-programs,machine`, diagnostic prerequisites, plain tests, `programs`,
+one round of the crash matrix (see "Crash matrix" below) and cargo-deny. It never
+runs `machine` tests. Timeouts and other missing
 evidence are not successful checks.
 
 Several tests create run folders with the harness, whose parent may have at most
@@ -28,7 +31,8 @@ target folder, unless `--runs FOLDER` or the variable `UTAI_HARNESS_RUNS` names 
 shorter one outside the repository. The runner refuses a parent that is too long
 before its first step. Unlike those of the harness, these tests leave their run
 folders `h.<8 digits>` there even when they pass, about 650 MB for each full
-run. Delete them when no run is active, above all in a folder that you named,
+run, and the crash matrix leaves `c.<4 digits>` with about 60 MB for each round.
+Delete them when no run is active, above all in a folder that you named,
 because that one does not go away with the target folder.
 
 The library's application judges distinguish pass, finding and could not
@@ -812,6 +816,100 @@ controls, with made-up logs and driver answers, cover every result and
 `STACKED_*` code above, the reads that a window repeats until it gives `read`,
 the loss lines that count, the deadline before a read and the form of these
 stdout lines.
+
+## Crash matrix
+
+```sh
+slice-e2e crash --programs DIR --out DIR [--cells NAME,...] [--rounds N]
+```
+
+The matrix lets processes of ours end in every way that a test can produce, and
+judges what is left ([crash-capture.md](crash-capture.md)). It needs no desktop
+of its own, no shell and no sound device. DIR of `--programs` is the folder of a
+build with the diagnostic guardian, core and audio engine and both programs of
+`workers/test-child`; the programs may be moved to another machine together with
+`slice-e2e.exe`. DIR of `--out` must exist and have at most 70 bytes, like the
+parent of the harness's run folders. Without `--cells` every cell runs, in
+the order of `src/matrix/cells.rs`.
+
+A cell has a guardian and an app root of its own and mostly one planned child, a
+fresh copy of test-child. The table in `cells.rs` alone says how it must end. Its
+codes are the ones that Windows gives without the client, because the client
+leaves each crash to Windows (ADR-0027).
+
+| Cells | What they show |
+| --- | --- |
+| `accessViolation`, `stackOverflow`, `stackOverflowThread`, `heapCorruption`, `abort`, `purecall`, `invalidParameter`, `cppRaised`, `cppRethrown`, `cppTyped`, `panic` | one dump with its record |
+| `fastFail`, `rustAbort` | no code of the process runs any more, so there is no dump, and the record says `notRequested` |
+| `missingDll` | Windows cannot start the program; the record says `notStarted` |
+| `requestDumps` | a process that lives on gets each of its three dumps |
+| `noClient` | an access violation without the client leaves no dump, so the dumps of the other cells come from it |
+| `exitOne`, `endDefault`, `endOwnCode` | exit code 1 and `diag.kill` with its default code and with 0xE0000001 are no crashes and leave nothing |
+| `guardianAccessViolation`, `guardianFastFail`, `guardianEnded` | the guardian crashes (`diag.inject`) after it has written a dump, or is ended through its handle while it writes dumps; its job ends a second child that does not notice this by itself; another start in the same root puts the crash folder in order, says so in its log and works |
+| `longRoot` | in a root that is too long for the socket the app still runs, and the record of a crash says `noChannel` |
+| `product` | core and the audio engine with null output start, are ready and are ended by the guardian; each logs how it is prepared for a crash |
+
+Each start of a guardian is judged by these checks:
+
+| Code | What it says |
+| --- | --- |
+| `CELL_ENDED` | nothing ended before it was made to; each child ended within ten seconds after its trigger line (after its start if it writes none, after the request if the guardian ended it), the guardian within ten seconds after its last child, and at most five seconds later nothing below the root runs any more |
+| `CELL_WINDOW` | no new visible window belongs to one of these processes, to WerFault, WerFaultSecure or csrss, which shows the error boxes of Windows |
+| `CELL_EXIT` | the exit codes of the children in `proc.ended` and that of the guardian from its handle |
+| `CELL_TRIGGER` | the child said that it is about to do what the cell is for, and not something else that ends with the same code; not in cells whose child says nothing |
+| `CELL_CLASS` | the name of the code and the class of the end in `proc.ended` |
+| `CELL_DUMP` | the number of dumps; each names the pid, the thread of the trigger line and the exception code, every part that it lists lies in the file, and it has the registers and the stack of that thread; no other file lies in the crash folder |
+| `CELL_RECORD` | each dump, or the reason for no dump, has one record, which agrees with `proc.ended` and with the dump and names the trigger and the exception code |
+| `CELL_CAPTURE` | each log has one `crash.capture`, with the error mode that forbids error reports |
+| `CELL_LEFT` | the second start gave every dump that the first one left a record and a line `crash.previousDump`, and counted the unfinished ones that it removed |
+| `CELL_RUN` | the cell could not be run or its evidence not be collected; it is never a pass. If a process of the start ended before it was made to, `CELL_ENDED` is a finding beside it |
+
+The dumps of `requestDumps` have no exception, so they name neither a thread nor a
+code; the code stands in their records. The window list is that of the desktop on
+which the command runs, read every 50 milliseconds. Titles are not read, and
+windows of other programs are only counted. The window of an error report counts
+whichever program it is about, so another program that crashes in the same moment
+can give a finding.
+
+The command prints a line for each cell, one for each check that did not pass and
+a last verdict line. The exit code is 1 if there is a finding, otherwise 4 if
+something could not be judged, otherwise 0; 3 means that it could not begin.
+`c.<4 digits>/matrix.jsonl` keeps one JSON line for each cell as soon as it is
+judged. It names the folder of the cell and, for each process, its program, pid
+and start time and when it was made to end and had ended, in milliseconds since
+1970 (UTC), also if the cell could not be run to its end. Whoever compares the
+run with the event log of the machine needs these; the command itself reads
+nothing of Windows Error Reporting. `goneMs` is how long after the guardian the
+kit looked for processes below the root until it found none, at most five
+seconds. The record has no account name, machine name or absolute path. The logs
+beside it have absolute paths, and the dumps hold memory of the test programs, so
+do not publish the folder.
+
+No process stays behind. The kit waits at most twelve seconds for an end and 40
+seconds for one start, then it ends the guardian through its handle, whose job
+ends the rest. It begins no cell later than 90 seconds after the start of a
+round, so a round ends within three minutes. If the kit itself is ended, nothing
+tells its guardian to end. So the children end by themselves, and in the cell
+`product`, where core and the audio engine do not, a third child makes the
+guardian crash after 45 seconds. On one development machine nothing was left 46
+seconds later in the cells that were tried, `product` and two about the guardian
+among them. A round of all 24 cells took 7 seconds there with debug builds.
+
+The kit does not ask a guardian to crash unless its log says that it forbids
+error reports; only the third child of `product` does not look. test-child refuses
+by itself. So the matrix opens no dialog. After a fast-fail or a heap corruption
+Windows starts `WerFault.exe` all the same (ADR-0027). There it ran for at most
+52 milliseconds after a fast-fail and for 379 after a heap corruption. While
+Windows writes a dump, the guardian lacks that error mode for some milliseconds
+([crash-capture.md](crash-capture.md#limits)). So no cell makes it crash then. Of
+56 guardians that were made to fast-fail while they wrote dumps, one left an event
+in the Application log and a dump that Windows wrote.
+
+`tests/matrix.rs` changes one thing at a time in made-up evidence, and one check
+must fail. `each_check_of_the_crash_matrix_fails_when_its_expectation_is_wrong`
+in `tests/programs.rs` does the same with real crashes: as expected they pass, and
+with one wrong expectation exactly the check that it belongs to is a finding. A
+new check needs a row in both.
 
 ## Start expectations and durable results
 

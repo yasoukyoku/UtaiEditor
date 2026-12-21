@@ -248,7 +248,9 @@ fn stacked_placement_covers_one_window_with_another() {
         }
         // A new window goes to the top of the z-order, so the one created first lies below: it becomes the covering
         // window, which the placement must raise.
-        let _ = send.send(Ok([windows[1] as isize, windows[0] as isize]));
+        let placed = [windows[1] as isize, windows[0] as isize];
+        // The list of the crash matrix, which looks at the desktop of its thread.
+        let _ = send.send(Ok((placed, desktop::shown())));
         let mut message = MSG::default();
         while !ending.load(Ordering::SeqCst) {
             // SAFETY: A writable message record; any window of this thread.
@@ -269,10 +271,21 @@ fn stacked_placement_covers_one_window_with_another() {
         // SAFETY: The handle opened above, which no thread uses any longer.
         unsafe { CloseDesktop(hidden) };
     });
-    let [lower, upper] = receive
+    let ([lower, upper], shown) = receive
         .recv_timeout(Duration::from_secs(10))
         .unwrap()
         .unwrap_or_else(|(call, number)| panic!("{call}: Win32 {number}"));
+    let is_ours = |window: &desktop::Shown| [lower, upper].contains(&window.handle);
+    let shown = shown.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(shown.iter().filter(|window| is_ours(window)).count(), 2);
+    for window in shown.iter().filter(|window| is_ours(window)) {
+        assert_eq!(
+            (window.pid, window.class.as_str()),
+            (std::process::id(), "Static")
+        );
+    }
+    let own_desktop = desktop::shown().unwrap_or_else(|error| panic!("{error}"));
+    assert!(!own_desktop.iter().any(is_ours));
     let limit = Duration::from_secs(5);
     // At the start the covering window lies below the other one, and the two do not overlap.
     let start = desktop::place(&desktop.hidden_name, lower, upper, false, limit);
