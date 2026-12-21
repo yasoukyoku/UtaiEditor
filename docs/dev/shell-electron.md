@@ -9,7 +9,7 @@ what differs from shell A; everything that it does not mention is as `docs/dev/s
 | Folder | Task |
 | --- | --- |
 | `src/plain` | Everything that decides something: frames, messages, the connection to core and the link, what the pipe module's answer gives the link (`pipeOpen.ts`), the relay between pages and core, the pages of a window, the checks of the start, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
-| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages and the link) |
+| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers, the accessibility call), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages and the link) |
 | `src/preload.ts` | Gives a page one object, `utaiShell`, with `send` and `receive`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
 | `scripts/pack.js` | The steps of the assembly that need Node: the archive with `native.json`, its integrity entry, the resources and the fuses |
 
@@ -68,6 +68,21 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   refused module opens no window; the loss of a helper process is logged from before the engine is ready, during the
   check as well. The hello's `processStartTime` is the module's `processStartTime()`, the exact FILETIME, as shell A
   sends it.
+- **Accessibility**: after the module's check, and before the first window opens, the shell turns on the engine's
+  accessibility features `nativeAPIs` and `webContents` with `app.setAccessibilitySupportFeatures` and logs
+  `shell.accessibility` with what the engine then has on (`src/plain/accessibility.ts`). Without the call the engine
+  builds a page's tree only when the platform asks for it: a UI Automation property read (Name, AutomationId),
+  TextPattern or IAccessible2 turns it on, Electron forces it for Narrator, NVDA, JAWS and ZoomText, and whoever answers
+  the alert that the engine sends when a window is made turns on `nativeAPIs`. A client that makes only MSAA calls that
+  do not turn it on (accName, accRole, accState, accLocation) may then find an empty document. With the call every page
+  has its tree from the first query, and the platform's upgrades stay allowed, so a screen reader still gets the rest of
+  the mode when it asks. A switch of Chromium with a value would lock the mode instead and is not used. The shell starts
+  in this mode, `auto`; Chromium's complete mode (`app.setAccessibilitySupportEnabled(true)`, four features) and no call
+  at all are the two other modes, which no setting chooses yet. Measured on one machine with Electron 45.6.1 (a page
+  that changed a clock text every frame and 32 meter values ten times a second, no UI Automation client): no
+  measurable CPU and about 2.5 MiB more private memory in all (about 4 MiB in the renderer); the complete mode cost
+  about 12.6 MiB. A program on that machine had answered the engine's alert, so `nativeAPIs` was on without the call
+  and this is the cost of `webContents` over it; the cost over a machine where nothing answers was not measured.
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
@@ -89,8 +104,12 @@ end arrives; the price is that main waits when the guardian does not read.
 
 - `tid` is 0: Node knows no id of its thread.
 - `shell.engineFeatures` (info) is shell B's own: it follows `shell.pinCheck` and lists in `disabled` the features of
-  the engine that the shell turns off, today `CalculateNativeWinOcclusion`. The first lines of a start without a link to
-  core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`, `core.disabled` and `window.opened`.
+  the engine that the shell turns off, today `CalculateNativeWinOcclusion`.
+- `shell.accessibility` (info) is shell B's own too: it comes once, after the pipe module's check and before the first
+  window, and lists in `features` the accessibility features that the engine has on after the shell's call, in
+  Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
+  of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
+  `shell.accessibility`, `core.disabled` and `window.opened`.
 - `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Eight of shell A's events cannot
   occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
   `relay.reentered`, `core.linkNotStarted`, and `window.notClosed`: Electron itself closes a window whose page calls
@@ -113,6 +132,8 @@ end arrives; the price is that main waits when the guardian does not read.
   The two are not compared.
 - In `link.stats`, `inboundWaits` and `panickedThreads` are always 0. `core.lost` has one more field, `longestDelayMs`,
   the greatest lateness of a 250 ms timer during the connection, which tells a blocked shell from an ended core.
+  `window.closed` has one more field, `features`, the accessibility features read at the close, so that a user's log
+  shows the mode they had, the platform's upgrades included.
 - `shell.rendererGone` of a helper process has an empty `windowId` and no `pid`, and carries `serviceName` and `name`
   when Electron gives them as texts that are not empty; shell A sets neither.
 - Texts from outside are cut after 2048 characters; a line over 256 KiB keeps its event and code and only says how much
@@ -223,10 +244,10 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   second time, which must give the same bytes. No start opens a window, the job that holds the starts keeps a crash from
   showing a dialog, and `run_shell_electron.py` runs it.
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
-  `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the pages' guards, the network,
-  sound, lost renderers, a lost GPU process and the name of its service, two windows sharing core, a page that sends
-  without a pause, a second shell, faults (one of them in the link's own code, after which the windows stay) and the
-  sandbox.
+  `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the first lines, the accessibility
+  features at the start and at the main window's close, the pages' guards, the network, sound, lost renderers, a lost
+  GPU process and the name of its service, two windows sharing core, a page that sends without a pause, a second shell,
+  faults (one of them in the link's own code, after which the windows stay) and the sandbox.
 
 ## What shell B cannot do
 
@@ -244,9 +265,11 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   until the shell ends: the shell's code may not use `node:fs` (rule 6 of `docs/dev/ui-audio-lint.md`), and the
   module has no function that closes one. Only a fault inside Node itself can do this, or an answer of the module
   that carries a descriptor but has another shape, which would be a defect of the module.
-- Without the accessibility switch above, the engine turns its accessibility on only for the assistive programs that it
-  detects. On a test machine a System.Windows.Automation client was detected; which programs find empty windows is not
-  settled.
+- Its accessibility is the engine's basic tree from the start, with the platform's upgrades allowed (see "Start"), not
+  the complete mode. That a client that makes only MSAA calls may find an empty document without the call, on a
+  machine where nothing answers the engine's alert, and finds the page with it, is inferred from Chromium's design and
+  still to be checked on such a machine: on the machine where it was tried, something answered the alert, and such a
+  walk found the whole page also without the call (and turned on `webContents` by itself).
 - With the occlusion tracking off, a window that another one covers completely, and that is not minimized, is no longer
   taken for a hidden one, so a page that draws every frame keeps drawing. A test app that drew a full-window canvas
   every frame cost, in two stacked windows, 19.4 % of one core with the switch and 12.2 % without it, about as much as

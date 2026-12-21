@@ -6,6 +6,7 @@ import { app } from "electron";
 import packageFile from "../../package.json";
 import { READINESS_TIMEOUT_MS } from "../../../../ui/src/generated/protocol/constants.ts";
 import { SHELL_PIN_CHECK } from "../../../../ui/src/generated/protocol/methods.ts";
+import { START_MODE } from "../plain/accessibility.ts";
 import { open } from "../plain/opening.ts";
 import { checkAppRoot, checkArguments, checkEnvironment, judge, windowRefusal } from "../plain/pins.ts";
 import * as engine from "./engine.ts";
@@ -39,6 +40,8 @@ function start(): void {
     const loaded = await native.load();
     if (ended()) return;
     if ("refusal" in loaded) return refuse(loaded.refusal);
+    // Before the first window opens, so that every page has its accessibility tree from the first query.
+    engine.startAccessibility(START_MODE);
     const { windows, startLink } = connect(packageFile.version, loaded.module);
     await open({
       find: () => engine.open(MAIN_ADDRESS),

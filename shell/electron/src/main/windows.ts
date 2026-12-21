@@ -6,6 +6,7 @@ import {
   SHELL_RENDERER_GONE,
   SHELL_UI_AUDIO_EMITTED,
 } from "../../../../ui/src/generated/protocol/methods.ts";
+import { closedWindowFields } from "../plain/accessibility.ts";
 import type { Channel } from "../plain/channel.ts";
 import { loadPage, postText, setUpContents } from "../plain/contents.ts";
 import { errorObject } from "../plain/errors.ts";
@@ -152,9 +153,10 @@ export class Windows {
     const gone = main ? [...this.#views] : [[label, view] as const];
     for (const [at, { spec }] of gone) {
       this.#views.delete(at);
-      const { effects, stats, missedNotifications } = this.#hop.closed(at);
+      const { effects, ...counts } = this.#hop.closed(at);
       this.#act(effects);
-      log("window.closed", { window: windowId(spec.number), stats, missedNotifications });
+      const features = app.getAccessibilitySupportFeatures();
+      log("window.closed", closedWindowFields(windowId(spec.number), counts, features));
     }
     if (main) this.#mainClosed();
   }

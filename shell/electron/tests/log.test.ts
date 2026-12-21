@@ -103,6 +103,7 @@ test("every event has the level of its weight", () => {
       "shell.policies",
       "shell.pinCheck",
       "shell.engineFeatures",
+      "shell.accessibility",
       "window.opened",
       "window.closed",
       "page.replaced",
@@ -116,6 +117,20 @@ test("every event has the level of its weight", () => {
   for (const [level, names] of Object.entries(events)) {
     for (const name of names) assert.equal(JSON.parse(line(HEAD, name, {})).lvl, level, name);
   }
+});
+
+test("the accessibility features of the engine have a line of their own", () => {
+  const features = ["nativeAPIs", "webContents"];
+  const { lvl, evt, msg, f } = JSON.parse(line(HEAD, "shell.accessibility", { features }));
+  assert.deepEqual(
+    { lvl, evt, msg, f },
+    {
+      lvl: "info",
+      evt: "shell.accessibility",
+      msg: "The web engine has these accessibility features turned on.",
+      f: { features },
+    },
+  );
 });
 
 test("no line carries the path of a pipe or a run id outside its field", () => {

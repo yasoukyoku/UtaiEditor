@@ -333,8 +333,22 @@ class WindowChecks(Checks):
                       run.wait('core.disabled') and run.saw('clock true'))
             self.case('a window is visible and has our title', run,
                       [(kind, title) for kind, title, _ in run.shown()] == [('Chrome_WidgetWin_1', TITLE)])
-            self.case('the first lines', run, [line['evt'] for line in run.lines[:5]]
-                      == ['shell.policies', 'shell.pinCheck', 'shell.engineFeatures', 'core.disabled', 'window.opened'])
+            self.case('the first lines', run, [line['evt'] for line in run.lines[:6]]
+                      == ['shell.policies', 'shell.pinCheck', 'shell.engineFeatures', 'shell.accessibility',
+                          'core.disabled', 'window.opened'])
+            # The features of the basic tree, as the engine reports them at the start; the platform may have turned on
+            # more. Whether a page's tree is there is for a client of UI Automation or MSAA to find.
+            basic = {'nativeAPIs', 'webContents'}
+            started = run.wait('shell.accessibility', limit=0)
+            self.case('the engine reports the features of the basic tree at the start', run,
+                      started and basic <= set(started[0].get('features', [])))
+            run.close_window()
+            code, events = run.ended()
+            # Without core nothing follows the main window's close.
+            last = run.lines[len(events) - 1] if code == 0 and events else {'evt': None, 'f': {}}
+            self.case("the main window's last line names the accessibility features it had", run,
+                      matches(last, 'window.closed', {'window': 'main'})
+                      and basic <= set(last['f'].get('features', [])))
 
     def guards(self):
         """What a page must not do."""
