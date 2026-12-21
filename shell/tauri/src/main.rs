@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 #![deny(clippy::undocumented_unsafe_blocks)]
 mod core_relay;
+mod crash;
 mod engine;
 mod hop;
 mod link;
@@ -19,6 +20,7 @@ use pins::Refusal;
 use serde_json::json;
 use std::path::PathBuf;
 use tauri::http::{Method, StatusCode};
+use utai_crash::StartReport;
 use utai_protocol::methods::SHELL_REFUSED;
 use utai_protocol::types::ErrorObject;
 use views::Folders;
@@ -27,7 +29,7 @@ use views::Folders;
 const SHELL: &str = "shell";
 const PAGE: &str = "ui";
 
-/// An error from the shell's part of the error table.
+/// An error with a code of the error table.
 fn coded(code: &str, detail: impl Into<String>) -> ErrorObject {
     ErrorObject {
         code: code.into(),
@@ -54,15 +56,18 @@ impl Refusal {
 }
 
 fn main() {
-    if let Err(refusal) = run() {
+    // First, so that a crash from here on leaves a dump.
+    let capture = utai_crash::start(utai_crash::Start::from_environment());
+    if let Err(refusal) = run(&capture) {
         refusal.exit();
     }
 }
 
-fn run() -> Result<(), Refusal> {
+/// `capture` is what the start of crash capture did.
+fn run(capture: &StartReport) -> Result<(), Refusal> {
     let var = |name: &str| std::env::var(name).ok();
     log::open(var);
-    log::report_panics();
+    crash::report_panics();
     let program = std::env::current_exe().map_err(|e| {
         Refusal::pin(
             "environment",
@@ -75,8 +80,12 @@ fn run() -> Result<(), Refusal> {
     let ui = folder.join("ui");
 
     // First, so that the values are in the log whatever else is refused (ADR-0015 item 8).
-    let policies = policies::read(&name).map_err(|e| Refusal::pin("policy", e))?;
-    log::event("shell.policies", json!({"policies": policies}));
+    let policies = policies::read(&name).map_err(|e| Refusal::pin("policy", e));
+    if let Ok(policies) = &policies {
+        log::event("shell.policies", json!({"policies": policies}));
+    }
+    crash::log_start(capture);
+    let policies = policies?;
     pins::check_policies(&policies)?;
     pins::check_runtime(&runtime)?;
     pins::check_environment(std::env::vars_os(), &runtime)?;
@@ -133,3 +142,8 @@ fn run() -> Result<(), Refusal> {
     app.run(|_, _| {});
     Ok(())
 }
+
+// At the end, because the test of the events in `log.rs` reads each file up to its first `cfg(test)`.
+#[cfg(test)]
+#[path = "../../../crates/utai-crash/tests/support/mod.rs"]
+mod support;

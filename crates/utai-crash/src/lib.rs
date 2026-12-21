@@ -28,7 +28,9 @@ mod support;
 
 pub use channel::DUMP_WAIT_MS;
 pub use connection::{Connection, DumpOutcome, Probe};
-pub use panics::{AfterPanic, DumpPlan, PanicEvent, recoverable, report_panics};
+pub use panics::{
+    AfterPanic, DumpPlan, PanicEvent, recoverable, report_cleaned_panics, report_panics,
+};
 
 use serde_json::{Value, json};
 use std::{env, ffi::OsString};
