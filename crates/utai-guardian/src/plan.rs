@@ -37,12 +37,15 @@ pub enum Stdout {
     JsonLines,
 }
 /// Variables that no child inherits and no plan may set: our own, and those that change how a web engine, its graphics
-/// layer or its script host starts (ADR-0015 item 8 names those of WebView2). The Tauri shell refuses the WebView2 ones
-/// itself as well, for a start without the guardian.
-pub const REMOVED_PREFIXES: [&str; 8] = [
+/// layer or its script host starts (ADR-0015 item 8 names those of WebView2; its runtime is built from Edge and reads
+/// some of Edge's own). The Tauri shell refuses those of WebView2 and Edge itself as well, for a start without the
+/// guardian.
+pub const REMOVED_PREFIXES: [&str; 10] = [
     "UTAI_",
     "WEBVIEW2_",
     "COREWEBVIEW2_",
+    "MSEDGE_",
+    "EDGE_",
     "ELECTRON_",
     "NODE_",
     "CHROME_",
@@ -165,6 +168,8 @@ mod tests {
             "utai_x",
             "WebView2_x",
             "corewebview2_x",
+            "MsEdge_x",
+            "edge_x",
             // Written out, so that a name lost from the list shows here.
             "BREAKPAD_DUMP_LOCATION",
             "OPENSSL_CONF",

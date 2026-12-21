@@ -74,8 +74,12 @@ pub fn check_runtime(runtime: &Path) -> Result<(), Refusal> {
     }
 }
 
-/// The guardian sets one WEBVIEW2 variable and removes the others. Variables win over the arguments of the loader, so
-/// any other one would move the pin. This must run before Tauri's Builder::build, which sets the variable itself.
+/// Variables that the loader, the runtime or Edge's code in it reads.
+const ENGINE_PREFIXES: [&str; 4] = ["WEBVIEW2_", "COREWEBVIEW2_", "MSEDGE_", "EDGE_"];
+
+/// The guardian sets one WEBVIEW2 variable and removes the others, and those of Edge. Variables win over the arguments
+/// of the loader, so any other one would move the pin; MSEDGE_DUMP_LOCATION moves the crash dumps (measured on 158).
+/// This must run before Tauri's Builder::build, which sets the variable itself.
 pub fn check_environment(
     variables: impl IntoIterator<Item = (OsString, OsString)>,
     runtime: &Path,
@@ -85,7 +89,7 @@ pub fn check_environment(
         let name = name.to_string_lossy().to_uppercase();
         if name == FOLDER_VARIABLE {
             folder = Some(PathBuf::from(value));
-        } else if name.starts_with("WEBVIEW2_") || name.starts_with("COREWEBVIEW2_") {
+        } else if ENGINE_PREFIXES.iter().any(|p| name.starts_with(p)) {
             return Err(Refusal::pin("environment", format!("{name} is set")));
         }
     }
@@ -366,6 +370,14 @@ mod tests {
             (
                 vec![own, ("COREWEBVIEW2_MAX_INSTANCES", Path::new("1"))],
                 "COREWEBVIEW2_MAX_INSTANCES is set",
+            ),
+            (
+                vec![own, ("MSEDGE_DUMP_LOCATION", Path::new("x"))],
+                "MSEDGE_DUMP_LOCATION is set",
+            ),
+            (
+                vec![("Edge_User_Data_Dir", Path::new("x")), own],
+                "EDGE_USER_DATA_DIR is set",
             ),
         ] {
             let (check, text) = run(&variables).unwrap_err();
