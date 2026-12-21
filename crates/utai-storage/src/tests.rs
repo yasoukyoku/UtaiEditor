@@ -11,12 +11,24 @@ const NO_DELETE: u32 = 0x1 | 0x2;
 /// Everything is shared, FILE_SHARE_DELETE too: the file can be renamed, deleted and replaced while it is open.
 const SHARED: u32 = NO_DELETE | 0x4;
 
-/// A folder of its own for each test, in the folder for temporary files.
+/// The folder that tools/ci/run_storage_volumes.py made for this run on a small volume of its own. Its name is that of the
+/// file system.
+fn volume() -> Option<PathBuf> {
+    std::env::var_os("UTAI_STORAGE_VOLUME").map(PathBuf::from)
+}
+/// FAT32 and exFAT may refuse a rename that NTFS does, or with another error. What they do is printed for
+/// docs/dev/storage.md. That the content of the target stays whole is asked of every file system.
+fn on_fat() -> bool {
+    volume().is_some_and(|folder| !folder.ends_with("ntfs"))
+}
+
+/// A folder of its own for each test, on the volume of this run or in the folder for temporary files.
 struct Work(PathBuf);
 impl Work {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let folder = std::env::temp_dir().join(format!(
+        let parent = volume().unwrap_or_else(std::env::temp_dir);
+        let folder = parent.join(format!(
             "storage-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -207,7 +219,8 @@ fn a_target_that_stays_held_or_read_only_keeps_its_content_and_no_partial_file_s
         rights.set_readonly(true);
         fs::set_permissions(&path, rights).unwrap();
         let failure = failed(slot(&work, "a.json").write(b"new", soon()));
-        assert_eq!(failure.os_error, 5);
+        println!("a read-only target: OS error {}", failure.os_error);
+        assert!(failure.os_error == 5 || on_fat() && failure.os_error == 183);
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(work.names(), ["a.json"]);
     });
@@ -220,11 +233,17 @@ fn a_target_that_others_share_for_delete_is_replaced_and_they_keep_the_old_conte
         fs::write(work.path("a.json"), "old").unwrap();
         let free = slot(&work, "a.json");
         let mut reader = File::open(work.path("a.json")).unwrap();
-        free.write(b"new", soon()).unwrap();
+        let written = free.write(b"new", soon());
+        println!("a target that is shared for deletion: {written:?}");
         let mut old = String::new();
         reader.read_to_string(&mut old).unwrap();
         assert_eq!(old, "old");
-        assert_eq!(fs::read(work.path("a.json")).unwrap(), b"new");
+        let now = fs::read(work.path("a.json")).unwrap();
+        match written {
+            Ok(_) => assert_eq!(now, b"new"),
+            Err(_) => assert!(on_fat() && now == b"old"),
+        }
+        assert_eq!(work.names(), ["a.json"]);
     });
 }
 
@@ -242,9 +261,9 @@ fn a_link_is_replaced_and_what_it_names_keeps_its_content() {
     ];
     for (name, made) in links {
         if let Err(error) = made {
-            // 1314: this account may not create symbolic links. 1: the file system has no such links.
+            // 1314: this account may not create symbolic links. FAT32 and exFAT have no links.
             let number = error.raw_os_error();
-            assert!(matches!(number, Some(1 | 1314)), "{name}: {error:?}");
+            assert!(number == Some(1314) || on_fat(), "{name}: {error:?}");
             println!("skipped the {name} link, which cannot be made here (OS error {number:?})");
             continue;
         }
@@ -288,8 +307,94 @@ fn a_reader_never_sees_a_part_of_a_file_or_no_file() {
                 .unwrap();
         }
         let reads = reader.join().unwrap();
-        assert!(reads > 10 && writes > 3, "{reads} reads, {writes} writes");
+        println!("{reads} reads, {writes} writes");
+        // Where a target that is open cannot be replaced, the reader keeps most writes waiting.
+        assert!(reads > 10 && (writes > 3 || on_fat()));
     });
+}
+
+const SMALL_VOLUME: &str = "started by tools/ci/run_storage_volumes.py, on a small volume";
+
+#[test]
+#[ignore = "needs a small volume of its own: tools/ci/run_storage_volumes.py"]
+fn a_full_disk_refuses_the_write_and_the_old_file_stays() {
+    volume().expect(SMALL_VOLUME);
+    let work = Work::new();
+    fs::write(work.path("a.json"), "old").unwrap();
+    let mut filler = File::create(work.path("filler")).unwrap();
+    // Ever smaller pieces, down to less than a cluster.
+    for piece in [1 << 20, 1 << 14, 1 << 9] {
+        let full = loop {
+            if let Err(error) = filler.write_all(&vec![1; piece]) {
+                break error;
+            }
+            let filled = filler.metadata().unwrap().len();
+            assert!(filled < 1 << 30, "this volume is not a small one");
+        };
+        assert_eq!(full.raw_os_error(), Some(112), "{full:?}");
+    }
+    let new = vec![2; 1 << 20];
+    let failure = failed(slot(&work, "a.json").write(&new, soon()));
+    println!("a full disk: {failure:?}");
+    assert!(failure.os_error == 112 && !failure.replaced);
+    assert_eq!(fs::read(work.path("a.json")).unwrap(), b"old");
+    assert_eq!(work.names(), ["a.json", "filler"]);
+    drop(filler);
+    fs::remove_file(work.path("filler")).unwrap();
+    // NTFS may give the space of a deleted file back a little later, so the next writes can still find the disk full.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut refused = 0;
+    while let Err(error) = slot(&work, "a.json").write(&new, patiently()) {
+        let failure = failed(Err::<(), _>(error));
+        assert!(
+            failure.os_error == 112 && Instant::now() < deadline,
+            "after {refused} refused writes: {failure:?}"
+        );
+        assert_eq!(fs::read(work.path("a.json")).unwrap(), b"old");
+        refused += 1;
+        thread::sleep(Duration::from_millis(20));
+    }
+    println!("{refused} writes were refused after the space was freed");
+    assert_eq!(fs::read(work.path("a.json")).unwrap(), new);
+}
+
+/// Detaches the virtual disk, as if somebody had pulled out a USB stick.
+#[test]
+#[ignore = "needs a small volume of its own: tools/ci/run_storage_volumes.py"]
+fn a_drive_that_goes_away_is_unreadable_and_nothing_is_written() {
+    volume().expect(SMALL_VOLUME);
+    let work = Work::new();
+    fs::write(work.path("a.json"), "old").unwrap();
+    let (present, absent) = (slot(&work, "a.json"), slot(&work, "config/b.json"));
+    let detach = std::env::var_os("UTAI_STORAGE_DETACH").expect(SMALL_VOLUME);
+    let mut diskpart = std::process::Command::new("diskpart")
+        .arg("/s")
+        .arg(detach)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = diskpart.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            diskpart.kill().unwrap();
+            panic!("diskpart did not end in 60 s");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+    for file in ["a.json", "config/b.json"] {
+        match read(&work.0, file, soon()) {
+            Read::Unreadable(failure) => println!("reading {file}: {failure:?}"),
+            other => panic!("{file}: {other:?}"),
+        }
+    }
+    for free in [present, absent] {
+        let failure = failed(free.write(b"new", soon()));
+        println!("writing: {failure:?}");
+        assert!(!failure.replaced);
+    }
 }
 
 #[test]
