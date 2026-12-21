@@ -6,6 +6,8 @@ use utai_protocol::{
 /// The end of a fast-fail, which runs no code in the process any more.
 pub const FAST_FAIL: u32 = 0xC0000409;
 const CONTROL_C: u32 = 0xC000013A;
+/// The exception that Chromium, and so a web engine, raises when it gets no memory (`kOomExceptionCode`).
+const CHROMIUM_NO_MEMORY: u32 = 0xE0000008;
 pub fn exit_code_text(code: u32) -> String {
     format!("0x{code:08X}")
 }
@@ -28,6 +30,7 @@ pub fn exit_code_name(code: u32) -> &'static str {
         CONTROL_C => "STATUS_CONTROL_C_EXIT",
         0x80000003 => "STATUS_BREAKPOINT",
         0xE06D7363 => "MSVC_CPP_EXCEPTION",
+        CHROMIUM_NO_MEMORY => "CHROMIUM_OUT_OF_MEMORY",
         c if u64::from(c) == SHELL_PIN_REFUSED_EXIT => "SHELL_PIN_REFUSED_EXIT",
         c if u64::from(c) == SHELL_RUNTIME_MISSING_EXIT => "SHELL_RUNTIME_MISSING_EXIT",
         c if u64::from(c) == HANG_TERMINATED_EXIT => "HANG_TERMINATED_EXIT",
@@ -36,7 +39,8 @@ pub fn exit_code_name(code: u32) -> &'static str {
 }
 /// Whether Windows ended the process because of an error in it. The code is then that of the exception that nothing
 /// handled, or of the check that failed: an error or a warning of Windows itself, or the exception of C++, of its loader
-/// for late DLLs or of .NET. A program can raise any other number too, but it can also end with it.
+/// for late DLLs, of .NET or of Chromium without memory. A program can raise any other number too, but it can also end
+/// with it.
 pub fn is_crash(code: u32) -> bool {
     match code {
         CONTROL_C => false,
@@ -44,7 +48,8 @@ pub fn is_crash(code: u32) -> bool {
         | 0x80000002..=0x80000004
         | 0xC06D0000..=0xC06DFFFF
         | 0xE06D7363
-        | 0xE0434352 => true,
+        | 0xE0434352
+        | CHROMIUM_NO_MEMORY => true,
         _ => false,
     }
 }
@@ -83,6 +88,7 @@ mod tests {
             (0xC00000FD, "STATUS_STACK_OVERFLOW"),
             (0x80000003, "STATUS_BREAKPOINT"),
             (0xE06D7363, "MSVC_CPP_EXCEPTION"),
+            (0xE0000008, "CHROMIUM_OUT_OF_MEMORY"),
             // Without a name here they are crashes all the same: a forbidden instruction, a wrong alignment, a single step,
             // a DLL or a function that C++ loads late and does not find, and .NET.
             (0xC0000096, "unknown"),
@@ -122,6 +128,8 @@ mod tests {
             0xC0010000,
             0x80000001,
             0xE0000001,
+            0xE0000007,
+            0xE0000009,
             0xFFFFFFFF,
             SHELL_PIN_REFUSED_EXIT as u32,
             SHELL_RUNTIME_MISSING_EXIT as u32,
