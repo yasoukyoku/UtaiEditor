@@ -89,7 +89,7 @@ error-export-range-empty = 没有可导出的内容：工程或所选范围内�
 error-export-failed = 导出失败，音频引擎没有给出原因。
     .action = 请再导出一次。如果反复失败，详细信息在日志文件中。
 
-error-storage-cannot-write = 无法写入 { $path }（系统错误 { $os_error }）。文件夹可能不存在、磁盘可能已满、该文件可能正被其他程序使用，或者您没有访问权限。
+error-storage-cannot-write = 无法写入 { $path }（系统错误 { $os_error }）。文件夹可能不存在、磁盘可能已满、该文件可能正被其他程序使用、被安全软件拦截，或者您没有访问权限。
     .action = 请确认文件夹存在、磁盘有剩余空间，关闭可能正在使用该文件的程序，检查访问权限，然后再试一次。
 
 error-export-format-unsupported = 当前版本无法导出采样为 { $bit_depth } 位 { $sample_format } 的 { $format } 文件。

@@ -5,6 +5,7 @@ This document describes how to build UtaiEditor from a clone of this repository 
 [guardian.md](guardian.md) describes launch plans, process supervision and the test child.
 [core.md](core.md) describes the core process, document commands, export tasks and stand-in audio.
 [crash-capture.md](crash-capture.md) describes what a crash leaves behind and the formats that crash capture shares.
+[storage.md](storage.md) describes how files are read and written, and what that promises on which file system.
 
 ## Toolchains
 
