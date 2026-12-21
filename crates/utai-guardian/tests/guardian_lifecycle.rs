@@ -222,6 +222,8 @@ fn environment_case(diag: bool) {
         &[
             ("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "leak"),
             ("COREWEBVIEW2_TEST", "leak"),
+            ("MSEDGE_DUMP_LOCATION", "leak"),
+            ("edge_user_data_dir", "leak"),
             ("UTAI_TEST_LEAK", "leak"),
             ("utai_lower_leak", "leak"),
             ("webview2_lower", "leak"),
@@ -274,6 +276,8 @@ fn environment_case(diag: bool) {
         for name in [
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "COREWEBVIEW2_TEST",
+            "MSEDGE_DUMP_LOCATION",
+            "edge_user_data_dir",
             "UTAI_TEST_LEAK",
             "utai_lower_leak",
             "webview2_lower",

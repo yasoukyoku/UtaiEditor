@@ -30,7 +30,8 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
 (a build of the UI), with these variables:
 
 - `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` is that `webview2` folder. No other `WEBVIEW2_*` or `COREWEBVIEW2_*` variable may
-  be set, because they win over the arguments of the program.
+  be set, because they win over the arguments of the program, and no `MSEDGE_*` or `EDGE_*` variable, because the runtime
+  reads some of Edge's: `MSEDGE_DUMP_LOCATION` moves its crash dumps. The guardian removes them all.
 - `UTAI_APP_ROOT` is the app root. The engine's data goes to `webview/<major version>/` in it.
 - `UTAI_RUN_ID` is the run's id, 32 lowercase hexadecimal digits; the pipe to core is named after it. Without it, or
   with an invalid one, the shell still opens its windows, logs `core.disabled` with the reason, and every request for

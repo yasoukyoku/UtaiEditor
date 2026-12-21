@@ -58,11 +58,13 @@ capture order within each file. This promises immediate visibility, not survival
 
 The child environment starts with the parent's, preserving hidden drive entries.
 Names and removed prefixes use Windows ordinal case-insensitive comparison.
-All inherited `UTAI_*`, `WEBVIEW2_*`, `COREWEBVIEW2_*`, `ELECTRON_*`, `NODE_*`,
-`CHROME_*`, `GOOGLE_*` and `ANGLE_*` entries are removed, and so are the
-variables in `REMOVED_NAMES` (`src/plan.rs`): all of them change how a web
-engine, its graphics layer or its script host starts, or the time zone of one
-child's log.
+All inherited `UTAI_*`, `WEBVIEW2_*`, `COREWEBVIEW2_*`, `MSEDGE_*`, `EDGE_*`,
+`ELECTRON_*`, `NODE_*`, `CHROME_*`, `GOOGLE_*` and `ANGLE_*` entries are removed,
+and so are the variables in `REMOVED_NAMES` (`src/plan.rs`): all of them change
+how a web engine, its graphics layer or its script host starts, or the time zone
+of one child's log. `MSEDGE_DUMP_LOCATION`, for example, moves the crash dumps of
+the WebView2 runtime out of the app root (measured on Windows 10 and Windows 11
+with 158).
 The guardian then sets `UTAI_RUN_ID`, `UTAI_ROLE`, `UTAI_INSTANCE`,
 `UTAI_PARENT_PID`, `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO`,
 `UTAI_APP_ROOT`, `UTAI_DATA_ROOT`, and `UTAI_LOG_DIR`. The three pipe values use
