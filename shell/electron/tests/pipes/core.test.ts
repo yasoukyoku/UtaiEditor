@@ -8,9 +8,9 @@ import path from "node:path";
 import test from "node:test";
 import { IPC_METHOD_NOT_FOUND, METHOD_NOT_FOUND } from "../../../../ui/src/generated/protocol/constants.ts";
 import {
+  DEVICE_LIST,
   ENGINE_STATUS,
   SESSION_HELLO,
-  SETTINGS_GET,
   TASK_LIST,
 } from "../../../../ui/src/generated/protocol/methods.ts";
 import type { SessionStatsResult } from "../../../../ui/src/generated/protocol/types.ts";
@@ -57,7 +57,7 @@ test("the real core under the guardian answers the link, and its link.stats has 
   const shell = linkTo(end, run);
   await until(() => shell.heard.includes(`notification ${ENGINE_STATUS}`), () => shell.heard);
   shell.ask(1, TASK_LIST, {});
-  shell.ask(2, SETTINGS_GET, {});
+  shell.ask(2, DEVICE_LIST, {});
   await until(() => shell.answers.has(1) && shell.answers.has(2), () => shell.heard);
   assert.deepEqual(shell.answers.get(1), { kind: "response", id: 1, result: { tasks: [] } });
   const refused = shell.answers.get(2);
@@ -66,7 +66,7 @@ test("the real core under the guardian answers the link, and its link.stats has 
   assert.deepEqual([code, data.code, data.params], [
     METHOD_NOT_FOUND,
     IPC_METHOD_NOT_FOUND,
-    { component: "core", method: SETTINGS_GET },
+    { component: "core", method: DEVICE_LIST },
   ]);
   assert.equal(shell.link.stop(), true);
   const [ours] = shell.reports;
@@ -85,5 +85,5 @@ test("the real core under the guardian answers the link, and its link.stats has 
     Object.entries(counts(ours.stats)).map(([method, [received, sent]]) => [method, [sent, received]]),
   );
   assert.deepEqual(counts(line.stats), mirrored);
-  assert.deepEqual(Object.keys(mirrored).sort(), [ENGINE_STATUS, SESSION_HELLO, SETTINGS_GET, TASK_LIST].sort());
+  assert.deepEqual(Object.keys(mirrored).sort(), [DEVICE_LIST, ENGINE_STATUS, SESSION_HELLO, TASK_LIST].sort());
 });

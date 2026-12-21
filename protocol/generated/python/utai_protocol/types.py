@@ -249,9 +249,15 @@ class SettingsGet(TypedDict):
 class SettingsSet(TypedDict):
     key: str
     value: JsonValue
+# Candidate: A settings file whose content was bad, the name under which it was kept, and the reason in English, without a value of the user. Settled by the first settings page.
+class SettingsSetAside(TypedDict):
+    path: str
+    keptAs: str
+    detail: str
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 class SettingsResult(TypedDict):
     values: dict[str, JsonValue]
+    setAside: NotRequired[SettingsSetAside]
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 class LogSource(TypedDict):
     source: str

@@ -294,7 +294,7 @@ show what they looked at:
    each connection, with a request that was sent; a peer that says it is audio, and
    one of another major version; a stop while an answer is awaited), then to the
    real core, which the real guardian starts from a plan that holds only core, in
-   a temporary folder: core answers `task.list`, refuses `settings.get` as unknown,
+   a temporary folder: core answers `task.list`, refuses `device.list` as unknown,
    and the `link.stats` line that core writes for the connection has the methods and
    message counts of the shell's report, in and out swapped. Every process that a
    test starts ends with the test.

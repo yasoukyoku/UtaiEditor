@@ -4,6 +4,7 @@ use crate::{
     crash,
     links::{self, Control},
     platform,
+    settings::Settings,
 };
 use serde_json::{Value, json};
 use std::{
@@ -120,6 +121,7 @@ struct Core {
     sessions: BTreeMap<u64, Session>,
     count: Arc<AtomicUsize>,
     document: Document,
+    settings: Settings,
     jobs: TaskTable,
     pending: BTreeMap<Id, Pending>,
     forwarded: usize,
@@ -237,6 +239,7 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         );
         return exiting(&log, 1);
     }
+    let settings = Settings::new(config.app_root.clone(), log.clone());
     let mut core = Core {
         #[cfg(feature = "diag")]
         config,
@@ -246,6 +249,7 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         sessions: BTreeMap::new(),
         count,
         document: Document::default(),
+        settings,
         jobs: TaskTable::default(),
         pending: BTreeMap::new(),
         forwarded: 0,
@@ -369,6 +373,10 @@ pub(crate) fn write_log(
         "core.docCommitted" => "The command changed the in-memory document.",
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
+        "settings.changed" => "A setting was written.",
+        "settings.setAside" => "The settings file was bad and is kept under another name.",
+        "settings.refused" => "A request for the settings was refused.",
+        "storage.held" => "Another program held a file.",
         "core.forwardFailed" => "An operation or forwarded message failed.",
         "listener.acceptFailed" => "The pipe listener could not accept a connection.",
         "core.fanoutDropped" => "A session send had no queue room.",
@@ -706,6 +714,20 @@ impl Core {
                         &command,
                         ForwardKind::Transport,
                     );
+                }
+            }
+            SETTINGS_GET => {
+                let request: SettingsGet = decode(params);
+                match self.settings.get(request.key.as_deref()) {
+                    Ok(result) => self.reply::<SettingsGetMethod>(session, id, &result),
+                    Err(error) => self.error(session, id, error),
+                }
+            }
+            SETTINGS_SET => {
+                let request: SettingsSet = decode(params);
+                match self.settings.set(&request.key, &request.value) {
+                    Ok(()) => self.reply::<SettingsSetMethod>(session, id, &Empty {}),
+                    Err(error) => self.error(session, id, error),
                 }
             }
             EXPORT_START => self.start_export(session, id, decode(params)),

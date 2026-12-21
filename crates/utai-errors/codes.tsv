@@ -16,6 +16,7 @@ SHELL_RUNTIME_ACL_FAILED	candidate	path,os_error	The sandboxed processes of the 
 SHELL_WINDOW_FAILED	candidate	-	The shell could not open a window; the detail names the step.
 STORAGE_CANNOT_READ	candidate	path,os_error	A file could not be read (permissions, locks, security software); carries the OS error code (ADR-0013 item 16).
 STORAGE_CORRUPT	candidate	path	A file was read but failed parsing or validation; the detail goes to the log (ADR-0013 item 16).
+STORAGE_FORMAT_NEWER	candidate	path,format	A file has a format that only a newer version of the program knows; it is neither used nor written over.
 GUARDIAN_PEER_REFUSED	candidate	role,pid	The guardian refused a connection: the client is not a process it started, its hello does not match the pipe's client process, or it is a test client while diagnostics are off.
 PROC_START_FAILED	candidate	role,call,os_error	A child process could not be created, assigned to the job or resumed; a suspended child is ended through its handle.
 PROC_CALL_FAILED	candidate	call,os_error	Another system call of process supervision failed (job, pipe, output draining, termination); carries the OS error code.

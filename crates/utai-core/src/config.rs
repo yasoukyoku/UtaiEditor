@@ -9,6 +9,7 @@ pub struct Config {
     pub guardian_pipe: String,
     pub core_pipe: String,
     pub audio_pipe: String,
+    pub app_root: PathBuf,
     pub log_dir: PathBuf,
     pub diag: bool,
 }
@@ -43,16 +44,22 @@ impl Config {
         let guardian_pipe = pipe("UTAI_PIPE_GUARDIAN", PIPE_GUARDIAN_SUFFIX)?;
         let core_pipe = pipe("UTAI_PIPE_CORE", PIPE_CORE_SUFFIX)?;
         let audio_pipe = pipe("UTAI_PIPE_AUDIO", PIPE_AUDIO_SUFFIX)?;
-        let log_dir = PathBuf::from(required("UTAI_LOG_DIR")?);
-        if !log_dir.is_absolute() {
-            return Err("UTAI_LOG_DIR must be absolute".into());
-        }
+        let folder = |key| {
+            let folder = PathBuf::from(required(key)?);
+            if !folder.is_absolute() {
+                return Err(format!("{key} must be absolute"));
+            }
+            Ok(folder)
+        };
+        let app_root = folder("UTAI_APP_ROOT")?;
+        let log_dir = folder("UTAI_LOG_DIR")?;
         Ok(Self {
             run,
             instance,
             guardian_pipe,
             core_pipe,
             audio_pipe,
+            app_root,
             log_dir,
             diag: cfg!(feature = "diag") && get("UTAI_DIAG").as_deref() == Some("1"),
         })

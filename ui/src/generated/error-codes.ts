@@ -102,6 +102,13 @@ export const errorCodes = {
     ],
     "fluentId": "error-storage-corrupt"
   },
+  "STORAGE_FORMAT_NEWER": {
+    "params": [
+      "path",
+      "format"
+    ],
+    "fluentId": "error-storage-format-newer"
+  },
   "GUARDIAN_PEER_REFUSED": {
     "params": [
       "role",

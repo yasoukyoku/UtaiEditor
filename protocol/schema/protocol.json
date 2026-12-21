@@ -932,11 +932,31 @@
       "candidate": true,
       "note": "The draft omits this shape; this minimal definition is settled by service integration."
     },
+    "SettingsSetAside": {
+      "kind": "object",
+      "fields": {
+        "path": {
+          "type": "string"
+        },
+        "keptAs": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "candidate": true,
+      "note": "A settings file whose content was bad, the name under which it was kept, and the reason in English, without a value of the user. Settled by the first settings page."
+    },
     "SettingsResult": {
       "kind": "object",
       "fields": {
         "values": {
           "type": "jsonMap"
+        },
+        "setAside": {
+          "type": "SettingsSetAside",
+          "optional": true
         }
       },
       "candidate": true,

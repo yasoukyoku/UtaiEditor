@@ -510,13 +510,18 @@ this IPC crate.
 
 The UI reaches core through a ShellBridge and the shell's pipe relay. A rebuilt
 window refetches state. Snapshot/range queries page large document data; edits
-have client sequence and durable revision acknowledgements. Settings live under
-config and use atomic writes. Logs are read from disk by offset. Exports are core
-tasks. Transport and audition have identical types whether core relays them or
-audio.direct is negotiated. The initial integration routes them through core;
-the minimal core relays only `transport.command` so far (see "What the minimal
-core and the guardian do not do yet"). Popup creation
-requests the shell main process to create a top-level window; renderer window.open
+have client sequence and durable revision acknowledgements. Settings live in
+`config/settings.json`, which core alone writes: `settings.get` answers all
+values or the one of a key, `settings.set` answers once the file is written.
+`setAside` in an answer says that the file was bad and where it was kept; core
+repeats it until it ends (docs/dev/core.md, "Settings"). A setting cannot be
+removed, because the wire takes no null for a required field; a key that needs
+"as if it were not set" gets a value for it. Logs are read from disk by offset.
+Exports are core tasks. Transport and audition have identical types whether core
+relays them or audio.direct is negotiated. The initial integration routes them
+through core; the minimal core relays only `transport.command` so far (see "What
+the minimal core and the guardian do not do yet"). Popup creation requests the
+shell main process to create a top-level window; renderer window.open
 is refused. Shell-specific adapters stay outside the shared UI. Audition
 keep-alive belongs to the main process and stops when its renderer dies.
 
@@ -723,7 +728,7 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   window cannot refetch track kinds, clips, mix settings, the format, the tempo
   or the meter until that type grows; `doc.getRange` checks the tick order, the
   track id and that the track exists, and returns no items.
-- Messages a window sends to core: core answers `settings.*`, `log.*`,
+- Messages a window sends to core: core answers `log.*`,
   `hw.subscribe`, `hw.unsubscribe`, `audition.start`, `device.list`,
   `device.select` and `engine.counters` with -32601 `IPC_METHOD_NOT_FOUND`
   (component core), and ignores every notification from a session,

@@ -13,7 +13,8 @@ diag = []
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# The settings keep the text of every value that they do not change.
+serde_json = { workspace = true, features = ["raw_value"] }
 utai-crash = { path = "../utai-crash" }
 utai-doc = { path = "../utai-doc" }
 utai-errors = { path = "../utai-errors" }
