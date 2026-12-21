@@ -269,8 +269,8 @@ pub struct ProcEnded {
     pub exit_code: String,
     #[serde(rename = "exitCodeName")]
     pub exit_code_name: String,
-    #[serde(rename = "endClass")]
-    pub end_class: EndClass,
+    #[serde(rename = "endClass", default, skip_serializing_if = "Option::is_none")]
+    pub end_class: Option<EndClass>,
     #[serde(rename = "dumpPath", default, skip_serializing_if = "Option::is_none")]
     pub dump_path: Option<String>,
     #[serde(

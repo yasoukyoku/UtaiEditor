@@ -61,9 +61,13 @@ impl Folder {
         }
     }
 
+    fn try_channel(&self, job: &Arc<Job>) -> Option<Channel> {
+        let crashes = Arc::new(Crashes::new(self.path.join("crash")));
+        Channel::start(&self.path, &crashes, &self.run, &self.shared, job)
+    }
+
     fn channel(&self, job: &Arc<Job>) -> Channel {
-        let crashes = self.path.join("crash");
-        Channel::start(&self.path, &crashes, &self.run, &self.shared, job).unwrap()
+        self.try_channel(job).unwrap()
     }
 }
 
@@ -189,14 +193,22 @@ fn a_child_gets_no_path_while_the_server_cannot_come_back() {
     let connection = connect(&channel);
     fs::remove_file(&channel.path).unwrap();
     fs::create_dir(&channel.path).unwrap();
+    assert!(channel.uptime().served(Instant::now()));
     break_server(connection);
     let deadline = Instant::now() + Duration::from_secs(20);
     while channel.socket().is_some() {
         assert!(Instant::now() < deadline, "the path is still given out");
         thread::sleep(Duration::from_millis(10));
     }
+    // A process that crashes now finds nobody, and one that crashes a while after the return does.
+    let crash = Instant::now();
+    assert!(!channel.uptime().served(crash));
     fs::remove_dir(&channel.path).unwrap();
     folder.until("crash.channelRestarted");
+    assert!(channel.socket().is_some());
+    assert!(!channel.uptime().served(crash));
+    let later = Instant::now() + Duration::from_secs(60);
+    assert!(channel.uptime().served(later));
     drop(connect(&channel));
     let restarted = folder.own_lines().pop().unwrap();
     assert!(restarted["f"]["attempts"].as_u64().unwrap() > 1);
@@ -306,9 +318,7 @@ fn a_guardian_with_the_same_run_id_keeps_its_socket() {
     let folder = Folder::new();
     let job = Arc::new(Job::new().unwrap());
     let first = folder.channel(&job);
-    let crashes = folder.path.join("crash");
-    let second = Channel::start(&folder.path, &crashes, &folder.run, &folder.shared, &job);
-    assert!(second.is_none());
+    assert!(folder.try_channel(&job).is_none());
     drop(connect(&first));
     let lines = folder.own_lines();
     let failed = lines.last().unwrap();

@@ -206,8 +206,8 @@ The name in the file, `role` and `instance` are those of the child that the guar
 such as a grandchild, is `unknown`.
 
 The dump is written as `<name>.dmp.part`, flushed to the disk, read again and renamed to `<name>.dmp`, all before the
-answer to the client. A dump that failed or cannot be read is deleted. Only when the renaming fails does the whole dump
-stay as `.part`.
+answer to the client. A dump that failed or cannot be read is deleted. Only when the renaming fails, or when the record of
+its process is already written, does the whole dump stay as `.part`.
 
 A dump that fails does not say whose it was. When several processes ask at once, `crash.dumpFailed` therefore names all
 that waited. Whoever of them gets no dump afterwards has failed. An announcement whose request has not come after 60 s
@@ -222,8 +222,58 @@ that waited. Whoever of them gets no dump afterwards has failed. An announcement
 | `panicLimit` | The process had its dumps for panics |
 | `notAnnounced` | The request came without an announcement, or for another process or thread than the announced one |
 
-What became of each request is kept with the child until its end (`requests.rs`). A request that is still open when the
-process has ended gets two more seconds and is then logged as `crash.dumpInterrupted`.
+### The record
+
+`<name>.json` says what is known about one crash. It is the `DumpMetadata` of the contract ([protocol.md](protocol.md)).
+A dump and its record have the same name. A record without a dump has the time of the request in its name or, without a
+request, that of the end.
+
+These get a record:
+
+- every request that the check found to be that of a process of this guardian, whether it left a dump, failed or was
+  refused;
+- every end with a crash code ([guardian.md](guardian.md)) that no request belongs to.
+
+Any other end gets none. A request with a wrong start time is in the record of the child that has the announced pid. A
+request that names neither a child nor another process of the job is only in the log. A process can ask without end, so
+only 16 of its refused requests get a record (`REFUSED_MAX`).
+
+The guardian writes the records of a child when it has ended, so that its exit code and its last lines are in them. A
+dump that is still being written gets two more seconds. A child that runs on after a panic would make its record wait for
+days, so that one is written 5 seconds after the request (`LIVES_ON`), without an end. If the guardian itself is ended
+before that, the text of the panic is only in the log. Nobody waits for the end of an `unknown` process, so each of its
+requests gets its record when the server is done with it.
+
+`proc.ended` has `noDumpReason` if the process ended with a crash that left no dump. The request that belongs to an end is
+that of the crash callback. Without one it is a panic of the last seconds, but only if the exit code can be that of a
+panic: not 0, and of the crash codes only that of a fast-fail. Any other crash is one of its own.
+
+`dumpPath` in `proc.ended` is the dump of the crash callback or, without one, the last dump of a panic. That panic can be
+days older than the end, so `dumpPath` can stand beside a `noDumpReason`, and in the line of a process that ended in
+order.
+
+`reason.rs` chooses the reason, and does nothing else:
+
+| What is known | `noDumpReason` |
+| --- | --- |
+| The request was refused | `refused`, with the `reason` above in `noDumpDetail` |
+| The request was accepted and is still open, the server read it after the end (`processEnded`), or its dump failed after the process had ended | `interrupted` |
+| The dump failed while the process was there | `writeFailed`, with the call and its error in `noDumpDetail`, and `for one of <n> requests` if nothing says whose dump it was |
+| No request, and the code is one of the loader | `notStarted` |
+| No request, another crash code, and a server listened | `notRequested` |
+| The same without a server | `noChannel` |
+
+The codes of the loader are 0xC000007B, 0xC000012F, 0xC0000135, 0xC0000138, 0xC0000139 and 0xC0000142 (each measured with
+a DLL that is made for it). There was no server when the child got no path at its start, and when the server was away in
+the last second before the end: a client that finds nobody gives up after 250 ms, and then the process ends.
+
+The guardian cannot tell which process sent a request without an announcement, or one that names another process. The
+sender's own crash then has the reason `notRequested`. So has a child that waited in vain while the server wrote the dump of
+another process, if the server reads its announcement only after its record is written. Then only `crash.requestRefused`
+with `processEnded` tells of it.
+
+A record is written as `.part`, flushed and renamed. If that fails, `crash.recordFailed` says why, and `proc.ended` is
+written all the same.
 
 ### Limits
 
@@ -259,7 +309,7 @@ one stops all other threads of the guardian, also the one that watches over `DUM
 | `crash.dumpWritten` | info | The same without `message`, and `processStartTime`, `file`, `dumpBytes`, `ms` |
 | `crash.dumpFailed` | error | `error`, and the fields of the request if it is clear whose it was, else `waiting` with `role`, `instance` and `pid` of each process that waited |
 | `crash.dumpTimeout` | warn | `role`, `instance`, `pid`, `limitMs`: the guardian ended this process |
-| `crash.dumpInterrupted` | warn | `role`, `instance`, `pid`, `processStartTime`, `trigger` |
+| `crash.recordFailed` | error | `role`, `instance`, `pid`, `error` |
 | `crash.requestRefused` | warn | `pid`, `reason`, `repeats`, and `detail` if a call of the check failed |
 | `crash.library` | warn | `library`, `text`, `repeats`: a warning or an error of minidumper or of a crate below it. A refused request gives one as well, "failed to capture minidump: no announcement was accepted" |
 

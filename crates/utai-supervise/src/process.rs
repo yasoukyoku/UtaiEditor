@@ -20,7 +20,7 @@ use std::{
     time::Instant,
 };
 use utai_log::TextLog;
-use utai_protocol::constants::LOG_ROTATION_BYTES;
+use utai_protocol::{constants::LOG_ROTATION_BYTES, types::EndClass};
 use windows_sys::Win32::{
     Foundation::*,
     Security::SECURITY_ATTRIBUTES,
@@ -585,7 +585,7 @@ pub struct EndReport {
     pub process_start_time: String,
     pub exit_code: u32,
     pub exit_code_name: &'static str,
-    pub end_class: Option<&'static str>,
+    pub end_class: Option<EndClass>,
     pub stdio_log_path: PathBuf,
     pub last_log_lines: Vec<String>,
     pub output_error: Option<Error>,
@@ -594,11 +594,15 @@ pub struct EndReport {
 pub struct EndFailure {
     pub error: Error,
     pub exit_code: Option<u32>,
-    pub end_class: Option<&'static str>,
+    pub end_class: Option<EndClass>,
     pub stdio_log_path: Option<PathBuf>,
     pub last_log_lines: Vec<String>,
 }
 impl Child {
+    /// The last lines of output so far, which the report of the end has as well.
+    pub fn last_log_lines(&self) -> Vec<String> {
+        self.output.partial_snapshot().1
+    }
     fn failure(&self, error: Error, exit_code: Option<u32>, done: bool) -> Box<EndFailure> {
         let (stdio_log_path, last_log_lines) = self.output.partial_snapshot();
         Box::new(EndFailure {

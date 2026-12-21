@@ -109,7 +109,7 @@ class ProcEnded(TypedDict):
     pid: int
     exitCode: str
     exitCodeName: str
-    endClass: EndClass
+    endClass: NotRequired[EndClass]
     dumpPath: NotRequired[str]
     noDumpReason: NotRequired[DumpAbsence]
     stdioLogPath: str

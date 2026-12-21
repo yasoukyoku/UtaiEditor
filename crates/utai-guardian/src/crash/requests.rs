@@ -3,15 +3,17 @@
 //! process takes it.
 use std::{
     fmt::{self, Display, Formatter},
-    mem,
+    io, mem,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use utai_crash_format::{Announcement, PANIC_DUMPS_MAX, Trigger};
 use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
 
-/// The most requests that are kept for one process. One of ours asks for four panics and a crash.
-const KEPT_MAX: usize = 16;
+/// The most refused requests of one process that are kept, and so the most records of them. A process can ask without end.
+const REFUSED_MAX: usize = 16;
+/// A process whose panic is this old lives on. One that ends because of its panic needs a moment for that.
+pub const LIVES_ON: Duration = Duration::from_secs(5);
 
 /// One request, from its announcement on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,15 +24,21 @@ pub struct Request {
     pub outcome: Outcome,
     /// What becomes of it if nothing else does: a dump failed that may have been its own.
     suspicion: Option<Outcome>,
+    /// When the server was done with it.
+    done: Option<Instant>,
+    /// It has its record already. It did not wait for the end of the process.
+    pub recorded: bool,
 }
 
 impl Request {
-    fn new(announcement: Announcement, text: String, outcome: Outcome) -> Self {
+    pub fn new(announcement: Announcement, text: String, outcome: Outcome) -> Self {
         Self {
             announcement,
             text,
+            done: (outcome != Outcome::Accepted).then(Instant::now),
             outcome,
             suspicion: None,
+            recorded: false,
         }
     }
 
@@ -39,12 +47,21 @@ impl Request {
         self.outcome == Outcome::Accepted
     }
 
+    fn is_refused(&self) -> bool {
+        matches!(self.outcome, Outcome::Refused(_))
+    }
+
+    fn finish(&mut self, outcome: Outcome) {
+        self.outcome = outcome;
+        self.done = Some(Instant::now());
+    }
+
     /// Nothing else will become of it.
     fn confirm(&mut self) {
         if let Some(outcome) = self.suspicion.take()
             && self.is_open()
         {
-            self.outcome = outcome;
+            self.finish(outcome);
         }
     }
 }
@@ -60,6 +77,8 @@ pub enum Outcome {
         bytes: u64,
     },
     Failed(Failure),
+    /// The dump failed because the process ended meanwhile.
+    Interrupted(Failure),
 }
 
 /// Why the server wrote no dump although it could have.
@@ -172,19 +191,24 @@ impl Requests {
     /// never refused for them.
     pub fn accept(&self, announcement: Announcement, text: String) -> Result<(), Refusal> {
         let mut kept = self.lock();
-        // A client whose server ended sends the same bytes to the next one. That is no new request.
-        if let Some(known) = find(&mut kept, &announcement) {
+        // A client whose server ended sends the same bytes to the next one. That is no new request, unless this one has its
+        // dump or its record: then there will be two dumps, and each gets a record.
+        if let Some(known) = newest(&mut kept, &announcement) {
             if let Outcome::Refused(why @ Refusal::PanicLimit) = known.outcome {
                 return Err(why);
             }
-            known.outcome = Outcome::Accepted;
-            known.suspicion = None;
+            let again = Request::new(announcement, text, Outcome::Accepted);
+            if known.recorded || matches!(known.outcome, Outcome::Written { .. }) {
+                kept.push(again);
+            } else {
+                *known = again;
+            }
             return Ok(());
         }
         let panics = kept
             .iter()
             .filter(|request| request.announcement.trigger == Trigger::PanicHook)
-            .filter(|request| !matches!(request.outcome, Outcome::Refused(_)))
+            .filter(|request| !request.is_refused())
             .count();
         let verdict = match announcement.trigger {
             Trigger::PanicHook if panics >= PANIC_DUMPS_MAX as usize => Err(Refusal::PanicLimit),
@@ -201,27 +225,72 @@ impl Requests {
         keep(&mut self.lock(), request);
     }
 
-    /// Notes what came of an accepted request.
+    /// Notes what came of an accepted request that got no dump.
     pub fn finish(&self, announcement: &Announcement, outcome: Outcome) {
-        if let Some(request) = find(&mut self.lock(), announcement) {
-            request.outcome = outcome;
+        if let Some(request) = newest(&mut self.lock(), announcement) {
+            request.finish(outcome);
         }
         self.finished.notify_all();
     }
 
-    /// Notes what came of an accepted request, unless its dump is still to come.
+    /// Notes what came of an accepted request, unless its dump is still to come. The first suspicion stays, because the
+    /// process can end once it has its answer.
     pub fn suspect(&self, announcement: &Announcement, outcome: Outcome) {
-        if let Some(request) = find(&mut self.lock(), announcement) {
-            request.suspicion = Some(outcome);
+        if let Some(request) = newest(&mut self.lock(), announcement) {
+            request.suspicion.get_or_insert(outcome);
         }
     }
 
     /// The dump of this request is not to come any more.
     pub fn confirm(&self, announcement: &Announcement) {
-        if let Some(request) = find(&mut self.lock(), announcement) {
+        if let Some(request) = newest(&mut self.lock(), announcement) {
             request.confirm();
         }
         self.finished.notify_all();
+    }
+
+    /// Lets `publish` give the dump of an accepted request its name, and notes it. `None`: nobody takes the request any
+    /// more, because the record of the process says already that this dump was not finished. Then the dump gets no name.
+    pub fn written(
+        &self,
+        announcement: &Announcement,
+        bytes: u64,
+        publish: impl FnOnce() -> io::Result<String>,
+    ) -> Option<io::Result<String>> {
+        let mut kept = self.lock();
+        let request = newest(&mut kept, announcement)?;
+        let name = publish();
+        if let Ok(file) = &name {
+            let file = file.clone();
+            request.finish(Outcome::Written { file, bytes });
+            self.finished.notify_all();
+        }
+        Some(name)
+    }
+
+    /// Gives each panic once that the process has outlived. Its record cannot wait for an end that may come in days.
+    pub fn outlived(&self, now: Instant) -> Vec<Request> {
+        self.to_record(|request, done| {
+            request.announcement.trigger == Trigger::PanicHook
+                && now.saturating_duration_since(done) >= LIVES_ON
+        })
+    }
+
+    /// Gives each request once with which the server is done. For the process that nobody waits for.
+    pub fn done(&self) -> Vec<Request> {
+        self.to_record(|_, _| true)
+    }
+
+    fn to_record(&self, is_due: impl Fn(&Request, Instant) -> bool) -> Vec<Request> {
+        self.lock()
+            .iter_mut()
+            .filter(|request| !request.recorded)
+            .filter(|request| request.done.is_some_and(|done| is_due(request, done)))
+            .map(|request| {
+                request.recorded = true;
+                request.clone()
+            })
+            .collect()
     }
 
     /// Hands over the requests of a process that has ended, in the order in which they came. A dump that is still being
@@ -244,26 +313,24 @@ impl Requests {
     }
 }
 
-fn find<'a>(kept: &'a mut [Request], announcement: &Announcement) -> Option<&'a mut Request> {
+/// The last request with this announcement.
+fn newest<'a>(kept: &'a mut [Request], announcement: &Announcement) -> Option<&'a mut Request> {
     kept.iter_mut()
-        .find(|request| request.announcement == *announcement)
+        .rfind(|request| request.announcement == *announcement)
 }
 
-/// A process that asks without end pushes out what was refused first.
+/// Keeps a new request. What was accepted always stays, because its dump gets a record.
 fn keep(kept: &mut Vec<Request>, request: Request) {
-    if kept.len() >= KEPT_MAX {
-        let refused = kept
-            .iter()
-            .position(|request| matches!(request.outcome, Outcome::Refused(_)));
-        kept.remove(refused.unwrap_or(0));
+    let refused = kept.iter().filter(|kept| kept.is_refused()).count();
+    if !request.is_refused() || refused < REFUSED_MAX {
+        kept.push(request);
     }
-    kept.push(request);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io, sync::Arc, thread, time::Duration};
+    use std::{sync::Arc, thread};
 
     fn announcement(trigger: Trigger, request_time: u64) -> Announcement {
         Announcement {
@@ -350,18 +417,22 @@ mod tests {
         let taken = requests.take(Instant::now() + Duration::from_secs(20));
         writer.join().unwrap();
         assert_eq!(taken[0].outcome, written("late"));
-        // The waiter has been here.
-        requests.finish(&panic(2), written("too late"));
+        // The waiter has been here, and the record is written. So the dump gets no name.
+        let name = requests.written(&panic(2), 1, || panic!("nobody asks for its name"));
+        assert!(name.is_none());
         assert!(requests.take(Instant::now()).is_empty());
     }
 
     #[test]
     fn a_suspicion_holds_when_no_dump_comes() {
         let requests = Requests::default();
-        let failed = Outcome::Failed(Failure::new("test", &"it may have been this one"));
+        let failure = Failure::new("test", &"it may have been this one");
+        let failed = Outcome::Failed(failure.clone());
         for time in 0..4 {
             requests.accept(panic(time), String::new()).unwrap();
             requests.suspect(&panic(time), failed.clone());
+            // The process had its answer and ended, and then the dump of another one failed.
+            requests.suspect(&panic(time), Outcome::Interrupted(failure.clone()));
         }
         requests.confirm(&panic(0));
         requests.finish(&panic(1), written("p"));
@@ -376,18 +447,111 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_asks_without_end_keeps_what_was_not_refused() {
+    fn a_dump_has_its_name_before_anyone_can_take_the_request() {
+        let requests = Requests::default();
+        for time in [1, 2] {
+            requests.accept(panic(time), String::new()).unwrap();
+        }
+        let name = requests.written(&panic(1), 1, || Ok("a dump".into()));
+        assert_eq!(name.unwrap().unwrap(), "a dump");
+        let name = requests.written(&panic(2), 1, || Err(io::ErrorKind::NotFound.into()));
+        assert!(name.unwrap().is_err());
+        let taken = requests.take(Instant::now());
+        assert_eq!(taken[0].outcome, written("a dump"));
+        assert_eq!(taken[1].outcome, Outcome::Accepted);
+    }
+
+    #[test]
+    fn a_panic_that_the_process_outlived_is_given_out_once_and_stays_for_the_end() {
         let requests = Requests::default();
         let crash = announcement(Trigger::CrashHandler, 0);
-        requests.accept(crash, String::new()).unwrap();
-        for time in 1..100 {
-            requests.refuse(panic(time), String::new(), Refusal::UnknownProcess);
+        for asked in [crash, panic(1), panic(2)] {
+            requests.accept(asked, String::new()).unwrap();
         }
         requests.finish(&crash, written("c"));
+        requests.finish(&panic(1), written("p"));
+        requests.refuse(panic(3), String::new(), Refusal::NotInJob);
+        let now = Instant::now();
+        assert!(requests.outlived(now).is_empty());
+        let times = |requests: Vec<Request>| -> Vec<u64> {
+            let times = requests
+                .iter()
+                .map(|request| request.announcement.request_time);
+            times.collect()
+        };
+        // The end belongs to the crash, and the dump of the second panic is not finished.
+        assert_eq!(times(requests.outlived(now + LIVES_ON)), [1, 3]);
+        assert!(requests.outlived(now + 2 * LIVES_ON).is_empty());
+        let taken = requests.take(now);
+        let recorded: Vec<_> = taken.iter().map(|request| request.recorded).collect();
+        assert_eq!(recorded, [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_request_that_comes_again_is_the_same_one_and_no_second_try() {
+        let requests = Requests::default();
+        for time in 0..4 {
+            requests.accept(panic(time), String::new()).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                requests.accept(panic(4), String::new()),
+                Err(Refusal::PanicLimit)
+            );
+        }
+        // The first server failed with this one and finished that one, and both come to the next server.
+        let failure = Failure::new("test", &io::Error::from_raw_os_error(5));
+        let failed = Outcome::Failed(failure);
+        requests.finish(&panic(0), failed.clone());
+        requests.finish(&panic(1), written("first"));
+        for time in [0, 1] {
+            assert_eq!(requests.accept(panic(time), String::new()), Ok(()));
+        }
+        requests.finish(&panic(1), written("second"));
+        assert_eq!(requests.done().len(), 3);
+        // This one has a record of its failure when it comes again, and the dump needs one too.
+        requests.finish(&panic(0), failed.clone());
+        assert_eq!(requests.done().len(), 1);
+        requests.accept(panic(0), String::new()).unwrap();
+        requests.finish(&panic(0), written("third"));
+        assert_eq!(requests.done().len(), 1);
+        assert!(requests.done().is_empty());
         let taken = requests.take(Instant::now());
-        assert_eq!(taken.len(), KEPT_MAX);
-        assert_eq!(taken[0].outcome, written("c"));
-        assert_eq!(taken[KEPT_MAX - 1].announcement.request_time, 99);
+        let seen: Vec<_> = taken
+            .iter()
+            .map(|request| (request.announcement.request_time, &request.outcome))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0, &failed),
+                (1, &written("first")),
+                (2, &Outcome::Accepted),
+                (3, &Outcome::Accepted),
+                (4, &Outcome::Refused(Refusal::PanicLimit)),
+                (1, &written("second")),
+                (0, &written("third")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_process_that_asks_without_end_gets_a_limited_number_of_records_for_refusals_only() {
+        let requests = Requests::default();
+        let mut records = 0;
+        for time in 0..100 {
+            requests.refuse(panic(time), String::new(), Refusal::NotInJob);
+            records += requests.done().len();
+        }
+        assert_eq!(records, REFUSED_MAX);
+        // Each of these leaves a dump.
+        for time in 100..200 {
+            let crash = announcement(Trigger::CrashHandler, time);
+            requests.accept(crash, String::new()).unwrap();
+            requests.finish(&crash, written("c"));
+        }
+        assert_eq!(requests.done().len(), 100);
+        assert_eq!(requests.take(Instant::now()).len(), REFUSED_MAX + 100);
     }
 
     #[test]

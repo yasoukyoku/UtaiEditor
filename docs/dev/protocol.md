@@ -594,17 +594,24 @@ there; any other field that is absent is not known, as the end of a process that
 caught a panic and still runs. `dumpFile` is the name of the dump and not its
 path. A crash without a dump has `noDumpReason`, and in `noDumpDetail` an English
 text such as a failed call with its error number. An end without a crash code, a
-request or a dump gets no record. `ProcEnded` has the same reason; its `dumpPath`
-names the dump of the crash handler, or else the last dump of a panic. The
-guardian writes the dumps ([crash-capture.md](crash-capture.md)). Nothing writes
-these records or these two fields yet: this revision only describes them.
+request or a dump gets no record. `ProcEnded` has a `noDumpReason` if the process
+ended with a crash that left no dump. Its `dumpPath` names the dump of the crash
+handler, or else the last dump of a panic, which can be older than the end; so it
+can be there beside a reason. The guardian writes the dumps and the records
+([crash-capture.md](crash-capture.md)).
+
+`endClass` of `ProcEnded` is optional, because the five classes of ADR-0013 item
+12 have no place for every end: how to call an exit code that is neither 0 nor a
+crash is an open question there. A program that gives up and one that the Task
+Manager ends have such a code. The end then carries the code and no class
+([guardian.md](guardian.md)).
 
 | `noDumpReason` | Meaning |
 | --- | --- |
 | `noChannel` | The process had no channel to the crash server, or the server was down. |
 | `notRequested` | The channel was there, but no request for a dump came, for example because the process ended with a fast-fail, which runs no code in it. |
 | `refused` | The server refused the request. |
-| `interrupted` | A request was accepted, but no dump was finished before the process ended. |
+| `interrupted` | The process asked for a dump, but none was finished before it ended. |
 | `writeFailed` | Writing the dump failed. |
 | `notStarted` | The process never ran its own code: the loader ended it, for example with 0xC0000135 or 0xC0000142. |
 
