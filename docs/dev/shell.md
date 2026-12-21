@@ -20,6 +20,7 @@ document state. It is a client of core's pipe (see "Core" below).
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
 | `link.rs` | The connection to core, on a thread of its own: connects, says hello, checks the peer, hands core's messages to the main thread and connects again after a loss |
 | `log.rs` | Writes the shell's log file; describes every event and keeps the system's error texts out of it |
+| `crash.rs` | Logs what the start of crash capture did, and every panic |
 
 `docs/dev/protocol.md` describes the messages between a page and the shell.
 
@@ -38,6 +39,10 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
 - `UTAI_LOG_DIR` is the folder of the log files, an absolute path.
 - `UTAI_INSTANCE` names the shell in its hello and its log file (`shell` if it is not set). `UTAI_DIAG=1` passes the
   diagnostic methods on, in a build with the `diag` feature only.
+- `UTAI_CRASH_SOCKET` names the guardian's dump server ([crash-capture.md](crash-capture.md)). The shell runs without it.
+
+The first statement of `main` starts crash capture. A panic of any thread is logged as `shell.panic`, then asks for a
+dump and logs `crash.panicDump`, and then the standard library reports it and unwinds.
 
 The shell writes its own log, `<instance>.<run8>.<n>.jsonl`, in the line format of the other processes
 (`crates/utai-log`), with an error's code in `code`. Without a log folder or a valid run id, or when the file cannot be
@@ -46,9 +51,10 @@ the file does not take (`logError`). The engine and the report of a panic write 
 guardian keeps that stream in `<instance>.<run8>.stdio.<n>.log`. An error of the system is logged with its number and
 its kind, never with its text, which is in the language of Windows.
 
-The values of the WebView2 policies are logged first, as `shell.policies`, whether or not they are refused. A start that is
-refused before the engine runs (a policy, a variable, missing files) logs only `shell.refused` after that. Once the engine
-runs, it is checked before any page is loaded, and the result is logged as `shell.pinCheck`:
+The values of the WebView2 policies are logged first, as `shell.policies`, whether or not they are refused. Then comes
+`crash.capture`, with `crash.channelFailed` after it when the dump server is not there. A start that is refused before the
+engine runs (a policy, a variable, missing files) logs only `shell.refused` after that. Once the engine runs, it is
+checked before any page is loaded, and the result is logged as `shell.pinCheck`:
 
 | Exit code | Meaning |
 | --- | --- |

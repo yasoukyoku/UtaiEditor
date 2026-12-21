@@ -112,10 +112,11 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Eight of shell A's events cannot
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Eleven of shell A's events cannot
   occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
-  `relay.reentered`, `core.linkNotStarted`, and `window.notClosed`: Electron itself closes a window whose page calls
-  `window.close()`.
+  `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, and `crash.capture`, `crash.channelFailed` and
+  `crash.panicDump`. Electron itself closes a window whose page calls `window.close()`. The three `crash.*` events belong
+  to the crash client of our Rust programs, which this shell does not have; Electron has a crash reporter of its own.
 - `core.linkFailed` (error) says that the link's own code threw: the connection, its frames and messages, and the
   link, run from the stream's events, the callbacks of its writes, its timers, each attempt with the pipe module's open,
   and the calls with which the relay sends to core. Besides `message` it has `location`, the file, line and column

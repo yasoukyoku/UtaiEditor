@@ -112,10 +112,21 @@ impl PanicEvent<'_> {
 
 /// Reports every panic of this process from now on. `log` must not panic: a panic inside the hook ends the process.
 pub fn report_panics(log: impl Fn(PanicEvent<'_>) + Send + Sync + 'static, then: AfterPanic) {
+    report_cleaned_panics(str::to_owned, log, then);
+}
+
+/// [`report_panics`] for a process that keeps something out of the texts: the log and the dump server get what `clean`
+/// makes of them. `clean` must not panic either.
+pub fn report_cleaned_panics(
+    clean: fn(&str) -> String,
+    log: impl Fn(PanicEvent<'_>) + Send + Sync + 'static,
+    then: AfterPanic,
+) {
     let previous = (then == AfterPanic::PreviousHook).then(take_hook);
     set_hook(Box::new(move |info| {
-        let message = info.payload_as_str().unwrap_or("panic without message");
-        let dump = plan(message);
+        let text = info.payload_as_str().unwrap_or("panic without message");
+        let dump = plan(text);
+        let message = &clean(text);
         log(PanicEvent::Panicked {
             message,
             location: info.location().map(ToString::to_string),

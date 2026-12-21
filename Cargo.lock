@@ -4076,15 +4076,19 @@ dependencies = [
 name = "utai-shell-tauri"
 version = "0.0.0"
 dependencies = [
+ "minidumper",
  "serde_json",
  "tauri",
  "tauri-build",
+ "utai-crash",
+ "utai-crash-format",
  "utai-ipc",
  "utai-log",
  "utai-protocol",
  "utai-storage",
  "webview2-com",
  "windows",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

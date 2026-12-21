@@ -23,7 +23,8 @@ use std::{
 };
 use support::{Answer, TestServer, socket_path};
 use utai_crash::{
-    AfterPanic, PanicEvent, SOCKET_VARIABLE, Start, recoverable, report_panics, start,
+    AfterPanic, PanicEvent, SOCKET_VARIABLE, Start, recoverable, report_cleaned_panics,
+    report_panics, start,
 };
 use utai_crash_format::{
     Announcement, PANIC_DUMP_CODE, PANIC_DUMPS_MAX, TICKS_PER_MS, Trigger, filetime, read_dump,
@@ -48,7 +49,10 @@ fn child() {
         }
         _ => AfterPanic::Return,
     };
-    report_panics(log, then);
+    match mode.as_str() {
+        "cleaned" => report_cleaned_panics(|_| "clean".to_owned(), log, then),
+        _ => report_panics(log, then),
+    }
     match mode.as_str() {
         "exit" => {
             println!("{MARK}{}", thread_id());
@@ -99,7 +103,7 @@ fn child() {
             // SAFETY: The write is the crash that the test wants.
             unsafe { ptr::write_volatile(black_box(8_usize) as *mut u32, 1) };
         }
-        "cannotUnwind" => cannot_unwind(),
+        "cannotUnwind" | "cleaned" => cannot_unwind(),
         "cannotUnwindInRegion" => {
             let _ = recoverable(|| cannot_unwind());
         }
@@ -338,6 +342,18 @@ fn a_panic_that_cannot_unwind_asks_once() {
         [("first", "asked"), (CANNOT_UNWIND, "alreadyAsked")]
     );
     assert_eq!(texts, ["first"]);
+}
+
+/// The second call of the hook is still known by the text that the core library gave it.
+#[test]
+fn a_cleaned_text_is_the_one_in_the_log_and_at_the_server() {
+    let (logged, texts) = with_server("cleaned", 1);
+    assert_eq!(logged.ended.code(), FAST_FAIL);
+    assert_eq!(
+        logged.plans(),
+        [("clean", "asked"), ("clean", "alreadyAsked")]
+    );
+    assert_eq!(texts, ["clean"]);
 }
 
 /// Nobody gets an error from such a region, because the process ends.

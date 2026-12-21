@@ -75,10 +75,17 @@ tries again; a path that can name no socket is not tried again. A process withou
 | `UtaiEditor.exe`, the guardian | After `guardian.started` | What the standard library does |
 | `utai-core` | After `core.started` | Exit code 101 ([core.md](core.md)) |
 | `audio` | After `audio.started` | An error in a recoverable region, the end of the connection on one of its two threads, exit code 101 elsewhere ([audio.md](audio.md)) |
+| `utai-ui` of shell A | After `shell.policies` | What the standard library does ([shell.md](shell.md)) |
 | `test-child` | On stderr, only when something is missing | What the standard library does ([below](#the-test-child)) |
 
 The guardian gives no socket, because it writes the dumps of the others and has nobody to write its own: its `leavesDumps`
 is false, and `guardian.panic` always says `noChannel`.
+
+Nothing that the WebView2 loader does was seen to change this. It was measured in a test program that calls `start` and
+then makes the environment of runtime 158 as shell A does, which loads `EmbeddedBrowserWebView.dll` and starts no
+process. Afterwards the error mode, the unhandled exception filter and the handlers of the C runtime were the same, and
+each kind of crash of the table below made the same request and ended with the same code as without the loader. What a
+controller and a window add in the shell itself is not measured.
 
 ### In a crash
 
@@ -152,7 +159,11 @@ The request has a connection of its own, so the waiting connection stays for a c
 crash-handler's `simulate_exception`, which would run the callback.
 
 The other threads run on while the hook waits, and the end of the process would take the dump away. So core and audio,
-when their work ends in that time, wait for the hook. A panic that ends the process still ends it, with 101.
+when their work ends in that time, wait for the hook. A panic that ends the process still ends it, with 101. Shell A does
+not wait: if its main window closes in that time, the dump is lost.
+
+`report_cleaned_panics` is `report_panics` for a process that keeps something out of the texts. Shell A takes the text of
+Windows out, which is in the language of the user, so it is neither in the shell's log nor in the announcement.
 
 | `dump` | Meaning |
 | --- | --- |

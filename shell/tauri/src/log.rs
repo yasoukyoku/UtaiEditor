@@ -39,30 +39,27 @@ fn file(var: impl Fn(&str) -> Option<String>) -> Result<Logger, String> {
         .map_err(|error| english(&error))
 }
 
-/// Logs a panic of any thread before the usual report of it goes to stderr. What happens next does not change.
-pub fn report_panics() {
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let message = info.payload_as_str().unwrap_or("panic without message");
-        let location = info.location().map(ToString::to_string);
-        event(
-            "shell.panic",
-            json!({"message": without_system_text(message), "location": location}),
-        );
-        report(info);
-    }));
+pub fn event(name: &str, fields: Value) {
+    put(name, None, fields);
 }
 
-pub fn event(name: &str, fields: Value) {
-    if let Some(line) = write(LOG.get(), name, fields) {
+/// For an event whose level depends on what happened.
+pub fn event_at(name: &str, level: Level, fields: Value) {
+    put(name, Some(level), fields);
+}
+
+fn put(name: &str, level: Option<Level>, fields: Value) {
+    if let Some(line) = write(LOG.get(), name, level, fields) {
         // A closed stderr must not stop the shell, so a failed write is ignored; eprintln! would panic.
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
 }
 
-/// Writes the event to the log file, or gives the line back that has to go to stderr instead.
-fn write(log: Option<&Logger>, name: &str, fields: Value) -> Option<String> {
-    let (level, message) = describe(name);
+/// Writes the event to the log file, or gives the line back that has to go to stderr instead. Without a level it has
+/// the one of `describe`.
+fn write(log: Option<&Logger>, name: &str, level: Option<Level>, fields: Value) -> Option<String> {
+    let (usual, message) = describe(name);
+    let level = level.unwrap_or(usual);
     let code = fields.pointer("/error/code").and_then(Value::as_str);
     let map = fields.as_object().cloned().unwrap_or_else(|| {
         let mut map = Map::new();
@@ -89,6 +86,12 @@ fn describe(name: &str) -> (Level, &'static str) {
             "The shell has no log file; its lines go to the standard error stream.",
         ),
         "shell.panic" => (Error, "A thread of the shell panicked."),
+        "crash.capture" => (Info, "The shell prepared for a crash."),
+        "crash.channelFailed" => (
+            Error,
+            "The shell could not connect to the dump server and runs without it.",
+        ),
+        "crash.panicDump" => (Info, "The request for the dump of a panic ended."),
         "shell.failed" => (
             Error,
             "The shell ends because a window or the engine failed.",
@@ -202,11 +205,11 @@ mod tests {
         let log = logger(&folder.0.join("logs"), Some("shell-a")).unwrap();
         let error = crate::coded("SHELL_WINDOW_FAILED", "no window");
         assert_eq!(
-            write(Some(&log), "shell.failed", json!({"error": error})),
+            write(Some(&log), "shell.failed", None, json!({"error": error})),
             None
         );
         assert_eq!(
-            write(Some(&log), "page.batchesLost", json!({"count": 2})),
+            write(Some(&log), "page.batchesLost", None, json!({"count": 2})),
             None
         );
 
@@ -229,7 +232,7 @@ mod tests {
 
     #[test]
     fn without_a_file_the_line_goes_to_stderr() {
-        let line = write(None, "window.opened", json!({"window": "w1"})).unwrap();
+        let line = write(None, "window.opened", None, json!({"window": "w1"})).unwrap();
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["evt"], "window.opened");
         assert_eq!(line["f"]["window"], "w1");
@@ -238,7 +241,7 @@ mod tests {
         let folder = Folder::new("refused");
         let log = logger(&folder.0, None).unwrap();
         // A field name that is not ASCII is refused by the log; the line must not be lost with it.
-        let line = write(Some(&log), "window.opened", json!({"\u{00e9}": 1})).unwrap();
+        let line = write(Some(&log), "window.opened", None, json!({"\u{00e9}": 1})).unwrap();
         let line: Value = serde_json::from_str(&line).unwrap();
         assert!(line["logError"].is_string(), "{line}");
     }
@@ -289,6 +292,7 @@ mod tests {
     fn every_event_of_the_shell_is_described() {
         let sources = [
             include_str!("core_relay.rs"),
+            include_str!("crash.rs"),
             include_str!("engine.rs"),
             include_str!("hop.rs"),
             include_str!("link.rs"),
@@ -305,7 +309,7 @@ mod tests {
         names.extend([SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED]);
         for source in sources {
             let code = source.split("#[cfg(test)]").next().unwrap();
-            for call in ["event(", "log("] {
+            for call in ["event(", "event_at(", "log("] {
                 let literal = |after: &'static str| after.trim_start().strip_prefix('"');
                 let after = code.split(call).skip(1).filter_map(literal);
                 names.extend(after.filter_map(|text| text.split('"').next()));
