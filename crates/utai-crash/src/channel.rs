@@ -49,9 +49,14 @@ impl Link {
         }
     }
 
+    /// Where the server is, for a request over another connection. `None`: this process has no server.
+    pub(crate) fn address(&self) -> Option<&Address> {
+        self.address.get()
+    }
+
     /// Asks for a dump over the waiting connection. Runs inside a crash: no allocation, no lock, no text.
     pub(crate) fn request(&self, frame: &[u8], wait_ms: u32) -> DumpOutcome {
-        let Some(address) = self.address.get() else {
+        let Some(address) = self.address() else {
             return DumpOutcome::NoChannel;
         };
         let waiting = Connection::from_raw(self.waiting.swap(INVALID_SOCKET, Ordering::AcqRel));

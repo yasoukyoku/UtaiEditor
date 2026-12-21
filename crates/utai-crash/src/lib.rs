@@ -2,9 +2,11 @@
 //! Crash capture inside each Rust process of ours (docs/dev/crash-capture.md).
 //!
 //! [`start`] is the first call in `main`. It sets the error mode, attaches the callback that runs in a crash and connects
-//! to the guardian's dump server. A crash then asks the server for a dump and waits for it.
+//! to the guardian's dump server. A crash then asks the server for a dump and waits for it. [`report_panics`] does the
+//! same for a panic, which [`recoverable`] can except.
 //!
-//! This crate writes no log: every program has its own. [`start`] gives a report to write there.
+//! This crate writes no log: every program has its own. [`start`] gives a report to write there, and the panic hook hands
+//! over its events.
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![cfg_attr(
     not(test),
@@ -19,12 +21,14 @@
 mod channel;
 mod connection;
 mod handler;
+mod panics;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;
 
 pub use channel::DUMP_WAIT_MS;
 pub use connection::{Connection, DumpOutcome, Probe};
+pub use panics::{AfterPanic, DumpPlan, PanicEvent, recoverable, report_panics};
 
 use serde_json::{Value, json};
 use std::{env, ffi::OsString};

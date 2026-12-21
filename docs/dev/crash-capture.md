@@ -65,7 +65,8 @@ without an exception, a pid or a thread list is not refused; those facts are the
 false, that is, when something that was asked for is missing. `leavesDumps` says in one word whether a crash that reaches
 the callback would leave a dump.
 
-No program calls `start` yet.
+No program calls `start` or `report_panics` yet. The audio process already marks its recoverable regions
+([audio.md](audio.md)).
 
 ### In a crash
 
@@ -116,14 +117,51 @@ thread and the threads of the standard library keep about 20 KB back for a stack
 starts keeps nothing back. The callback works there too as a rule, but when no server listens and it has to connect, a
 debug build now and then overflows a second time. The process then ends with 0xC0000005.
 
+### In a panic
+
+`report_panics` installs the panic hook of a process. The hook runs on the thread that panicked, before its stack unwinds:
+
+1. It hands the record to the log of the process: the event `<role>.panic` with `message`, `location`, `thread` and
+   `dump`. This comes first, so that it is there whatever happens then.
+2. If `dump` is `asked`, it asks for a dump with the text of the panic and `PANIC_DUMP_CODE`, waits at most `DUMP_WAIT_MS`
+   and logs `crash.panicDump` with `outcome` and `ms`.
+3. It ends the process, returns, or calls the hook that was there before, as the process chose. It does not end the
+   process for a panic in a recoverable region.
+
+The request has a connection of its own, so the waiting connection stays for a crash. The hook does not use
+crash-handler's `simulate_exception`, which would run the callback.
+
+| `dump` | Meaning |
+| --- | --- |
+| `asked` | The hook asks for a dump |
+| `recoverable` | The panic is in a region of `recoverable`, which turns it into an error |
+| `alreadyAsked` | The hook runs a second time for a panic that ends the process, and asked the first time |
+| `limitReached` | The process asked `PANIC_DUMPS_MAX` times |
+| `noChannel` | The process has no dump server |
+
+A panic that cannot unwind, for example out of an `extern "system"` function, calls the hook twice, with the text of the
+core library the second time. Only one of the two calls asks. It is the second one when the first was in a recoverable
+region, because the process ends and nobody gets an error.
+
+One case is told wrong: `resume_unwind` raises a panic without calling the hook. When such a panic cannot unwind and the
+thread asked for a dump of an older one that was caught, the only call of the hook says `alreadyAsked`, and the panic
+that ends the process leaves no dump.
+
+What ends the process after such a panic is seen on its own. The standard library uses a fast-fail, which leaves no dump:
+that of the panic is the only one. A panic that leaves a `drop` while the stack unwinds ends in the `abort` of the C
+runtime, which is a crash like any other: each of the two panics asks for a dump, and so does the crash.
+
+`recoverable` is `catch_unwind` with this mark. It counts for the thread only: a thread that is started inside a region is
+not in it. Other uses of `catch_unwind` mark nothing.
+
 ### Tests
 
 The tests use minidumper's own server, with answers that each test chooses: a dump, none, a late answer, or an end without
-an answer. `tests/crash_client.rs` starts itself again as a child that crashes. Such a child sets the error mode before
-anything else, with `start` or without it, so that it leaves no report of Windows on a developer's machine. A child that
-corrupts its heap is a fresh copy of the program, because Windows changes the heap of a program that did so three times in
-an hour. The build script links the test programs of the package like the shipped ones ([building.md](building.md)) and
-changes nothing for a program that uses the crate.
+an answer. `tests/crash_client.rs` and `tests/panics.rs` start themselves again as a child that crashes or panics. Such a
+child sets the error mode before anything else, with `start` or without it, so that it leaves no report of Windows on a
+developer's machine. A child that corrupts its heap is a fresh copy of the program, because Windows changes the heap of a
+program that did so three times in an hour. The build script links the test programs of the package like the shipped ones
+([building.md](building.md)) and changes nothing for a program that uses the crate.
 
 A socket's path has at most 107 bytes. The tests put theirs into the temporary folder and into the target folder of cargo
 and say so when one is too long.

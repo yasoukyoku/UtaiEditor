@@ -25,6 +25,7 @@ serde_json.workspace = true
 utai-audio-decode = { path = "../utai-audio-decode" }
 utai-audio-device = { path = "../utai-audio-device" }
 utai-audio-wav = { path = "../utai-audio-wav" }
+utai-crash = { path = "../utai-crash" }
 utai-errors = { path = "../utai-errors" }
 utai-ipc = { path = "../utai-ipc" }
 utai-log = { path = "../utai-log" }

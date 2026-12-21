@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Processes that really crash, each with its request to minidumper's server in this process.
-//!
-//! The crashing process is this test program, started again. Before anything else it gets the error mode of our programs,
-//! from `start` or, without the client, by itself. So no test leaves a report of Windows on a developer's machine.
 #![deny(clippy::undocumented_unsafe_blocks)]
+#[path = "support/children.rs"]
+mod children;
 mod support;
 
+use children::{
+    ACCESS_VIOLATION, FAST_FAIL, Folder, MARK, MODE, assert_error_mode, child_command,
+    child_command_of, run, sockets, thread_id,
+};
 use serde_json::{Value, json};
 use std::{
     arch::asm,
     ffi::OsString,
     fs::{self, File},
     hint::black_box,
-    io::Read,
-    os::windows::io::AsRawHandle,
-    path::{Path, PathBuf},
-    process::{self, Command, ExitStatus, Stdio},
-    ptr,
+    path::PathBuf,
+    process, ptr,
     sync::atomic::{AtomicU32, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -24,19 +24,11 @@ use std::{
 use support::{Answer, DEADLINE, TestServer, socket_path};
 use utai_crash::{Channel, DUMP_WAIT_MS, ERROR_MODE, SOCKET_VARIABLE, Start, start};
 use utai_crash_format::{Announcement, TICKS_PER_MS, Trigger, filetime, read_dump};
-use windows_sys::Win32::{
-    Foundation::FILETIME,
-    System::{
-        Diagnostics::Debug::{GetErrorMode, SEM_NOGPFAULTERRORBOX, SetErrorMode},
-        Memory::{GetProcessHeap, HeapAlloc, HeapFree},
-        Threading::{GetCurrentThreadId, GetProcessTimes},
-    },
+use windows_sys::Win32::System::{
+    Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode},
+    Memory::{GetProcessHeap, HeapAlloc, HeapFree},
 };
 
-/// Tells the program what it is to do as a child.
-const MODE: &str = "UTAI_CRASH_TEST_CHILD";
-/// Starts the line that a child writes for the test.
-const MARK: &str = "child: ";
 /// Leaves the client out, to see how the process ends without it.
 const BARE: &str = "bare ";
 /// Names the file whose appearance lets the second thread of a child crash.
@@ -75,9 +67,7 @@ fn child() {
             } else {
                 start(Start::from_environment());
             }
-            // A child of which Windows would make a report does not crash.
-            // SAFETY: The call has no conditions.
-            assert_eq!(unsafe { GetErrorMode() }, 0x8003);
+            assert_error_mode();
             crash(trigger);
             panic!("the process survived {trigger}");
         }
@@ -86,8 +76,7 @@ fn child() {
 
 /// Says which thread is about to crash.
 fn announce_thread() {
-    // SAFETY: The call has no conditions.
-    println!("{MARK}{}", unsafe { GetCurrentThreadId() });
+    println!("{MARK}{}", thread_id());
 }
 
 fn crash(trigger: &str) {
@@ -151,142 +140,21 @@ fn corrupt_heap() {
     }
 }
 
-fn child_command_of(program: &Path, mode: &str) -> Command {
-    let mut command = Command::new(program);
-    command
-        .args(["--exact", "child", "--nocapture"])
-        .env(MODE, mode)
-        .env_remove(SOCKET_VARIABLE);
-    command
-}
-
-fn child_command(mode: &str) -> Command {
-    child_command_of(&std::env::current_exe().unwrap(), mode)
-}
-
-/// How a child ended.
-struct Ended {
-    pid: u32,
-    started: u64,
-    status: ExitStatus,
-    time: Duration,
-    /// What it wrote for the test.
-    said: Vec<String>,
-}
-
-impl Ended {
-    fn code(&self) -> u32 {
-        self.status.code().unwrap().cast_unsigned()
+/// The program of a child that corrupts its heap. Windows changes how the heap of a program works that did so three times
+/// in an hour, and it tells programs apart by their path. So each such child is a copy that never ran.
+fn program(folder: &Folder, trigger: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let program = std::env::current_exe().unwrap();
+    if trigger != "heapCorruption" {
+        return program;
     }
-
-    fn thread(&self) -> u32 {
-        self.said[0].parse().unwrap()
-    }
-}
-
-fn run(mut command: Command) -> Ended {
-    let begin = Instant::now();
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: The handle is open as long as the child, and the four structures are live and writable.
-    let known = unsafe {
-        GetProcessTimes(
-            child.as_raw_handle(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )
-    };
-    assert_ne!(known, 0);
-    // A child writes less than a pipe holds.
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if begin.elapsed() > DEADLINE {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("the child did not end within {DEADLINE:?}");
-        }
-        thread::sleep(Duration::from_millis(5));
-    };
-    let time = begin.elapsed();
-    let mut output = String::new();
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_string(&mut output)
-        .unwrap();
-    let said = output
-        .lines()
-        .filter_map(|line| Some(line.split_once(MARK)?.1.to_owned()))
-        .collect();
-    Ended {
-        pid: child.id(),
-        started: u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime),
-        status,
-        time,
-        said,
-    }
-}
-
-/// A folder for one test, which goes with it.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "crash-client-{}-{}",
-            process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        fs::create_dir(&folder).unwrap();
-        Self(folder)
-    }
-
-    /// The program of a child that corrupts its heap. Windows changes how the heap of a program works that did so three
-    /// times in an hour, and it tells programs apart by their path. So each such child is a copy that never ran.
-    fn program(&self, trigger: &str) -> PathBuf {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let program = std::env::current_exe().unwrap();
-        if trigger != "heapCorruption" {
-            return program;
-        }
-        let copy = self.0.join(format!(
-            "heap-{}-{}.exe",
-            process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::copy(program, &copy).unwrap();
-        copy
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        // A scanner can hold a new file for a moment.
-        for _ in 0..100 {
-            if fs::remove_dir_all(&self.0).is_ok() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        eprintln!("{} could not be removed", self.0.display());
-    }
-}
-
-/// Where the sockets go: their paths have to be short.
-fn sockets() -> &'static Path {
-    Path::new(env!("CARGO_TARGET_TMPDIR"))
+    let copy = folder.0.join(format!(
+        "heap-{}-{}.exe",
+        process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::copy(program, &copy).unwrap();
+    copy
 }
 
 fn now() -> u64 {
@@ -298,7 +166,7 @@ fn now() -> u64 {
 /// one there is exactly one dump, and it shows the crash.
 fn crashes(trigger: &str, exit_code: u32, exception_code: u32) {
     let folder = Folder::new();
-    let command = |mode: &str| child_command_of(&folder.program(trigger), mode);
+    let command = |mode: &str| child_command_of(&program(&folder, trigger), mode);
 
     let bare = run(command(&format!("{BARE}{trigger}")));
     assert_eq!(bare.code(), exit_code, "without the client");
@@ -316,6 +184,7 @@ fn crashes(trigger: &str, exit_code: u32, exception_code: u32) {
     let crashed = run(with_server);
     let after = now();
     assert_eq!(crashed.code(), exit_code, "with a server");
+    let thread: u32 = crashed.said[0].parse().unwrap();
     let seen = server.seen();
     assert_eq!(seen.failed, [""; 0]);
     assert_eq!(seen.requests, 1);
@@ -328,7 +197,7 @@ fn crashes(trigger: &str, exit_code: u32, exception_code: u32) {
         Announcement {
             trigger: Trigger::CrashHandler,
             pid: crashed.pid,
-            thread_id: crashed.thread(),
+            thread_id: thread,
             process_start_time: crashed.started,
             request_time: announced.request_time,
             exception_code,
@@ -343,14 +212,10 @@ fn crashes(trigger: &str, exit_code: u32, exception_code: u32) {
     };
     let facts = read_dump(&mut File::open(dump).unwrap()).unwrap();
     assert_eq!(facts.pid, Some(crashed.pid));
-    assert_eq!(facts.thread_id, Some(crashed.thread()));
+    assert_eq!(facts.thread_id, Some(thread));
     assert_eq!(facts.exception_code, Some(exception_code));
-    assert!(facts.threads.contains(&crashed.thread()));
+    assert!(facts.threads.contains(&thread));
 }
-
-const ACCESS_VIOLATION: u32 = 0xC000_0005;
-/// STATUS_STACK_BUFFER_OVERRUN, how a fast-fail ends a process and with it the abort of the C runtime.
-const FAST_FAIL: u32 = 0xC000_0409;
 
 #[test]
 fn access_violation() {

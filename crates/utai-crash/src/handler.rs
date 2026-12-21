@@ -67,19 +67,34 @@ fn report_crash(link: &Link, crash: &CrashContext) -> DumpOutcome {
     // First, because a library may have changed the mode since the start (ADR-0027 item 1).
     // SAFETY: The call has no conditions.
     unsafe { SetErrorMode(ERROR_MODE) };
-    let announcement = Announcement {
-        trigger: Trigger::CrashHandler,
-        pid: crash.process_id,
-        thread_id: crash.thread_id,
-        process_start_time: PROCESS_START.load(Ordering::Relaxed),
-        request_time: now(),
-        exception_code: crash.exception_code.cast_unsigned(),
-    };
+    let announcement = announcement(
+        Trigger::CrashHandler,
+        crash.process_id,
+        crash.thread_id,
+        crash.exception_code.cast_unsigned(),
+    );
     let frame = crash_frame(
         &announcement,
         crash.exception_pointers.expose_provenance() as u64,
     );
     link.request(&frame, DUMP_WAIT_MS)
+}
+
+/// The announcement of a request that this process makes now.
+pub(crate) fn announcement(
+    trigger: Trigger,
+    pid: u32,
+    thread_id: u32,
+    exception_code: u32,
+) -> Announcement {
+    Announcement {
+        trigger,
+        pid,
+        thread_id,
+        process_start_time: PROCESS_START.load(Ordering::Relaxed),
+        request_time: now(),
+        exception_code,
+    }
 }
 
 /// The time as a FILETIME.

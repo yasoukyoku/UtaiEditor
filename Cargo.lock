@@ -3911,6 +3911,7 @@ dependencies = [
  "utai-audio-decode",
  "utai-audio-device",
  "utai-audio-wav",
+ "utai-crash",
  "utai-errors",
  "utai-ipc",
  "utai-log",
