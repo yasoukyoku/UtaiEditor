@@ -108,7 +108,7 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
 }
 
 #[test]
-fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_stacked_reload() {
+fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_the_cases() {
     let absent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("cli-case-{}", std::process::id()))
         .join("absent");
@@ -129,6 +129,7 @@ fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_stacked_reloa
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.contains("could not begin"), "{text}");
         assert!(text.contains("stacked-reload"), "{text}");
+        assert!(text.contains("renderer-crash"), "{text}");
         assert!(!text.contains("app root"), "{text}");
         assert!(!text.contains(&absent_text));
         assert!(!text.contains(&absent_text.replace('\\', "/")));

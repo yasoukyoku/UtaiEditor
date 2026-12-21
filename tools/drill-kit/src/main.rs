@@ -11,8 +11,8 @@ use utai_drill_kit::{
 };
 
 const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
-const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|held-reload|held-close|stacked-reload --app-root ROOT [--shell tauri|electron]";
-const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, held-reload, held-close or stacked-reload";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload --app-root ROOT [--shell tauri|electron]";
+const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close or stacked-reload";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
     use std::{collections::BTreeMap, fs, io::Write};
@@ -188,9 +188,10 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     }
     // The case is known before the layout is read, so that a wrong case is refused the same way in every root.
     let case = match case {
-        Some(case @ ("browser" | "renderer" | "held-reload" | "held-close" | "stacked-reload")) => {
-            case
-        }
+        Some(
+            case @ ("browser" | "renderer" | "renderer-crash" | "held-reload" | "held-close"
+            | "stacked-reload"),
+        ) => case,
         _ => return Err(ENGINE_CASES.into()),
     };
     let root = root.ok_or("arguments: engine requires --app-root ROOT")?;
@@ -214,6 +215,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     let outcome = match case {
         "browser" => utai_drill_kit::engine::run_browser(&root, &layout),
         "renderer" => utai_drill_kit::engine::run_renderer(&root, &layout),
+        "renderer-crash" => utai_drill_kit::crash::run(&root, &layout),
         "stacked-reload" => utai_drill_kit::stacked::run(&root, &stand_in()?, &layout),
         _ => utai_drill_kit::held::run(&root, &stand_in()?, &layout, case == "held-reload"),
     }
@@ -228,7 +230,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     );
     if let Some(checks) = outcome.result["checks"].as_array() {
         for check in checks {
-            // The stacked case names the round, its order and the window of each check.
+            // The stacked case names the round, its order and the window of each check, the crash case the window.
             println!("{}", utai_drill_kit::check_line(check));
         }
     }

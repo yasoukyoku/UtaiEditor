@@ -190,9 +190,9 @@ pub fn pins(lines: &[Line], root: &str, version: &str, rule: &PinRule) -> (Vec<C
 }
 
 /// The checks of the shell's engine in the log of one start: the pins, and for shell B, whose pin rule is its data
-/// folder, `accessibility` beside them. The log judgement of the application runs and the engine cases, the held cases
-/// and each stacked round all ask through this one function, so that its test covers what each of them asks; that
-/// the held cases and the stacked rounds call it shows only in their live runs.
+/// folder, `accessibility` beside them. The log judgement of the application runs and the engine cases, the crash case,
+/// the held cases and each stacked round all ask through this one function, so that its test covers what each of them
+/// asks; that the crash case, the held cases and the stacked rounds call it shows only in their live runs.
 pub fn engine_checks(
     lines: &[Line],
     root: &str,

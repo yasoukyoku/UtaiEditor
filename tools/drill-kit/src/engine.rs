@@ -3,7 +3,7 @@
 use crate::{
     Check, Error, Status, application::BrowserRule, processes::Identity, shell_layout::Layout,
 };
-use utai_harness::{logs::Line, verdict};
+use utai_harness::{audit, logs::Line, verdict};
 
 pub fn command_type(command: &str) -> Option<String> {
     command
@@ -548,6 +548,55 @@ fn run_case(
         result => result,
     }
 }
+/// The final logs and the streams of a start with core, audio and shell, for `audit::check`. The engine cases and the
+/// crash case share it.
+pub(crate) fn process_output(
+    root: &std::path::Path,
+    app: &utai_harness::run::App,
+    wait: &utai_harness::Deadline,
+) -> utai_harness::Result<(Vec<audit::ProcessLog>, Vec<audit::Streams>)> {
+    let mut process_logs = Vec::new();
+    let mut streams = vec![
+        audit::guardian_stream(root, "stdout", &app.folder.run, wait)?,
+        audit::guardian_stream(root, "stderr", &app.folder.run, wait)?,
+    ];
+    for (name, event) in [
+        ("guardian", "guardian.started"),
+        ("core", "core.started"),
+        ("audio", "audio.started"),
+        ("shell", "shell.policies"),
+    ] {
+        let own = utai_harness::logs::read(
+            &root.join("logs"),
+            name,
+            &app.folder.run,
+            app.final_completion(name),
+            wait,
+        )?;
+        process_logs.push(audit::process_log(
+            root,
+            name,
+            event,
+            &app.folder.run,
+            own,
+            wait,
+        )?);
+        if name != "guardian" {
+            streams.push(audit::child_stream(
+                root,
+                name,
+                &app.folder.run,
+                if name == "shell" {
+                    audit::StreamPolicy::Shell
+                } else {
+                    audit::StreamPolicy::Empty
+                },
+                wait,
+            )?);
+        }
+    }
+    Ok((process_logs, streams))
+}
 fn run_browser_inner(
     root: &std::path::Path,
     did_start: &mut bool,
@@ -568,7 +617,7 @@ fn run_browser_inner(
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use utai_harness::{
-        Deadline, audit,
+        Deadline,
         client::Client,
         end,
         members::{ExpectedProgram, HeldMembers},
@@ -1122,46 +1171,7 @@ fn run_browser_inner(
     );
     let lines = app.all_logs(&cleanup)?;
     checks.push(app_judge::ordinary_audio(&lines));
-    let mut process_logs = Vec::new();
-    let mut streams = vec![
-        audit::guardian_stream(&root, "stdout", &app.folder.run, &cleanup)?,
-        audit::guardian_stream(&root, "stderr", &app.folder.run, &cleanup)?,
-    ];
-    for (name, event) in [
-        ("guardian", "guardian.started"),
-        ("core", "core.started"),
-        ("audio", "audio.started"),
-        ("shell", "shell.policies"),
-    ] {
-        let own = utai_harness::logs::read(
-            &root.join("logs"),
-            name,
-            &app.folder.run,
-            app.final_completion(name),
-            &cleanup,
-        )?;
-        process_logs.push(audit::process_log(
-            &root,
-            name,
-            event,
-            &app.folder.run,
-            own,
-            &cleanup,
-        )?);
-        if name != "guardian" {
-            streams.push(audit::child_stream(
-                &root,
-                name,
-                &app.folder.run,
-                if name == "shell" {
-                    audit::StreamPolicy::Shell
-                } else {
-                    audit::StreamPolicy::Empty
-                },
-                &cleanup,
-            )?);
-        }
-    }
+    let (process_logs, streams) = process_output(&root, &app, &cleanup)?;
     let filtered: Vec<_> = lines
         .iter()
         .filter(|line| {

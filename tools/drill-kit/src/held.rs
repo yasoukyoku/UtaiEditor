@@ -169,7 +169,7 @@ pub fn run(
 /// Runs a case's own function and keeps its evidence when it fails or panics after the start: a `STEP_FAILED`
 /// result with the processes that remain below ROOT, written to the media folder unless the case wrote one there.
 /// `prefix` begins the names of the deadline steps and `subject` names the case in the messages; `identity` holds the
-/// keys that name the case in the result. The held and stacked cases share it.
+/// keys that name the case in the result. The held, stacked and crash cases share it.
 pub(crate) fn keep_evidence(
     root: &std::path::Path,
     layout: &Layout,
