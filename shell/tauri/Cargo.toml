@@ -17,7 +17,9 @@ diag = []
 
 [dependencies]
 serde_json.workspace = true
-tauri = { version = "=2.13.0", default-features = false, features = ["wry"] }
+# Without custom-protocol, which only the command line of Tauri sets by itself, Tauri builds for its development server
+# and writes the path of this folder into the program.
+tauri = { version = "=2.13.0", default-features = false, features = ["custom-protocol", "wry"] }
 utai-crash = { path = "../../crates/utai-crash" }
 utai-ipc = { path = "../../crates/utai-ipc" }
 utai-log = { path = "../../crates/utai-log" }
