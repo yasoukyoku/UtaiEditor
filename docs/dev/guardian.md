@@ -164,12 +164,14 @@ produce a `skipped` entry with pid and `error`, plus the existing
 Processes outside the guardian's job never appear in the answer, so the two
 membership flags cannot reveal a process that escaped. Nested-job members are
 included in the outer job's list.
-`diag.kill` requires `pid`, decimal FILETIME
-`processStartTime` and a decimal or `0x` hexadecimal 32-bit `exitCode`. Direct
+`diag.kill` requires `pid` and decimal FILETIME `processStartTime`, and takes an
+optional decimal or `0x` hexadecimal 32-bit `exitCode`. Without it the process
+ends with `diagKillDefaultExitCode` (1), which has no end class. Direct
 children use their retained handles; other members are opened once, checked and
 terminated through that same handle. Outside, mismatched and invalid-code
-targets get the corresponding `DIAG_*` error. Missing `exitCode` is rejected by
-IPC with -32602. With diagnostics off, requests receive -32601 and outside test
+targets get the corresponding `DIAG_*` error. An `exitCode` of another JSON type
+is rejected by IPC with -32602, except null, which counts as absent as in every
+optional field. With diagnostics off, requests receive -32601 and outside test
 clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 

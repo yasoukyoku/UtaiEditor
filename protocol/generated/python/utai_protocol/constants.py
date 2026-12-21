@@ -17,7 +17,7 @@ INTERNAL_ERROR = -32603
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 PROTOCOL_MAJOR = 0
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-PROTOCOL_MINOR = 3
+PROTOCOL_MINOR = 4
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HANDSHAKE_TIMEOUT_MS = 5000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -58,6 +58,7 @@ SHELL_PIN_REFUSED_EXIT = 542441473
 SHELL_RUNTIME_MISSING_EXIT = 542441474
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HANG_TERMINATED_EXIT = 542441488
+DIAG_KILL_DEFAULT_EXIT_CODE = 1
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 CONTROL_TRAFFIC_BYTES_PER_SEC = 64000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

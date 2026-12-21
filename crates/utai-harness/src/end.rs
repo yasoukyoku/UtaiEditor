@@ -53,18 +53,19 @@ pub fn through_handle(process: &Process, exit_code: u32, wait: &Deadline) -> Res
     }
     process.wait(wait)
 }
+/// Without a code the guardian uses DIAG_KILL_DEFAULT_EXIT_CODE.
 pub fn by_guardian(
     client: &mut Client,
     pid: u32,
     start: &str,
-    code: u32,
+    code: Option<u32>,
     wait: &Deadline,
 ) -> Result<()> {
     client.call::<DiagKillMethod>(
         &DiagKill {
             pid,
             process_start_time: start.into(),
-            exit_code: code.to_string(),
+            exit_code: code.map(|code| code.to_string()),
         },
         wait,
     )?;

@@ -543,13 +543,16 @@ fn exit_code(text: &str) -> Option<u32> {
 }
 #[cfg(feature = "diag")]
 fn kill(shared: &Shared, job: &Job, request: &DiagKill) -> Result<(), ErrorObject> {
-    let code = exit_code(&request.exit_code).ok_or_else(|| {
-        error(
-            ErrorCode::DiagExitCodeInvalid,
-            json!({"exit_code":request.exit_code}),
-            "The diagnostic exit code is invalid.",
-        )
-    })?;
+    let code = match request.exit_code.as_deref() {
+        None => DIAG_KILL_DEFAULT_EXIT_CODE as u32,
+        Some(text) => exit_code(text).ok_or_else(|| {
+            error(
+                ErrorCode::DiagExitCodeInvalid,
+                json!({"exit_code":text}),
+                "The diagnostic exit code is invalid.",
+            )
+        })?,
+    };
     let records = shared
         .records
         .lock()

@@ -172,11 +172,10 @@ class JobMemberSkip(TypedDict):
 class JobMembers(TypedDict):
     members: list[JobMember]
     skipped: list[JobMemberSkip]
-# Candidate: No default exit code until termination measurements establish it; callers must supply it.
 class DiagKill(TypedDict):
     pid: int
     processStartTime: str
-    exitCode: str
+    exitCode: NotRequired[str]
 # Candidate: Settled by process supervision and restart measurements.
 Fault = Literal['renderBusyWaitMs', 'renderSleepAtPhrase', 'failPhrase', 'diskFull', 'writerPanic', 'pauseClockPublisher', 'panicOutsideCatch', 'fastFail', 'hangControlThread', 'deviceRecoveryBackoff', 'resumeRebuild', 'blockingCallMs', 'journalDiskFull', 'panicInTask', 'panicInHandler', 'hangDispatchLoop', 'hangEventLoop', 'epFailure', 'deviceLost', 'missingHeaders', 'driverVersionUnreadable', 'computeCapabilityUnreadable', 'hang', 'accessViolation', 'heapCorruption', 'stackOverflow', 'abort', 'purecall', 'cppException']
 # Candidate: Command-line test modes are settled by crash and supervision experiments.

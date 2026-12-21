@@ -37,7 +37,7 @@ pub const INTERNAL_ERROR: i32 = -32603;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const PROTOCOL_MAJOR: u64 = 0;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-pub const PROTOCOL_MINOR: u64 = 3;
+pub const PROTOCOL_MINOR: u64 = 4;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 5000;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -78,6 +78,7 @@ pub const SHELL_PIN_REFUSED_EXIT: u64 = 542441473;
 pub const SHELL_RUNTIME_MISSING_EXIT: u64 = 542441474;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const HANG_TERMINATED_EXIT: u64 = 542441488;
+pub const DIAG_KILL_DEFAULT_EXIT_CODE: u64 = 1;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const CONTROL_TRAFFIC_BYTES_PER_SEC: u64 = 64000;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

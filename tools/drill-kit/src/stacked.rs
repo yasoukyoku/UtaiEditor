@@ -1258,7 +1258,7 @@ fn round_inner(
                 guardian,
                 order[0].pid,
                 &order[0].start.to_string(),
-                1,
+                Some(1),
                 &overall,
             )?;
             ends["firstCallReturnedMs"] = json!(since());
@@ -1272,7 +1272,7 @@ fn round_inner(
                 guardian,
                 order[1].pid,
                 &order[1].start.to_string(),
-                1,
+                Some(1),
                 &overall,
             )?;
             ends["secondCallReturnedMs"] = json!(since());

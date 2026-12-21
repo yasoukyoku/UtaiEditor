@@ -634,11 +634,11 @@
           "type": "decimal"
         },
         "exitCode": {
-          "type": "string"
+          "type": "string",
+          "optional": true
         }
       },
-      "candidate": true,
-      "note": "No default exit code until termination measurements establish it; callers must supply it."
+      "note": "Without exitCode the guardian uses diagKillDefaultExitCode, the code that End task in Task Manager's Processes tab gave on Windows 11."
     },
     "Fault": {
       "kind": "enum",
@@ -3847,7 +3847,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 3,
+      "value": 4,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
@@ -3950,6 +3950,10 @@
       "value": 542441488,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
+    },
+    "diagKillDefaultExitCode": {
+      "value": 1,
+      "note": "Measured for End task in Task Manager's Processes tab on Windows 11."
     },
     "controlTrafficBytesPerSec": {
       "value": 64000,

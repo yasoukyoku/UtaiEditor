@@ -94,7 +94,7 @@ fn kill_planned(app: &mut App, client: &mut Client, instance: &str) {
     let pid = fields["pid"].as_u64().unwrap() as u32;
     let start = fields["processStartTime"].as_str().unwrap();
     app.mark_external(instance);
-    let answer = end::by_guardian(client, pid, start, 0, &deadline("diag.kill", 5));
+    let answer = end::by_guardian(client, pid, start, Some(0), &deadline("diag.kill", 5));
     // The last answer can race the guardian's session closure. Its own process log proves the end.
     if let Err(error) = answer {
         assert!(
@@ -815,7 +815,7 @@ fn diagnostic_kills_refuse_outside_identity_and_wrong_start_without_ending_eithe
         &mut client,
         outside_id.pid,
         &outside_id.process_start_time,
-        0,
+        Some(0),
         &deadline("refused outside diagnostic target", 5),
     )
     .unwrap_err();
@@ -825,7 +825,7 @@ fn diagnostic_kills_refuse_outside_identity_and_wrong_start_without_ending_eithe
         &mut client,
         pid,
         &wrong,
-        0,
+        Some(0),
         &deadline("refused mismatched diagnostic target", 5),
     )
     .unwrap_err();
