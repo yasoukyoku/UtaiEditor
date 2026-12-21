@@ -57,7 +57,7 @@ impl Check {
 }
 
 /// How `slice-e2e engine` prints one check of a result: its result, its code and, when the check says where it
-/// applies (the stacked case: round, order, wait and window), that place.
+/// applies (the stacked case: round, order, wait and window; the crash case: window), that place.
 pub fn check_line(check: &serde_json::Value) -> String {
     let mut line = format!(
         "{} {}",

@@ -387,8 +387,8 @@ reported data folders against the plan and the crash folder below them, and
 that opened no window, a line after the first window or a missing feature is
 a finding; the detail names the features that were read. Every case on shell
 B asks it beside the pins, through the one function `app_judge::engine_checks`:
-the application runs, the engine cases, the held cases and each stacked
-round.
+the application runs, the engine cases, the crash case, the held cases and
+each stacked round.
 
 The plain start records loopback before guardian starts, samples job/guardian
 private bytes five seconds after readiness and loading before reading the page,
@@ -582,6 +582,68 @@ connection command or exceed the four-second interval. The real renderer and
 held cases need a machine that permits the hidden desktop and real shell
 windows, and do not run in CI; they ran on a real machine with both shells
 (see Application runs).
+
+## Renderer crash
+
+```sh
+slice-e2e engine --case renderer-crash --app-root ROOT [--shell tauri|electron]
+```
+
+The other cases end a renderer; this one crashes it, so that the engine's own
+crash handler has to work inside the application's job. The case starts core,
+audio with null output and the shell, opens w2 and then w3, each only when the
+clock of the window before is measured, and reads all three windows. It takes
+the newest `--type=renderer` process below the shell, which must be in the job,
+and starts a thread in it that reads an address without memory. Then it waits
+at most fifteen seconds for the shell's loss line and the engine's finished dump,
+reads the windows and their handles again, presses Play in the window that was
+hit and reads `transport` in every window that answered. After the process
+lists and the job's members it ends guardian through its handle and judges the
+end as the plain start does.
+
+Nothing outside the shell says which renderer serves which window, so the
+shell's loss lines decide which window was hit. One fault can give several
+findings. Read them in this order; the first one names the cause:
+
+| Code | What it says |
+| --- | --- |
+| `PROCESS_*`, survivors, `PROCESS_END_*` | every process is in the job and none outlives guardian |
+| `CRASH_TARGET` | a popped-out window was hit; otherwise the run could not be judged |
+| `CRASH_DUMP` | the engine's handler wrote the dump of this crash into the folder that the shell reported |
+| `CRASH_BACK` | the window that was hit shows a new page, and the shell ended the old one |
+| `ENGINE_WINDOW_HANDLE` | the windows kept their handles, and the one that was hit its id, kind and parameters |
+| `CRASH_OTHERS` | each other window still shows its page from before |
+| `ENGINE_PAGE_PLAYING` | each window hears from core after the crash |
+| `PAGE_END_COUNT`, `SHELL_LINK_LOSS` | the log tells of no other lost or replaced page |
+
+The dump of this crash is a new one below `ROOT/webview` that names the
+renderer's pid and, as the crashed thread, the thread that the kit started. A
+renderer that was only ended leaves none. Shell A reports the folder of the
+dumps, shell B the folder of the crash database, where they lie in `reports`
+(`application::Engine::dumps`). A step that was not reached gives could not
+judge, never a pass. If the case crashed nothing or hit no window,
+`CRASH_TARGET` says so, and the checks that build on it are left out.
+
+In `result.json`, `renderers` holds the number of renderers before the crash,
+the number of windows and the windows that lost their page together, so it shows
+whether the renderer that crashed served more than one window. It does not show
+whether the others share one: three renderers can also be one that serves two
+windows and a spare one. A window that loses its page with another one is a
+finding of `CRASH_OTHERS`. `losses` keeps the reason and the exit code of each
+loss line, `dumps` the name, size, place, pid, thread and exception code of each
+new dump. The kit never copies a dump. The limit flags of the job are not asked,
+because the kit holds no job handle.
+
+This case alone opens a process with rights that can change it: `crash::crash`
+asks for the rights that starting a thread needs, for the renderer that its pid
+and creation time name (see `check_process_end.py` in [ci.md](ci.md)).
+
+Afterwards the app root holds a dump with memory of the renderer. Delete the
+root; do not copy or pack it. Whether a size limit and a retention period will
+cover such dumps is open in ADR-0013. The case needs a machine that permits the
+hidden desktop and real shell windows and does not run in CI. It may run on a
+development machine: a renderer of either engine that was crashed in this way
+left no report and no event of Windows.
 
 ## Stacked reload
 

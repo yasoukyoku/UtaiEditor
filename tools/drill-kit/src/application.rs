@@ -65,6 +65,10 @@ pub struct Engine {
     pub floor: usize,
     pub pins: PinRule,
     pub browser: BrowserRule,
+    /// Where the engine puts its dumps, below the folder that the shell reports as `crashDumpFolder`; empty for that
+    /// folder itself. Electron reports the folder of the crash database and calls the layout inside it a detail that
+    /// may change: a dump somewhere else after an upgrade is a finding for a person to look at.
+    pub dumps: &'static str,
 }
 #[derive(Clone, Debug)]
 pub struct ShellDescription {
@@ -94,6 +98,7 @@ impl ShellDescription {
                 floor: 5,
                 pins: PinRule::ModulePaths,
                 browser: BrowserRule::Separate,
+                dumps: "",
             }),
             pages: true,
             core_link: true,
@@ -110,6 +115,7 @@ impl ShellDescription {
                 user_data: user_data.clone(),
             },
             browser: BrowserRule::IsShell,
+            dumps: "reports",
         };
         // The shell turns on the pages' accessibility tree itself; a switch of the engine would lock its mode.
         let args = vec![format!("--user-data-dir={user_data}")];
@@ -792,7 +798,8 @@ pub fn sound_checks(
     }
     checks
 }
-/// The value of a step, or `None` with the step's error kept as a finding under `code`; the stacked case uses it too.
+/// The value of a step, or `None` with the step's error kept as a finding under `code`; the stacked and crash cases use
+/// it too.
 pub(crate) fn retain<T>(value: Result<T>, code: &str, findings: &mut Vec<Finding>) -> Option<T> {
     match value {
         Ok(value) => Some(value),
@@ -847,7 +854,7 @@ fn stream_snapshot_at_stop(
     )?;
     Ok(snapshots)
 }
-fn save(folder: &Path, name: &str, value: &Value, wait: &Deadline) -> Result<()> {
+pub(crate) fn save(folder: &Path, name: &str, value: &Value, wait: &Deadline) -> Result<()> {
     let mut file = File::create_new(folder.join(name))
         .map_err(|error| wait.os("CreateFileW run evidence", error))?;
     file.write_all(
@@ -864,7 +871,7 @@ fn pause(duration: Duration, wait: &Deadline) -> Result<()> {
     }
     Ok(())
 }
-fn epoch_ms() -> i64 {
+pub(crate) fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |value| value.as_millis() as i64)
@@ -886,16 +893,16 @@ fn check(code: &'static str, good: bool, detail: impl Into<String>) -> Check {
         detail,
     )
 }
-fn check_json(check: &Check) -> Value {
+pub(crate) fn check_json(check: &Check) -> Value {
     json!({"code":check.code,"result":match check.status{Status::Pass=>"pass",Status::Finding=>"finding",Status::CouldNotJudge=>"could not judge"},"detail":check.detail,"numbers":check.numbers})
 }
-fn process_json(process: &processes::Process, root: &str) -> Value {
+pub(crate) fn process_json(process: &processes::Process, root: &str) -> Value {
     json!({"pid":process.pid,"parent":process.parent,"start":process.start.ok().map(|value|value.to_string()),"image":process.image.as_ref().ok().and_then(|image|processes::relative(image,root,root).ok().flatten()),"name":process.name,"error":process.image.as_ref().err().map(|error|json!({"call":error.call,"number":error.number}))})
 }
 fn frequency(wait: &Deadline) -> Result<u64> {
     Ok(client::hello(wait)?.qpc_frequency as u64)
 }
-fn identity(app: &App, instance: &str, wait: &Deadline) -> Result<Identity> {
+pub(crate) fn identity(app: &App, instance: &str, wait: &Deadline) -> Result<Identity> {
     let lines = app.logs("guardian", wait)?;
     let fields = &lines
         .iter()

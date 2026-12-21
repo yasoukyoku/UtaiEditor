@@ -208,6 +208,7 @@ python tools/dev/app_root.py --shell electron --out ROOT --programs PROGRAMS --r
 slice-e2e run --shell electron --app-root ROOT --leak-audio FILE
 slice-e2e engine --shell electron --case browser --app-root ROOT
 slice-e2e engine --shell electron --case renderer --app-root ROOT
+slice-e2e engine --shell electron --case renderer-crash --app-root ROOT
 slice-e2e engine --shell electron --case held-reload --app-root ROOT
 slice-e2e engine --shell electron --case held-close --app-root ROOT
 slice-e2e engine --shell electron --case stacked-reload --app-root ROOT

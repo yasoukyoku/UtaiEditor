@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
 use utai_drill_kit::{
     Check, Status, app_judge,
+    application::ShellDescription,
+    check_line,
     crash::{self, Content, Evidence, NewDump, WINDOWS},
     dump::Dump,
     page_links,
@@ -302,8 +304,14 @@ fn the_dump_lies_in_the_reported_folder_itself() {
     let above = format!(r"{ROOT}\webview\158\EBWebView\Crashpad");
     let mut b = good();
     b.dumps[0].path = PathBuf::from(format!(r"{electron}\reports\ours.dmp"));
+    let [below_a, below_b] = [
+        ShellDescription::tauri(),
+        ShellDescription::electron("webview/electron-45".into()),
+    ]
+    .map(|shell| shell.engine.unwrap().dumps);
     for (evidence, reported, below, expected) in [
-        (&good(), FOLDER, "", Status::Pass),
+        (&good(), FOLDER, below_a, Status::Pass),
+        (&b, &electron, below_b, Status::Pass),
         (
             &good(),
             "//server/share/ROOT/webview/158/EBWebView/Crashpad/reports",
@@ -312,7 +320,6 @@ fn the_dump_lies_in_the_reported_folder_itself() {
         ),
         (&good(), &above, "", Status::Finding),
         (&good(), ROOT, "", Status::Finding),
-        (&b, &electron, "reports", Status::Pass),
         (
             &b,
             &format!(r"{ROOT}\webview\electron-45"),
@@ -456,6 +463,38 @@ fn one_call_reads_all_windows_and_waits_for_a_new_clock_of_the_lost_ones_only() 
     let mut evidence = good();
     evidence.after = reads.windows;
     assert_eq!(wrong(&judge(&evidence, &losses(&["w3"]))), []);
+}
+
+#[test]
+fn the_result_keeps_the_facts_of_a_dump_and_names_the_window_of_a_check() {
+    let place = r"webview\158\ebwebview\crashpad\reports";
+    assert_eq!(
+        dump("ours", ours()).json(ROOT),
+        json!({"name":"ours.dmp","place":place,"size":1,"pid":PID,"thread":THREAD,"code":"0xC0000005","problem":null})
+    );
+    assert_eq!(
+        dump("new", Content::Unfinished).json(ROOT),
+        json!({"name":"new.dmp","place":place,"size":1,"pid":null,"thread":null,"code":null,"problem":"not finished"})
+    );
+    // A folder outside the app root is not named.
+    let elsewhere = dump("ours", ours()).json(r"\\server\share\other");
+    assert_eq!(elsewhere["place"], Value::Null);
+    let checks = judge(&good(), &losses(&["w3"]));
+    let printed: Vec<_> = checks
+        .iter()
+        .map(|check| check_line(&crash::check_json(check)))
+        .collect();
+    assert_eq!(
+        printed,
+        [
+            "pass CRASH_TARGET w3",
+            "pass CRASH_DUMP w3",
+            "pass CRASH_OTHERS main",
+            "pass CRASH_OTHERS w2",
+            "pass CRASH_BACK w3",
+            "pass ENGINE_WINDOW_HANDLE",
+        ]
+    );
 }
 
 #[test]

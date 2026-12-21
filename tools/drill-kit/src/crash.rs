@@ -2,21 +2,44 @@
 //! The renderer of a popped-out window crashes: the engine writes its dump, the window comes back, the others go on.
 use crate::{
     Check, Error, Status, app_judge,
+    application::{self, Page as _, RealPage, retain},
+    desktop::Desktop,
     dump::{self, Dump},
-    engine, page_links,
-    processes::{self, Identity},
+    engine, held, page_links,
+    processes::{self, Identity, Required},
     readings,
+    shell_layout::Layout,
     stacked::{self, Reading, WindowResult},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    io,
+    collections::BTreeMap,
+    fs, io,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
-use utai_harness::{finding::Finding, logs::Line};
+use utai_harness::{
+    Deadline, audit,
+    client::Client,
+    finding::Finding,
+    logs::Line,
+    members::HeldMembers,
+    plan::Program,
+    run::{PreparedRun, RunFolder},
+    smoke,
+};
+use utai_ipc::pipe::PipeSuffix;
+use utai_protocol::{
+    methods::{DiagJobMembersMethod, TransportStateChangedMethod},
+    types::{Empty, TransportState},
+};
 
 /// The windows of the case, in the order in which they are opened.
 pub const WINDOWS: [&str; 3] = ["main", "w2", "w3"];
+/// The wait for the new loss line and the finished dump together. In every measured crash of either engine both were
+/// there within half a second.
+const CRASH_WAIT: Duration = Duration::from_secs(15);
 
 /// What the kit read of a dump that was not there before the crash.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +65,20 @@ impl NewDump {
             content: Content::Unreadable(format!("OS {}", error.raw_os_error().unwrap_or(0))),
         }
     }
+    /// What the result keeps of a dump; `place` is its folder below the app root.
+    pub fn json(&self, root: &str) -> Value {
+        let (dump, problem) = match &self.content {
+            Content::Complete(dump) => (Some(dump), None),
+            Content::Unfinished => (None, Some("not finished")),
+            Content::Unreadable(error) => (None, Some(error.as_str())),
+        };
+        let place = self.path.parent().and_then(|folder| {
+            processes::relative(&folder.to_string_lossy(), root, root)
+                .ok()
+                .flatten()
+        });
+        json!({"name":self.path.file_name().map(|name|name.to_string_lossy()),"place":place,"size":self.bytes,"pid":dump.and_then(|dump|dump.pid),"thread":dump.map(|dump|dump.thread),"code":dump.map(|dump|format!("0x{:08X}",dump.code)),"problem":problem})
+    }
 }
 
 /// What the case saw, step by step; a step that was not reached is `None` or empty.
@@ -51,7 +88,7 @@ pub struct Evidence {
     pub before: Vec<WindowResult>,
     /// The number of loss lines before the crash.
     pub baseline: usize,
-    /// The pid of the renderer that was to crash.
+    /// The pid of the renderer that was to crash; 0 if there was none.
     pub pid: u32,
     /// The id of the kit's thread in it, or why there is none.
     pub thread: Option<Result<u32, String>>,
@@ -435,4 +472,561 @@ pub fn new_dumps(folder: &Path, known: &[PathBuf]) -> Vec<NewDump> {
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found
+}
+
+/// Opens w2 and w3, crashes the renderer that serves w3 and judges what comes back.
+pub fn run(root: &Path, layout: &Layout) -> utai_harness::Result<application::Outcome> {
+    held::keep_evidence(
+        root,
+        layout,
+        ("crash", "renderer crash case"),
+        json!({"case":"renderer-crash"}),
+        |started, media| run_inner(root, layout, started, media),
+    )
+}
+
+/// The driver's handle of each window, by the id that the window itself shows.
+fn window_handles(
+    page: &mut RealPage,
+    shell: u32,
+    count: usize,
+    wait: &Deadline,
+) -> utai_harness::Result<BTreeMap<String, String>> {
+    let mut handles = BTreeMap::new();
+    for handle in page.windows(shell, count, wait)? {
+        let window = readings::window(&page.read(&handle, "window", wait)?)
+            .map_err(|error| wait.fail(error.to_string()))?;
+        handles.insert(window.id, handle);
+    }
+    Ok(handles)
+}
+
+/// The renderers below the shell, the newest last.
+fn renderers(
+    root: &str,
+    shell: Identity,
+    required: &[Required],
+    image: &str,
+) -> Result<Vec<Identity>, Error> {
+    let before = processes::snapshot()?;
+    let after = processes::snapshot()?;
+    let mut renderers = Vec::new();
+    for process in processes::lists(&before, &after, root, root, shell, required)?.tree {
+        if !process.name.eq_ignore_ascii_case(image) {
+            continue;
+        }
+        let start = process
+            .start
+            .map_err(|error| Error::os("renderer list", error.call, error.number))?;
+        if engine::process_type(process.pid, start)?.as_deref() == Some("renderer") {
+            renderers.push(Identity {
+                pid: process.pid,
+                start,
+            });
+        }
+    }
+    renderers.sort_by_key(|renderer| renderer.start);
+    Ok(renderers)
+}
+
+fn run_inner(
+    root: &Path,
+    layout: &Layout,
+    did_start: &mut bool,
+    media_out: &mut Option<PathBuf>,
+) -> utai_harness::Result<application::Outcome> {
+    let overall = Deadline::after(
+        "renderer crash case",
+        "the crashed window back and the dump of the crash",
+        Duration::from_secs(240),
+    );
+    let started = Instant::now();
+    let root =
+        fs::canonicalize(root).map_err(|error| overall.os("GetFullPathNameW app root", error))?;
+    let root_text = root
+        .to_str()
+        .ok_or_else(|| overall.fail("UTF-8 app root required"))?;
+    let folder = RunFolder::assembled(&root, &overall)?;
+    let media = folder.media.clone();
+    *media_out = Some(media.clone());
+    let run = folder.run.as_str().to_string();
+    let programs = root.join("app").join(env!("CARGO_PKG_VERSION"));
+    let description = &layout.description;
+    let engine = description
+        .engine
+        .as_ref()
+        .ok_or_else(|| overall.fail("shell engine missing"))?;
+    let required = application::required_programs(description);
+    for process in processes::snapshot().map_err(|error| overall.fail(error.to_string()))? {
+        if process.image.as_ref().is_ok_and(|image| {
+            processes::relative(image, root_text, root_text)
+                .ok()
+                .flatten()
+                .is_some()
+        }) {
+            return Err(overall.fail("app root contains a process before the crash case"));
+        }
+    }
+    let mut desktop = Desktop::create(&run).map_err(|error| overall.fail(error.to_string()))?;
+    let mut core = Program::new(programs.join("utai-core.exe"), "core", "core");
+    core.ready_event = Some("core.started".into());
+    let mut audio = Program::new(programs.join("audio.exe"), "audio", "audio");
+    audio.ready_event = Some("audio.started".into());
+    audio.args = vec!["--output".into(), "null".into()];
+    let mut shell = Program::new(layout.exe_path(&root), "shell", "shell");
+    shell.args = layout.args.clone();
+    shell.stdout = layout.stdout;
+    shell.connects = false;
+    shell.start_event = "shell.policies".into();
+    shell.ready_event = Some("core.connected".into());
+    shell.ready_timeout_ms = 45_000;
+    let prepared = PreparedRun::new(
+        folder,
+        &root.join("UtaiEditor.exe"),
+        vec![core, audio, shell],
+        true,
+        overall.clone(),
+    )?;
+    let mut app = prepared.start_with(|start| {
+        Ok(crate::launch::prepared(start, Some(&desktop.hidden_name), &overall)?.process)
+    })?;
+    *did_start = true;
+    let mut page = RealPage::default();
+    // Both connections stay until the guardian has ended, so that no log tells of a lost client.
+    let mut guardian = None::<Client>;
+    let mut core = None::<Client>;
+    let mut shell = None::<Identity>;
+    let mut held_sets = Vec::new();
+    let mut evidence = Evidence::default();
+    let mut renderer_count = None;
+    let mut checks = Vec::new();
+    let mut findings = Vec::new();
+    let mut not_asked = vec![
+        "sound: null output",
+        "byte budget: no tap played",
+        "final link counts: the guardian is ended by force",
+        "job limit flags: the kit holds no job handle",
+    ];
+    let mut asked_playing = false;
+    let steps = catch_unwind(AssertUnwindSafe(|| -> utai_harness::Result<()> {
+        let guardian = guardian.insert(Client::connect(
+            &app.folder.run,
+            PipeSuffix::Guardian,
+            "guardian",
+            &overall,
+        )?);
+        let core = core.insert(Client::connect(
+            &app.folder.run,
+            PipeSuffix::Core,
+            "core",
+            &overall,
+        )?);
+        smoke::wait_engine_running(core, &overall)?;
+        let shell = *shell.insert(application::identity(&app, "shell", &overall)?);
+        let main = page
+            .attach(&media, shell.pid, Some(&desktop.hidden_name), &overall)?
+            .first()
+            .ok_or_else(|| overall.fail("main handle missing"))?
+            .clone();
+        // A measured clock shows that a window has its renderer, so the renderer of the next window is newer.
+        let ready = |page: &mut RealPage, window: &str| {
+            let wait = overall.capped(
+                "window ready",
+                "measured page clock",
+                Duration::from_secs(30),
+            );
+            held::clock(page, window, &wait)
+        };
+        ready(&mut page, &main)?;
+        let mut handles = BTreeMap::new();
+        for (count, id) in [(2, "w2"), (3, "w3")] {
+            page.press(&main, "open-window", core, &overall)?;
+            app.wait_event(
+                "shell",
+                "window.opened",
+                |line| line["f"]["window"] == id,
+                &overall,
+            )?;
+            handles = window_handles(&mut page, shell.pid, count, &overall)?;
+            let window = handles
+                .get(id)
+                .ok_or_else(|| overall.fail(format!("{id} handle missing")))?;
+            ready(&mut page, window)?;
+        }
+        checks.push(app_judge::page_windows(&handles.keys().cloned().collect()));
+        let windows = WINDOWS
+            .iter()
+            .map(|id| Some((*id, handles.get(*id)?.as_str())))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| overall.fail("a window handle is missing"))?;
+        let margin = page.answer_margin();
+        let mut read = |handle: &str, control: &str| {
+            stacked::read_in_time(&overall, margin, || {
+                let result = page.request_read(handle, control, stacked::READ_LIMIT, &overall);
+                stacked::Reply::of(result, page.lost())
+            })
+        };
+        let reads = stacked::read_windows(&windows, &[], stacked::READ_WINDOW, &mut read);
+        evidence.before = reads.windows;
+        if let Some(error) = reads.error {
+            return Err(error);
+        }
+        if evidence
+            .before
+            .iter()
+            .any(|window| window.reading != Reading::Read)
+        {
+            return Ok(());
+        }
+
+        held_sets.push(HeldMembers::capture(
+            guardian,
+            &application::expected_members(description, engine.floor),
+            &overall.capped(
+                "members",
+                "complete stable members",
+                Duration::from_secs(10),
+            ),
+        )?);
+        let aimed = renderers(root_text, shell, &required, engine.image)
+            .map_err(|error| error.to_string())
+            .and_then(|renderers| {
+                renderer_count = Some(renderers.len());
+                let newest = *renderers.last().ok_or("no renderer below the shell")?;
+                let member = held_sets[0]
+                    .members
+                    .iter()
+                    .find(|member| {
+                        member.pid == newest.pid && member.start == newest.start.to_string()
+                    })
+                    .ok_or("the newest renderer is not in the job")?;
+                Ok((newest, member))
+            });
+        let (target, member) = match aimed {
+            Ok(aimed) => aimed,
+            Err(error) => {
+                evidence.thread = Some(Err(error));
+                return Ok(());
+            }
+        };
+        evidence.pid = target.pid;
+        evidence.baseline = stacked::renderer_losses(&app.logs("shell", &overall)?).len();
+        // The profiles of the engine, where an earlier run may have left dumps.
+        let profiles = root.join("webview");
+        let known = dump_files(&profiles).0;
+        evidence.thread = Some(crash(target).map_err(|error| error.to_string()));
+        if matches!(evidence.thread, Some(Err(_))) {
+            return Ok(());
+        }
+        let wait = overall.capped(
+            "renderer crash",
+            "a new loss line and the finished dump",
+            CRASH_WAIT,
+        );
+        loop {
+            evidence.dumps = new_dumps(&profiles, &known);
+            let lost = lost(&app.logs("shell", &overall)?, &evidence);
+            if (!lost.is_empty() && evidence.own_dump().is_some()) || wait.remaining().is_zero() {
+                break;
+            }
+            let _ = wait.pause();
+        }
+        evidence.ended = Some(member.ended(&overall)?);
+
+        // Only a window that lost its page must show another clock.
+        let lost = lost(&app.logs("shell", &overall)?, &evidence);
+        let earlier: Vec<_> = evidence
+            .before
+            .iter()
+            .filter(|window| lost.contains(&window.id))
+            .cloned()
+            .collect();
+        let reads = stacked::read_windows(&windows, &earlier, stacked::READ_WINDOW, &mut read);
+        evidence.after = reads.windows;
+        if let Some(error) = reads.error {
+            return Err(error);
+        }
+        let mut both = [
+            handles.values().cloned().collect(),
+            page.windows(shell.pid, WINDOWS.len(), &overall)?,
+        ];
+        both.iter_mut().for_each(|list: &mut Vec<_>| list.sort());
+        evidence.handles = Some(both);
+
+        // Nobody pressed Play before, so a window that shows it now hears from core after the crash.
+        let readable: Vec<_> = windows
+            .iter()
+            .filter(|(id, _)| {
+                of(id, &evidence.after).is_some_and(|window| window.reading == Reading::Read)
+            })
+            .collect();
+        let hit = hit(&lost);
+        let pressed = readable
+            .iter()
+            .find(|(id, _)| Some(*id) == hit)
+            .map_or(main.as_str(), |(_, handle)| handle);
+        page.press(pressed, "play", core, &overall)?;
+        let playing = overall.capped(
+            "play after the crash",
+            "playing notice",
+            Duration::from_secs(15),
+        );
+        loop {
+            let notice = core.notice::<TransportStateChangedMethod>(&playing)?;
+            if notice.value.state == TransportState::Playing {
+                break;
+            }
+        }
+        asked_playing = true;
+        for (id, handle) in readable {
+            let mut check = application::poll_reading(
+                &mut page,
+                handle,
+                "transport",
+                "ENGINE_PAGE_PLAYING",
+                application::is_playing,
+                &overall,
+            )
+            .unwrap_or_else(|error| {
+                Check::new("ENGINE_PAGE_PLAYING", Status::Finding, error.to_string())
+            });
+            check.detail = format!("{id}: {}", check.detail);
+            check.numbers["window"] = json!(id);
+            checks.push(check);
+        }
+        Ok(())
+    }));
+    keep_failure(steps, &mut findings);
+    if !asked_playing {
+        not_asked.push("page readings after Play: the case stopped before core played");
+    }
+
+    let guardian_identity = retain(
+        app.guardian
+            .process()
+            .creation_time(&overall)
+            .and_then(|start| {
+                Ok(Identity {
+                    pid: app.guardian.process().pid,
+                    start: start
+                        .parse()
+                        .map_err(|_| overall.fail("guardian creation time invalid"))?,
+                })
+            }),
+        "PROCESS_IDENTITY",
+        &mut findings,
+    );
+    let request = |guardian, shell, engine_minimum| processes::Request {
+        root: root_text,
+        base: root_text,
+        guardian,
+        shell,
+        required: &required,
+        engine: engine.image,
+        engine_minimum,
+    };
+    if let (Some(guardian), Some(shell), Some(identity)) =
+        (guardian.as_mut(), shell, guardian_identity)
+    {
+        let contained = catch_unwind(AssertUnwindSafe(|| -> utai_harness::Result<()> {
+            let failed = |error: Error| overall.fail(error.to_string());
+            let before = processes::snapshot().map_err(failed)?;
+            let answer = guardian
+                .call::<DiagJobMembersMethod>(&Empty {}, &overall)?
+                .value;
+            let after = processes::snapshot().map_err(failed)?;
+            checks.extend(
+                processes::judge(
+                    &before,
+                    &after,
+                    &processes::Answer::from_protocol(&answer).map_err(failed)?,
+                    &request(identity, shell, engine.floor),
+                )
+                .map_err(failed)?,
+            );
+            let lists = processes::lists(&before, &after, root_text, root_text, shell, &required)
+                .map_err(failed)?;
+            let rows = |processes: &[processes::Process]| -> Vec<_> {
+                processes
+                    .iter()
+                    .map(|process| application::process_json(process, root_text))
+                    .collect()
+            };
+            application::save(
+                &media,
+                "processes.json",
+                &json!({"before":rows(&before),"after":rows(&after),"root":rows(&lists.root),"tree":rows(&lists.tree),"job":answer}),
+                &overall,
+            )?;
+            held_sets.push(HeldMembers::capture(
+                guardian,
+                &application::expected_members(description, engine.floor),
+                &overall.capped(
+                    "members after the crash",
+                    "complete stable members",
+                    Duration::from_secs(10),
+                ),
+            )?);
+            Ok(())
+        }));
+        keep_failure(contained, &mut findings);
+    } else {
+        not_asked.push("process containment: no guardian connection or process identity");
+    }
+
+    let cleanup = Deadline::after(
+        "renderer crash cleanup",
+        "held processes and final evidence",
+        Duration::from_secs(20),
+    );
+    let pre_end = retain(
+        processes::snapshot().map_err(|error| cleanup.fail(error.to_string())),
+        "PROCESS_SNAPSHOT",
+        &mut findings,
+    );
+    let ending = application::epoch_ms();
+    retain(app.end(&cleanup), "GUARDIAN_END", &mut findings);
+    // The step that lost the driver has reported it.
+    let lost_driver = page.lost();
+    let finished = page.finish(&cleanup);
+    if !lost_driver {
+        retain(finished, "DRIVER_END", &mut findings);
+    }
+    for held in &held_sets {
+        if let Some(survivors) = retain(
+            held.wait_ended(&HeldMembers::after_guardian_deadline(&cleanup)),
+            "MEMBER_WAIT",
+            &mut findings,
+        ) {
+            findings.extend(smoke::survivor_findings(
+                &survivors
+                    .iter()
+                    .map(|member| member.identity())
+                    .collect::<Vec<_>>(),
+            ));
+        }
+    }
+    let scanned = retain(
+        processes::scan_until_empty(
+            root_text,
+            root_text,
+            &required,
+            &Deadline::after(
+                "renderer crash root scan",
+                "no remaining process",
+                Duration::from_secs(10),
+            ),
+        )
+        .map_err(|error| cleanup.fail(error.to_string())),
+        "PROCESS_SCAN",
+        &mut findings,
+    );
+    if let (Some(pre_end), Some(remaining), Some(identity)) =
+        (&pre_end, &scanned, guardian_identity)
+    {
+        let shell = shell.unwrap_or(Identity { pid: 0, start: 0 });
+        checks.extend(retain(
+            processes::judge_end(pre_end, remaining, &request(identity, shell, 0))
+                .map_err(|error| cleanup.fail(error.to_string())),
+            "PROCESS_END_JUDGEMENT",
+            &mut findings,
+        ));
+    }
+
+    if let Some((logs, streams)) = retain(
+        engine::process_output(&root, &app, &cleanup),
+        "LOG_AUDIT",
+        &mut findings,
+    ) {
+        findings.extend(audit::check(&logs, &streams));
+    }
+    let mut versions = Vec::new();
+    let mut lost_windows = Vec::new();
+    let mut losses = Vec::new();
+    if let Some(lines) = retain(app.all_logs(&cleanup), "FINAL_LOGS", &mut findings) {
+        let folder = dump_folder(&lines, engine.dumps);
+        checks.extend(judge(&evidence, &lines, folder.as_deref(), root_text));
+        checks.push(app_judge::ordinary_audio(&lines));
+        checks.push(app_judge::startup(&lines, &["core", "audio", "shell"]));
+        let (pins, pinned) =
+            app_judge::engine_checks(&lines, root_text, env!("CARGO_PKG_VERSION"), &engine.pins);
+        checks.extend(pins);
+        versions = pinned;
+        lost_windows = lost(&lines, &evidence);
+        losses = stacked::new_losses(&lines, evidence.baseline)
+            .iter()
+            .map(|line| {
+                let fields = &line.value["f"];
+                json!({"windowId":fields["windowId"],"reason":fields["reason"],"exitCode":fields["exitCode"],"action":fields["action"]})
+            })
+            .collect();
+        let logged = retain(
+            log_findings(&lines, &lost_windows, ending)
+                .map_err(|error| cleanup.fail(error.to_string())),
+            "LINK_JUDGEMENT",
+            &mut findings,
+        );
+        findings.extend(logged.into_iter().flatten());
+    } else {
+        not_asked.push("the crash and its log lines: the final logs could not be read");
+    }
+    // Before the result is written, so that it holds a failure to close the desktop.
+    retain(
+        desktop
+            .close()
+            .map_err(|error| cleanup.fail(error.to_string())),
+        "DESKTOP_CLOSE",
+        &mut findings,
+    );
+    findings.extend(
+        checks
+            .iter()
+            .filter(|check| check.status == Status::Finding)
+            .map(|check| Finding::new(check.code, &check.detail)),
+    );
+    let mut exit_code = if findings.is_empty() {
+        stacked::round_exit(&checks)
+    } else {
+        1
+    };
+    let root_empty = scanned.as_ref().is_some_and(Vec::is_empty);
+    let survivors: Vec<_> = scanned
+        .iter()
+        .flatten()
+        .map(|process| application::process_json(process, root_text))
+        .collect();
+    let windows =
+        |windows: &[WindowResult]| -> Vec<_> { windows.iter().map(WindowResult::json).collect() };
+    let mut result = json!({"runId":run,"case":"renderer-crash","exitCode":exit_code,"checks":checks.iter().map(check_json).collect::<Vec<_>>(),"findings":findings.iter().map(Finding::json).collect::<Vec<_>>(),"notAsked":not_asked,"renderers":{"rendererCount":renderer_count,"windowCount":WINDOWS.len(),"lostTogether":lost_windows},"crash":{"pid":(evidence.pid!=0).then_some(evidence.pid),"thread":evidence.thread.as_ref().and_then(|thread|thread.as_ref().ok()),"ended":evidence.ended},"losses":losses,"dumps":evidence.dumps.iter().map(|dump|dump.json(root_text)).collect::<Vec<_>>(),"before":windows(&evidence.before),"windows":windows(&evidence.after),"seconds":{"case":started.elapsed().as_secs_f64()},"pinVersions":versions,"survivors":survivors});
+    app_judge::record_shell(&mut result, description.name);
+    if let Err(error) = application::save(&media, "result.json", &result, &cleanup) {
+        // The outcome keeps the failure; the file gets one more try.
+        findings.push(Finding::new("RESULT_WRITE", error.to_string()));
+        exit_code = 1;
+        result["exitCode"] = json!(exit_code);
+        result["findings"] = json!(findings.iter().map(Finding::json).collect::<Vec<_>>());
+        let _ = fs::write(media.join("result.json"), result.to_string());
+    }
+    Ok(application::Outcome {
+        exit_code,
+        result,
+        media,
+        root_empty,
+    })
+}
+
+/// A step that failed or panicked is a finding; what the steps before it saw is judged all the same.
+fn keep_failure(steps: std::thread::Result<utai_harness::Result<()>>, findings: &mut Vec<Finding>) {
+    match steps {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => findings.push(Finding::new("STEP_FAILED", error.to_string())),
+        Err(_) => findings.push(Finding::new("STEP_PANIC", "renderer crash case panicked")),
+    }
+}
+
+/// One check of the result; a check of one window says so in `where`, which `slice-e2e` prints.
+pub fn check_json(check: &Check) -> Value {
+    let mut value = application::check_json(check);
+    value["where"] = check.numbers["window"].clone();
+    value
 }
