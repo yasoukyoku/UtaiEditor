@@ -1,0 +1,4 @@
+# Writes outside the app root and the data root that nobody can stop (ADR-0014 items 17 and 19a), for check_outside_writes.py.
+# Format: <pattern><TAB><reason>. The pattern is matched with the path as the tool prints it, such as %USERPROFILE%/AppData/*; a *
+# also matches separators. A line is added only when a run has shown the write, and the user documentation gets the same words.
+# A registry key (HKCU/...) is added only when Windows writes it by itself, never when our own processes do (ADR-0027 item 3).

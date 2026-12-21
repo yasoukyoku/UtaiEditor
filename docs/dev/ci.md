@@ -63,6 +63,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside their top-level `tests` folders, or every page of a build output, carries the Content Security Policy of UI lint rule 9 as a direct child of `<head>`, before anything that ends the head and before any script, style or link, with only the directives of that policy; a page that the parser cannot read as browsers do (tags in svg or math content, CDATA) fails | UI audio lint rule 9; ADR-0015 items 12, 13 |
 | `check_ui_tripwire.py` | The first statement of every module entry of a UI page and of every worker imports the tripwire module, and no entry uses `import.meta`; classic scripts, worker paths that do not resolve to exactly one file, and pages that the parser cannot read as browsers do fail here. Other ways of starting a worker are rejected by `utai/worker-form` in `run_ui.py` | UI audio lint rule 11 |
 | `check_crt_imports.py --programs DIR [FILE...]` | The shipped Rust programs of a cargo build, named as in `tools/dev/app_root.py`, and any named file import and delay-load no DLL of the Visual C++ runtime (`CRT_IMPORT`, `CRT_DELAY_IMPORT`). It needs built programs, so `run_all.py` does not run it and CI runs it in a step of its own (see "C runtime imports" below) | ADR-0025 |
+| `check_outside_writes.py --inside DIR -- COMMAND ...` | The command writes nothing outside the given folders: no file, folder or registry key of the user is new, gone or changed (`OUTSIDE_WRITE`), apart from the noise of the machine and the reviewed list. It runs a program, so `run_all.py` does not run it (see "Writes outside the app root" below) | ADR-0014 items 5, 18a, 19, 19a |
 
 The dependency configuration is checked separately:
 
@@ -395,6 +396,75 @@ Node-API module beside it, `resources/utai-pipe.node`, which `utai-pipe-node`
 builds with the build script of the programs above and which the check takes as
 a file argument. Electron's DLLs beside the program are not checked.
 
+## Writes outside the app root
+
+The app writes only below its app root and its data root (ADR-0014). One command
+runs a program and reports what was written elsewhere:
+
+```sh
+python -I -B tools/ci/check_outside_writes.py --inside APP_ROOT [--inside DATA_ROOT] -- COMMAND ...
+```
+
+1. **It looks** at `%USERPROFILE%`, `%PROGRAMDATA%`, `%TEMP%`, `%TMP%` and every key
+   of `HKEY_CURRENT_USER`, and, without their subfolders, at the folders that hold the
+   `--inside` folders and at the root of the system drive. It keeps the size and the
+   last write time of each file, and the last write time of each folder and key. What
+   cannot be read is tried again twice. It does not enter junctions and symbolic
+   links, and prints each one that leads to a place that is not looked at.
+2. **It waits 15 seconds** (`--quiet`) and looks again. What moved is the noise of the
+   machine: it is printed and not judged. 15 is a first value.
+3. **It runs the command**, waits for its end (`--limit`, half an hour) and looks
+   again. Everything new, gone or changed is an `OUTSIDE_WRITE` (exit 1), unless it is
+   noise or in the reviewed list `outside-writes.txt`. Its own lines have
+   `%USERPROFILE%` and the like in place of the names of the user. The output of the
+   command goes through as it is and can hold them.
+4. **It checks itself in every run**: it writes and deletes a file in the temp folder,
+   writes a file into the profile and a key below `HKCU\Software`, looks a last time
+   and removes them. The noise and the list count here too, so a list that allows too
+   much is noticed. If a program keeps it from removing something for more than a
+   second, it says what to remove by hand.
+
+The run proves nothing (exit 2), and its findings are printed all the same, when
+
+- one of the three writes of step 4 was not seen or could not be removed;
+- one look could read a folder or a key and another could not;
+- the temp folder was noise, or an allowed file is new or gone in it, because then a
+  file that came and went there cannot be seen;
+- the command failed or did not end in time.
+
+It compares two states and needs no rights, so it has limits:
+
+- It does not know who wrote. Leave the machine alone while it runs.
+- A file that came and went shows only as a changed folder, without its name. It does
+  not show at all in a folder that is noise, or where something else is new or gone.
+- It misses a write that keeps the size and puts the time back, and what a process
+  writes after the command has ended.
+- For a key it does not say which value changed.
+- What no look can read is printed. Of a folder like that only its own time counts,
+  and of a key nothing.
+
+It keeps at most two looks at once. On a tree of 60,000 files in 10,000 folders,
+with a warm cache, a look took 0.8 to 0.9 seconds, a run without the quiet time 3.6
+seconds, and the run needed at most 79 MB more memory. For a million files of that
+shape that would be about 15 seconds and 1.1 GB. A cold cache was not measured.
+
+If the noise makes it useless, the next step is the event tracing of Windows, which
+names the process of each write but needs an administrator.
+
+| Where | Command | What it covers |
+| --- | --- | --- |
+| CI, job `baseline`, after the headless smoke | one more ordinary run of `ipc-bytes-smoke` | guardian, core and the audio engine |
+| test machines, by hand | the runs of the [drill kit](drill-kit.md) for each shell | the shells and their browser engines |
+| a clean virtual machine, for each new component (ADR-0014 item 19) | the smoke test of the component | the component |
+
+In CI the step may fail without failing the job (`continue-on-error`), because the
+noise of a runner is not known. After its first ten runs it blocks, or event tracing
+replaces it.
+
+The unit tests (`tests/test_outside_writes.py`) set the variables of all the places to
+folders of their own and put a registry file of their own in place of
+`HKEY_CURRENT_USER`. They look at nothing of the user.
+
 ## Version and error code generation
 
 ```sh
@@ -502,6 +572,7 @@ failure. Keep entries narrow and remove them as their reason stops applying.
 | `privacy.txt` | the reviewed rules described above |
 | `process-end.txt` | exact relative path, tab, reason; the file must lie in the scope of the check and still end a process |
 | `process-crash.txt` | the same; the file must still start a thread in another process. It names one file, and a second one needs a reason why the first cannot serve |
+| `outside-writes.txt` | pattern, tab, reason; the pattern is matched with the path of a file, folder or registry key as `check_outside_writes.py` prints it, without regard to case, and a `*` also matches separators. Where the tool prints `%USERNAME%`, a pattern may have that or the text itself, for a user whose name is part of a usual folder name. A line needs a run that has shown the write, and the same words in the user documentation (ADR-0014 item 19a) |
 
 `toolchain-pins.toml` records `unpinned` for the MSVC toolset and Windows SDK:
 ADR-0024 decides that they are reported, not pinned. The check reports detected
@@ -648,7 +719,9 @@ job:
    with its `diag` feature, Clippy and the tests of the audio engine with its
    `diag` feature, Clippy of the harness with `diag-programs` and of the audio
    engine with `diag,leak-samples`, the headless smoke and its leaking control
-   (`run_ipc_smoke.py`), the build of the shipped programs (shell A, then the
+   (`run_ipc_smoke.py`), one more ordinary run of that smoke under
+   `check_outside_writes.py`, which does not fail the job yet, the build of the
+   shipped programs (shell A, then the
    guardian, core and the audio engine) and the check of their C runtime
    imports and those of the test child, and the advisories check.
 
