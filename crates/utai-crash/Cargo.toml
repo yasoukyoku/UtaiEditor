@@ -6,3 +6,27 @@ rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
 license = "GPL-3.0-or-later"
+
+[dependencies]
+serde_json.workspace = true
+utai-crash-format = { path = "../utai-crash-format" }
+
+[target.'cfg(windows)'.dependencies]
+crash-handler.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+static_vcruntime.workspace = true
+
+[dev-dependencies]
+minidumper.workspace = true
+utai-protocol = { path = "../utai-protocol" }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }

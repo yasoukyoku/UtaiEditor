@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The dump reader against a small dump of fixed bytes and against the ways in which a dump can be broken.
+//! The dump reader against a small dump of fixed bytes and against the ways in which a dump can be broken. The tests of
+//! `utai-crash` read dumps of real processes.
 mod support;
 use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use support::bytes;

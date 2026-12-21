@@ -1,5 +1,4 @@
 # Empty skeleton packages; remove entries when real tests are added.
-utai-crash
 utai-fake-backend
 utai-gpu-registry
 utai-ort-sys
