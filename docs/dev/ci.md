@@ -521,8 +521,10 @@ checks both complete real runs. Its work folder must be
 outside the repository and carry its own marker. Steps have deadlines and new
 output files; timed-out steps are ended through held process objects, without
 a pid scan. Step output is printed with placeholders for local paths, and a
-`result.json` that holds one of those paths is a finding. See `harness.md` for
-verdict rules, controls and limitations. The `baseline` job runs it after the
+`result.json` that holds one of those paths is a finding. The run folders need a
+short parent; `--runs` names one if the work folder or the target folder lies
+too deep. See `harness.md` for that limit, verdict rules, controls and
+limitations. The `baseline` job runs it after the
 diagnostic audio tests, preceded by Clippy of the harness with `diag-programs`
 and of audio with `diag,leak-samples`, with its work folder in the runner's
 temporary folder.
@@ -553,6 +555,12 @@ guardian's tests start `test-child.exe` from the same target folder, so it is
 built first. One test of core starts the guardian with the stand-in audio
 process, so both are built before core's tests.
 
+The tests of the harness and of the drill kit refuse to make a run folder if
+`<target>/tmp` has more than 70 bytes. In a deep checkout, set
+`UTAI_HARNESS_RUNS` to a short existing folder outside the repository, or use a
+short `CARGO_TARGET_DIR`. The drill kit's tests leave their run folders in the
+folder that you named, see [drill-kit.md](drill-kit.md).
+
 The single workspace list is `WORKSPACES` in `tools/ci/_common.py`. Locked,
 offline resolution and cargo-deny run separately for every listed workspace,
 with a result line for each. `check_han_kana.py` scans PowerShell `.ps1` files
@@ -573,8 +581,8 @@ configurations in separate steps under a 900-second build limit, and
 compile-checks `machine` in its own named step before running plain tests
 and `programs` under their 180-second
 limits, then runs cargo-deny bans, licences and sources. Cargo runs in the workspace it checks. It shares
-the smoke runner's bounded step runner, redaction and folder preparation,
-using its own marker. New `step.<id>.<name>.log` files remain in WORK. A failed
+the smoke runner's bounded step runner, redaction, folder preparation and
+`--runs` option, using its own marker. New `step.<id>.<name>.log` files remain in WORK. A failed
 step is a finding; a deadline is NOT RUN. Machine tests are never run here.
 
 `run_tests.py` uses Cargo metadata target names to attribute unit and doc-test

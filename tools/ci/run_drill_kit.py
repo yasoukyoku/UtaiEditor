@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import CouldNotRun, Report, entries, metadata, parser, read, run, toml, workspaces
 import run_tests
-from run_ipc_smoke import BUILD_LIMIT, TEST_LIMIT, prepare, redact, step
+from run_ipc_smoke import BUILD_LIMIT, RUNS_HELP, RUNS_VARIABLE, TEST_LIMIT, check_parent, prepare, redact, runs_folder, step
 
 MARKER = '.utai-drill-kit-work'
 MARKER_TEXT = 'Work folder of tools/ci/run_drill_kit.py.\n'
@@ -77,6 +77,7 @@ def assess_test_output(text, data, programs=False, allowed=None):
 def main(run_step=step):
     arguments = parser(__doc__)
     arguments.add_argument('--work', required=True, type=Path)
+    arguments.add_argument('--runs', type=Path, help=RUNS_HELP)
     args = arguments.parse_args()
     root, work = args.root.resolve(), args.work.resolve()
     prepare(root, work, marker=MARKER, marker_text=MARKER_TEXT)
@@ -86,6 +87,12 @@ def main(run_step=step):
     roots = [(root, '<repository>'), (work, '<work>'), (target, '<target>'),
              (cargo_home, '<cargo>'), (root.parent, '<workspace>')]
     environment = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    runs = runs_folder(root, args.runs)
+    if runs is not None:
+        environment[RUNS_VARIABLE] = str(runs)
+        roots.append((runs, '<runs>'))
+    # The tests put their run folders into cargo's temporary folder of the target if no folder is named.
+    check_parent(runs or target / 'tmp')
     identifier = uuid.uuid4().hex
     results = []
     outputs = {}

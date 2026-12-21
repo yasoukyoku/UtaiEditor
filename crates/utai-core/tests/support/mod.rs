@@ -166,7 +166,9 @@ impl Drop for Watchdog {
 pub struct Folder(pub PathBuf, Arc<AtomicBool>);
 impl Folder {
     pub fn new(run: &RunId, watchdog: &Watchdog) -> Self {
-        let folder = std::env::temp_dir().join(format!("core-test-{run}"));
+        // Short, because one test starts a real guardian here, and the path of the crash socket in an app root may have
+        // only CRASH_SOCKET_MAX_BYTES.
+        let folder = std::env::temp_dir().join(format!("uc-{}", &run.as_str()[..8]));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("test.marker"), b"core test").unwrap();
         Self(folder, watchdog.fired.clone())

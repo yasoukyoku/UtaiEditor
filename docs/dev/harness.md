@@ -9,9 +9,22 @@ patterns, with errors instead of assertions.
 ## Library and ownership
 
 `RunFolder::create(parent, deadline)` requires an explicit parent. It creates
-one exclusively named `harness.<run>` app root, with a `harness.marker` naming
-its creator and run id. There is no system temporary-folder default. A caller
-can instead supply an assembled root with `RunFolder::assembled`, or with
+one exclusively named `h.<run8>` app root, whose name has the first eight digits
+of the run id, with a `harness.marker` naming its creator and the whole run id.
+There is no system temporary-folder default.
+
+The parent may have at most 70 bytes in UTF-8, or `create` refuses it and makes
+nothing. A socket path has at most `CRASH_SOCKET_MAX_BYTES` (107) bytes, and
+the crash socket of a run is to lie at `<app root>\data\temp\c-<run8>.sock`: 26
+bytes after the app root, whose own name takes 11 with its separator. The prefix
+of an extended drive path does not count; a network path counts in its extended
+form, `\\?\UNC\server\...`. Rust tests take their parent from
+`tests_parent`: the folder named by `UTAI_HARNESS_RUNS`, or else Cargo's
+temporary folder in the target folder. If the target folder is too deep, set the
+variable to a short existing folder. An app root that a caller names itself is
+not checked, by `create_at` or below; keep it at 81 bytes or less.
+
+A caller can instead supply an assembled root with `RunFolder::assembled`, or with
 `RunFolder::assembled_at` for a given run id. That adds
 `harness.<run>.plan.json` and an exclusive `media.<run8>` folder; a media folder
 that exists already is refused. It never overwrites the assembled root's plan,
@@ -202,7 +215,8 @@ uses `--output null`; no sound device or shell is opened. The overall deadline
 is 120 seconds.
 
 `<target>` is the Cargo target folder: `CARGO_TARGET_DIR`, otherwise `target` in
-the repository.
+the repository. The folder of `--runs` is the parent of the run folder, so it
+may have at most 70 bytes as an absolute path.
 
 The program connects to guardian and core, verifies running audio and complete
 membership, loads `wavPlayback`, plays about two seconds, seeks halfway through
@@ -245,7 +259,16 @@ OS errors retain numeric call evidence. Logs remain available for local review.
 
 ```sh
 python -I -B tools/ci/run_ipc_smoke.py --work ../ipc-smoke-work
+python -I -B tools/ci/run_ipc_smoke.py --work ../ipc-smoke-work --runs <short folder>
 ```
+
+`--runs` names a folder outside the repository for all run folders, and is made
+if it is missing. It goes to the harness tests in `UTAI_HARNESS_RUNS`; without
+the option, a value of that variable counts as named. If neither names a folder,
+the tests use Cargo's temporary folder and the two smoke runs use WORK. The two
+smoke parents, `r.<8 digits>.green` and `r.<8 digits>.control`, take up to 19
+bytes, so a named folder, or else WORK, may have at most 51 bytes. The runner
+refuses a parent that is too long before it builds anything, with exit 2.
 
 This always builds diagnostic guardian/core/audio, test-child and harness;
 builds only leaking audio in a separate `leak-control` target; builds the
@@ -270,7 +293,8 @@ The runner's findings (exit 1):
 - `SMOKE_RESULT_EXIT`: the exit code in `result.json` differs from the
   program's own.
 - `SMOKE_RESULT_PATH`: `result.json` holds a local path: the repository or its
-  parent, or the work, target or Cargo folder.
+  parent, the work, target or Cargo folder, or the folder that `--runs` or
+  `UTAI_HARNESS_RUNS` names.
 - `CONTROL_PASSED`: the leaking control found nothing, so the verdict missed
   the samples in a message.
 - `CONTROL_WRONG_EXIT`: the control exited with neither 0 nor 1; 3 means its
@@ -282,9 +306,9 @@ The runner's findings (exit 1):
 - `CONTROL_FINDINGS`: an expected ceiling finding is missing, or repeated at one
   end.
 
-A `result.json` that is missing, belongs to another run or cannot be read
-(`SMOKE_RESULT_MISSING`, `SMOKE_RESULT_RUN`, `SMOKE_RESULT_INVALID`) is an
-operational error, not a finding, and the runner exits 2. A valid one has a
+A `result.json` that is missing, belongs to another run than the one named by
+the folder's `harness.marker`, or cannot be read (`SMOKE_RESULT_MISSING`,
+`SMOKE_RESULT_RUN`, `SMOKE_RESULT_INVALID`) is an operational error, not a finding, and the runner exits 2. A valid one has a
 list of findings, an integer exit code and a list of survivors.
 
 The independent [drill kit](drill-kit.md) now watches export folders and checks

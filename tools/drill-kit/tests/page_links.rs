@@ -495,12 +495,12 @@ fn a_start_without_a_numeric_exit_is_missing_evidence() {
 
 #[test]
 fn run_sequence_persists_skips_and_stops_after_a_build_refusal() {
-    use std::path::Path;
     use utai_drill_kit::application::{Mode, Outcome, run_starts};
-    use utai_harness::run::RunFolder;
+    use utai_harness::run::{RunFolder, tests_parent};
     let modes = [Mode::Plain, Mode::Tapped, Mode::Control];
     for case in ["root occupied", "prelaunch refusal", "build refusal"] {
-        let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap();
+        let folder =
+            RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap();
         let mut called = Vec::new();
         let summary = run_starts(&modes, &folder.media, "tauri", |mode| {
             called.push(mode);

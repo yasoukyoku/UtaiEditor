@@ -10,7 +10,7 @@ fn real_page_finish_consumes_the_driver_and_is_idempotent() {
         driver::Driver,
     };
     let wait = Deadline::after("page finish", "driver exit", Duration::from_secs(10));
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
     let driver = Driver::start(&folder.media, None, &wait).unwrap();
     let mut page = RealPage::from_driver(driver);
     page.finish(&wait).unwrap();
@@ -26,7 +26,7 @@ fn driver_window_commands_reject_an_element_from_another_process() {
         "window command answers",
         Duration::from_secs(15),
     );
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
     let begin = SCRIPT.find("function Fail-Driver").unwrap();
     let end = SCRIPT.find("function Control-Element").unwrap();
     let functions = SCRIPT[begin..end].replace(
@@ -102,7 +102,7 @@ fn driver_lifetime_outlasts_command_cap_in_a_run_folder() {
     use serde_json::json;
     use utai_drill_kit::driver::Driver;
     let overall = Deadline::after("driver lifetime", "late ping", Duration::from_secs(15));
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     let mut driver = Driver::start(&folder.media, None, &overall).unwrap();
     driver
         .command(
@@ -137,7 +137,8 @@ fn driver_lost_answers_end_the_process_and_refuse_later_commands() {
         "[Console]::Out.WriteLine('unreadable'); Start-Sleep -Seconds 60",
     ] {
         let overall = Deadline::after("driver lost", "answer", Duration::from_secs(3));
-        let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+        let folder =
+            RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
         let mut driver = Driver::start_script(&folder.media, None, &overall, script).unwrap();
         let error = driver
             .command(
@@ -217,7 +218,7 @@ use utai_harness::{
     client::Client,
     members::{ExpectedProgram, HeldMembers},
     plan::Program,
-    run::{PreparedRun, RunFolder},
+    run::{PreparedRun, RunFolder, tests_parent},
     smoke, wav,
 };
 use utai_ipc::pipe::PipeSuffix;
@@ -247,7 +248,7 @@ fn real_core_audio_export_uses_the_task_temporary_rename() {
         "real diagnostic export",
         Duration::from_secs(40),
     );
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     let source = folder.media.join("source.wav");
     let destination = folder.media.join("export");
     fs::create_dir(&destination).unwrap();
@@ -349,7 +350,7 @@ fn independent_scan_finds_an_outside_child_and_proves_descendant_end() {
         "copied diagnostic process tree",
         Duration::from_secs(35),
     );
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     for name in ["UtaiEditor.exe", "test-child.exe"] {
         fs::copy(binary(name), folder.root.join(name)).unwrap();
     }
@@ -521,7 +522,7 @@ fn explicit_handle_launcher_preserves_environment_streams_and_end() {
         "real guardian and child",
         Duration::from_secs(25),
     );
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     let guardian = folder.root.join("guardian space.exe");
     fs::copy(binary("UtaiEditor.exe"), &guardian).unwrap();
     let mut env = Program::new(binary("test-child.exe"), "test", "env");
@@ -633,7 +634,7 @@ fn rehearsal_with_fault(
         "copied real programs",
         Duration::from_secs(10),
     );
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
     for name in [
         "UtaiEditor.exe",
         "utai-core.exe",
@@ -1374,7 +1375,7 @@ fn page_attach_preserves_the_start_deadline_after_first_window_cap() {
         "late page command",
         Duration::from_secs(15),
     );
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     let mut page = RealPage::with_driver(SLOW_READING_DRIVER, Duration::from_millis(200));
     assert_eq!(
         page.attach(&folder.media, 1, None, &overall).unwrap(),
@@ -1389,7 +1390,7 @@ fn page_attach_preserves_the_start_deadline_after_first_window_cap() {
 fn polled_slow_reading_keeps_the_driver_after_a_page_finding() {
     use utai_drill_kit::application::{Page, RealPage, is_playing, poll_reading};
     let overall = Deadline::after("slow page", "poll and ping", Duration::from_secs(15));
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     let mut page = RealPage::with_driver(SLOW_READING_DRIVER, Duration::from_secs(3));
     page.attach(&folder.media, 1, None, &overall).unwrap();
     let check = poll_reading(
@@ -1440,7 +1441,7 @@ fn driver_answer_limit_plus_margin_loses_before_the_caller_deadline() {
     use serde_json::json;
     use utai_drill_kit::driver::Driver;
     let overall = Deadline::after("command timeout", "lost driver", Duration::from_secs(20));
-    let folder = RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     let mut driver =
         Driver::start_script(&folder.media, None, &overall, "Start-Sleep -Seconds 60").unwrap();
     driver.answer_margin = Duration::from_millis(100);

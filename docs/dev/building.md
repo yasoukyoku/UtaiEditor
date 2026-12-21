@@ -99,7 +99,8 @@ cargo clippy --locked --offline --all-targets --features diag-programs,machine -
 From the repository root, `python -I -B tools/ci/run_drill_kit.py --work WORK`
 also builds the diagnostic programs needed by integration tests before running
 them. It does not run tests that need a desktop or sound device. See
-[drill-kit.md](drill-kit.md) for the boundary between pure and machine checks.
+[drill-kit.md](drill-kit.md) for the boundary between pure and machine checks,
+and for what to do when the target folder is too deep for the run folders.
 
 ## UI (Node.js)
 

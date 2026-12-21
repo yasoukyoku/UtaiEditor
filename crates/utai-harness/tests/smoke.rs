@@ -6,7 +6,7 @@ use utai_harness::{
     Deadline,
     logs::Line,
     members::MemberIdentity,
-    run::RunFolder,
+    run::{RunFolder, tests_parent},
     smoke::{
         self, Media, check_task_progress, event_findings, no_partial_exports, survivor_findings,
         unexpected_members,
@@ -96,11 +96,7 @@ fn a_completed_export_cannot_leave_a_partial_file() {
         "no partial export siblings",
         Duration::from_secs(5),
     );
-    let folder = utai_harness::run::RunFolder::create(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &wait,
-    )
-    .unwrap();
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
     no_partial_exports(&folder.media, &wait).unwrap();
     std::fs::write(
         folder.media.join("export.wav.00000000.UTAI-PARTIAL"),
@@ -185,12 +181,12 @@ fn path_allowance_counts_the_longest_media_path_as_json_text() {
 #[test]
 fn a_passed_run_folder_that_cannot_be_removed_is_only_a_warning() {
     let wait = Deadline::after("cleanup control", "run folder", Duration::from_secs(5));
-    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let folder = RunFolder::create(parent, &wait).unwrap();
+    let parent = tests_parent(env!("CARGO_TARGET_TMPDIR"));
+    let folder = RunFolder::create(&parent, &wait).unwrap();
     let root = folder.root.clone();
     assert_eq!(smoke::remove_passed_run(folder), None);
     assert!(!root.exists());
-    let folder = RunFolder::create(parent, &wait).unwrap();
+    let folder = RunFolder::create(&parent, &wait).unwrap();
     let root = folder.root.clone();
     fs::write(root.join("harness.marker"), b"another owner\n").unwrap();
     let warning = smoke::remove_passed_run(folder).unwrap();

@@ -3,6 +3,7 @@ import copy
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -28,6 +29,14 @@ def green():
 def control():
     return {'runId': RUN, 'exitCode': 1, 'leakSamples': True, 'survivors': [],
             'findings': [{'code': 'LINK_CEILING', 'link': link, 'end': 'core', 'method': method} for link, method in smoke.EXPECTED_CONTROL]}
+
+
+def run_folder(parent, run=RUN):
+    """A run folder as crates/utai-harness/src/run.rs makes it."""
+    folder = parent / f'h.{run[:8]}'
+    folder.mkdir(parents=True)
+    (folder / 'harness.marker').write_text(f'utai-harness\n{run}\n', encoding='utf-8', newline='\n')
+    return folder
 
 
 class SmokeJudgementTests(unittest.TestCase):
@@ -91,13 +100,47 @@ class SmokeJudgementTests(unittest.TestCase):
     def test_missing_result_and_result_from_another_run(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
-            folder = parent / ('harness.' + RUN)
-            folder.mkdir()
+            folder = run_folder(parent)
             with self.assertRaisesRegex(CouldNotRun, 'SMOKE_RESULT_MISSING'):
                 smoke.load_result(parent)
-            (folder / 'result.json').write_text(json.dumps(dict(green(), runId='f' * 32)), encoding='utf-8')
-            with self.assertRaisesRegex(CouldNotRun, 'SMOKE_RESULT_RUN'):
+            for run in ('f' * 32, RUN[:8] + 'f' * 24):
+                (folder / 'result.json').write_text(json.dumps(dict(green(), runId=run)), encoding='utf-8')
+                with self.subTest(run=run), self.assertRaisesRegex(CouldNotRun, 'SMOKE_RESULT_RUN: result.json belongs to another run'):
+                    smoke.load_result(parent)
+            (folder / 'result.json').write_text(json.dumps(green()), encoding='utf-8')
+            self.assertEqual(smoke.load_result(parent), (green(), RUN))
+
+    def test_a_run_folder_without_the_marker_of_its_run_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            folder = run_folder(parent)
+            (folder / 'result.json').write_text(json.dumps(green()), encoding='utf-8')
+            marker = folder / 'harness.marker'
+            for text in ('', f'utai-harness\n{RUN[:8]}\n', f'another\n{RUN}\n', 'utai-harness\n' + 'f' * 32 + '\n'):
+                marker.write_text(text, encoding='utf-8', newline='\n')
+                with self.subTest(text=text), self.assertRaisesRegex(CouldNotRun, 'SMOKE_RESULT_RUN: .* does not name its run'):
+                    smoke.load_result(parent)
+            marker.unlink()
+            with self.assertRaisesRegex(CouldNotRun, 'SMOKE_RESULT_RUN: .* cannot be read'):
                 smoke.load_result(parent)
+
+    def test_the_limit_of_a_run_parent_is_the_one_of_the_harness(self):
+        source = (ROOT / 'crates/utai-harness/src/run.rs').read_text(encoding='utf-8')
+        self.assertIn(f'pub const RUN_PARENT_MAX_BYTES: usize = {smoke.RUN_PARENT_MAX_BYTES};', source)
+        self.assertIn(f'pub const RUNS_VARIABLE: &str = "{smoke.RUNS_VARIABLE}";', source)
+        smoke.check_parent(Path('x' * smoke.RUN_PARENT_MAX_BYTES))
+        for name in ('x' * (smoke.RUN_PARENT_MAX_BYTES + 1), 'ウ' * 24):
+            with self.assertRaisesRegex(CouldNotRun, f'has {len(name.encode())} bytes and may have 70,'):
+                smoke.check_parent(Path(name))
+
+    def test_a_network_parent_has_the_bytes_of_its_extended_form_as_in_the_harness(self):
+        share = '\\\\server\\share\\'
+        smoke.check_parent(Path(share + 'x' * (64 - len(share))))
+        with self.assertRaisesRegex(CouldNotRun, 'has 71 bytes and may have 70,'):
+            smoke.check_parent(Path(share + 'x' * (65 - len(share))))
+        # The extended form itself is counted as it is.
+        extended = '\\\\?\\UNC\\server\\share\\'
+        smoke.check_parent(Path(extended + 'x' * (70 - len(extended))))
 
     def test_work_folder_without_marker_is_refused_and_untouched(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -160,23 +203,79 @@ class SmokeJudgementTests(unittest.TestCase):
 
 
 class SmokeCommandTests(unittest.TestCase):
-    def command(self, work, steps):
-        """Runs main with made-up step outcomes; a smoke step that did not time out leaves a result of its own run."""
+    def command(self, work, steps, *arguments, named='', limit=1000):
+        """Runs main with made-up step outcomes; a smoke step that did not time out leaves a result of its own run. The
+        length of this machine's folders plays no part by default."""
+        self.environments, self.roots = {}, {}
+
         def run_step(command, root, output, environment, limit, roots):
             name = output.name.split('.')[2]
+            self.environments[name], self.roots[name] = environment, roots
             code, timed_out = steps[name]
             if name in ('green', 'control') and not timed_out:
-                folder = Path(command[command.index('--runs') + 1]) / ('harness.' + RUN)
-                folder.mkdir()
+                folder = run_folder(Path(command[command.index('--runs') + 1]))
                 result = dict(green() if name == 'green' else control(), exitCode=code)
                 (folder / 'result.json').write_text(json.dumps(result), encoding='utf-8')
             return code, timed_out
-        with mock.patch.object(sys, 'argv', ['run_ipc_smoke.py', '--work', str(work)]), contextlib.redirect_stdout(io.StringIO()) as shown:
+        with (mock.patch.object(sys, 'argv', ['run_ipc_smoke.py', '--work', str(work), *arguments]),
+              mock.patch.object(smoke, 'RUN_PARENT_MAX_BYTES', limit),
+              mock.patch.dict(os.environ, {smoke.RUNS_VARIABLE: named}), contextlib.redirect_stdout(io.StringIO()) as shown):
             status = smoke.main(run_step)
         return status, shown.getvalue()
 
     def run_parents(self, work):
-        return sorted(path.name.rsplit('.', 1)[-1] for path in work.glob('run.*'))
+        names = [path.name for path in work.glob('r.*')]
+        for name in names:
+            self.assertRegex(name, r'\Ar\.[0-9a-f]{8}\.(green|control)\Z')
+        return sorted(name.rsplit('.', 1)[-1] for name in names)
+
+    def test_a_named_folder_takes_the_runs_of_the_tests_and_of_the_smoke(self):
+        failed = dict(STEPS, tests=(101, False))
+        for by_argument in (True, False):
+            with self.subTest(by_argument=by_argument), tempfile.TemporaryDirectory() as temporary:
+                work, runs = Path(temporary) / 'work', Path(temporary) / 'runs'
+                named = {'named': str(runs)} if not by_argument else {}
+                arguments = ('--runs', str(runs)) if by_argument else ()
+                status, shown = self.command(work, failed, *arguments, **named)
+                self.assertEqual(status, 1, shown)
+                self.assertEqual(self.environments['tests'][smoke.RUNS_VARIABLE], str(runs.resolve()))
+                self.assertIn((runs.resolve(), '<runs>'), self.roots['tests'])
+                self.assertEqual((self.run_parents(runs), self.run_parents(work)), (['control', 'green'], []))
+                for left in runs.iterdir():
+                    smoke.remove_passed(left, runs.resolve())
+                status, shown = self.command(work, STEPS, *arguments, **named)
+                self.assertEqual(status, 0, shown)
+                self.assertEqual(list(runs.iterdir()), [])
+
+    def test_a_parent_above_the_limit_is_refused_before_the_first_step(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            for arguments in ((), ('--runs', str(work / 'runs'))):
+                with self.subTest(arguments=arguments), self.assertRaisesRegex(CouldNotRun, 'may have 8,.* with --runs'):
+                    self.command(work, {}, *arguments, limit=8)
+            # A named folder that fits itself also needs room for the two parents of the smoke.
+            with self.assertRaisesRegex(CouldNotRun, 'with --runs'):
+                self.command(work, {}, '--runs', str(work), limit=len(os.fsencode(work)) + 18)
+            self.assertEqual(self.environments, {})
+
+    def test_a_target_folder_too_deep_for_the_harness_tests_is_refused_unless_a_folder_is_named(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary).resolve()
+            # WORK has just enough room for the two parents of the smoke, so only the target folder is too deep.
+            limit = len(os.fsencode(work)) + 19
+            target = work / ('x' * 40)
+            with mock.patch.dict(os.environ, {'CARGO_TARGET_DIR': str(target)}):
+                with self.assertRaisesRegex(CouldNotRun, f'has {len(os.fsencode(target / "tmp"))} bytes and may have {limit},'):
+                    self.command(work, {}, limit=limit)
+                self.assertEqual(self.environments, {})
+                status, shown = self.command(work, STEPS, '--runs', str(work), limit=limit)
+                self.assertEqual(status, 0, shown)
+
+    def test_a_folder_for_runs_inside_the_repository_is_refused_and_not_made(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(CouldNotRun, 'outside the repository'):
+                self.command(Path(temporary), {}, '--runs', str(ROOT / 'runs-of-a-test'))
+            self.assertFalse((ROOT / 'runs-of-a-test').exists())
 
     def test_failed_harness_tests_are_a_finding_and_keep_both_runs(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -220,8 +319,7 @@ class SmokeCommandTests(unittest.TestCase):
     def test_a_run_parent_without_its_marker_is_refused_and_kept(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary).resolve()
-            folder = work / 'run.foreign' / ('harness.' + RUN)
-            folder.mkdir(parents=True)
+            folder = run_folder(work / 'r.foreign')
             with self.assertRaisesRegex(CouldNotRun, 'unowned'):
                 smoke.remove_passed(folder.parent, work)
             self.assertTrue(folder.is_dir())

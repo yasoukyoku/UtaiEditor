@@ -3,7 +3,7 @@ use std::{fs, path::Path, time::Duration};
 use utai_harness::{
     Deadline,
     logs::{self, Completion},
-    run::{PreparedRun, RunFolder},
+    run::{PreparedRun, RUN_PARENT_MAX_BYTES, RunFolder, tests_parent},
 };
 use utai_ipc::RunId;
 
@@ -11,7 +11,37 @@ fn wait() -> Deadline {
     Deadline::after("files", "run folder and logs", Duration::from_secs(5))
 }
 fn folder() -> RunFolder {
-    RunFolder::create(Path::new(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap()
+    RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap()
+}
+
+#[test]
+fn a_run_folder_has_a_short_name_and_its_marker_the_whole_run_id() {
+    let folder = folder();
+    let name = folder.root.file_name().unwrap().to_str().unwrap();
+    assert_eq!(name, format!("h.{}", logs::run8(&folder.run)));
+    assert_eq!(
+        fs::read_to_string(folder.root.join("harness.marker")).unwrap(),
+        format!("utai-harness\n{}\n", folder.run)
+    );
+    folder.remove_passed(&wait()).unwrap();
+}
+#[test]
+fn a_parent_above_the_limit_is_refused_and_stays_empty() {
+    // Below a folder of its own, because the parent of the tests may be too deep already.
+    let run = RunId::generate().unwrap();
+    let owner =
+        tests_parent(env!("CARGO_TARGET_TMPDIR")).join(format!("deep.{}", logs::run8(&run)));
+    let parent = owner.join("x".repeat(RUN_PARENT_MAX_BYTES));
+    fs::create_dir_all(&parent).unwrap();
+    let error = RunFolder::create(&parent, &wait()).unwrap_err();
+    assert!(
+        error
+            .detail
+            .contains(&format!("may have {RUN_PARENT_MAX_BYTES}")),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    fs::remove_dir_all(owner).unwrap();
 }
 
 #[test]
