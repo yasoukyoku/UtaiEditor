@@ -59,6 +59,8 @@ static LOGGER: TraceLogger = TraceLogger;
 fn sixty_seconds_have_no_realtime_allocations_or_frees() {
     let started = Instant::now();
     let _watchdog = AllocationWatchdog::new();
+    // As in the program. It must cost the real-time thread nothing while no crash happens.
+    utai_crash::start(utai_crash::Start { socket: None });
     // The device log edge enables max_level_off, so this Trace logger observes
     // nothing in this build. The lint and static level keep real-time logging
     // out; this logger guards against the static level being dropped later.

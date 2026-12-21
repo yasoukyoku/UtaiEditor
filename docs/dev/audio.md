@@ -58,6 +58,7 @@ it. A compile-time error prevents any release build carrying `leak-samples`.
 | `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO` | Exact protocol prefix, run id and corresponding suffix. |
 | `UTAI_LOG_DIR` | Absolute folder path, created if missing. |
 | `UTAI_DIAG` | `1` enables diagnostics only in a build with feature `diag`. |
+| `UTAI_CRASH_SOCKET` | Optional: the guardian's dump server ([crash-capture.md](crash-capture.md)). Audio runs without it. |
 
 The command line is `audio [--output OUTPUT] [--tap PATH]`. The output defaults
 to `default`. Output forms are `default`, `null`, `id:<endpoint id>` and,
@@ -85,8 +86,9 @@ given: printable ASCII (0x20-0x7E) unchanged, every other character as a
 `\u{..}` escape. `--tap` without diagnostics says `--tap is unavailable because
 diagnostics are off`. Stdout is unused.
 
-Startup opens `Logger::new(log_dir, instance, "audio", run)` and writes
-`audio.started`, creates the exclusive audio pipe listener, then
+The first statement of `main` starts crash capture. Startup then opens
+`Logger::new(log_dir, instance, "audio", run)`, writes `audio.started` and
+`crash.capture`, creates the exclusive audio pipe listener, then
 starts output control. A null output opens or reports its failure there; a
 device output opens nothing and logs `stream.deferred`. Only then does audio
 connect to guardian, so that startup status is logged before guardian sees Ready.
@@ -464,7 +466,9 @@ The allocation integration binary counts allocation and free operations on the
 null device thread for sixty seconds on the 44100-to-48000 resampled path,
 with the tap active and an unflagged drain, plus a positive control on the same
 flagged thread. It also checks tap progress, written frames and released-frame
-bookkeeping. The ignored endpoint allocation test uses the same counting
+bookkeeping. It starts crash capture first, as the program does, because that
+must cost the real-time thread nothing while no crash happens.
+The ignored endpoint allocation test uses the same counting
 allocator and tests consumption against QPC for sixty seconds. Its Trace-level logger observes nothing in this build: the
 `utai-audio-device` log edge enables `max_level_off`, compiling every log macro
 out. The lint and static level keep logging off the real-time thread; that
@@ -583,8 +587,9 @@ start, or a message refused by a link that can still send), `audio.sendDropped`
 error), `export.commitUnfinished` (task id), `export.flushFailed` (path and OS
 error), `storage.held` (a file that another program held: `path`, `tries`,
 `waited_ms`, `os_error`, and in `ok` whether it came free in time),
-`storage.missing` (path and OS error of a source that is not there), and
-`audio.failed` for startup/link failures. Program text and keys are ASCII English; values remain unchanged.
+`storage.missing` (path and OS error of a source that is not there),
+`audio.failed` for startup/link failures, and `crash.capture`, `crash.channelFailed`,
+`audio.panic` and `crash.panicDump`. Program text and keys are ASCII English; values remain unchanged.
 The real-time thread never logs.
 
 Output HRESULTs are formatted as `0x` plus eight upper-case hex digits, always
@@ -630,15 +635,20 @@ attempts fail (outcome refused); joining Audio after Pro Audio fails is
 reported as Audio with result ok and emits no refusal line. mmcss_error
 retains the last failed call's HRESULT even after a successful fallback.
 
-The panic hook logs `audio.panic {message, location}` without exiting.
-`unwind::caught` is the common helper around loading, decoding and export
+The panic hook logs `audio.panic {message, location, thread, dump}` without
+exiting. `unwind::caught` is the common helper around loading, decoding and export
 rendering. Its panics become the errors above, and it marks its work as a
 recoverable region, whose panics ask for no dump
 ([crash-capture.md](crash-capture.md)). `unwind::outer` is around the entry of
-each thread and marks nothing; a panic there exits 101.
-Configuration/startup/guardian loss exits 1; shutdown exits 0. There is no
-panic-abort profile, and the process does not start its crash capture yet.
-Panics outside the recoverable regions are not exercised by these tests.
+each thread that audio starts and marks nothing; a panic there asks for a dump,
+logs `crash.panicDump` and exits 101. The two threads of each connection belong
+to utai-ipc and have no `outer`: a panic there asks for a dump as well, but it
+ends only the connection, and one in the check of a hello only refuses the
+hello.
+Configuration/startup/guardian loss exits 1; shutdown exits 0. Audio does not
+end while the dump of a panic is on its way, and if that panic is one that ends
+audio, the exit code is 101 and not that of the shutdown. There is no
+panic-abort profile.
 
 ## Candidate values awaiting evidence
 

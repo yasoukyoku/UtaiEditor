@@ -3,10 +3,21 @@
 //! panic ends the process. Only the first is a recoverable region, so a panic there asks for no dump
 //! (docs/dev/crash-capture.md).
 use std::{
+    cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, OnceLock},
 };
+pub(crate) const PANIC_EXIT: i32 = 101;
 static EXIT_LOG: OnceLock<Arc<utai_log::Logger>> = OnceLock::new();
+thread_local! {
+    /// This thread is inside `outer`.
+    static IN_OUTER: Cell<bool> = const { Cell::new(false) };
+}
+/// Whether a panic of this thread outside a recoverable region ends audio. The two threads of a connection are not ours
+/// and have no `outer`: utai-ipc ends the connection there, or refuses the hello that its check was looking at.
+pub(crate) fn ends_audio() -> bool {
+    IN_OUTER.get()
+}
 pub(crate) fn install_exit_log(log: Arc<utai_log::Logger>) {
     let _ = EXIT_LOG.set(log);
 }
@@ -16,19 +27,23 @@ pub fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Panic> {
 #[derive(Debug)]
 pub struct Panic;
 pub fn outer<T>(work: impl FnOnce() -> T) -> T {
+    IN_OUTER.set(true);
     match catch_unwind(AssertUnwindSafe(work)) {
-        Ok(v) => v,
+        Ok(v) => {
+            IN_OUTER.set(false);
+            v
+        }
         Err(_) => {
             if let Some(log) = EXIT_LOG.get() {
                 crate::runtime::write_log(
                     log,
                     utai_log::Level::Info,
                     "audio.exiting",
-                    serde_json::json!({"exitCode":101}),
+                    serde_json::json!({"exitCode":PANIC_EXIT}),
                     None,
                 );
             }
-            std::process::exit(101)
+            std::process::exit(PANIC_EXIT)
         }
     }
 }
