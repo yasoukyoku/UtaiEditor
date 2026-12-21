@@ -454,10 +454,10 @@ except the audible starts, again with the data folder alone, where
 renderers one at a time so that it tests held requests; close-together ends of
 stacked windows are tested by `stacked-reload`, which passed three runs with
 shell A and eight with shell B and failed every round with shell B's package
-from before the switch that avoids the engine's defect (below). The 100 ms and
-one-second timing candidates, the level factor and the page and core-shell
-ceilings are still candidates from that one machine; the tail limit of rule 5 is
-fixed.
+from before the switch that avoids the engine's defect (below). `renderer-crash`
+passed ten runs with shell A and five with shell B. The 100 ms and one-second
+timing candidates, the level factor and the page and core-shell ceilings are
+still candidates from that one machine; the tail limit of rule 5 is fixed.
 
 Persisted window evidence includes only job members. It preserves the product
 title `UtaiEditor` and replaces other titles with `<other-title>`; unrelated
