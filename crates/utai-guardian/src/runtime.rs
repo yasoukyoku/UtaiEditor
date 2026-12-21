@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     Options,
-    crash::{Channel, Crashes, End, Ending, Request, Requests, Say, Uptime, Who, clear_sockets},
+    crash::{
+        Channel, Crashes, End, Ending, Hang, Outside, Request, Requests, Say, Uptime, Who,
+        WriteDump, clear_sockets,
+    },
     error_mode::Keeper,
     hang::Watched,
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
@@ -22,7 +25,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use utai_crash::{AfterPanic, PanicEvent, SOCKET_VARIABLE, StartReport};
+use utai_crash::{AfterPanic, DUMP_WAIT_MS, PanicEvent, SOCKET_VARIABLE, StartReport};
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, types::ErrorObject};
@@ -73,6 +76,8 @@ pub enum Event {
     Exited(Arc<Record>),
     /// Everything that belongs to its end is here.
     Ended(Arc<Record>, Box<Ended>),
+    /// The dump of the process, which hung, is over.
+    Dumped(Arc<Record>),
 }
 #[derive(Default)]
 pub struct State {
@@ -381,9 +386,9 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
         }
         resolved.push((entry, exe));
     }
-    supervise(&options, &shared, resolved, start_waiter)?;
+    supervise(&options, &shared, resolved, Hooks::default())?;
     // The threads of the pipe server have ended, and the child waiters write nothing into the log, so no line can follow
-    // this one.
+    // this one. Nor does a dump thread that was left to itself.
     shared.log(
         Level::Info,
         "guardian.exiting",
@@ -397,13 +402,31 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
         Ok(())
     }
 }
+/// What a test can replace.
+struct Hooks {
+    start_waiter: StartWaiter,
+    write_dump: WriteDump,
+    /// How long the dump of a process that hangs may take.
+    dump_limit: Duration,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            start_waiter,
+            write_dump: Arc::new(Process::write_dump),
+            dump_limit: Duration::from_millis(DUMP_WAIT_MS.into()),
+        }
+    }
+}
+
 /// Starts the planned children and waits until each has ended. The pipe server and the job live only in here. When this
 /// returns, every link is closed and counted, and the job is closed, which ends what the children left running.
 fn supervise(
     options: &Options,
     shared: &Arc<Shared>,
     plan: Vec<(Entry, PathBuf)>,
-    start_waiter: StartWaiter,
+    hooks: Hooks,
 ) -> Result<(), ()> {
     // Before the pipe server, whose threads already tell the loop something.
     let (sender, events) = mpsc::channel();
@@ -422,17 +445,19 @@ fn supervise(
     crashes.tidy(&|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code));
     // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
     let channel = Channel::start(&temp, &live, &crashes, &options.run, shared, &job);
+    let outside = Outside::new(crashes.clone(), hooks.write_dump, hooks.dump_limit);
     let supervision = Supervision {
         options,
         shared,
         job: &job,
         channel: channel.as_ref(),
         crashes: &crashes,
+        outside,
         instances: Instances::new(plan.len()),
         plan,
         children: Vec::new(),
         error_modes: Keeper::default(),
-        start_waiter,
+        start_waiter: hooks.start_waiter,
         begun: Instant::now(),
         looked: Duration::ZERO,
     };
@@ -450,19 +475,24 @@ struct Running {
     exited: bool,
     /// Missing for a child without a link to the guardian, which sends no heartbeats.
     watched: Option<Watched>,
+    /// The dumps of its hangs that get their records with its end.
+    hangs: Vec<Hang>,
+    /// Its end, which waits for its dump.
+    ended: Option<Ended>,
 }
 
 /// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. The waiter
 /// of each child waits for its process and its output and tells the loop what it found. What the loop does itself holds up
-/// everything else meanwhile: it writes the crash records and trims their folder, ends a start that failed (up to five
-/// seconds), and checks the folder of the web engine before a shell starts. An end also waits while the dump server trims
-/// the folder after the dump of a process that the guardian did not start.
+/// everything else meanwhile: it names the dumps of hangs, writes the crash records and trims their folder, ends a start
+/// that failed (up to five seconds), and checks the folder of the web engine before a shell starts. An end also waits while
+/// the dump server trims the folder after the dump of a process that the guardian did not start.
 struct Supervision<'a> {
     options: &'a Options,
     shared: &'a Arc<Shared>,
     job: &'a Job,
     channel: Option<&'a Channel>,
     crashes: &'a Crashes,
+    outside: Outside,
     plan: Vec<(Entry, PathBuf)>,
     instances: Instances,
     children: Vec<Running>,
@@ -504,7 +534,10 @@ impl Supervision<'_> {
     }
 
     fn take(&mut self, event: Event) {
-        let (Event::Ready(record) | Event::Exited(record) | Event::Ended(record, _)) = &event;
+        let (Event::Ready(record)
+        | Event::Exited(record)
+        | Event::Ended(record, _)
+        | Event::Dumped(record)) = &event;
         // A session can become ready while the end of its process is being finished.
         let Some(at) = self
             .children
@@ -520,14 +553,20 @@ impl Supervision<'_> {
                 self.instances.released(self.children[at].place);
             }
             Event::Ended(_, end) => {
+                let child = &mut self.children[at];
+                if child.watched.as_ref().is_some_and(Watched::is_being_dumped) {
+                    child.ended = Some(*end);
+                    return;
+                }
                 let child = self.children.remove(at);
                 self.end(child, *end);
             }
+            Event::Dumped(_) => self.dumped(at, Duration::ZERO),
         }
     }
 
-    /// Looks after the heartbeats of the children and the error modes of all processes in the job, and writes down the panics
-    /// that a child has outlived.
+    /// Looks after the heartbeats of the children, their dumps and the error modes of all processes in the job, and writes
+    /// down the panics that a child has outlived.
     fn look(&mut self) {
         let shared = self.shared;
         let say: Say<'_> =
@@ -535,7 +574,12 @@ impl Supervision<'_> {
         let now = self.begun.elapsed();
         // `Instant` only grows, but a panic here would end the supervision.
         let elapsed = now.saturating_sub(mem::replace(&mut self.looked, now));
-        self.error_modes.look(self.job, say);
+        self.error_modes
+            .look(self.job, self.outside.is_dumping(), say);
+        // Before a new dump begins, whose time begins with this look.
+        for at in (0..self.children.len()).rev() {
+            self.dumped(at, elapsed);
+        }
         for Running {
             record,
             child,
@@ -543,14 +587,45 @@ impl Supervision<'_> {
             ..
         } in self.children.iter_mut().filter(|child| !child.exited)
         {
-            if let Some(watched) = watched {
-                watched.look(record, elapsed, say);
+            if let Some(watched) = watched
+                && watched.look(record, elapsed, say)
+            {
+                let (shared, dumped) = (shared.clone(), record.clone());
+                let over = move || shared.tell(Event::Dumped(dumped));
+                watched.dump(self.outside.start(record, over));
             }
             for request in record.requests.outlived(Instant::now()) {
                 let tail = child.last_log_lines();
-                self.crashes
-                    .record(&record.who(), Some(&request), None, &tail, say);
+                let wanted = Some((&request).into());
+                self.crashes.record(&record.who(), wanted, None, &tail, say);
             }
+        }
+    }
+
+    /// Takes what became of the dump of a child, if it is over, and finishes an end that waited for it. A child that runs on
+    /// gets the record of the dump now, and one that has ended with its end.
+    fn dumped(&mut self, at: usize, elapsed: Duration) {
+        let shared = self.shared;
+        let say: Say<'_> =
+            &|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code);
+        let child = &mut self.children[at];
+        let Some(watched) = &mut child.watched else {
+            return;
+        };
+        let Some(hang) = watched.dumped(&child.record, elapsed, &self.outside, say) else {
+            return;
+        };
+        if child.exited || !child.record.process.is_running().unwrap_or(true) {
+            child.hangs.push(hang);
+        } else {
+            let tail = child.child.last_log_lines();
+            let wanted = Some((&hang).into());
+            self.crashes
+                .record(&child.record.who(), wanted, None, &tail, say);
+        }
+        if let Some(end) = child.ended.take() {
+            let child = self.children.remove(at);
+            self.end(child, end);
         }
     }
 
@@ -632,6 +707,8 @@ impl Supervision<'_> {
             child,
             exited: false,
             watched: entry.connects.then(|| Watched::new(&entry)),
+            hangs: Vec::new(),
+            ended: None,
         });
     }
 
@@ -656,6 +733,7 @@ impl Supervision<'_> {
             place,
             record,
             watched,
+            hangs,
             ..
         } = running;
         let shared = self.shared;
@@ -697,7 +775,7 @@ impl Supervision<'_> {
             no_dump_reason,
         } = self
             .crashes
-            .ended(&record.who(), end, &requests, log_tail, say);
+            .ended(&record.who(), end, &requests, &hangs, log_tail, say);
         let mut fields = record.fields();
         if let Some(code) = exit_code {
             fields["exitCode"] = exit_code_text(code).into();
@@ -941,7 +1019,11 @@ mod tests {
         };
         let supervising = thread::spawn({
             let shared = shared.clone();
-            move || supervise(&options, &shared, plan, without_two)
+            let hooks = Hooks {
+                start_waiter: without_two,
+                ..Hooks::default()
+            };
+            move || supervise(&options, &shared, plan, hooks)
         });
         let about = |event: &str, instance: &str| {
             let text = fs::read_to_string(shared.log.current_path().unwrap()).unwrap();
@@ -1018,6 +1100,213 @@ mod tests {
         drop((started, shared));
         let _ = fs::remove_dir_all(folder);
     }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// A child of test-child that the loop supervises and that does what the test writes into its file of commands.
+    struct Supervised {
+        folder: PathBuf,
+        shared: Arc<Shared>,
+        commands: PathBuf,
+        supervising: thread::JoinHandle<Result<(), ()>>,
+    }
+    impl Supervised {
+        /// `commands` are there from the start.
+        fn start(hooks: Hooks, commands: &str) -> Self {
+            let (folder, run, shared) = shared(LOG_ROTATION_BYTES);
+            fs::create_dir(folder.join("logs")).unwrap();
+            fs::create_dir_all(folder.join("data").join("temp")).unwrap();
+            let path = folder.join("child.commands");
+            fs::write(&path, commands).unwrap();
+            // In the folder of the profile: this test program is in deps, or in build/<package>/<hash>/out.
+            let this = std::env::current_exe().unwrap();
+            let folder_of = |name| {
+                this.ancestors()
+                    .find(|folder| folder.file_name() == Some(name))
+            };
+            let deps = folder_of("deps".as_ref()).and_then(std::path::Path::parent);
+            let build = || folder_of("build".as_ref()).and_then(std::path::Path::parent);
+            let profile = deps.or_else(build);
+            let exe = profile.unwrap().join("test-child.exe");
+            assert!(exe.is_file(), "run cargo build -p utai-test-child");
+            let args = json!(["connect", "--commands", path]);
+            let entry = json!({"role": "test", "instance": "child", "exe": exe, "args": args, "connects": true,
+                "heartbeatTimeoutMs": 3000});
+            let plan = vec![(serde_json::from_value(entry).unwrap(), exe)];
+            let options = Options {
+                plan: folder.join("plan.json"),
+                app_root: folder.clone(),
+                run,
+            };
+            let supervising = thread::spawn({
+                let shared = shared.clone();
+                move || supervise(&options, &shared, plan, hooks)
+            });
+            Self {
+                folder,
+                shared,
+                commands: path,
+                supervising,
+            }
+        }
+        fn lines(&self) -> Vec<Value> {
+            let text = fs::read_to_string(self.shared.log.current_path().unwrap()).unwrap();
+            text.split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect()
+        }
+        fn events(&self) -> Vec<String> {
+            let lines = self.lines().into_iter();
+            lines
+                .map(|line| line["evt"].as_str().unwrap().into())
+                .collect()
+        }
+        /// Waits for the first line of this kind and gives its fields.
+        fn until(&self, event: &str) -> Value {
+            let deadline = Instant::now() + LONG;
+            loop {
+                if let Some(line) = self.lines().into_iter().find(|line| line["evt"] == event) {
+                    return line["f"].clone();
+                }
+                assert!(Instant::now() < deadline, "no {event}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        fn command(&self, command: &str) {
+            let mut commands = fs::OpenOptions::new()
+                .append(true)
+                .open(&self.commands)
+                .unwrap();
+            io::Write::write_all(&mut commands, format!("{command}\n").as_bytes()).unwrap();
+        }
+        /// The records of crashes and hangs.
+        fn records(&self) -> Vec<Value> {
+            let folder = self.folder.join("logs").join("crash");
+            let paths = fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            let records =
+                paths.filter(|path| path.extension().is_some_and(|suffix| suffix == "json"));
+            records
+                .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+                .collect()
+        }
+        /// Waits for the first record. The loop writes it after the line of its dump in the log.
+        fn first_record(&self) -> Value {
+            let deadline = Instant::now() + LONG;
+            loop {
+                if let Some(record) = self.records().into_iter().next() {
+                    return record;
+                }
+                assert!(Instant::now() < deadline, "no record");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        fn end(self) {
+            until("the loop goes on", || {
+                self.supervising.is_finished().then_some(())
+            });
+            assert_eq!(self.supervising.join().unwrap(), Ok(()));
+            drop(self.shared);
+            let _ = fs::remove_dir_all(self.folder);
+        }
+    }
+
+    #[test]
+    fn a_dump_into_a_file_that_takes_nothing_is_interrupted_and_the_child_lives_on() {
+        let _one = crate::crash::tests::DBGHELP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (reader, writer) = io::pipe().unwrap();
+        let writer = Mutex::new(fs::File::from(std::os::windows::io::OwnedHandle::from(
+            writer,
+        )));
+        let hooks = Hooks {
+            write_dump: Arc::new(
+                move |process: &Process, _: &fs::File, is_stopped: &dyn Fn() -> bool| {
+                    process.write_dump(&writer.lock().unwrap(), is_stopped)
+                },
+            ),
+            dump_limit: Duration::from_millis(100),
+            ..Hooks::default()
+        };
+        let child = Supervised::start(hooks, "silent\n");
+        let failed = child.until("crash.dumpFailed");
+        assert_eq!(failed["trigger"], "hangWatchdog");
+        assert_eq!(failed["error"]["params"]["os_error"], 1460);
+        let record = &child.first_record();
+        assert_eq!(record["trigger"], "hangWatchdog");
+        assert_eq!(record["noDumpReason"], "interrupted");
+        assert_eq!(
+            record["noDumpDetail"],
+            "MiniDumpWriteDump failed: the dump took more than 100 ms"
+        );
+        // It runs on.
+        assert_eq!(record.get("exitCode"), None);
+        child.command("beat");
+        child.until("proc.recovered");
+        child.command("done");
+        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+        assert_eq!(child.records().len(), 1);
+        child.end();
+        drop(reader);
+    }
+
+    #[test]
+    fn an_end_waits_for_the_dump_of_its_hang_and_a_dump_that_never_returns_is_left_behind() {
+        let (begins, begun) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (returns, returned) = mpsc::channel();
+        let (begins, released) = (Mutex::new(begins), Mutex::new(released));
+        let hooks = Hooks {
+            write_dump: Arc::new(move |_: &Process, _: &fs::File, _: &dyn Fn() -> bool| {
+                begins.lock().unwrap().send(()).unwrap();
+                // It does not listen.
+                let _ = released.lock().unwrap().recv_timeout(LONG);
+                returns.send(()).unwrap();
+                Ok(utai_supervise::DumpSource::Snapshot)
+            }),
+            dump_limit: Duration::from_secs(3),
+            ..Hooks::default()
+        };
+        let child = Supervised::start(hooks, "silent\n");
+        begun.recv_timeout(LONG).unwrap();
+        child.command("done");
+        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+        let events = child.events();
+        let at = |event| events.iter().position(|seen| seen == event).unwrap();
+        assert!(at("crash.dumpFailed") < at("proc.ended"), "{events:?}");
+        let record = &child.records()[0];
+        assert_eq!(record["trigger"], "hangWatchdog");
+        assert_eq!(record["noDumpReason"], "interrupted");
+        assert_eq!(
+            record["noDumpDetail"],
+            "MiniDumpWriteDump failed: the dump took more than 3000 ms; it did not stop when it was asked to"
+        );
+        assert_eq!(record["exitCode"], "0x00000000");
+        let folder = child.folder.join("logs").join("crash");
+        let parts = || {
+            let names = fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name());
+            names
+                .filter(|name| name.to_string_lossy().ends_with(".part"))
+                .count()
+        };
+        // The loop has ended, and the thread still runs.
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        assert_eq!(parts(), 1);
+        let lines = child.lines().len();
+        drop(release);
+        returned.recv_timeout(LONG).unwrap();
+        until("the thread keeps its file", || (parts() == 0).then_some(()));
+        assert_eq!(child.lines().len(), lines);
+        child.end();
+    }
+
     #[test]
     fn a_log_write_failure_does_not_fail_the_plan() {
         let (folder, run, shared) = shared(1);

@@ -1495,7 +1495,7 @@ pub enum DumpTrigger {
     #[serde(rename = "hangWatchdog")]
     HangWatchdog,
 }
-/// Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover.
+/// Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover. interrupted also stands for the dump of a hang that was stopped: by its limit, by the end of the process, or for a process that asked for its own dump; noDumpDetail tells which.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DumpAbsence {
     #[serde(rename = "noChannel")]

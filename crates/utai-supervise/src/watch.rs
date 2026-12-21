@@ -5,7 +5,7 @@ use std::time::Duration;
 use utai_protocol::constants::READINESS_TIMEOUT_MS;
 
 /// A caller that comes back later than this did not run itself: the machine slept, somebody stopped it, or it was busy.
-const LATE: Duration = Duration::from_secs(1);
+pub const LATE: Duration = Duration::from_secs(1);
 /// The longest announcement that counts.
 const LONGEST_BUSY: Duration = Duration::from_millis(READINESS_TIMEOUT_MS);
 /// With less processor time than this in its whole silence, a process waits for something.
@@ -147,6 +147,10 @@ impl Watch {
         self.judged = true;
         let silent = *self.hang.get_or_insert(self.silence);
         Verdict::Hung { silent, cpu: spent }
+    }
+    /// Whether it was reported as a hang and has not beaten since.
+    pub fn is_hung(&self) -> bool {
+        self.hang.is_some()
     }
     /// The longest silence since the handshake, or since the start before it. What the process announced does not count, nor
     /// does the time before a look that came late.

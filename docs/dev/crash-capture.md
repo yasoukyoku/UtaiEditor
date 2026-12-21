@@ -136,8 +136,9 @@ first one gets no answer. When two threads crash in the same moment, now and the
 Only for `abort` of the C runtime crash-handler leaves its handlers in place. A second thread then waits for the lock that
 crash-handler holds during the callback. But a fault in the callback itself waits for that lock too, which its own thread
 holds: such a process does not end by itself, and it has a dump of its crash only if the server wrote one before the
-fault. If the stuck thread is the one that sends the heartbeats, the guardian reports it as one that hangs
-([guardian.md](guardian.md)). If another thread goes on beating, nobody notices. The guardian does not end it.
+fault. If the stuck thread is the one that sends the heartbeats, or its crash request was accepted, the guardian reports
+it as one that hangs ([guardian.md](guardian.md)). It also dumps it from outside unless the request was accepted. If
+another thread goes on beating and no request was accepted, nobody notices. The guardian does not end it.
 
 The callback allocates nothing, takes no lock of ours, formats nothing and logs nothing. The head of `src/handler.rs`
 lists the functions of Windows that it calls, and which of them use the heap of the process. A test measures the stack
@@ -258,7 +259,8 @@ These get a record:
 
 - every request that the check found to be that of a process of this guardian, whether it left a dump, failed or was
   refused;
-- every end with a crash code ([guardian.md](guardian.md)) that no request belongs to.
+- every end with a crash code ([guardian.md](guardian.md)) that no request belongs to;
+- every [dump of a process that hangs](#the-dump-of-a-process-that-hangs), whether it was written or not.
 
 Any other end gets none. A request with a wrong start time is in the record of the child that has the announced pid. A
 request that names neither a child nor another process of the job is only in the log. A process can ask without end, so
@@ -268,7 +270,9 @@ The guardian writes the records of a child when it has ended, so that its exit c
 dump that is still being written gets two more seconds. A child that runs on after a panic would make its record wait for
 days, so that one is written 5 seconds after the request (`LIVES_ON`), without an end. If the guardian itself is ended
 before that, the next start writes a record with what the dump tells, and the text of the panic is only in the log. Nobody
-waits for the end of an `unknown` process, so each of its requests gets its record when the server is done with it.
+waits for the end of an `unknown` process, so each of its requests gets its record when the server is done with it. The
+dump of a process that hangs gets its record when it is over, without an end if the process still runs then, and with
+the end otherwise.
 
 `proc.ended` has `noDumpReason` if the process ended with a crash that left no dump. The request that belongs to an end is
 that of the crash callback. Without one it is a panic of the last seconds, but only if the exit code can be that of a
@@ -276,7 +280,7 @@ panic: not 0, and of the crash codes only that of a fast-fail. Any other crash i
 
 `dumpPath` in `proc.ended` is the dump of the crash callback or, without one, the last dump of a panic. That panic can be
 days older than the end, so `dumpPath` can stand beside a `noDumpReason`, and in the line of a process that ended in
-order.
+order. The dumps of a hang are not in `proc.ended`: `crash.dumpWritten` and their records tell of them.
 
 `reason.rs` chooses the reason, and does nothing else:
 
@@ -284,6 +288,7 @@ order.
 | --- | --- |
 | The request was refused | `refused`, with the `reason` above in `noDumpDetail` |
 | The request was accepted and is still open, the server read it after the end (`processEnded`), or its dump failed after the process had ended | `interrupted` |
+| The dump of a process that hangs was stopped: by its limit, by the end of the process, or for a process that asked for its own dump | `interrupted`, and `noDumpDetail` tells which |
 | The dump failed while the process was there | `writeFailed`, with the call and its error in `noDumpDetail`, and `for one of <n> requests` if nothing says whose dump it was |
 | No request, and the code is one of the loader | `notStarted` |
 | No request, another crash code, and a server listened | `notRequested` |
@@ -336,13 +341,81 @@ follows nor removes a link. In two cases it removes and finishes nothing in the 
 
 An error does not stop anything.
 
+### The dump of a process that hangs
+
+A process that hangs cannot ask for its dump, so the guardian writes it from outside (`crash/outside.rs`), right after
+`proc.hang` ([guardian.md](guardian.md)). A process gets at most `PANIC_DUMPS_MAX` such dumps; after that a hang has only
+its line. A process whose crash request was accepted gets none: its own dump shows more, and its heartbeats no longer
+count.
+
+`Process::write_dump` takes a snapshot of the process (`PssCaptureSnapshot`): a clone of its memory, its threads with
+their registers, and its handles with their names, which show who holds a lock. A thread that waits in a synchronous read
+of a pipe does not hold the snapshot up (measured: about 10 ms). `MiniDumpWriteDump` then writes the stacks, the thread
+information (times and start addresses), the handle data and the unloaded modules of the snapshot. The process stands
+still only while the snapshot is taken. If Windows gives no snapshot, the same call writes the dump of the process
+itself, whose threads all wait until it is done; `crash.dumpWritten`, or `crash.dumpFailed` if that dump fails or is
+stopped, then has `snapshotFailed` with the call and the Windows error, and the `noDumpDetail` of a record says it as
+well. Until the dump is written, the clone is one more process in the job: `diag.jobMembers` lists it, with the image
+of the process that hangs, and the [error mode](#the-error-mode-of-the-whole-job) pass leaves out what fails meanwhile.
+
+The dump is written on a thread of its own, so a disk that does not answer while it is written holds up no other process.
+The thread logs nothing. The loop gives the dump its name, writes its record and logs what became of it, as it writes the
+records of crashes, so a disk that stops answering just then holds up the loop. The dump has the usual names, with the
+time at which the process was found to hang, and it is written as `.part` and named like the dump of a crash. The thread
+removes a `.part` that does not become a whole dump, also when the writer panics. `crash.dumpWritten` or
+`crash.dumpFailed` tell of it with `trigger` `hangWatchdog`.
+
+A dump has `DUMP_WAIT_MS` (5 s), counted in looks of the loop like every silence. Then the loop asks it to stop, which
+reaches a dump that computes at the next question of DbgHelp, and calls `CancelSynchronousIo` for the thread at each
+look, which ends a dump that waits for its file. Every failure after that counts as the stop. If there is still no
+result one second later, the dump is `interrupted`
+with a `noDumpDetail` that ends in "it did not stop when it was asked to", and the thread is left to itself. What it
+finishes after that stays as `.part` until the next start. If that thread has the turn (below), DbgHelp may never be free
+again: until the thread gives the turn back, every other dump fails at once with `CRASH_DUMP_FAILED` and the Windows error
+170, the dumps that processes ask for as well, which then get `writeFailed`.
+
+DbgHelp does one thing at a time, so the two kinds of dumps take turns (`crash/turns.rs`). The panic hook of the standard
+library is a third user, but only with `RUST_BACKTRACE`, when it writes the backtrace of a panic; it does not take a turn.
+
+- A dump that a process asked for goes first, because the process stands still until it has it. The server asks a dump of
+  a hang that is being written to stop and waits at most `TURN_LIMIT` (3 s) for it. The loop then calls
+  `CancelSynchronousIo` for that dump only while it still has the turn: once it has given the turn back, it flushes and
+  reads its file undisturbed, and only its limit stops that. A dump that the request stopped is `interrupted`. If it does
+  not end in time, the request fails with `CRASH_DUMP_FAILED` and the Windows error 1460, and the process gets
+  `writeFailed`. The wait is part of the `DUMP_LIMIT` of the dump that waits.
+- The dump of a hang waits while the server writes a dump or waits for its turn. Its limit goes on meanwhile. If the limit
+  comes first, the dump never began: it is `interrupted`, and its detail says that it waited for its turn.
+- A process that crashes while it is being dumped for its hang therefore has the dump of its crash. That of the hang is
+  `interrupted`.
+
+What follows a dump is decided by the first line of this table that fits (`after_dump` in `hang.rs`):
+
+| What is known when the dump is over | What follows |
+| --- | --- |
+| The process has ended, or said `session.done` | Nothing: its end comes |
+| It has beaten since it was found to hang | Nothing: the watch reports its return |
+| The dump still waited for its file at its limit, or it never began because it waited for its turn, or a process that asked for its own dump stopped it, and the process may have another dump (it had fewer than `PANIC_DUMPS_MAX`) | The process gets another whole limit, and with the next hang another dump. A disk that has to start up is no hang |
+| Anything else | It stays reported until it beats |
+
+An end that comes while the dump is being written waits for it, at most until the limit and the second after it. The
+record of that dump then has the end.
+
+A user may send us such a dump, so it holds what shows where the process stands and little else: the stacks and registers
+of its threads with their times and start addresses, its modules and those it unloaded, and its handles with their types
+and the names of named objects, such as keys of the registry (`\REGISTRY\MACHINE` and `\REGISTRY\USER`) and events.
+Measured with test programs on Windows 11, in the dump of a snapshot and in that of the process itself: neither the
+environment nor the command line of the process is in it, and no name of a file or pipe that it holds open. The data of
+the process and its threads (`MiniDumpWithProcessThreadData`) is left out, because it holds the command line.
+
 ### Limits
 
 The server must not hold up the guardian or a process, so everything in it has a limit:
 
 | Limit | Value | What happens then |
 | --- | --- | --- |
-| `DUMP_LIMIT` | 8 s for one dump | Windows stops all threads of a process while it writes the dump, and nothing can call that off. So the guardian ends the process with `hangTerminatedExit` and logs `crash.dumpTimeout`. Windows calls the dump a success then, but parts of it are missing, so it is deleted, and the request fails with `CRASH_DUMP_FAILED` and the Windows error 1460. If several processes wait, one that has crashed is ended before one that panicked, and the next one only if the dump still goes on after 8 s more. The limit lies between `DUMP_WAIT_MS`, after which the client no longer waits, and `heartbeatTimeoutMs` |
+| `DUMP_LIMIT` | 8 s for one dump, from the moment the server asks for its file, so the wait for its turn is part of it | Windows stops all threads of a process while it writes the dump, and nothing can call that off. So the guardian ends the process with `hangTerminatedExit` and logs `crash.dumpTimeout`. Windows calls the dump a success then, but parts of it are missing, so it is deleted, and the request fails with `CRASH_DUMP_FAILED` and the Windows error 1460. If several processes wait, one that has crashed is ended before one that panicked, and the next one only if the dump still goes on after 8 s more: the wait for the turn shortens only the first of these limits. The limit lies between `DUMP_WAIT_MS`, after which the client no longer waits, and `heartbeatTimeoutMs` |
+| `TURN_LIMIT` | 3 s for the dump of a process that hangs to give way | The request fails, see [above](#the-dump-of-a-process-that-hangs) |
+| `DUMP_WAIT_MS` and one second | For the dump of a process that hangs | It is stopped, and then left to itself. While its thread has the turn, every other dump fails at once |
 | `STOP_LIMIT` | 2 s for the end of the server | The guardian ends without the thread. The thread holds the job only for the moments of a check, and it can no longer write into the log |
 | `RESTART_DELAY_MIN`, `RESTART_DELAY_MAX` | 0, then 50 ms to 2 s | The pause before a new server. The first one comes at once, because the clients wait only 250 ms. After 60 s without an end it begins at 0 again |
 
@@ -375,8 +448,8 @@ one stops all other threads of the guardian, also the one that watches over `DUM
 | `crash.liveSocket` | warn | `file` |
 | `crash.socketStays` | warn | `path`, `detail` |
 | `crash.dumpRequested` | info | `role`, `instance`, `pid`, `thread`, `exceptionCode`, `trigger`, and `message` for a panic |
-| `crash.dumpWritten` | info | The same without `message`, and `processStartTime`, `file`, `dumpBytes`, `ms` |
-| `crash.dumpFailed` | error | `error`, and the fields of the request if it is clear whose it was, else `waiting` with `role`, `instance` and `pid` of each process that waited |
+| `crash.dumpWritten` | info | The same without `message`, and `processStartTime`, `file`, `dumpBytes`, `ms`. For the dump of a process that hangs: `role`, `instance`, `pid`, `processStartTime`, `trigger`, `file`, `dumpBytes`, `ms`, and `snapshotFailed` if Windows gave no snapshot |
+| `crash.dumpFailed` | error | `error`, and the fields of the request if it is clear whose it was, else `waiting` with `role`, `instance` and `pid` of each process that waited. For the dump of a process that hangs: `error`, `role`, `instance`, `pid`, `processStartTime`, `trigger`, and `snapshotFailed` if Windows gave no snapshot |
 | `crash.dumpTimeout` | warn | `role`, `instance`, `pid`, `limitMs`: the guardian ended this process |
 | `crash.recordFailed` | error | `role`, `instance`, `pid`, `error` |
 | `crash.previousDump` | warn | `file`, `instance`, `pid`, `dumpBytes`, and `exceptionCode` if the dump has one |
@@ -406,6 +479,13 @@ changes between the two calls is lost.
 A crash is safe only from the next look on. Until then, for about half a second after its start or after a change, and longer
 while the loop starts a child or finishes an end, a process can be without the flag, and a fast-fail leaves a record of
 Windows.
+
+While the [dump of a process that hangs](#the-dump-of-a-process-that-hangs) is being written, its clone is in the list as
+well. In a test the clone had the mode of its process; when that lacked the flag, a pass gave it to both, and no pass
+failed. Still, until the loop has the result of the dump, at most until its limit and the second after it, a pass neither
+logs nor remembers what failed with a member, because that member can be the clone. A failure with a real process comes
+again in the next pass after that. A dump that was left to its thread can keep its clone longer, and a failure with it is
+then logged once. A list of the job that cannot be read is logged as always.
 
 | Event | Level | Fields |
 | --- | --- | --- |

@@ -8,6 +8,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
+/// Held by each test that writes a real dump. DbgHelp does one thing at a time in a process.
+pub static DBGHELP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A folder of its own for a test, with a log of the guardian in it. The path of a socket in it has to stay short.
 pub struct Folder {
     pub path: PathBuf,

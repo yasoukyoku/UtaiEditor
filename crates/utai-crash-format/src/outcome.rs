@@ -44,7 +44,8 @@ pub enum DumpAbsence {
     NotRequested,
     /// The server refused the request.
     Refused,
-    /// The process ended before its dump was finished.
+    /// The process ended before its dump was finished. The dump of a process that hangs was stopped: by its limit, by the
+    /// end of the process, or for a process that asked for its own dump.
     Interrupted,
     /// Windows could not write the dump.
     WriteFailed,

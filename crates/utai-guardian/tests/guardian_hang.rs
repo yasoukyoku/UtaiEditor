@@ -4,10 +4,12 @@
 mod support;
 use serde_json::{Value, json};
 use std::{
+    fs::{self, File},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     time::Duration,
 };
 use support::*;
+use utai_crash_format::read_dump;
 use windows_sys::Win32::{
     Foundation::{HANDLE, NTSTATUS},
     System::{
@@ -81,6 +83,47 @@ fn a_child_that_falls_silent_is_reported_and_so_is_its_return() {
     assert_eq!(ended["endClass"], "cleanExit");
     let longest = ended["longestSilenceMs"].as_u64().unwrap();
     assert!(longest >= LIMIT_MS, "{ended}");
+    app.cleanup();
+}
+
+#[test]
+fn a_child_that_hangs_is_dumped_from_outside_and_runs_on() {
+    let test = Test::new(120);
+    let children = [("lock", "holdLock"), ("loop", "busyLoop")]
+        .map(|(instance, mode)| limited(entry(instance, &[mode], true)));
+    let app = App::start(&test, children.into(), false);
+    let folder = app.root.join("logs").join("crash");
+    for (instance, mode) in [("lock", "holdLock"), ("loop", "busyLoop")] {
+        let written = first(&app, &test, "crash.dumpWritten", instance);
+        assert_eq!(written["trigger"], "hangWatchdog");
+        let file = written["file"].as_str().unwrap();
+        let facts = read_dump(&mut File::open(folder.join(file)).unwrap()).unwrap();
+        let started = about(&app.logs(), "proc.started", instance).remove(0);
+        assert_eq!(facts.pid, started["pid"].as_u64().map(|pid| pid as u32));
+        assert_eq!((facts.thread_id, facts.exception_code), (None, None));
+        // The thread that hangs is in it.
+        let says = |line: &str| line.starts_with("out trigger ") && line.ends_with(mode);
+        let output = app.output_until(&test, instance, |output| output.lines().any(says));
+        let line = output.lines().find(|line| says(line)).unwrap();
+        let thread: u32 = line.split(' ').nth(2).unwrap().parse().unwrap();
+        assert!(
+            facts.threads.contains(&thread),
+            "{thread} {:?}",
+            facts.threads
+        );
+        // The guardian writes the record after the line of the dump.
+        let record = folder.join(file.replace(".dmp", ".json"));
+        app.until(&test, |_| record.exists());
+        let record: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        assert_eq!(record["trigger"], "hangWatchdog");
+        assert_eq!(record["dumpFile"], file);
+        assert_eq!(record["pid"], started["pid"]);
+        // It was written while the process ran, and nothing has ended it.
+        for field in ["exitCode", "endClass", "noDumpReason"] {
+            assert_eq!(record.get(field), None, "{field}");
+        }
+        assert_eq!(about(&app.logs(), "proc.ended", instance), [json!(null); 0]);
+    }
     app.cleanup();
 }
 

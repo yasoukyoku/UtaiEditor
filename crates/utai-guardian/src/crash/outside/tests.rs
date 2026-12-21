@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The dump of a process that hangs, without the loop: each test looks as often as it likes and tells how much time passed.
+use super::*;
+use crate::crash::{
+    service::TURN_LIMIT,
+    tests::{DBGHELP, Folder, idle_child, whole_dump},
+};
+use serde_json::Value;
+use std::{
+    io::{PipeReader, Read, Write},
+    os::windows::io::OwnedHandle,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+use utai_supervise::{Child, Job};
+use windows_sys::Win32::Foundation::ERROR_BUSY;
+
+const LONG: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(5);
+/// One look of the loop.
+const LOOK: Duration = Duration::from_millis(500);
+const NONE: [&str; 0] = [];
+
+struct Bench {
+    outside: Outside,
+    crashes: Arc<Crashes>,
+    record: Record,
+    child: Child,
+    _job: Job,
+    // Dropped after the job, whose processes use it.
+    folder: Folder,
+}
+
+impl Bench {
+    fn new(
+        write: impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        let folder = Folder::new();
+        let job = Job::new().unwrap();
+        let child = idle_child(&job, &folder, "idle");
+        let entry = json!({"role": "test", "instance": "idle", "exe": "idle.exe"});
+        let record = Record::new(
+            serde_json::from_value(entry).unwrap(),
+            child.process.clone(),
+            None,
+        );
+        let crashes = Arc::new(Crashes::new(folder.path.join("crash"), true));
+        Self {
+            outside: Outside::new(crashes.clone(), Arc::new(write), LIMIT),
+            crashes,
+            record,
+            child,
+            _job: job,
+            folder,
+        }
+    }
+
+    fn start(&self) -> HangDump {
+        self.outside.start(&self.record, || {})
+    }
+
+    /// Looks without time passing until the dump is over.
+    fn over(&self, dump: &mut HangDump) -> Hang {
+        self.after(dump, Duration::ZERO)
+    }
+
+    /// Looks until the dump is over, and says each time that so much time passed.
+    fn after(&self, dump: &mut HangDump, elapsed: Duration) -> Hang {
+        let deadline = Instant::now() + LONG;
+        loop {
+            let say = self.folder.say();
+            if let Some(hang) = self.outside.look(dump, &self.record, elapsed, &say) {
+                return hang;
+            }
+            assert!(Instant::now() < deadline, "the dump goes on");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Looks as the loop does until the limit is over, and then without time passing until the dump is over. So a dump
+    /// that ends when it is stopped is never given up.
+    fn after_its_limit(&self, dump: &mut HangDump) -> Hang {
+        let say = self.folder.say();
+        for _ in 0..LIMIT.as_millis() / LOOK.as_millis() {
+            let hang = self.outside.look(dump, &self.record, LOOK, &say);
+            assert!(hang.is_none(), "{:?}", hang.map(|hang| hang.outcome));
+        }
+        self.over(dump)
+    }
+
+    fn files(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.crashes.files.folder())
+            .into_iter()
+            .flatten();
+        let names = entries.map(|entry| entry.unwrap().file_name());
+        names.map(|name| name.into_string().unwrap()).collect()
+    }
+
+    fn lines(&self, event: &str) -> Vec<Value> {
+        let lines = self.folder.own_lines().into_iter();
+        lines
+            .filter(|line| line["evt"] == event)
+            .map(|line| line["f"].clone())
+            .collect()
+    }
+}
+
+/// The real dump, one at a time in this test program.
+fn dbghelp() -> MutexGuard<'static, ()> {
+    DBGHELP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn interrupted(hang: &Hang) -> (u32, &str) {
+    match &hang.outcome {
+        Outcome::Interrupted(failure) => (failure.os_error, &failure.detail),
+        outcome => panic!("{outcome:?}"),
+    }
+}
+
+/// Waits until the thread of a dump is gone.
+fn until_idle(outside: &Outside) {
+    let deadline = Instant::now() + LONG;
+    while outside.is_working() {
+        assert!(Instant::now() < deadline, "the thread runs on");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_dump_shows_the_process_and_gets_its_name_with_the_time_of_the_hang() {
+    let _one = dbghelp();
+    let bench = Bench::new(Process::write_dump);
+    let mut dump = bench.start();
+    let hang = bench.over(&mut dump);
+    let Outcome::Written { file, bytes } = &hang.outcome else {
+        panic!("{:?}", hang.outcome);
+    };
+    let pid = bench.child.process.pid();
+    let path = bench.crashes.files.folder().join(file);
+    let facts = read_dump(&mut File::open(path).unwrap()).unwrap();
+    assert_eq!((facts.pid, facts.bytes), (Some(pid), *bytes));
+    assert!(!facts.threads.is_empty());
+    assert_eq!(bench.files(), [file.as_str()]);
+    let name = utai_crash_format::parse_stem(file.strip_suffix(".dmp").unwrap()).unwrap();
+    // A name has the time to the millisecond.
+    let time = hang.time - hang.time % 10_000;
+    assert_eq!((name.instance.as_str(), name.filetime), ("idle", time));
+    // It has to stay as long as the process runs.
+    assert_eq!(bench.crashes.files.held().values().next(), Some(&pid));
+    let mut written = bench.lines("crash.dumpWritten").remove(0);
+    assert!(written["ms"].is_u64());
+    written.as_object_mut().unwrap().remove("ms");
+    let mut expected = bench.record.fields();
+    expected["trigger"] = "hangWatchdog".into();
+    expected["file"] = file.as_str().into();
+    expected["dumpBytes"] = (*bytes).into();
+    assert_eq!(written, expected);
+    until_idle(&bench.outside);
+}
+
+/// Nobody reads the other end after its first byte, as from a disk that does not answer. The reader comes when the writer
+/// has begun, and keeps the pipe open.
+fn stuck() -> (Receiver<PipeReader>, File) {
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        if reader.read_exact(&mut [0]).is_ok() {
+            let _ = tell.send(reader);
+        }
+    });
+    (told, File::from(OwnedHandle::from(writer)))
+}
+
+#[test]
+fn a_dump_that_waits_for_its_file_is_stopped_at_its_limit_and_the_process_runs_on() {
+    let _one = dbghelp();
+    let (begun, pipe) = stuck();
+    let pipe = Mutex::new(pipe);
+    let bench = Bench::new(move |process, _, is_stopped| {
+        process.write_dump(&pipe.lock().unwrap(), is_stopped)
+    });
+    let mut dump = bench.start();
+    // Time that the loop did not run itself does not count.
+    for _ in 0..3 {
+        let say = bench.folder.say();
+        let hang = bench.outside.look(&mut dump, &bench.record, LONG, &say);
+        assert!(hang.is_none());
+    }
+    // The dump has begun: it fills the pipe and then waits. Its limit counts only the looks below.
+    let reader = begun.recv_timeout(LONG).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert!(bench.child.process.stopped().unwrap().is_none());
+    let hang = bench.after_its_limit(&mut dump);
+    // The cancel ended it, so it was not given up.
+    assert_eq!(
+        interrupted(&hang),
+        (ERROR_TIMEOUT, "the dump took more than 5000 ms")
+    );
+    assert!(dump.waited_for_its_file());
+    assert!(!dump.never_began());
+    assert!(bench.child.process.is_running().unwrap());
+    assert_eq!(bench.files(), NONE);
+    let failed = bench.lines("crash.dumpFailed").remove(0);
+    assert_eq!(failed["trigger"], "hangWatchdog");
+    let error = &failed["error"];
+    assert_eq!(error["code"], "CRASH_DUMP_FAILED");
+    assert_eq!(error["params"]["os_error"], ERROR_TIMEOUT);
+    // Its thread has ended while nobody reads the pipe.
+    until_idle(&bench.outside);
+    drop(reader);
+}
+
+#[test]
+fn a_process_that_asks_ends_a_dump_that_waits_for_its_file_before_its_limit() {
+    let (begun, pipe) = stuck();
+    let pipe = Mutex::new(pipe);
+    // More than the pipe holds in one write, so the write waits from its first byte on until it is cancelled. A real dump
+    // can still be computing when the request comes, and then it stops by itself.
+    let bench = Bench::new(move |_, _, _| {
+        let waited = (&*pipe.lock().unwrap()).write_all(&vec![0; 1 << 20]);
+        let error = waited.expect_err("nobody reads the pipe");
+        Err(utai_supervise::Error {
+            call: "WriteFile",
+            os_error: error.raw_os_error().map_or(0, i32::cast_unsigned),
+            cleanup: vec![],
+        }
+        .into())
+    });
+    let mut dump = bench.start();
+    let reader = begun.recv_timeout(LONG).unwrap();
+    let (told, tells) = mpsc::channel();
+    let turns = bench.crashes.turns.clone();
+    thread::spawn(move || told.send(turns.urgent(TURN_LIMIT)));
+    // No time of the limit passes, so only the request ends it.
+    let (mut hang, mut turn) = (None, None);
+    let (outside, record) = (&bench.outside, &bench.record);
+    let deadline = Instant::now() + LONG;
+    while hang.is_none() || turn.is_none() {
+        let say = bench.folder.say();
+        if hang.is_none() {
+            hang = outside.look(&mut dump, record, Duration::ZERO, &say);
+        }
+        turn = turn.or_else(|| tells.try_recv().ok());
+        let waited_in_vain = turn.as_ref().is_some_and(Result::is_err);
+        assert!(!waited_in_vain, "the process waited in vain");
+        assert!(Instant::now() < deadline, "the dump goes on");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let detail = "a process asked for its own dump, which goes first";
+    assert_eq!(interrupted(&hang.unwrap()), (ERROR_CANCELLED, detail));
+    assert!(!dump.waited_for_its_file() && !dump.never_began());
+    assert!(dump.gave_way());
+    until_idle(&bench.outside);
+    drop(reader);
+}
+
+#[test]
+fn a_dump_that_never_comes_back_is_left_to_itself_and_leaves_nothing() {
+    let (release, released) = mpsc::channel::<()>();
+    let (begins, begun) = mpsc::channel();
+    let (released, begins) = (Mutex::new(released), Mutex::new(begins));
+    let bench = Bench::new(move |_, _, _| {
+        begins.lock().unwrap().send(()).unwrap();
+        let _ = released.lock().unwrap().recv_timeout(LONG);
+        Ok(DumpSource::Snapshot)
+    });
+    let mut dump = bench.start();
+    begun.recv_timeout(LONG).unwrap();
+    assert!(bench.outside.is_dumping());
+    let say = bench.folder.say();
+    let mut looks = 0;
+    let hang = loop {
+        if let Some(hang) = bench.outside.look(&mut dump, &bench.record, LOOK, &say) {
+            break hang;
+        }
+        looks += 1;
+        assert!(looks < 100);
+    };
+    // At the limit, and a second after it.
+    assert_eq!(looks, 11);
+    let detail = "the dump took more than 5000 ms; it did not stop when it was asked to";
+    assert_eq!(interrupted(&hang), (ERROR_TIMEOUT, detail));
+    assert!(!dump.waited_for_its_file() && !dump.never_began());
+    drop(dump);
+    // The thread runs on with the turn, but the pass over the error modes no longer waits for it.
+    assert!(bench.outside.is_working() && !bench.outside.is_dumping());
+    assert_eq!(bench.files().len(), 1);
+    // Every other dump fails at once, that of a process that asks as well, instead of waiting for nothing.
+    let turns = &bench.crashes.turns;
+    assert_eq!(turns.urgent(TURN_LIMIT).err(), Some(NoTurn::LeftBehind));
+    let mut next = bench.start();
+    let Outcome::Failed(failure) = bench.over(&mut next).outcome else {
+        panic!("the next dump did not fail");
+    };
+    assert_eq!(failure, held_by_one_left_behind());
+    assert_eq!(failure.os_error, ERROR_BUSY);
+    drop(release);
+    until_idle(&bench.outside);
+    // What it wrote is no dump.
+    assert_eq!(bench.files(), NONE);
+    assert_eq!(bench.lines("crash.dumpFailed").len(), 2);
+    // Its thread has come back after all.
+    assert!(turns.urgent(Duration::ZERO).is_ok());
+}
+
+#[test]
+fn a_dump_that_waits_behind_another_one_until_its_limit_says_so_and_never_began() {
+    let bench = Bench::new(|_, _, _| panic!("it had its turn"));
+    // The server writes a dump all the time.
+    let turn = bench.crashes.turns.urgent(Duration::ZERO).unwrap();
+    let mut dump = bench.start();
+    // Before, its thread makes its file, and the cancel at the limit would end that instead.
+    let deadline = Instant::now() + LONG;
+    while bench.crashes.turns.waits() == 0 {
+        assert!(Instant::now() < deadline, "it does not wait for its turn");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let hang = bench.after_its_limit(&mut dump);
+    let detail = "the dump waited more than 5000 ms for its turn";
+    assert_eq!(interrupted(&hang), (ERROR_TIMEOUT, detail));
+    assert!(dump.never_began() && !dump.waited_for_its_file());
+    assert_eq!(bench.files(), NONE);
+    drop(turn);
+    until_idle(&bench.outside);
+}
+
+#[test]
+fn a_dump_ends_with_its_process_or_by_a_failure_of_its_own() {
+    let bench = Bench::new(|process, _, _| {
+        process.terminate(5)?;
+        process.wait_until(Instant::now() + LONG)?;
+        Err(utai_supervise::Error {
+            call: "MiniDumpWriteDump",
+            os_error: 0x8007_012B,
+            cleanup: vec![],
+        }
+        .into())
+    });
+    let hang = bench.over(&mut bench.start());
+    let detail = "the process ended meanwhile, os error 0x8007012B";
+    assert_eq!(interrupted(&hang), (299, detail));
+
+    let bench = Bench::new(|_, _, _| Ok(DumpSource::Snapshot));
+    let hang = bench.over(&mut bench.start());
+    let Outcome::Failed(failure) = &hang.outcome else {
+        panic!("{:?}", hang.outcome);
+    };
+    assert_eq!(failure.call, "read_dump");
+    assert_eq!(bench.files(), NONE);
+
+    let bench = Bench::new(|_, _, _| panic!("the test panicked"));
+    let hang = bench.over(&mut bench.start());
+    let Outcome::Failed(failure) = &hang.outcome else {
+        panic!("{:?}", hang.outcome);
+    };
+    assert_eq!(failure.to_string(), "hang dump failed: its thread panicked");
+    // What it had begun is gone as well.
+    until_idle(&bench.outside);
+    assert_eq!(bench.files(), NONE);
+}
+
+/// The error of a snapshot that Windows refused.
+fn no_snapshot() -> utai_supervise::Error {
+    utai_supervise::Error {
+        call: "PssCaptureSnapshot dump",
+        os_error: 5,
+        cleanup: vec![],
+    }
+}
+
+#[test]
+fn a_dump_of_the_process_itself_says_why_there_was_no_snapshot() {
+    let bench = Bench::new(|process, mut file, _| {
+        file.write_all(&whole_dump(process.pid())).unwrap();
+        Ok(DumpSource::Process(no_snapshot()))
+    });
+    let hang = bench.over(&mut bench.start());
+    assert!(matches!(hang.outcome, Outcome::Written { .. }));
+    let written = bench.lines("crash.dumpWritten").remove(0);
+    let why = "PssCaptureSnapshot dump: Win32 5";
+    assert_eq!(written["snapshotFailed"], why);
+    until_idle(&bench.outside);
+}
+
+#[test]
+fn a_dump_of_the_process_itself_that_fails_or_is_stopped_says_why_there_was_no_snapshot() {
+    let why = "PssCaptureSnapshot dump: Win32 5";
+    // It fails by itself.
+    let bench = Bench::new(|_, _, _| {
+        Err(DumpError {
+            error: utai_supervise::Error {
+                call: "MiniDumpWriteDump",
+                os_error: 0x8007_0070,
+                cleanup: vec![],
+            },
+            without_snapshot: Some(no_snapshot()),
+        })
+    });
+    let hang = bench.over(&mut bench.start());
+    let Outcome::Failed(failure) = &hang.outcome else {
+        panic!("{:?}", hang.outcome);
+    };
+    // The record has the detail.
+    let detail = format!("os error 0x80070070; there was no snapshot: {why}");
+    assert_eq!(failure.detail, detail);
+    let failed = bench.lines("crash.dumpFailed").remove(0);
+    assert_eq!(failed["snapshotFailed"], why);
+    until_idle(&bench.outside);
+
+    // Its limit stops it.
+    let (called, calls) = mpsc::channel();
+    let bench = Bench::new(computes(called, |_| {
+        Err(DumpError {
+            without_snapshot: Some(no_snapshot()),
+            ..cancelled()
+        })
+    }));
+    let mut dump = bench.start();
+    calls.recv_timeout(LONG).unwrap();
+    let hang = bench.after_its_limit(&mut dump);
+    let detail = format!("the dump took more than 5000 ms; there was no snapshot: {why}");
+    assert_eq!(interrupted(&hang), (ERROR_TIMEOUT, detail.as_str()));
+    let failed = bench.lines("crash.dumpFailed").remove(0);
+    assert_eq!(failed["snapshotFailed"], why);
+    until_idle(&bench.outside);
+}
+
+/// What `MiniDumpWriteDump` gives when it was asked to stop: ERROR_CANCELLED as an HRESULT.
+fn cancelled() -> DumpError {
+    let error = utai_supervise::Error {
+        call: "MiniDumpWriteDump",
+        os_error: 0x8007_04C7,
+        cleanup: vec![],
+    };
+    error.into()
+}
+
+/// A writer that tells `called` when it is called and then computes until it is stopped. `stopped` is what it gives then.
+fn computes(
+    called: mpsc::Sender<()>,
+    stopped: fn(&File) -> Result<DumpSource, DumpError>,
+) -> impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError> {
+    let called = Mutex::new(called);
+    move |_: &Process, file: &File, is_stopped: &dyn Fn() -> bool| {
+        called.lock().unwrap().send(()).unwrap();
+        let deadline = Instant::now() + LONG;
+        while !is_stopped() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        stopped(file)
+    }
+}
+
+#[test]
+fn a_process_that_asks_for_a_dump_goes_first() {
+    let (called, calls) = mpsc::channel();
+    let bench = Bench::new(computes(called, |_| Err(cancelled())));
+    // A dump of the server is being written.
+    let turns = &bench.crashes.turns;
+    let turn = turns.urgent(LONG).unwrap();
+    let mut dump = bench.start();
+    assert!(calls.recv_timeout(LOOK).is_err());
+    drop(turn);
+    calls.recv_timeout(LONG).unwrap();
+    // Another process asks.
+    let turn = turns.urgent(LONG).unwrap();
+    let hang = bench.over(&mut dump);
+    let detail = "a process asked for its own dump, which goes first";
+    assert_eq!(interrupted(&hang), (ERROR_CANCELLED, detail));
+    assert!(dump.gave_way());
+    drop(turn);
+}
+
+#[test]
+fn a_request_stops_only_what_needs_the_turn() {
+    // The request comes when the dump is written, and what follows it fails by itself.
+    let (called, calls) = mpsc::channel();
+    let bench = Bench::new(computes(called, |mut file| {
+        file.write_all(b"MDMP").unwrap();
+        Ok(DumpSource::Snapshot)
+    }));
+    let turns = &bench.crashes.turns;
+    let mut dump = bench.start();
+    calls.recv_timeout(LONG).unwrap();
+    let turn = turns.urgent(LONG).unwrap();
+    let hang = bench.over(&mut dump);
+    let Outcome::Failed(failure) = &hang.outcome else {
+        panic!("{:?}", hang.outcome);
+    };
+    assert_eq!(failure.call, "read_dump");
+    assert!(!dump.gave_way());
+    drop(turn);
+    until_idle(&bench.outside);
+}

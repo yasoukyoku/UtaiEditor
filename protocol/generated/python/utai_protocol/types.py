@@ -566,7 +566,7 @@ class LogRecord(TypedDict):
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 LogLevel = Literal['trace', 'debug', 'info', 'warn', 'error']
 DumpTrigger = Literal['crashHandler', 'panicHook', 'hangWatchdog']
-# Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover.
+# Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover. interrupted also stands for the dump of a hang that was stopped: by its limit, by the end of the process, or for a process that asked for its own dump; noDumpDetail tells which.
 DumpAbsence = Literal['noChannel', 'notRequested', 'refused', 'interrupted', 'writeFailed', 'notStarted']
 # Candidate: An absent field is not known. Settled by crash-dump size and retention measurements.
 class DumpMetadata(TypedDict):

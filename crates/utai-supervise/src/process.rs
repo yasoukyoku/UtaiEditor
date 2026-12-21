@@ -5,7 +5,7 @@ use crate::{
     exit_code_name,
     output::{DRAIN_GRACE, Output},
     quoting::command_line,
-    snapshot::Snapshot,
+    snapshot::{self, DumpError, DumpSource, Snapshot},
     watch::Stopped,
 };
 use std::{
@@ -672,6 +672,21 @@ impl Process {
         let suspended = Snapshot::of_the_threads(&self.handle)?.is_suspended()?;
         Ok(suspended.then_some(Stopped::Suspended))
     }
+    /// Writes a dump into the file: the stacks and registers of the process, its modules and its handles. The process does
+    /// nothing for it and runs on meanwhile, because Windows writes what a snapshot has. As long as that exists, a clone of the
+    /// process is in its job and takes about as much memory as the process has for itself. If there can be no snapshot, the
+    /// dump is that of the process itself, which stands still until it is finished. The result says which it was, also when
+    /// the dump failed.
+    ///
+    /// Windows asks `is_cancelled` again and again, but not while it waits for the file. This function must not run twice at
+    /// the same time, because DbgHelp can do only one thing at a time.
+    pub fn write_dump(
+        &self,
+        file: &File,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<DumpSource, DumpError> {
+        snapshot::write_dump(&self.handle, self.pid, file, is_cancelled)
+    }
 }
 pub struct Child {
     pub process: Arc<Process>,
@@ -851,6 +866,9 @@ fn terminate(handle: &OwnedHandle, code: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        MiniDumpWithPrivateReadWriteMemory, MiniDumpWriteDump,
+    };
     #[test]
     fn a_member_that_cannot_be_queried_is_recorded_as_skipped() {
         let refused = Error {
@@ -933,6 +951,384 @@ mod tests {
         let threads = std::thread::available_parallelism().unwrap().get() as u32;
         let most = begun.elapsed() * threads + Duration::from_millis(100);
         assert!(used() <= most, "{:?} of {most:?}", used());
+    }
+    #[test]
+    #[ignore = "the program that the next test starts"]
+    fn waits_as_a_child() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    /// `write_dump` must not run twice at the same time, and the tests of this program run side by side.
+    static DUMPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Runs a dump on a thread of its own once no other dump of these tests runs, so that the test can give up waiting for
+    /// it. What it gives comes on the receiver.
+    fn aside<T: Send + 'static>(
+        dump: impl FnOnce() -> T + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<T> {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _alone = DUMPS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = tell.send(dump());
+        });
+        told
+    }
+    /// The process through a handle that lacks the right that a snapshot needs, so its dump is that of the process itself.
+    fn without_a_snapshot(process: &Process) -> Process {
+        // SAFETY: The caller holds the process, so the pid is its own.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_INFORMATION
+                    | PROCESS_VM_READ
+                    | PROCESS_DUP_HANDLE
+                    | PROCESS_SUSPEND_RESUME,
+                0,
+                process.pid,
+            )
+        };
+        Process {
+            handle: owned(raw, "OpenProcess").unwrap(),
+            pid: process.pid,
+            creation_time: process.creation_time,
+        }
+    }
+    #[test]
+    fn a_process_runs_on_during_its_dump_unless_there_can_be_no_snapshot() {
+        let folder = std::env::temp_dir().join(format!("supervise dump {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let job = Arc::new(Job::new().expect("CreateJobObjectW and SetInformationJobObject"));
+        let child = job
+            .spawn(&Spawn {
+                exe: std::env::current_exe().unwrap(),
+                args: [
+                    "--exact",
+                    "process::tests::waits_as_a_child",
+                    "--ignored",
+                    "--nocapture",
+                ]
+                .map(Into::into)
+                .into(),
+                current_dir: folder.clone(),
+                environment: Environment::default(),
+                log_dir: folder.clone(),
+                role: "test".into(),
+                instance: "child".into(),
+                run: "0123456789abcdef0123456789abcdef".into(),
+                events_on_stdout: false,
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while child.last_log_lines().is_empty() {
+            assert!(Instant::now() < deadline, "the child does not run");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let members = job.ids().unwrap().len();
+        // Writes one dump and tells what the child did meanwhile, and how many processes were in the job.
+        let dump = |process: &Arc<Process>, cancel: bool| {
+            let (process, watched, job) = (process.clone(), child.process.clone(), job.clone());
+            let path = folder.join("child.dmp");
+            let told = aside(move || {
+                let seen = std::cell::Cell::new(None);
+                let file = File::create(&path).unwrap();
+                let written = process.write_dump(&file, &|| {
+                    seen.set(Some((watched.stopped(), job.ids().unwrap().len())));
+                    cancel
+                });
+                drop(file);
+                let bytes = std::fs::read(&path).unwrap();
+                (written, seen.into_inner().unwrap(), bytes)
+            });
+            told.recv_timeout(Duration::from_secs(20)).unwrap()
+        };
+        let (written, seen, bytes) = dump(&child.process, false);
+        assert_eq!(
+            (written, seen),
+            (Ok(DumpSource::Snapshot), (Ok(None), members + 1))
+        );
+        assert!(bytes.starts_with(b"MDMP") && bytes.len() > 10_000);
+        // The snapshot is gone.
+        assert_eq!(job.ids().unwrap().len(), members);
+
+        // A child without the flag that keeps its crashes away from Windows Error Reporting, as a web engine can be. Its
+        // clone has its mode, and a pass over the job meanwhile gives both the flag without a failure.
+        let handle = &child.process.handle;
+        let mode = error_mode(handle).unwrap();
+        set_error_mode(handle, mode & !SEM_NOGPFAULTERRORBOX).unwrap();
+        let (process, all, path) = (child.process.clone(), job.clone(), folder.join("child.dmp"));
+        let told = aside(move || {
+            let pass = std::cell::RefCell::new(None);
+            let file = File::create(&path).unwrap();
+            let written = process.write_dump(&file, &|| {
+                pass.borrow_mut()
+                    .get_or_insert_with(|| all.repair_error_modes().unwrap());
+                false
+            });
+            (written, pass.into_inner())
+        });
+        let (written, pass) = told.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(written, Ok(DumpSource::Snapshot));
+        let pass = pass.unwrap();
+        assert!(pass.failed.is_empty(), "{pass:?}");
+        let repaired: Vec<_> = pass.repaired.iter().map(|process| process.pid).collect();
+        assert_eq!(repaired.len(), 2, "{pass:?}");
+        assert!(repaired.contains(&child.process.pid), "{pass:?}");
+        assert_ne!(error_mode(handle).unwrap() & SEM_NOGPFAULTERRORBOX, 0);
+
+        let limited = Arc::new(without_a_snapshot(&child.process));
+        let (written, seen, bytes) = dump(&limited, false);
+        let suspended = Ok(Some(Stopped::Suspended));
+        assert_eq!(seen, (suspended, members));
+        let Ok(DumpSource::Process(error)) = written else {
+            panic!("{written:?}");
+        };
+        assert_eq!(
+            (error.call, error.os_error),
+            ("PssCaptureSnapshot dump", ERROR_ACCESS_DENIED)
+        );
+        assert!(bytes.starts_with(b"MDMP") && bytes.len() > 10_000);
+        assert_eq!(child.process.stopped(), Ok(None));
+
+        // A dump that fails still says why there was no snapshot.
+        let without = Some(("PssCaptureSnapshot dump", ERROR_ACCESS_DENIED));
+        for (process, without) in [(&child.process, None), (&limited, without)] {
+            let (written, ..) = dump(process, true);
+            let DumpError {
+                error,
+                without_snapshot,
+            } = written.unwrap_err();
+            // As an HRESULT: ERROR_CANCELLED.
+            assert_eq!(
+                (error.call, error.os_error),
+                ("MiniDumpWriteDump", 0x8007_04C7)
+            );
+            let without_snapshot = without_snapshot.map(|error| (error.call, error.os_error));
+            assert_eq!(without_snapshot, without);
+        }
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(child.process.wait_until(deadline).unwrap());
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    /// Starts a test of this program as a child. It runs until `line` is in its output.
+    fn test_as_a_child(
+        job: &Job,
+        folder: &Path,
+        test: &str,
+        more: &[&str],
+        environment: Environment,
+        line: &str,
+    ) -> Child {
+        let mut args: Vec<OsString> = ["--exact", test, "--ignored", "--nocapture"]
+            .map(Into::into)
+            .into();
+        args.extend(more.iter().map(Into::into));
+        let child = job
+            .spawn(&Spawn {
+                exe: std::env::current_exe().unwrap(),
+                args,
+                current_dir: folder.into(),
+                environment,
+                log_dir: folder.into(),
+                role: "test".into(),
+                instance: "child".into(),
+                run: "0123456789abcdef0123456789abcdef".into(),
+                events_on_stdout: false,
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let has_said = |lines: Vec<String>| lines.iter().any(|seen| seen.contains(line));
+        while !has_said(child.last_log_lines()) {
+            assert!(Instant::now() < deadline, "the child does not say {line}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child
+    }
+    /// Where the text is in the bytes, as UTF-8 and as UTF-16.
+    fn places(bytes: &[u8], text: &str) -> [Vec<usize>; 2] {
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        [text.as_bytes(), &utf16].map(|needle| {
+            let windows = bytes.windows(needle.len()).enumerate();
+            windows
+                .filter(|(_, window)| *window == needle)
+                .map(|(at, _)| at)
+                .collect()
+        })
+    }
+    #[test]
+    fn a_dump_holds_neither_the_environment_nor_the_command_line_of_the_process() {
+        let folder =
+            std::env::temp_dir().join(format!("supervise dump text {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let [in_environment, on_command_line] =
+            ["environment", "commandline"].map(|what| format!("{what}{nanos:x}x"));
+        let environment = Environment {
+            set: vec![("UTAI_TEST_MARKER".into(), in_environment.clone().into())],
+            ..Environment::default()
+        };
+        // A filter that matches no test, only so that the text is on the command line.
+        let more = ["--skip", on_command_line.as_str()];
+        let test = "process::tests::waits_as_a_child";
+        let child = test_as_a_child(&job, &folder, test, &more, environment, "running");
+        // The dump of a snapshot and that of the process itself, and as a control a dump of the process itself with all the
+        // memory that it has for itself, where both texts lie.
+        let (process, itself) = (child.process.clone(), without_a_snapshot(&child.process));
+        let dumps = folder.clone();
+        let told = aside(move || {
+            let create = |name: &str| File::create(dumps.join(name)).unwrap();
+            let read = |name: &str| std::fs::read(dumps.join(name)).unwrap();
+            let snapshot = process.write_dump(&create("snapshot.dmp"), &|| false);
+            let of_itself = itself.write_dump(&create("itself.dmp"), &|| false);
+            let file = create("memory.dmp");
+            // SAFETY: The process and the file are held, and nothing else is passed.
+            let memory = unsafe {
+                MiniDumpWriteDump(
+                    itself.handle.as_raw_handle(),
+                    itself.pid,
+                    file.as_raw_handle(),
+                    MiniDumpWithPrivateReadWriteMemory,
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                )
+            };
+            let memory = match memory {
+                0 => Err(Error::last("MiniDumpWriteDump")),
+                _ => Ok(()),
+            };
+            drop(file);
+            (
+                (snapshot, read("snapshot.dmp")),
+                (of_itself, read("itself.dmp")),
+                (memory, read("memory.dmp")),
+            )
+        });
+        let written = told.recv_timeout(Duration::from_secs(20));
+        // Its end also ends a dump that waits.
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let _ = child.process.wait_until(deadline);
+        let _ = told.recv_timeout(Duration::from_secs(20));
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+        let ((snapshot, in_snapshot), (of_itself, of_itself_bytes), (memory, in_memory)) =
+            written.unwrap();
+        assert_eq!(snapshot, Ok(DumpSource::Snapshot));
+        let Ok(DumpSource::Process(error)) = of_itself else {
+            panic!("{of_itself:?}");
+        };
+        assert_eq!(
+            (error.call, error.os_error),
+            ("PssCaptureSnapshot dump", ERROR_ACCESS_DENIED)
+        );
+        assert_eq!(memory, Ok(()));
+        // The search finds what is there: the name of the program among the modules, and both texts in the memory.
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_str().unwrap();
+        let texts = [in_environment, on_command_line];
+        for (dump, bytes) in [("snapshot", &in_snapshot), ("itself", &of_itself_bytes)] {
+            assert!(!places(bytes, program)[1].is_empty(), "{program} in {dump}");
+        }
+        for text in &texts {
+            assert!(!places(&in_memory, text)[1].is_empty(), "{text}");
+        }
+        let nowhere: [Vec<usize>; 2] = Default::default();
+        for (dump, bytes) in [("snapshot", &in_snapshot), ("itself", &of_itself_bytes)] {
+            for text in &texts {
+                assert_eq!(places(bytes, text), nowhere, "{text} in {dump}");
+            }
+        }
+    }
+    #[test]
+    #[ignore = "the program that the next test starts"]
+    fn reads_what_never_comes_as_a_child() {
+        let name = format!(r"\\.\pipe\utai-supervise-test-{}", std::process::id());
+        let name = wide(OsStr::new(&name)).unwrap();
+        // SAFETY: The name is a live NUL-terminated string.
+        let server = unsafe {
+            windows_sys::Win32::System::Pipes::CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                0,
+                1,
+                0,
+                0,
+                0,
+                ptr::null(),
+            )
+        };
+        let _server = owned(server, "CreateNamedPipeW").unwrap();
+        // SAFETY: As above. Without FILE_FLAG_OVERLAPPED each read of it waits until it is over.
+        let client = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_GENERIC_READ,
+                0,
+                ptr::null(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            )
+        };
+        let client = owned(client, "CreateFileW").unwrap();
+        let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: Both outputs are live.
+        let created = unsafe { CreatePipe(&mut read, &mut write, ptr::null(), 0) };
+        assert_ne!(created, 0);
+        // The end to write stays open and unused.
+        let read = owned(read, "CreatePipe").unwrap();
+        let _write = owned(write, "CreatePipe").unwrap();
+        let (tell, reading) = std::sync::mpsc::channel();
+        for handle in [read, client] {
+            let tell = tell.clone();
+            std::thread::spawn(move || {
+                let (mut byte, mut got) = (0u8, 0);
+                tell.send(()).unwrap();
+                // SAFETY: The handle is owned by this thread, and the buffer is live. Nobody writes, so this never returns.
+                unsafe {
+                    ReadFile(
+                        handle.as_raw_handle(),
+                        (&raw mut byte).cast(),
+                        1,
+                        &mut got,
+                        ptr::null_mut(),
+                    )
+                };
+            });
+        }
+        for _ in 0..2 {
+            reading.recv().unwrap();
+        }
+        // Time to get into the call.
+        std::thread::sleep(Duration::from_millis(500));
+        println!("reading");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    #[test]
+    fn a_snapshot_does_not_wait_for_threads_that_wait_for_a_read() {
+        let folder =
+            std::env::temp_dir().join(format!("supervise dump read {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let test = "process::tests::reads_what_never_comes_as_a_child";
+        let child = test_as_a_child(&job, &folder, test, &[], Environment::default(), "reading");
+        let file = File::create(folder.join("child.dmp")).unwrap();
+        let process = child.process.clone();
+        let told = aside(move || process.write_dump(&file, &|| false));
+        let written = told.recv_timeout(Duration::from_secs(20));
+        // Its end also ends a dump that waits.
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let _ = child.process.wait_until(deadline);
+        let _ = told.recv_timeout(Duration::from_secs(20));
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(written, Ok(Ok(DumpSource::Snapshot)));
     }
     #[test]
     fn a_process_outside_the_job_keeps_its_error_mode() {

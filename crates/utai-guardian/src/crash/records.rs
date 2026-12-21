@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The records in the crash folder: what is known about each crash, beside its dump or alone with the reason why there is
-//! none. A record is written when the end of its process is known, or when the process outlived its panic. Only a later
-//! start may add a dump to it that was finished too late.
+//! none. The same for a process that hung. A record is written when the end of its process is known, or when the process
+//! outlived its panic or the dump of its hang. Only a later start may add a dump to it that was finished too late.
 use super::{
     files::Files,
+    outside::Hang,
     reason::{absence, request_of_the_end},
     requests::{Failure, Outcome, Refusal, Request},
+    turns::Turns,
 };
 use crate::runtime::error;
 use serde_json::{Value, json};
-use std::{io, path::PathBuf, sync::Mutex, time::SystemTime};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Instant, SystemTime},
+};
 use utai_crash_format::{DumpAbsence, Trigger, filetime};
 use utai_errors::ErrorCode;
 use utai_log::Level;
@@ -23,6 +30,8 @@ pub struct Crashes {
     pub alone: bool,
     /// Held while crashes are let go and old ones removed.
     pub trimming: Mutex<()>,
+    /// For those who write dumps into it.
+    pub turns: Arc<Turns>,
 }
 
 /// How whoever does something in the crash folder writes into the log: level, event, message, fields and code.
@@ -46,6 +55,44 @@ pub struct End {
     pub served: bool,
 }
 
+/// What a record tells about a dump: who wanted it, and what became of that.
+pub struct Wanted<'a> {
+    time: u64,
+    trigger: DumpTrigger,
+    exception_code: Option<u32>,
+    panic_message: Option<&'a str>,
+    outcome: &'a Outcome,
+}
+
+impl<'a> From<&'a Request> for Wanted<'a> {
+    fn from(request: &'a Request) -> Self {
+        let asked = &request.announcement;
+        let (trigger, panic_message) = match asked.trigger {
+            Trigger::CrashHandler => (DumpTrigger::CrashHandler, None),
+            Trigger::PanicHook => (DumpTrigger::PanicHook, Some(request.text.as_str())),
+        };
+        Self {
+            time: asked.request_time,
+            trigger,
+            exception_code: Some(asked.exception_code),
+            panic_message,
+            outcome: &request.outcome,
+        }
+    }
+}
+
+impl<'a> From<&'a Hang> for Wanted<'a> {
+    fn from(hang: &'a Hang) -> Self {
+        Self {
+            time: hang.time,
+            trigger: DumpTrigger::HangWatchdog,
+            exception_code: None,
+            panic_message: None,
+            outcome: &hang.outcome,
+        }
+    }
+}
+
 /// What the requests of a process add to its end.
 pub struct Ending {
     pub class: Option<EndClass>,
@@ -59,15 +106,18 @@ impl Crashes {
             files: Files::new(folder),
             alone,
             trimming: Mutex::default(),
+            turns: Arc::default(),
         }
     }
 
     /// Writes a record for each request of a process that has ended, unless it has one, and for a crash without a request.
+    /// `hangs` are the dumps from outside that have none yet, because the process ended before they were finished.
     pub fn ended(
         &self,
         who: &Who,
         mut end: End,
         requests: &[Request],
+        hangs: &[Hang],
         log_tail: &[String],
         say: Say<'_>,
     ) -> Ending {
@@ -85,8 +135,9 @@ impl Crashes {
             end.exit_code,
             end.served,
         );
-        for request in requests.iter().filter(|request| !request.recorded) {
-            self.record(who, Some(request), Some(&end), log_tail, say);
+        let asked = requests.iter().filter(|request| !request.recorded);
+        for wanted in asked.map(Wanted::from).chain(hangs.iter().map(Into::into)) {
+            self.record(who, Some(wanted), Some(&end), log_tail, say);
         }
         if request.is_none() && no_dump_reason.is_some() {
             self.record(who, None, Some(&end), log_tail, say);
@@ -111,15 +162,15 @@ impl Crashes {
     pub fn record(
         &self,
         who: &Who,
-        request: Option<&Request>,
+        wanted: Option<Wanted<'_>>,
         end: Option<&End>,
         log_tail: &[String],
         say: Say<'_>,
     ) {
         let exit_code = end.and_then(|end| end.exit_code);
-        let outcome = request.map(|request| &request.outcome);
+        let wanted = wanted.as_ref();
+        let outcome = wanted.map(|wanted| wanted.outcome);
         let absence = absence(outcome, exit_code, end.is_some_and(|end| end.served));
-        let asked = request.map(|request| request.announcement);
         let dump = match outcome {
             Some(Outcome::Written { file, bytes }) => Some((file, *bytes)),
             _ => None,
@@ -132,14 +183,13 @@ impl Crashes {
             exit_code: exit_code.map(exit_code_text),
             exit_code_name: exit_code.map(|code| exit_code_name(code).into()),
             end_class: end.and_then(|end| end.class.clone()),
-            exception_code: asked.map(|asked| exit_code_text(asked.exception_code)),
-            trigger: asked.map(|asked| match asked.trigger {
-                Trigger::CrashHandler => DumpTrigger::CrashHandler,
-                Trigger::PanicHook => DumpTrigger::PanicHook,
-            }),
-            panic_message: request
-                .filter(|request| request.announcement.trigger == Trigger::PanicHook)
-                .map(|request| request.text.clone()),
+            exception_code: wanted
+                .and_then(|wanted| wanted.exception_code)
+                .map(exit_code_text),
+            trigger: wanted.map(|wanted| wanted.trigger.clone()),
+            panic_message: wanted
+                .and_then(|wanted| wanted.panic_message)
+                .map(Into::into),
             log_tail: log_tail.into(),
             dump_file: dump.map(|(file, _)| file.clone()),
             dump_bytes: dump.map(|(_, bytes)| bytes),
@@ -157,8 +207,8 @@ impl Crashes {
             .and_then(|record| match dump {
                 Some((file, _)) => self.files.record_beside(file, &record),
                 None => {
-                    let time = asked
-                        .map_or_else(|| filetime(SystemTime::now()), |asked| asked.request_time);
+                    let time =
+                        wanted.map_or_else(|| filetime(SystemTime::now()), |wanted| wanted.time);
                     self.files
                         .record_alone(&who.instance, time, who.pid, &record)
                 }
@@ -183,6 +233,36 @@ impl Crashes {
             Some(&error.code),
         );
     }
+}
+
+/// Says that a dump has its name. `fields` tell whose it is and why there is one.
+pub fn say_written(mut fields: Value, file: &str, bytes: u64, begun: Instant, say: Say<'_>) {
+    fields["file"] = file.into();
+    fields["dumpBytes"] = bytes.into();
+    fields["ms"] = (begun.elapsed().as_millis() as u64).into();
+    say(
+        Level::Info,
+        "crash.dumpWritten",
+        "A dump was written.",
+        fields,
+        None,
+    );
+}
+
+pub fn say_failed(role: &str, mut fields: Value, failure: &Failure, say: Say<'_>) {
+    let error = error(
+        ErrorCode::CrashDumpFailed,
+        json!({"role": role, "call": failure.call, "os_error": failure.os_error}),
+        format!("{failure}."),
+    );
+    fields["error"] = json!(error);
+    say(
+        Level::Error,
+        "crash.dumpFailed",
+        "A dump could not be written.",
+        fields,
+        Some(&error.code),
+    );
 }
 
 fn in_the_contract(absence: DumpAbsence) -> types::DumpAbsence {
@@ -265,10 +345,10 @@ mod tests {
         let folder = Folder::new();
         let crashes = Crashes::new(folder.path.join("crash"), true);
         let time = this_moment();
-        let asked = request(Trigger::PanicHook, time + 50_000, Outcome::Accepted).announcement;
-        let (file, part) = crashes.files.create("first", &asked).unwrap();
+        let (file, part) = crashes.files.create("first", time + 50_000, 7).unwrap();
         drop(file);
-        let dump = crashes.files.publish(&part, "first", &asked).unwrap();
+        let dump = crashes.files.publish(&part, "first", time + 50_000, 7);
+        let dump = dump.unwrap();
         let mut old = request(
             Trigger::PanicHook,
             time,
@@ -295,7 +375,7 @@ mod tests {
             ),
         ];
         let tail = ["last line".to_owned()];
-        let ending = crashes.ended(&who(), end(101, None), &requests, &tail, &folder.say());
+        let ending = crashes.ended(&who(), end(101, None), &requests, &[], &tail, &folder.say());
         assert_eq!(ending.class, None);
         assert_eq!(ending.dump_path, Some(crashes.files.folder().join(&dump)));
         assert_eq!(ending.no_dump_reason, None);
@@ -326,13 +406,13 @@ mod tests {
         let before = filetime(SystemTime::now());
         for (code, class) in [(0, Some(EndClass::SilentExit)), (7, None), (1, None)] {
             let end = end(code, class.clone());
-            let ending = crashes.ended(&who(), end, &[], &[], &folder.say());
+            let ending = crashes.ended(&who(), end, &[], &[], &[], &folder.say());
             assert_eq!(ending.class, class);
             assert_eq!((ending.dump_path, ending.no_dump_reason), (None, None));
         }
         assert!(!crashes.files.folder().exists());
         let crash = end(0xC000_0409, Some(EndClass::NativeCrash));
-        let ending = crashes.ended(&who(), crash, &[], &[], &folder.say());
+        let ending = crashes.ended(&who(), crash, &[], &[], &[], &folder.say());
         assert_eq!(ending.no_dump_reason, Some(DumpAbsence::NotRequested));
         let records = records(&crashes);
         assert_eq!(records.len(), 1);
@@ -350,6 +430,51 @@ mod tests {
     }
 
     #[test]
+    fn a_hang_has_a_record_of_its_own_with_the_end_or_without_one() {
+        let folder = Folder::new();
+        let crashes = Crashes::new(folder.path.join("crash"), true);
+        let time = this_moment();
+        let (_, part) = crashes.files.create("first", time, 7).unwrap();
+        let file = crashes.files.publish(&part, "first", time, 7).unwrap();
+        let lives = Hang {
+            time,
+            outcome: Outcome::Written {
+                file: file.clone(),
+                bytes: 3,
+            },
+        };
+        let wanted = Some((&lives).into());
+        crashes.record(&who(), wanted, None, &["last".into()], &folder.say());
+        let failure = Failure::new("test", &std::io::Error::from_raw_os_error(5));
+        let ends = Hang {
+            time: time + TICKS_PER_MS,
+            outcome: Outcome::Interrupted(failure),
+        };
+        // Somebody ended it, which is no crash.
+        let ending = crashes.ended(&who(), end(1, None), &[], &[ends], &[], &folder.say());
+        assert_eq!(ending.class, None);
+        assert_eq!((ending.dump_path, ending.no_dump_reason), (None, None));
+        let records = records(&crashes);
+        let records: Vec<_> = records.iter().map(|(_, record)| record).collect();
+        assert_eq!(
+            records,
+            [
+                &json!({
+                    "role": "a role", "instance": "first", "pid": 7, "processStartTime": "9",
+                    "trigger": "hangWatchdog", "logTail": ["last"], "dumpFile": file, "dumpBytes": 3,
+                }),
+                &json!({
+                    "role": "a role", "instance": "first", "pid": 7, "processStartTime": "9",
+                    "exitCode": "0x00000001", "exitCodeName": "unknown", "trigger": "hangWatchdog",
+                    "logTail": [], "noDumpReason": "interrupted", "noDumpDetail": "test failed: os error 5",
+                }),
+            ]
+        );
+        // Nothing of it has to stay any more.
+        assert!(crashes.files.held().is_empty());
+    }
+
+    #[test]
     fn a_new_record_makes_an_old_one_go() {
         let folder = Folder::new();
         let crashes = Crashes::new(folder.path.join("crash"), true);
@@ -357,7 +482,7 @@ mod tests {
         let old = crashes.files.folder().join(stem("old", 0, 7) + ".json");
         fs::write(&old, b"{}").unwrap();
         let crash = end(0xC000_0005, Some(EndClass::NativeCrash));
-        crashes.ended(&who(), crash, &[], &[], &folder.say());
+        crashes.ended(&who(), crash, &[], &[], &[], &folder.say());
         assert!(!old.exists());
         assert_eq!(records(&crashes).len(), 1);
         assert_eq!(folder.own_lines()[0]["evt"], "crash.folderTrimmed");
@@ -396,7 +521,7 @@ mod tests {
         ] {
             let request = request(trigger, time, outcome);
             let end = end(0, Some(EndClass::SilentExit));
-            let ending = crashes.ended(&who(), end, &[request], &[], &folder.say());
+            let ending = crashes.ended(&who(), end, &[request], &[], &[], &folder.say());
             assert_eq!(ending.class, class);
         }
         let records = records(&crashes);
@@ -424,12 +549,12 @@ mod tests {
         ];
         let crash = || end(0xC000_0005, Some(EndClass::NativeCrash));
         let place = crashes.files.folder();
-        let ending = crashes.ended(&who(), crash(), &requests, &[], &folder.say());
+        let ending = crashes.ended(&who(), crash(), &requests, &[], &[], &folder.say());
         assert_eq!(ending.dump_path, Some(place.join("crash.dmp")));
         assert_eq!(ending.no_dump_reason, None);
         // The crash asked for nothing, and the panics before it left their dumps.
         let panics = [&requests[0], &requests[2]].map(Clone::clone);
-        let ending = crashes.ended(&who(), crash(), &panics, &[], &folder.say());
+        let ending = crashes.ended(&who(), crash(), &panics, &[], &[], &folder.say());
         assert_eq!(ending.dump_path, Some(place.join("new panic.dmp")));
         assert_eq!(ending.no_dump_reason, Some(DumpAbsence::NotRequested));
     }
@@ -441,7 +566,7 @@ mod tests {
         fs::write(&place, b"in the way").unwrap();
         let crashes = Crashes::new(place.clone(), true);
         let crash = end(0xC000_0005, Some(EndClass::NativeCrash));
-        let ending = crashes.ended(&who(), crash, &[], &[], &folder.say());
+        let ending = crashes.ended(&who(), crash, &[], &[], &[], &folder.say());
         assert_eq!(ending.no_dump_reason, Some(DumpAbsence::NotRequested));
         let lines = folder.own_lines();
         assert_eq!(lines.len(), 1);
