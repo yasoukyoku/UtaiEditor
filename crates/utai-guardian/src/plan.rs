@@ -79,8 +79,11 @@ pub fn reserved_env(name: &str) -> bool {
             .iter()
             .any(|p| name_starts_with(name, std::ffi::OsStr::new(p)))
 }
+/// The name of the guardian itself, whose log files a child of that name would share.
+const GUARDIAN_NAME: &str = "guardian";
 fn instance(name: &str) -> bool {
-    name.len() <= 32
+    !name.eq_ignore_ascii_case(GUARDIAN_NAME)
+        && name.len() <= 32
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
@@ -151,7 +154,9 @@ mod tests {
             "futureRole"
         );
         assert!(parse(vec![entry.clone(), entry.clone()]).is_err());
-        for value in ["CON", "nul", "COM1", "LPT9", "bad.name", ""] {
+        for value in [
+            "CON", "nul", "COM1", "LPT9", "bad.name", "", "guardian", "Guardian",
+        ] {
             let mut e = entry.clone();
             e["instance"] = value.into();
             assert!(parse(vec![e]).is_err());

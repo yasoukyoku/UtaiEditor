@@ -25,7 +25,8 @@ be absolute and have a parent folder, or the plan is `STORAGE_CORRUPT`.
 Arguments and environment
 values may contain spaces and Unicode. Roles preserve the contract's extensible
 string values. Instance names are case-insensitively unique, 1-32 ASCII
-letters, digits, underscores or hyphens, excluding Windows device names.
+letters, digits, underscores or hyphens, excluding Windows device names and
+`guardian`, whose log files are those of the guardian.
 Unknown fields, reserved environment names and invalid values make a plan
 corrupt (`STORAGE_CORRUPT`); unreadable plans use `STORAGE_CANNOT_READ`.
 `args` and `env` default to empty, `connects` to true, `readyTimeoutMs` to
@@ -44,7 +45,10 @@ with the app root as its current directory. JSON logs are
 `logs/guardian.<run8>.<n>.jsonl`; captured child streams are
 `logs/<instance>.<run8>.stdio.<n>.log`, starting at zero. Files rotate before a
 line would cross `LOG_ROTATION_BYTES` (currently 16 MiB). Oversized lines occupy
-a file alone. Files are created exclusively, never overwritten or deleted.
+a file alone. Files are created exclusively, never overwritten or deleted. A
+name that is taken is skipped, so a second start of an instance in the same run
+writes files of its own, with the next free indexes. A log that finds 1000 names
+in a row taken cannot open its file.
 Retention is deferred. Library constructors accept smaller rotation limits.
 
 Each JSON line has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg`, `f`, and

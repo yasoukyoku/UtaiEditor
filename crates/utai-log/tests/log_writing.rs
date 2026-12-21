@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use serde_json::{Value, json};
 use std::{
-    fs,
+    fs, io,
     path::PathBuf,
     sync::{
         Arc,
@@ -9,7 +9,7 @@ use std::{
     },
     thread,
 };
-use utai_log::{Level, Logger, TextLog};
+use utai_log::{Level, Logger, NAMES_TRIED, TextLog};
 const RUN: &str = "0123456789abcdef0123456789abcdef";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn folder() -> PathBuf {
@@ -53,6 +53,97 @@ fn rotation_and_oversized_lines_preserve_every_line() {
         fs::read_to_string(log.current_path().unwrap()).unwrap(),
         "end\n"
     );
+    drop(log);
+    cleanup(&path);
+}
+#[test]
+fn a_second_start_writes_its_own_files_after_those_of_the_first() {
+    let path = folder();
+    for (create, end) in [
+        (
+            TextLog::new as fn(_, _, _, _) -> io::Result<TextLog>,
+            "stdio",
+        ),
+        (TextLog::events, "jsonl"),
+    ] {
+        let read = |index: u32| {
+            let name = match end {
+                "stdio" => format!("child.01234567.stdio.{index}.log"),
+                _ => format!("child.01234567.{index}.jsonl"),
+            };
+            fs::read_to_string(path.join(name)).unwrap()
+        };
+        let first = create(&path, "child", RUN, 8).unwrap();
+        first.write_line("one").unwrap();
+        let second = create(&path, "child", RUN, 8).unwrap();
+        second.write_line("two").unwrap();
+        // The first one still writes, and the next name is taken when its file is full.
+        for line in ["one", "one"] {
+            first.write_line(line).unwrap();
+        }
+        assert_eq!(read(0), "one\none\n");
+        assert_eq!(read(1), "two\n");
+        assert_eq!(read(2), "one\n");
+        assert!(
+            first
+                .current_path()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains(".2.")
+        );
+    }
+    cleanup(&path);
+}
+#[test]
+fn two_writers_that_rotate_at_each_line_lose_none() {
+    const LINES: usize = 200;
+    let path = folder();
+    let writers = ["a", "b"].map(|name| {
+        let log = TextLog::events(&path, "child", RUN, 1).unwrap();
+        thread::spawn(move || {
+            for line in 0..LINES {
+                log.write_line(&format!("{name}{line}")).unwrap();
+            }
+        })
+    });
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let mut files = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(&path).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.starts_with("child.") {
+            files += 1;
+            seen.insert(fs::read_to_string(path.join(name)).unwrap());
+        }
+    }
+    let expected = ["a", "b"]
+        .iter()
+        .flat_map(|name| (0..LINES).map(move |line| format!("{name}{line}\n")))
+        .collect();
+    assert_eq!(seen, expected);
+    assert_eq!(files, 2 * LINES);
+    cleanup(&path);
+}
+#[test]
+fn a_log_gives_up_when_every_name_that_it_tries_is_taken() {
+    let path = folder();
+    let taken = |index: u64| path.join(format!("child.01234567.{index}.jsonl"));
+    for index in 0..NAMES_TRIED {
+        fs::write(taken(index), "taken").unwrap();
+    }
+    let error = TextLog::events(&path, "child", RUN, 8).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    // One of them is free, and it is the last one that is tried.
+    fs::remove_file(taken(NAMES_TRIED - 1)).unwrap();
+    let log = TextLog::events(&path, "child", RUN, 8).unwrap();
+    assert_eq!(log.current_path().unwrap(), taken(NAMES_TRIED - 1));
+    log.write_line("line").unwrap();
+    for index in 0..NAMES_TRIED - 1 {
+        assert_eq!(fs::read(taken(index)).unwrap(), b"taken");
+    }
     drop(log);
     cleanup(&path);
 }

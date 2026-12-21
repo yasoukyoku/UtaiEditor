@@ -628,12 +628,11 @@ mod tests {
             json!({}),
             None,
         );
-        // Exclusive rotation must fail when the next file already exists.
-        fs::write(
-            folder.join(format!("guardian.{}.1.jsonl", &run.as_str()[..8])),
-            b"occupied",
-        )
-        .unwrap();
+        // Exclusive rotation must fail when every name that it tries already exists.
+        for index in 1..=utai_log::NAMES_TRIED {
+            let name = format!("guardian.{}.{index}.jsonl", &run.as_str()[..8]);
+            fs::write(folder.join(name), b"occupied").unwrap();
+        }
         for _ in 0..2 {
             shared.log(
                 Level::Info,

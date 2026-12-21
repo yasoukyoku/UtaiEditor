@@ -124,7 +124,12 @@ part, file frame, expected source frame, channel and expected/actual bits.
 
 Logs rotate numerically, so index 10 follows 9. Only complete live lines are
 read. A complete non-object JSON line is an error with file and line number.
-A final incomplete line is an error unless that process was ended externally.
+A final incomplete line is an error unless that process was ended externally. At
+the end of a file before the last one it is also allowed if the next file with a
+whole line has the `pid` of another process: then the instance was started again.
+While no later file has a whole line, the rule of the last file applies. Two
+starts of one instance that write at the same time are not told apart, so a file
+that its own process rotated may then end in half a line without an error.
 Each declared process must have a nonempty log starting with its named event.
 
 The candidate interpretation of ADR-0013 item 17 checks program-owned text:

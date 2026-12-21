@@ -13,6 +13,9 @@ use utai_protocol::constants::LOG_ROTATION_BYTES;
 
 pub const JSON_EXTENSION: &str = "jsonl";
 
+/// How many names a log tries for its next file before it reports that the name is taken.
+pub const NAMES_TRIED: u64 = 1000;
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -30,7 +33,10 @@ struct State {
 }
 
 /// A rotation unit writes exactly one complete line per OS write. Files are
-/// created exclusively: a colliding name is an error, never an overwrite.
+/// created exclusively and never overwritten. A taken name belongs to another
+/// start of the same instance in this run, so the next free index is used. The
+/// caller keeps the names of different logs apart: the guardian refuses a child
+/// with its own name.
 pub struct TextLog {
     folder: PathBuf,
     stem: String,
@@ -48,18 +54,27 @@ fn component(name: &str) -> bool {
 fn invalid(detail: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, detail)
 }
-fn open(folder: &Path, stem: &str, extension: &str, index: u64) -> io::Result<State> {
-    let path = folder.join(format!("{stem}.{index}.{extension}"));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    Ok(State {
-        file,
-        index,
-        bytes: 0,
-        path,
-    })
+/// Creates the file with the first free index from this one on.
+fn open(folder: &Path, stem: &str, extension: &str, mut index: u64) -> io::Result<State> {
+    let last = index + (NAMES_TRIED - 1);
+    loop {
+        let path = folder.join(format!("{stem}.{index}.{extension}"));
+        let created = OpenOptions::new().write(true).create_new(true).open(&path);
+        match created {
+            Ok(file) => {
+                return Ok(State {
+                    file,
+                    index,
+                    bytes: 0,
+                    path,
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && index < last => {
+                index += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 impl TextLog {
     /// Plain-text child output, using the candidate stdio naming scheme.

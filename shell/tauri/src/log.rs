@@ -268,11 +268,29 @@ mod tests {
         );
         assert_eq!(opened(absolute, "").unwrap(), "UTAI_RUN_ID is not set");
 
+        let folder = Folder::new("no-folder");
+        std::fs::create_dir(&folder.0).unwrap();
+        let taken = folder.0.join("logs");
+        std::fs::write(&taken, "a file").unwrap();
+        let refused = logger(&taken, None).err().unwrap();
+        assert!(refused.contains("kind: AlreadyExists"), "{refused}");
+        assert!(!refused.contains("message"), "{refused}");
+    }
+
+    #[test]
+    fn a_second_start_has_a_file_of_its_own() {
         let folder = Folder::new("twice");
-        let _first = logger(&folder.0, None).unwrap();
-        let second = logger(&folder.0, None).err().unwrap();
-        assert!(second.contains("kind: AlreadyExists"), "{second}");
-        assert!(!second.contains("message"), "{second}");
+        let logs = [(); 2].map(|()| logger(&folder.0, Some("shell-a")).unwrap());
+        for (log, index) in logs.iter().zip(0..) {
+            let fields = json!({"start": index});
+            assert_eq!(write(Some(log), "window.opened", None, fields), None);
+        }
+        for index in 0..2 {
+            let path = folder.0.join(format!("shell-a.01234567.{index}.jsonl"));
+            let line: Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(line["f"]["start"], index);
+        }
     }
 
     #[test]
