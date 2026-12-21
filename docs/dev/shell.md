@@ -45,7 +45,7 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
 After it has checked these, the shell sets `WEBVIEW2_USER_DATA_FOLDER` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in its
 own process, to the values that it also passes to the loader. With a variable for each of the three settings, the loader
 looks at no policy for them, so such a policy, set by somebody on the machine, neither changes them nor keeps the shell
-from starting.
+from starting (ADR-0015 item 8a, which also gives the order in which the loader looks).
 
 The first statement of `main` starts crash capture. A panic of any thread is logged as `shell.panic`, then asks for a
 dump and logs `crash.panicDump`, and then the standard library reports it and unwinds.
