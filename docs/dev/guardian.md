@@ -242,7 +242,7 @@ as `session.ended` at debug. The guardian hello reports the system's actual
 `QueryPerformanceFrequency` value.
 
 Exit text is eight uppercase hex digits after `0x`. Known NTSTATUS values,
-`MSVC_CPP_EXCEPTION` and the three reserved protocol exits have symbolic names;
+`MSVC_CPP_EXCEPTION`, `CHROMIUM_OUT_OF_MEMORY` and the three reserved protocol exits have symbolic names;
 others have name `unknown`. Code zero is `cleanExit` with `session.done` and
 `silentExit` without it. `nativeCrash` is one of these codes, and any end after
 the crash callback asked for a dump, unless the server refused the request as
@@ -251,7 +251,7 @@ that of another process:
 - an error code of Windows itself (0xC0000000 to 0xC000FFFF, without 0xC000013A);
 - a wrong alignment, a breakpoint or a single step (0x80000002 to 0x80000004);
 - the exception of C++ (0xE06D7363), of its loader for late DLLs (0xC06D0000 to
-  0xC06DFFFF) or of .NET (0xE0434352).
+  0xC06DFFFF), of .NET (0xE0434352) or of Chromium without memory (0xE0000008).
 
 `hang` and `pythonError` are not inferred. Every other end has no class, because
 ADR-0013 item 12 names none and leaves this open:
