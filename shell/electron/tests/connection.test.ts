@@ -149,10 +149,18 @@ function open<S extends Duplex>(stream: S, hello: Partial<Hello> = {}) {
   const events: ConnectionEvent[] = [];
   const clock = new QpcClock(process.hrtime.bigint);
   const opened: Opened<S> = { stream, events };
-  const connection = new Connection(stream, { ...HELLO, ...hello }, RUN, clock, (event) => {
-    events.push(event);
-    opened.react?.(event);
-  });
+  // Without the link's guard: what the connection throws reaches the test.
+  const connection = new Connection(
+    stream,
+    { ...HELLO, ...hello },
+    RUN,
+    clock,
+    (event) => {
+      events.push(event);
+      opened.react?.(event);
+    },
+    (run) => run(),
+  );
   return Object.assign(opened, { connection });
 }
 
@@ -1221,6 +1229,38 @@ test("a second close waits for the first and agrees", async () => {
     // Core could still read the frame that was being written.
     assert.deepEqual([connection.report(), events, stream.got.map(about)], [report, [], beatNames(0, 1)]);
   }
+});
+
+test("a close destroys the stream also when a step before it throws, and still throws", async () => {
+  const { stream, connection } = await up();
+  // The limit that the close cancels first cannot be cancelled.
+  const broken = mock.method(globalThis, "clearImmediate", () => {
+    throw new Error("broken on purpose");
+  });
+  try {
+    assert.throws(() => connection.close(), /broken on purpose/);
+  } finally {
+    broken.mock.restore();
+  }
+  assert.ok(stream.destroyed);
+});
+
+test("a close destroys the stream also when the limit of a waiting message cannot be cancelled", async () => {
+  const { stream, events, connection } = await up();
+  stream.reading = false;
+  fill(connection, 800);
+  // The limit of the message that waits is the first that the close cancels.
+  const broken = mock.method(globalThis, "clearImmediate", () => {
+    throw new Error("broken on purpose");
+  });
+  try {
+    assert.throws(() => connection.close(), /broken on purpose/);
+  } finally {
+    broken.mock.restore();
+  }
+  assert.ok(stream.destroyed);
+  await turns();
+  assert.deepEqual(told(events), []);
 });
 
 test("a close from an event is the last thing that is heard of the connection", async () => {

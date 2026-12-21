@@ -73,13 +73,13 @@ test("every event of the shell is described", () => {
     const { msg } = JSON.parse(line(HEAD, name as EventName, {}));
     assert.match(msg, /^[A-Z][\x20-\x7e]+\.$/, name);
   }
-  // @ts-expect-error The compiler refuses an event that the table does not have.
-  assert.throws(() => line(HEAD, "core.linkFailed", {}));
+  // @ts-expect-error The compiler refuses an event that the table does not have, here one that shell B cannot log.
+  assert.throws(() => line(HEAD, "core.linkNotStarted", {}));
 });
 
 test("every event has the level of its weight", () => {
   const events = {
-    error: ["shell.panic", "shell.failed", "shell.refused", "shell.uiAudioEmitted"],
+    error: ["shell.panic", "shell.failed", "shell.refused", "shell.uiAudioEmitted", "core.linkFailed"],
     warn: [
       "shell.rendererGone",
       "window.notShown",

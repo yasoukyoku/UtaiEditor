@@ -93,6 +93,7 @@ export class Connection implements CoreSender {
   readonly #hello: Hello;
   readonly #run: string;
   readonly #onEvent: (event: ConnectionEvent) => void;
+  readonly #enter: (run: () => void) => void;
   readonly #endpoint: Endpoint;
   #state: "opening" | "hello" | "up" = "opening";
   /** Set once nothing more may be sent. The stream can still be open then, for our last notice. */
@@ -126,7 +127,9 @@ export class Connection implements CoreSender {
    * `stream` is a stream to a pipe that is open, which emits "connect" when it may be written to, as the socket that
    * pipeOpen.ts makes of the module's descriptor does on the next turn; it must not use its buffers again, as a socket
    * with `onread` does. `run` is the run that core must belong to. The clock dates the start of the connection in its
-   * counts.
+   * counts. `enter` runs each call into this code that does not come from a call of its owner: the stream's events, the
+   * callbacks of its writes, and its timers. The link passes its guard, so that what this code throws fails the link
+   * (link.ts).
    */
   constructor(
     stream: Duplex,
@@ -134,29 +137,43 @@ export class Connection implements CoreSender {
     run: string,
     clock: QpcClock,
     onEvent: (event: ConnectionEvent) => void,
+    enter: (run: () => void) => void,
   ) {
     this.#stream = stream;
     this.#hello = hello;
     this.#run = run;
     this.#onEvent = onEvent;
+    this.#enter = enter;
     this.#sendLimit = hello.maxMessageBytes;
     this.#endpoint = new Endpoint(hello.maxMessageBytes, clock.since(), hello.role, CORE);
     this.#cancelLimit = this.#limit(OPEN_TIMEOUT_MS, "pipe connect deadline exceeded");
-    stream.on("connect", () => this.#opened());
-    stream.on("data", (chunk: Buffer) => this.#read(chunk));
-    stream.on("end", () => this.#streamEnded());
+    stream.on("connect", () => enter(() => this.#opened()));
+    stream.on("data", (chunk: Buffer) => enter(() => this.#read(chunk)));
+    stream.on("end", () => enter(() => this.#streamEnded()));
     // This listener stays for good: an error that nobody listens for would end the shell.
-    stream.on("error", (error: NodeJS.ErrnoException) => this.#streamFailed(error));
-    stream.on("close", () => {
-      // A stream can close without "end" or "error".
-      this.#streamEnded();
-      if (typeof this.#end === "object") this.#tell({ kind: "ended", reason: this.#end });
-    });
+    stream.on("error", (error: NodeJS.ErrnoException) => enter(() => this.#streamFailed(error)));
+    stream.on("close", () =>
+      enter(() => {
+        // A stream can close without "end" or "error".
+        this.#streamEnded();
+        if (typeof this.#end === "object") this.#tell({ kind: "ended", reason: this.#end });
+      }),
+    );
   }
 
   request(method: string, params: unknown): { id: number; sending: Sending } {
-    const id = this.#nextId++;
-    return { id, sending: this.#send({ kind: "request", id, method, params }) };
+    const id = this.takeId();
+    return { id, sending: this.requestAs(id, method, params) };
+  }
+
+  /** The id of a new request. The link takes it before it sends, so that a request that it refuses has one too. */
+  takeId(): number {
+    return this.#nextId++;
+  }
+
+  /** Sends a request under an id that takeId() gave. */
+  requestAs(id: number, method: string, params: unknown): Sending {
+    return this.#send({ kind: "request", id, method, params });
   }
 
   notify(method: string, params: unknown): Sending {
@@ -169,11 +186,15 @@ export class Connection implements CoreSender {
 
   /** Closes the connection at once. No event comes afterwards, also not for a message that waits. */
   close(): void {
-    this.#decide("localClose");
-    // If the end was decided before, its event would still come.
-    this.#end = "localClose";
-    this.#events = [];
-    this.#shut();
+    try {
+      this.#decide("localClose");
+    } finally {
+      // If the end was decided before, its event would still come. The stream is given up also when the limit of a
+      // message that waits cannot be cancelled, which the caller still gets.
+      this.#end = "localClose";
+      this.#events = [];
+      this.#shut();
+    }
   }
 
   /** The fields of link.stats that a connection knows. They are final once it has ended or was closed. */
@@ -207,7 +228,7 @@ export class Connection implements CoreSender {
     if (fatal !== undefined) {
       this.#decide({ name: "fatalFraming", error: fatal });
       this.#cancelLimit();
-      this.#cancelLimit = limit(DRAIN_MS, () => this.#shut());
+      this.#cancelLimit = limit(this.#enter, DRAIN_MS, () => this.#shut());
       this.#answer({ kind: "notification", method: SESSION_PROTOCOL_ERROR, params: { error: fatal } });
       this.#writeNext();
     }
@@ -245,12 +266,18 @@ export class Connection implements CoreSender {
     this.#deliver();
   }
 
-  /** Gives the stream up; a frame that it is still taking counts as unsent. Not end(), which waits for core. */
+  /**
+   * Gives the stream up; a frame that it is still taking counts as unsent. Not end(), which waits for core. The stream
+   * is destroyed also when a step before it throws, which the caller still gets.
+   */
   #shut(): void {
-    this.#cancelLimit();
-    this.#cancelWriteLimit?.();
-    this.#endpoint.finish();
-    this.#stream.destroy();
+    try {
+      this.#cancelLimit();
+      this.#cancelWriteLimit?.();
+      this.#endpoint.finish();
+    } finally {
+      this.#stream.destroy();
+    }
   }
 
   #send(message: Outgoing): Sending {
@@ -269,7 +296,7 @@ export class Connection implements CoreSender {
       const error = this.#timeout(SEND_WAIT_MS, "not sent: the queue to core had no room");
       this.#tell({ kind: "waited", ticket, error });
     };
-    this.#line.push({ ticket, message, cancelLimit: limit(SEND_WAIT_MS, giveUp, SEND_WAIT_STEPS) });
+    this.#line.push({ ticket, message, cancelLimit: limit(this.#enter, SEND_WAIT_MS, giveUp, SEND_WAIT_STEPS) });
     return { kind: "waits", ticket };
   }
 
@@ -325,7 +352,7 @@ export class Connection implements CoreSender {
     }
     this.#queuedBytes -= frame.bytes;
     this.#cancelWriteLimit = this.#limit(WRITE_TIMEOUT_MS, "frame write deadline exceeded");
-    this.#stream.write(encodeFrame(frame.text), (error) => this.#written(error));
+    this.#stream.write(encodeFrame(frame.text), (error) => this.#enter(() => this.#written(error)));
     let next: Waiting | undefined;
     while (this.#hasRoom() && (next = this.#line.shift()) !== undefined) {
       next.cancelLimit();
@@ -372,10 +399,12 @@ export class Connection implements CoreSender {
         return;
       }
       if (this.#handled === 0) {
-        setImmediate(() => {
-          this.#handled = 0;
-          if (this.#delivering) this.#turn();
-        });
+        setImmediate(() =>
+          this.#enter(() => {
+            this.#handled = 0;
+            if (this.#delivering) this.#turn();
+          }),
+        );
       }
       this.#handled += 1;
       this.#handle(event);
@@ -431,7 +460,7 @@ export class Connection implements CoreSender {
 
   /** A limit that ends the connection. */
   #limit(ms: number, detail: string): () => void {
-    return limit(ms, () => this.#finish("timeout", this.#timeout(ms, detail)));
+    return limit(this.#enter, ms, () => this.#finish("timeout", this.#timeout(ms, detail)));
   }
 
   #notSent(): ErrorObject {
@@ -456,16 +485,21 @@ export class Connection implements CoreSender {
  * Calls `over` after so many milliseconds, unless the function that it returns is called before. When this thread was
  * blocked for longer, Node can run the timer before the completion that already waits for the thread; so the time is over
  * only after the event loop has polled once more, which it does before setImmediate. The time runs as `steps` timers one
- * after the other, each planned from the run of the one before.
+ * after the other, each planned from the run of the one before. Each timer runs through `enter`, as the connection's
+ * other entries do.
  */
-function limit(ms: number, over: () => void, steps = 1): () => void {
+function limit(enter: (run: () => void) => void, ms: number, over: () => void, steps = 1): () => void {
   let timer: NodeJS.Timeout | undefined;
   let check: NodeJS.Immediate | undefined;
   const step = (left: number) => {
-    timer = setTimeout(() => {
-      if (left > 1) step(left - 1);
-      else check = setImmediate(over);
-    }, ms / steps);
+    timer = setTimeout(
+      () =>
+        enter(() => {
+          if (left > 1) step(left - 1);
+          else check = setImmediate(() => enter(over));
+        }),
+      ms / steps,
+    );
   };
   step(steps);
   return () => {

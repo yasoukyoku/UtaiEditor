@@ -62,6 +62,14 @@ const waited = (ticket: number, error: ErrorObject | null, generation = 1): Link
 const unreachable = (error: ErrorObject, permanent = false): LinkEvent =>
   ({ kind: "unreachable", error, permanent, attempts: 2 });
 const TICK: LinkEvent = { kind: "tick" };
+const FAILED = {
+  kind: "failed",
+  message: "TypeError: x is not a function",
+  location: "connection.ts:1:2",
+} as const satisfies LinkEvent;
+/** What shell A tells when its link thread has failed. */
+const LINK_FAILED = "the shell's link to core failed";
+const NOT_SENT = `not sent: ${LINK_FAILED}`;
 
 /** An action in a few words: an answer with "ok" or the code and the detail of its error, a line by its event. */
 function words(action: Action): string {
@@ -489,6 +497,70 @@ test("a page s notification goes out while up and a failed send is logged", () =
   assert.deepEqual(relay.onPage(0, "main:1", "p1", note("preview.stop")), [
     { kind: "log", event: "core.notSent", fields: { view: "main:1", method: "preview.stop", error: noRoom } },
   ]);
+});
+
+test("a failure of the link answers the requests at core, ends what waits for room, and is the link's last word", () => {
+  const [relay, fake] = connected();
+  relay.onPage(0, "main:1", "p1", request(1, "task.list"));
+  relay.onPage(1, "w2:1", "p2", request(2, "doc.apply"));
+  fake.fill(40);
+  relay.onPage(2, "main:1", "p1", request(3, "task.list"));
+  relay.onPage(2, "main:1", "p1", note("preview.stop"));
+  assert.deepEqual(told(relay.onLink(2, fromCore(request(7, "doc.apply")))), ["core.requestRefused"]);
+  const failed = relay.onLink(3, FAILED);
+  assert.deepEqual(told(failed), [
+    "core.linkFailed",
+    `main:1 p1 1 IPC_PEER_GONE ${LINK_FAILED}`,
+    `w2:1 p2 2 IPC_PEER_GONE ${LINK_FAILED}`,
+    `main:1 p1 3 IPC_PEER_GONE ${NOT_SENT}`,
+    "core.notSent",
+    "core.notSent",
+  ]);
+  assert.deepEqual(fields(failed, "core.linkFailed"), { message: FAILED.message, location: FAILED.location });
+  const notSent = (about: object) => ({
+    kind: "log",
+    event: "core.notSent",
+    fields: { ...about, error: gone(NOT_SENT) },
+  });
+  assert.deepEqual(failed.slice(4), [
+    notSent({ view: "main:1", method: "preview.stop" }),
+    notSent({ method: "doc.apply" }),
+  ]);
+  // From now on a message for core ends at once, and nothing that the link still tells counts.
+  assert.deepEqual(told(relay.onPage(4, "main:1", "p1", request(4, "task.list"))), [
+    `main:1 p1 4 IPC_PEER_GONE ${NOT_SENT}`,
+  ]);
+  const dropped = relay.onPage(4, "main:1", "p1", note("preview.stop"));
+  const error = gone(NOT_SENT);
+  assert.deepEqual(fields(dropped, "page.messageDropped"), { view: "main:1", method: "preview.stop", error });
+  for (const event of [waited(40, null), response(1, 1), down(1), up(2, fake), unreachable(missing()), TICK, FAILED]) {
+    assert.deepEqual(relay.onLink(10_000, event), [], event.kind);
+  }
+  assert.equal(fake.sent.length, 2);
+  assert.equal(relay.stop(), null);
+});
+
+test("a failure of the link while it is not up ends the held messages as not sent", () => {
+  const relay = new CoreRelay(null);
+  relay.onPage(0, "main:1", "p1", request(1, "settings.get"));
+  relay.onPage(0, "main:1", "p1", note("preview.stop"));
+  relay.onPage(0, "w2:1", "p2", request(2, "task.list"));
+  const failed = relay.onLink(1, FAILED);
+  assert.deepEqual(told(failed), [
+    "core.linkFailed",
+    `main:1 p1 1 IPC_PEER_GONE ${NOT_SENT}`,
+    "page.messageDropped",
+    `w2:1 p2 2 IPC_PEER_GONE ${NOT_SENT}`,
+  ]);
+  const error = gone(NOT_SENT);
+  assert.deepEqual(fields(failed, "page.messageDropped"), { view: "main:1", method: "preview.stop", error });
+  // A late connection is not taken, and nothing waits for one.
+  const fake = new Fake();
+  assert.deepEqual(relay.onLink(2, up(1, fake)), []);
+  assert.deepEqual(told(relay.onPage(3, "main:1", "p1", request(3, "settings.get"))), [
+    `main:1 p1 3 IPC_PEER_GONE ${NOT_SENT}`,
+  ]);
+  assert.deepEqual([fake.sent, relay.onLink(10_000, TICK)], [[], []]);
 });
 
 test("after a stop nothing counts", () => {
