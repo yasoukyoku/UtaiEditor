@@ -1,6 +1,6 @@
-# Protocol contract 0.5
+# Protocol contract 0.6
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 5.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 6.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -575,10 +575,15 @@ The initial low-traffic guardian connection carries heartbeats. Third-party
 executables may have role-specific liveness policies without heartbeats.
 
 Diagnostics require both a compile-time feature and runtime opt-in; release
-availability needs review. Fault enum covers real-process audio, core, shell,
-probe and generic faults. Test-child command-line modes separately cover loader
+availability needs review. `diag.inject` goes over the link to the process that
+shall have the fault, and its `Fault` has only what a process can do today: the
+access violation and the fast-fail of the guardian
+([guardian.md](guardian.md)). A new fault of the core, the audio engine or a
+shell is one more value. A process answers a value that it does not have with
+-32602. Test-child command-line modes separately cover loader
 failure, native failures, busy loops, held locks, long calls, stdout flooding,
-grandchildren and clock writing. This contract defines their names, not injectors.
+grandchildren and clock writing. This contract defines the names of those modes,
+not what they do.
 
 Each process writes English rolling logs from startup. Candidate JSONL keys are
 t, lvl, role, pid, tid, run, evt, msg, f and optional code, task, qpc. Timestamps

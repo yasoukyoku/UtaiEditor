@@ -208,14 +208,11 @@ export interface DiagKill {
   processStartTime: string;
   exitCode?: string;
 }
-// Candidate: Settled by process supervision and restart measurements.
-export type Fault = "renderBusyWaitMs" | "renderSleepAtPhrase" | "failPhrase" | "diskFull" | "writerPanic" | "pauseClockPublisher" | "panicOutsideCatch" | "fastFail" | "hangControlThread" | "deviceRecoveryBackoff" | "resumeRebuild" | "blockingCallMs" | "journalDiskFull" | "panicInTask" | "panicInHandler" | "hangDispatchLoop" | "hangEventLoop" | "epFailure" | "deviceLost" | "missingHeaders" | "driverVersionUnreadable" | "computeCapabilityUnreadable" | "hang" | "accessViolation" | "heapCorruption" | "stackOverflow" | "abort" | "purecall" | "cppException";
+export type Fault = "accessViolation" | "fastFail";
 // Candidate: Command-line test modes are settled by crash and supervision experiments.
 export type TestChildMode = "accessViolation" | "fastFail" | "abort" | "heapCorruption" | "stackOverflow" | "purecall" | "cppException" | "missingDll" | "busyLoop" | "holdLock" | "longNativeCall" | "floodStdout" | "spawnGrandchild" | "clockWriter";
-// Candidate: Settled by process supervision and restart measurements.
 export interface DiagInject {
   fault: Fault;
-  params: Record<string, JsonValue>;
 }
 export interface Armed {
   armed: boolean;

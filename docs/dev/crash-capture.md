@@ -350,6 +350,13 @@ If the guardian itself is ended while it writes a dump, Windows closes its job, 
 others. The `.part` and the socket stay behind. The next start removes the socket and looks into the
 [`.part`](#what-stays-in-the-crash-folder).
 
+While Windows writes a dump, it sets the error mode of the guardian to 0x8001 and 0x1 for some milliseconds, and then back
+(measured on Windows 11 with a test program: about 5 ms of a dump of 65 ms, in every dump, and the same whether the
+function comes from `dbghelp.dll` or `dbgcore.dll`). Both lack the flag that forbids error reports. A fast-fail of the
+guardian in such a moment therefore leaves an event of Windows and what else the machine keeps of a crash. This was seen
+once, with a dump half written. A process that the guardian starts in such a moment inherits the mode; ours set their own
+one first of all.
+
 The server believes the processes of the same user as far as Windows does. Such a process can make minidumper reserve up
 to 4 GiB with the length in one message, end the server again and again, or ask for a dump of the guardian itself. That
 one stops all other threads of the guardian, also the one that watches over `DUMP_LIMIT`, and is deleted afterwards.

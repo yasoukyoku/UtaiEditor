@@ -177,14 +177,11 @@ class DiagKill(TypedDict):
     pid: int
     processStartTime: str
     exitCode: NotRequired[str]
-# Candidate: Settled by process supervision and restart measurements.
-Fault = Literal['renderBusyWaitMs', 'renderSleepAtPhrase', 'failPhrase', 'diskFull', 'writerPanic', 'pauseClockPublisher', 'panicOutsideCatch', 'fastFail', 'hangControlThread', 'deviceRecoveryBackoff', 'resumeRebuild', 'blockingCallMs', 'journalDiskFull', 'panicInTask', 'panicInHandler', 'hangDispatchLoop', 'hangEventLoop', 'epFailure', 'deviceLost', 'missingHeaders', 'driverVersionUnreadable', 'computeCapabilityUnreadable', 'hang', 'accessViolation', 'heapCorruption', 'stackOverflow', 'abort', 'purecall', 'cppException']
+Fault = Literal['accessViolation', 'fastFail']
 # Candidate: Command-line test modes are settled by crash and supervision experiments.
 TestChildMode = Literal['accessViolation', 'fastFail', 'abort', 'heapCorruption', 'stackOverflow', 'purecall', 'cppException', 'missingDll', 'busyLoop', 'holdLock', 'longNativeCall', 'floodStdout', 'spawnGrandchild', 'clockWriter']
-# Candidate: Settled by process supervision and restart measurements.
 class DiagInject(TypedDict):
     fault: Fault
-    params: dict[str, JsonValue]
 class Armed(TypedDict):
     armed: bool
 StopReason = Literal['reportWindowStop']
