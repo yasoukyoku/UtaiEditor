@@ -14,18 +14,13 @@ use utai_protocol::{constants::*, methods::*, types::*};
 use utai_stand_in_audio::{Options, Received};
 
 fn link_lines(test: &Fixture) -> Vec<serde_json::Value> {
-    fs::read_to_string(
-        test.folder
-            .0
-            .join("logs")
-            .join(format!("core-test.{}.0.jsonl", &test.run.as_str()[..8])),
-    )
-    .unwrap()
-    .split_inclusive('\n')
-    .filter(|line| line.ends_with('\n'))
-    .map(|line| serde_json::from_str(line).unwrap())
-    .filter(|line: &serde_json::Value| line["evt"] == "link.stats")
-    .collect()
+    fs::read_to_string(log_path(&test.run, &test.folder.0))
+        .unwrap()
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &serde_json::Value| line["evt"] == "link.stats")
+        .collect()
 }
 
 fn wait_for_link(test: &Fixture, peer: &str) {
@@ -1123,19 +1118,12 @@ fn shutdown_ends_sessions_and_guardian_loss_exits_with_failure() {
 
 #[test]
 fn logs_are_parseable_record_refusals_and_leave_stdout_empty() {
-    let test = Fixture::with_stdout(false, None, true);
+    let test = Fixture::with_command(false, None, |command, folder| {
+        command.stdout(fs::File::create(folder.join("stdout.log")).unwrap());
+    });
     assert!(Client::connect(&test.run, "worker", None).is_err());
     test.shutdown();
-    let path = test
-        .folder
-        .0
-        .join("logs")
-        .join(format!("core-test.{}.0.jsonl", &test.run.as_str()[..8]));
-    let lines: Vec<serde_json::Value> = fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines = log_lines(&test.run, &test.folder.0);
     assert_eq!(lines[0]["evt"], "core.started");
     assert!(lines.iter().any(|l| l["evt"] == "core.sessionRefused"
         && l["code"] == "CORE_PEER_REFUSED"
@@ -1192,16 +1180,7 @@ fn oversized_session_replies_are_replaced_and_notice_failures_are_throttled() {
         writer.call::<DocApplyMethod>(&DocApply { client_seq:n, command:command("clip.add",None,json!({"trackId":track,"sourcePath":source,"sourceStartFrame":0,"timelineStartTick":0,"lengthFrames":1000})) }).unwrap();
     }
     test.shutdown();
-    let path = test
-        .folder
-        .0
-        .join("logs")
-        .join(format!("core-test.{}.0.jsonl", &test.run.as_str()[..8]));
-    let lines: Vec<serde_json::Value> = fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines = log_lines(&test.run, &test.folder.0);
     assert_eq!(
         lines
             .iter()

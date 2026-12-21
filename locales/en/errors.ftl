@@ -62,7 +62,7 @@ error-proc-call-failed = UtaiEditor could not manage its parts ({ $call } failed
 error-crash-channel-path-too-long = If a part of UtaiEditor crashes, the details cannot be saved, because the path of the data folder is too long: { $path } has { $bytes } bytes, and at most { $limit } are possible.
     .action = You can keep working. To have crash details for a report, close UtaiEditor, move the data folder to a shorter path and start UtaiEditor again. If the data folder is inside the folder of UtaiEditor, move that whole folder.
 
-error-crash-channel-failed = UtaiEditor could not prepare its data folder for saving the details of a crash ({ $call } failed with system error { $os_error }).
+error-crash-channel-failed = UtaiEditor could not prepare the saving of crash details ({ $call } failed with system error { $os_error }).
     .action = You can keep working. Restart UtaiEditor to try again. If it keeps happening, check that UtaiEditor may write to its data folder, and report the problem with the log files.
 
 error-crash-dump-failed = UtaiEditor could not save the details of a crash or an error in its { $role } part ({ $call } failed with system error { $os_error }).

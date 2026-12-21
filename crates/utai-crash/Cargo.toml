@@ -10,6 +10,7 @@ license = "GPL-3.0-or-later"
 [dependencies]
 serde_json.workspace = true
 utai-crash-format = { path = "../utai-crash-format" }
+utai-errors = { path = "../utai-errors" }
 
 [target.'cfg(windows)'.dependencies]
 crash-handler.workspace = true

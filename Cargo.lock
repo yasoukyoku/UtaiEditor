@@ -3928,9 +3928,12 @@ version = "0.0.0"
 name = "utai-core"
 version = "0.0.0"
 dependencies = [
+ "minidumper",
  "serde",
  "serde_json",
  "static_vcruntime",
+ "utai-crash",
+ "utai-crash-format",
  "utai-doc",
  "utai-errors",
  "utai-ipc",
@@ -3951,6 +3954,7 @@ dependencies = [
  "serde_json",
  "static_vcruntime",
  "utai-crash-format",
+ "utai-errors",
  "utai-protocol",
  "windows-sys 0.101.0",
 ]

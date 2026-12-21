@@ -190,6 +190,7 @@ fn a_server_that_is_not_there_costs_a_short_time() {
     let link = leaked(Link::new());
     let path = socket_path(&env::temp_dir());
     let refused = Channel::Refused {
+        call: "connect",
         os_error: WSAECONNREFUSED,
     };
     assert_eq!(link.open(path.as_ref()), refused);
@@ -266,7 +267,8 @@ fn only_a_path_that_the_server_takes_as_well_is_an_address() {
         (half_of_a_pair, 4, WSAEINVAL),
     ] {
         let link = Link::new();
-        assert_eq!(link.open(&bad), Channel::BadPath { bytes }, "{bad:?}");
+        let path = bad.to_string_lossy().into_owned();
+        assert_eq!(link.open(&bad), Channel::BadPath { path, bytes });
         assert_eq!(link.request(&frame(1), 1), DumpOutcome::NoChannel);
         assert_eq!(Connection::connect(&bad).unwrap_err(), error, "{bad:?}");
         assert_eq!(Connection::probe(&bad), Probe::Other(error), "{bad:?}");

@@ -65,10 +65,21 @@ without an exception, a pid or a thread list is not refused; those facts are the
 false, that is, when something that was asked for is missing. `leavesDumps` says in one word whether a crash that reaches
 the callback would leave a dump.
 
-So far the guardian and test-child call `start` and `report_panics` ([below](#the-test-child)). The guardian gives no
-socket, because it writes the dumps of the others and has nobody to write its own: its `leavesDumps` is false, and
-`guardian.panic` always says `noChannel`. The audio process already marks its recoverable regions
-([audio.md](audio.md)).
+A process that was given a server and could not connect also logs `crash.channelFailed`, one error, and runs on. The code
+is `CRASH_CHANNEL_PATH_TOO_LONG` for a path that is longer than minidumper takes, and `CRASH_CHANNEL_FAILED` with the
+call that failed otherwise; `Channel::error` makes it for every process. After a refused connection a crash or a panic
+tries again; a path that can name no socket is not tried again. A process without a server logs no error.
+
+| Program | `crash.capture` | A panic ends with |
+| --- | --- | --- |
+| `UtaiEditor.exe`, the guardian | After `guardian.started` | What the standard library does |
+| `utai-core` | After `core.started` | Exit code 101 ([core.md](core.md)) |
+| `test-child` | On stderr, only when something is missing | What the standard library does ([below](#the-test-child)) |
+
+The guardian gives no socket, because it writes the dumps of the others and has nobody to write its own: its `leavesDumps`
+is false, and `guardian.panic` always says `noChannel`.
+
+The audio process does not start the client yet, but it already marks its recoverable regions ([audio.md](audio.md)).
 
 ### In a crash
 
@@ -140,6 +151,9 @@ debug build now and then overflows a second time. The process then ends with 0xC
 
 The request has a connection of its own, so the waiting connection stays for a crash. The hook does not use
 crash-handler's `simulate_exception`, which would run the callback.
+
+The other threads run on while the hook waits, and the end of the process would take the dump away. So core, when its
+work ends in that time, waits for the hook, which then ends it.
 
 | `dump` | Meaning |
 | --- | --- |
