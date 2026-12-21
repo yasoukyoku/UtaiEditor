@@ -3662,6 +3662,10 @@ name = "utai-crash"
 version = "0.0.0"
 
 [[package]]
+name = "utai-crash-format"
+version = "0.0.0"
+
+[[package]]
 name = "utai-doc"
 version = "0.0.0"
 dependencies = [
