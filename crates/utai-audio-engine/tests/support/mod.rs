@@ -224,6 +224,20 @@ pub fn audio_command(run: &RunId, folder: &Path, diag: bool) -> Command {
     }
     command
 }
+/// Where an audio process that `audio_command` starts has its first log file.
+pub fn log_path(run: &RunId, folder: &Path) -> PathBuf {
+    let name = format!("audio-test.{}.0.jsonl", &run.as_str()[..8]);
+    folder.join("logs").join(name)
+}
+/// Complete lines of the first log file; a live writer may leave a partial last line.
+pub fn log_lines(run: &RunId, folder: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(log_path(run, folder))
+        .unwrap()
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
 
 pub struct Client {
     pub connection: Arc<Connection>,
@@ -429,13 +443,17 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(diag: bool, output: &str, tap: bool) -> Self {
-        Self::build(diag, output, tap, false, 90, "tap.wav")
+        Self::build(diag, output, tap, false, 90, "tap.wav", |_| {})
     }
     pub fn missing_tap_folder() -> Self {
-        Self::build(true, "null", true, false, 90, "missing/tap.wav")
+        Self::build(true, "null", true, false, 90, "missing/tap.wav", |_| {})
     }
     pub fn with_device(diag: bool, output: &str, tap: bool, watchdog_seconds: u64) -> Self {
-        Self::build(diag, output, tap, true, watchdog_seconds, "tap.wav")
+        Self::build(diag, output, tap, true, watchdog_seconds, "tap.wav", |_| {})
+    }
+    /// With a null output. `change` gets the command that starts audio.
+    pub fn with_command(change: impl FnOnce(&mut Command)) -> Self {
+        Self::build(false, "null", false, false, 90, "tap.wav", change)
     }
     fn build(
         diag: bool,
@@ -444,6 +462,7 @@ impl Fixture {
         allow_device: bool,
         watchdog_seconds: u64,
         tap_name: &str,
+        change: impl FnOnce(&mut Command),
     ) -> Self {
         let watchdog = Watchdog::with_limit(Duration::from_secs(watchdog_seconds));
         let run = RunId::generate().unwrap();
@@ -459,6 +478,7 @@ impl Fixture {
         if tap {
             command.arg("--tap").arg(folder.0.join(tap_name));
         }
+        change(&mut command);
         let audio = watchdog.spawn(&mut command);
         let stream = listener
             .accept(Some(Instant::now() + Duration::from_secs(5)))
@@ -531,6 +551,10 @@ impl Fixture {
     /// Sends `session.shutdown` with this deadline; `session.done` and exit code 0 must both come
     /// within `bound` of the send. Returns the time from the send to the observed exit.
     pub fn shutdown_within(&self, deadline_ms: u32, bound: Duration) -> Duration {
+        self.shutdown_with(deadline_ms, bound, 0)
+    }
+    /// The same for any exit code.
+    pub fn shutdown_with(&self, deadline_ms: u32, bound: Duration, code: i32) -> Duration {
         let sent = Instant::now();
         let until = sent + bound;
         self.guardian
@@ -556,22 +580,12 @@ impl Fixture {
                 other => panic!("session.done deadline: {other:?}"),
             }
         }
-        assert_eq!(self.audio.wait_until(until).code(), Some(0));
+        assert_eq!(self.audio.wait_until(until).code(), Some(code));
         sent.elapsed()
     }
-    /// Complete lines of the first log file; a live writer may leave a partial last line.
+    /// See the function of this name.
     pub fn log_lines(&self) -> Vec<serde_json::Value> {
-        fs::read_to_string(
-            self.folder
-                .0
-                .join("logs")
-                .join(format!("audio-test.{}.0.jsonl", &self.run.as_str()[..8])),
-        )
-        .unwrap()
-        .split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'))
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+        log_lines(&self.run, &self.folder.0)
     }
     pub fn source(
         &self,

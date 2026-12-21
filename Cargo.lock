@@ -3903,6 +3903,7 @@ name = "utai-audio-engine"
 version = "0.0.0"
 dependencies = [
  "log",
+ "minidumper",
  "rtrb",
  "rubato",
  "serde",
@@ -3912,6 +3913,7 @@ dependencies = [
  "utai-audio-device",
  "utai-audio-wav",
  "utai-crash",
+ "utai-crash-format",
  "utai-errors",
  "utai-ipc",
  "utai-log",

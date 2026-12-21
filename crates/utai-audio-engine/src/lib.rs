@@ -7,6 +7,7 @@ compile_error!(
 pub mod config;
 mod control;
 pub mod convert;
+mod crash;
 mod export;
 #[cfg(feature = "leak-samples")]
 mod leak;

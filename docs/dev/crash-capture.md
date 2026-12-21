@@ -74,12 +74,11 @@ tries again; a path that can name no socket is not tried again. A process withou
 | --- | --- | --- |
 | `UtaiEditor.exe`, the guardian | After `guardian.started` | What the standard library does |
 | `utai-core` | After `core.started` | Exit code 101 ([core.md](core.md)) |
+| `audio` | After `audio.started` | An error in a recoverable region, the end of the connection on one of its two threads, exit code 101 elsewhere ([audio.md](audio.md)) |
 | `test-child` | On stderr, only when something is missing | What the standard library does ([below](#the-test-child)) |
 
 The guardian gives no socket, because it writes the dumps of the others and has nobody to write its own: its `leavesDumps`
 is false, and `guardian.panic` always says `noChannel`.
-
-The audio process does not start the client yet, but it already marks its recoverable regions ([audio.md](audio.md)).
 
 ### In a crash
 
@@ -152,8 +151,8 @@ debug build now and then overflows a second time. The process then ends with 0xC
 The request has a connection of its own, so the waiting connection stays for a crash. The hook does not use
 crash-handler's `simulate_exception`, which would run the callback.
 
-The other threads run on while the hook waits, and the end of the process would take the dump away. So core, when its
-work ends in that time, waits for the hook, which then ends it.
+The other threads run on while the hook waits, and the end of the process would take the dump away. So core and audio,
+when their work ends in that time, wait for the hook. A panic that ends the process still ends it, with 101.
 
 | `dump` | Meaning |
 | --- | --- |
