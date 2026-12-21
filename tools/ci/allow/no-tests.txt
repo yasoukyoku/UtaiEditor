@@ -5,4 +5,3 @@ utai-gpu-registry
 utai-ort-sys
 utai-probe
 utai-storage
-utai-wer-module

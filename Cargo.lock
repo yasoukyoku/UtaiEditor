@@ -3825,10 +3825,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "utai-wer-module"
-version = "0.0.0"
-
-[[package]]
 name = "utf8_iter"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
