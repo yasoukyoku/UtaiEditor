@@ -393,7 +393,8 @@ a minute is only counted.
 guardian make of it. [guardian.md](guardian.md) lists its modes. It starts the client in each of them. With `--no-client`
 a trigger only sets the same error mode, so it leaves no report of Windows either; a trigger refuses to run in any other
 mode. Before it crashes it writes `trigger <thread id> <trigger>` to stdout, so a test can tell a crash from a process
-that never came so far.
+that never came so far. The crash matrix of the drill kit runs all of them under the real guardian and judges what is left
+([drill-kit.md](drill-kit.md)).
 
 Three choices need a reason:
 

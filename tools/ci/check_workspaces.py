@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import Report, files, parser, run, toml, workspaces
 
 PATH_PACKAGES = {'utai-harness', 'utai-audio-wav', 'utai-ipc', 'utai-protocol'}
-REGISTRY_PACKAGES = {'serde_json', 'wasapi', 'windows-sys'}
+REGISTRY_PACKAGES = {'serde_json', 'static_vcruntime', 'wasapi', 'windows-sys'}
 PACKAGE_FIELDS = ('version', 'edition', 'rust-version', 'publish')
 
 

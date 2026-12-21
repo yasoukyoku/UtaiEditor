@@ -2,7 +2,10 @@
 //! `requestDump`: asks the dump server for dumps of a process that lives on, as a panic does, and can say something
 //! untrue about the process or nothing at all, so that a test sees what the server refuses.
 use crate::{connect, crash};
-use std::{env, io, process, time::SystemTime};
+use std::{
+    env, io, process, thread,
+    time::{Duration, SystemTime},
+};
 use utai_crash::{Connection, DUMP_WAIT_MS, SOCKET_VARIABLE};
 use utai_crash_format::{
     Announcement, PANIC_DUMP_CODE, Trigger, crash_frame, crash_request, filetime, panic_frame,
@@ -22,6 +25,8 @@ pub struct Options {
     count: u32,
     /// Leaves the announcement out.
     silent: bool,
+    /// How long the process stays after its last request.
+    stay: Duration,
     exit: u32,
 }
 
@@ -32,6 +37,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
         start: None,
         count: 1,
         silent: false,
+        stay: Duration::ZERO,
         exit: 0,
     };
     while let Some(option) = args.next() {
@@ -51,6 +57,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
             "--pid" => options.pid = Some(value.parse().map_err(bad)?),
             "--start" => options.start = Some(value.parse().map_err(bad)?),
             "--count" => options.count = value.parse().map_err(bad)?,
+            "--exit-after-ms" => options.stay = connect::timer(&value)?,
             "--exit" => options.exit = crate::number(&value)?,
             _ => return Err(format!("requestDump has no option {option}")),
         }
@@ -68,6 +75,7 @@ pub fn run(options: &Options) -> io::Result<()> {
         let connection = Connection::connect(&path).map_err(io::Error::from_raw_os_error)?;
         println!("dump {}", connection.request(&frame, DUMP_WAIT_MS).name());
     }
+    thread::sleep(options.stay);
     process::exit(options.exit.cast_signed());
 }
 
@@ -113,6 +121,12 @@ mod tests {
         assert_eq!(options.trigger, Trigger::PanicHook);
         assert_eq!((options.pid, options.start), (None, None));
         assert_eq!((options.count, options.silent, options.exit), (1, false, 0));
+        assert_eq!(options.stay, Duration::ZERO);
+        let options = parsed("--exit-after-ms 300 --exit 7").unwrap();
+        assert_eq!(
+            (options.stay, options.exit),
+            (Duration::from_millis(300), 7)
+        );
     }
 
     #[test]
@@ -124,6 +138,7 @@ mod tests {
             "--start -1",
             "--count x",
             "--exit 0xx",
+            "--exit-after-ms x",
             "--code 1",
         ] {
             assert!(parsed(words).is_err(), "{words}");

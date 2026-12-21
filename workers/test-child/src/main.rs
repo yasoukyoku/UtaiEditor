@@ -25,12 +25,12 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle, breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll. Other contract modes are not implemented.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll. Other contract modes are not implemented.";
 
 enum Mode {
     Connect(connect::Options),
     Exit(u32),
-    Idle,
+    Idle(Option<Duration>),
     Crash(crash::Crash),
     RequestDump(request::Options),
     Flood(u64),
@@ -66,7 +66,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
         "--help" | "help" => Mode::Help,
         "connect" => return connect::parse(args).map(Mode::Connect),
         "exitCode" => Mode::Exit(number(&args.next().ok_or("exitCode needs a number")?)?),
-        "idle" => Mode::Idle,
+        "idle" => Mode::Idle(match args.next().as_deref() {
+            Some("--exit-after-ms") => {
+                Some(connect::timer(&args.next().ok_or("missing exit time")?)?)
+            }
+            Some(_) => return Err("unknown idle option".into()),
+            None => None,
+        }),
         "requestDump" => return request::parse(args).map(Mode::RequestDump),
         "floodStdout" => Mode::Flood(
             args.next()
@@ -141,10 +147,14 @@ fn main() {
         Mode::Exit(code) => {
             std::process::exit(code as i32);
         }
-        Mode::Idle => {
+        Mode::Idle(exit) => {
             console();
             eprintln!("idle ready");
-            idle()
+            match exit {
+                Some(after) => std::thread::sleep(after),
+                None => idle(),
+            }
+            Ok(())
         }
         Mode::Crash(crash) => said(crash::run(crash.trigger)),
         Mode::RequestDump(options) => request::run(&options).or_else(said),

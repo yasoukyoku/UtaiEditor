@@ -55,8 +55,9 @@ fn dump(name: &str, content: Content) -> NewDump {
 fn facts(pid: Option<u32>, thread: u32) -> Content {
     Content::Complete(Dump {
         pid,
-        thread,
-        code: 0xc000_0005,
+        thread: Some(thread),
+        code: Some(0xc000_0005),
+        stacks: vec![thread],
     })
 }
 fn ours() -> Content {
@@ -252,7 +253,14 @@ fn a_window_that_is_dead_without_a_loss_line_is_a_finding() {
 #[test]
 fn the_dump_must_be_of_this_crash_and_finished() {
     let unreadable = || dump("a", Content::Unreadable("OS 32".into()));
+    let without_exception = Content::Complete(Dump {
+        pid: Some(PID),
+        thread: None,
+        code: None,
+        stacks: vec![THREAD],
+    });
     for (dumps, expected) in [
+        (vec![dump("a", without_exception)], Status::CouldNotJudge),
         (vec![], Status::Finding),
         (
             vec![dump("a", facts(Some(PID), THREAD + 1))],

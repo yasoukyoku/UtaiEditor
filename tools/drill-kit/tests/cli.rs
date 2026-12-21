@@ -80,6 +80,30 @@ fn bad_arguments_and_missing_programs_exit_three_without_paths() {
             "--shell".into(),
             "tauri".into(),
         ],
+        vec!["crash".into()],
+        vec![
+            "crash".into(),
+            "--programs".into(),
+            missing.to_string_lossy().into(),
+            "--out".into(),
+            missing.to_string_lossy().into(),
+            "--cells".into(),
+            "nonsense".into(),
+        ],
+        vec![
+            "crash".into(),
+            "--programs".into(),
+            missing.to_string_lossy().into(),
+            "--out".into(),
+            missing.to_string_lossy().into(),
+        ],
+        vec![
+            "crash".into(),
+            "--programs".into(),
+            absent.to_string_lossy().into(),
+            "--out".into(),
+            missing.to_string_lossy().into(),
+        ],
     ];
     for args in cases {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slice-e2e"));

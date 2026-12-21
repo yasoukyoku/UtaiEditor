@@ -83,6 +83,14 @@ pub fn judge(
     ]
 }
 
+/// A visible top-level window. Its title is not read, because it can hold what somebody works on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub handle: isize,
+    pub pid: u32,
+    pub class: String,
+}
+
 /// Only a vanished handle with the specific stale-handle error is benign.
 pub fn stale_window(number: Option<u32>, gone: bool) -> bool {
     number == Some(1400) && gone
@@ -157,7 +165,7 @@ mod windows {
         Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
         System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
         UI::WindowsAndMessaging::{
-            GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW,
+            EnumWindows, GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW,
             GetWindowThreadProcessId, HWND_TOP, IsWindow, IsWindowVisible, SWP_NOACTIVATE,
             SWP_NOOWNERZORDER, SetWindowPos,
         },
@@ -394,6 +402,42 @@ mod windows {
         })
     }
 
+    /// The visible top-level windows of this thread's desktop.
+    pub fn shown() -> Result<Vec<Shown>, Error> {
+        unsafe extern "system" fn window(handle: HWND, parameter: LPARAM) -> i32 {
+            // SAFETY: A live callback window.
+            if unsafe { IsWindowVisible(handle) } == 0 {
+                return 1;
+            }
+            let mut pid = 0;
+            // SAFETY: A live callback window and a writable pid. A window that is gone meanwhile leaves 0.
+            unsafe { GetWindowThreadProcessId(handle, &mut pid) };
+            let mut class = [0_u16; 256];
+            // SAFETY: A live callback window and a writable buffer. The longest class name has 256 characters.
+            let length = unsafe { GetClassNameW(handle, class.as_mut_ptr(), class.len() as i32) };
+            // SAFETY: EnumWindows returns the live vector that `shown` passed.
+            let windows = unsafe { &mut *(parameter as *mut Vec<Shown>) };
+            windows.push(Shown {
+                handle: handle as isize,
+                pid,
+                class: String::from_utf16_lossy(&class[..length.max(0) as usize]),
+            });
+            1
+        }
+        let mut windows: Vec<Shown> = Vec::new();
+        // SAFETY: Reset the last error to tell an empty desktop from a failed call.
+        unsafe { SetLastError(0) };
+        // SAFETY: The callback and the vector live throughout the synchronous enumeration.
+        let returned = unsafe { EnumWindows(Some(window), (&raw mut windows) as LPARAM) };
+        // SAFETY: Read the enumeration's error immediately.
+        let error = unsafe { GetLastError() };
+        if returned == 0 && error != 0 {
+            return Err(Error::os("window list", "EnumWindows", error));
+        }
+        windows.retain(|window| window.pid != 0);
+        Ok(windows)
+    }
+
     /// Covers `lower` with `upper` (when `move_upper`) and reads both back, on a short-lived thread of its own that
     /// attaches itself to the named desktop: window messages do not cross desktops, and the kit's other threads stay on
     /// the caller's desktop. The thread returns to its own desktop and closes the opened handle before it ends. If
@@ -541,4 +585,4 @@ mod windows {
     }
 }
 #[cfg(windows)]
-pub use windows::{Desktop, Enumeration, place};
+pub use windows::{Desktop, Enumeration, place, shown};

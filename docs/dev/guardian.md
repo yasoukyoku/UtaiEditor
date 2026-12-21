@@ -279,7 +279,7 @@ These additional modes are test-only and are not added to the contract:
 | `invalidParameter`, `rustAbort`, `panic` | Crash like the triggers above, with `--no-client` as well. `rustAbort` is `std::process::abort`. |
 | `requestDump` | Ask the dump server of `UTAI_CRASH_SOCKET` for a dump without crashing, print `trigger <thread id> requestDump` and then `dump <outcome>` for each request, and exit zero. Without a server exit 1. |
 | `requestDump --trigger crashHandler\|panicHook`, `--pid <n>`, `--start <FILETIME>` | What the announcement says; by default `panicHook` and the truth about the process. |
-| `requestDump --count <n>`, `--silent`, `--exit <n>` | Ask that many times, leave the announcement out, exit with that code. |
+| `requestDump --count <n>`, `--silent`, `--exit-after-ms <n>`, `--exit <n>` | Ask that many times, leave the announcement out, stay for that time after the last request, exit with that code. |
 | `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. |
 | `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
 | `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
@@ -287,6 +287,7 @@ These additional modes are test-only and are not added to the contract:
 | `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
 | `idle` | Report console presence on stdout and `idle ready` on stderr, then remain alive. |
+| `idle --exit-after-ms <n>` | The same, but exit zero after that time. Unlike `connect` it does not notice the end of the guardian. |
 | `spawnNestedGrandchild` | Like `spawnGrandchild`, but assign the grandchild to the parent's own non-inheritable kill-on-close job, nested inside the guardian job. Check membership before printing the same identity line. A job-call failure prints its call and error number on stderr and exits 1. |
 | `breakaway` | Query its innermost job and print `job-limits 0x<8 uppercase hex digits>`, attempt breakaway, print refusal or success, then end a successfully started child through its handle. |
 | `printEnv` | Print sorted environment entries and exit. Tests supply an environment without account or machine data. |

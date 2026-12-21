@@ -106,6 +106,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "static_vcruntime"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -162,6 +168,7 @@ name = "utai-drill-kit"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "static_vcruntime",
  "utai-audio-wav",
  "utai-harness",
  "utai-ipc",

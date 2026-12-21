@@ -40,7 +40,7 @@ fn named_or(named: Option<OsString>, target: &str) -> PathBuf {
 }
 /// Refuses a canonical parent that leaves no room for the crash socket. The extended prefix of a drive path does not
 /// count, because the same path works without it; a network path has no shorter form of that kind.
-fn check_parent(parent: &Path, wait: &Deadline) -> Result<()> {
+pub fn check_parent(parent: &Path, wait: &Deadline) -> Result<()> {
     let bytes = parent.as_os_str().as_encoded_bytes();
     let bytes = bytes
         .strip_prefix(br"\\?\")

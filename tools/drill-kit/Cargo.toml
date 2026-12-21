@@ -65,5 +65,8 @@ windows-sys = { version = "=0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+static_vcruntime = "=3.0.0"
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "=0.101.0", features = ["Win32_System_Diagnostics_Debug"] }
