@@ -26,6 +26,10 @@ pub struct Program {
     pub ready_event: Option<String>,
     pub start_event: String,
     pub log_name: String,
+    /// `restart` of the entry, such as `onFailure`; without it the guardian's default holds.
+    pub restart: Option<String>,
+    /// `heartbeatTimeoutMs` of the entry; without it the limit of the role holds.
+    pub heartbeat_timeout_ms: Option<u64>,
 }
 impl Program {
     pub fn new(program: impl Into<PathBuf>, role: &str, instance: &str) -> Self {
@@ -41,6 +45,8 @@ impl Program {
             ready_event: None,
             start_event: format!("{role}.started"),
             log_name: instance.into(),
+            restart: None,
+            heartbeat_timeout_ms: None,
         }
     }
     pub fn entry(&self, wait: &Deadline) -> Result<Value> {
@@ -52,6 +58,12 @@ impl Program {
             "readyTimeoutMs": self.ready_timeout_ms});
         if self.stdout == Stdout::JsonLines {
             entry["stdout"] = json!("jsonLines");
+        }
+        if let Some(restart) = &self.restart {
+            entry["restart"] = json!(restart);
+        }
+        if let Some(limit) = self.heartbeat_timeout_ms {
+            entry["heartbeatTimeoutMs"] = json!(limit);
         }
         Ok(entry)
     }
@@ -75,6 +87,19 @@ mod tests {
         assert!(shell.entry(&wait).unwrap().get("stdout").is_none());
         shell.stdout = Stdout::JsonLines;
         assert_eq!(shell.entry(&wait).unwrap()["stdout"], "jsonLines");
+    }
+    #[test]
+    fn restart_and_heartbeat_limit_written_only_when_set() {
+        let wait = Deadline::after("plan", "restart", std::time::Duration::from_secs(1));
+        let mut child = Program::new("test-child.exe", "test", "child");
+        let entry = child.entry(&wait).unwrap();
+        assert!(entry.get("restart").is_none());
+        assert!(entry.get("heartbeatTimeoutMs").is_none());
+        child.restart = Some("onFailure".into());
+        child.heartbeat_timeout_ms = Some(3000);
+        let entry = child.entry(&wait).unwrap();
+        assert_eq!(entry["restart"], "onFailure");
+        assert_eq!(entry["heartbeatTimeoutMs"], 3000);
     }
     #[test]
     fn shell_plan_preserves_guardian_order_and_nonconnecting_shell() {

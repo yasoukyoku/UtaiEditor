@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What was seen of one start of the guardian, and the checks that compare it with what the cell expects. Nothing here
 //! touches a process or a file.
-use super::cells::{CHILD, End, Leaves};
+use super::cells::{CHILD, CORE, End, GUARDIAN, Leaves};
 use crate::{
     Check, Status,
     crash::{Content, NewDump},
@@ -15,6 +15,16 @@ pub const ENDS_WITHIN: Duration = Duration::from_secs(10);
 const ERROR_MODE: u64 = 0x8003;
 /// The programs with which Windows shows an error of another program.
 const REPORTERS: [&str; 3] = ["WerFault.exe", "WerFaultSecure.exe", "csrss.exe"];
+/// The events about a child that tell what became of it. The guardian writes them, and core logs those that it hears.
+pub const TOLD: [&str; 5] = [
+    "proc.started",
+    "proc.hang",
+    "proc.ended",
+    "proc.restarting",
+    "proc.notRestarted",
+];
+/// The trigger in the record of a dump of a process that hangs.
+const HANG_TRIGGER: &str = "hangWatchdog";
 
 /// What one start of the guardian has to give.
 #[derive(Clone, Debug)]
@@ -33,6 +43,27 @@ pub struct Expected {
     pub captures: Vec<(&'static str, bool)>,
     /// The event with which this start tells of each dump that an earlier one left. Judged only if there is one.
     pub finished: Option<&'static str>,
+    /// What becomes of the instance that the cell ends. Judged only in a cell about one.
+    pub news: Option<News>,
+}
+
+/// What the guardian says about one instance and what core hears of it, as events of `TOLD` in their order.
+#[derive(Clone, Debug)]
+pub struct News {
+    pub about: &'static str,
+    pub guardian: Vec<&'static str>,
+    /// Without core in the cell, nothing.
+    pub core: Option<Vec<&'static str>>,
+    /// How many processes of audio load the project that the cell makes.
+    pub loads: usize,
+}
+
+/// An event of `TOLD` in a log, and the instance that it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub log: String,
+    pub event: String,
+    pub about: String,
 }
 
 /// A process of the start. Times are those of the kit's clock in milliseconds since 1970, in UTC.
@@ -140,6 +171,10 @@ pub struct Evidence {
     /// The fields of each `crash.capture`, by log.
     pub captures: Vec<(String, Value)>,
     pub left: Option<Left>,
+    /// The events of `TOLD` in the logs of the guardian and of core, in their order.
+    pub told: Vec<Told>,
+    /// The log files of audio with an `audio.loaded` of the project that the cell made, one for each process.
+    pub loads: Vec<String>,
     /// Calls that failed without a consequence of their own.
     pub notes: Vec<String>,
 }
@@ -203,6 +238,9 @@ pub fn judge(expected: &Expected, evidence: &Evidence) -> Vec<Check> {
     checks.push(check("CELL_CAPTURE", captures(expected, evidence)));
     if let Some(event) = expected.finished {
         checks.push(check("CELL_LEFT", left(event, evidence)));
+    }
+    if let Some(news) = &expected.news {
+        checks.push(check("CELL_NEWS", told(news, evidence)));
     }
     checks
 }
@@ -372,8 +410,10 @@ fn dumps(expected: &Expected, evidence: &Evidence) -> Outcome {
                 code,
                 names_thread,
                 ..
-            } => (count, code, names_thread),
-            _ => (0, 0, false),
+            } => (count, Some(code), names_thread),
+            // A dump from outside has no exception, so it names neither a thread nor a code.
+            Leaves::HangDump => (1, None, false),
+            _ => (0, None, false),
         };
         if own.len() != count {
             return Err(Finding(format!(
@@ -399,7 +439,7 @@ fn dumps(expected: &Expected, evidence: &Evidence) -> Outcome {
             for (what, is, wanted) in [
                 ("pid", number(facts.pid), number(Some(child.pid))),
                 ("thread", number(facts.thread), number(named(thread))),
-                ("code", hex(facts.code), hex(named(Some(wanted)))),
+                ("code", hex(facts.code), hex(named(wanted))),
             ] {
                 if is != wanted {
                     return Err(Finding(format!(
@@ -415,7 +455,7 @@ fn dumps(expected: &Expected, evidence: &Evidence) -> Outcome {
             }
         }
         seen.push(match end.leaves {
-            Leaves::Dumps { .. } => format!("{count} dumps of {instance}"),
+            Leaves::Dumps { .. } | Leaves::HangDump => format!("{count} dumps of {instance}"),
             _ => format!("no dump of {instance}"),
         });
     }
@@ -476,7 +516,11 @@ fn records(expected: &Expected, evidence: &Evidence) -> Outcome {
                 code: wanted,
                 ..
             } => {
-                check_dump_records(evidence, child, &own, path, trigger, wanted)?;
+                check_dump_records(evidence, child, &own, path, trigger, Some(wanted))?;
+                (None, own.len())
+            }
+            Leaves::HangDump => {
+                check_dump_records(evidence, child, &own, path, HANG_TRIGGER, None)?;
                 (None, own.len())
             }
             Leaves::Reason(reason) => (Some(reason), 1),
@@ -516,14 +560,15 @@ fn records(expected: &Expected, evidence: &Evidence) -> Outcome {
     }
     Ok(seen.join(", "))
 }
-/// Each dump has one record that describes it, and `proc.ended` names the last dump.
+/// Each dump has one record that describes it, and `proc.ended` names the last dump. `exception` is the code with which the
+/// process asked for its dumps; one that the guardian wrote from outside has none, and `proc.ended` names none of those.
 fn check_dump_records(
     evidence: &Evidence,
     child: &Process,
     records: &[&(&String, &Value)],
     path: Option<&str>,
     trigger: &str,
-    wanted: u32,
+    exception: Option<u32>,
 ) -> Result<(), Problem> {
     let mut last = None;
     let mut count = 0;
@@ -545,10 +590,11 @@ fn check_dump_records(
             Content::Complete(facts) => facts.code,
             _ => None,
         };
+        let asked = exception.map_or(Value::Null, |wanted| json!(code(named.unwrap_or(wanted))));
         for (field, wanted) in [
             ("dumpBytes", json!(dump.bytes)),
             ("trigger", json!(trigger)),
-            ("exceptionCode", json!(code(named.unwrap_or(wanted)))),
+            ("exceptionCode", asked),
         ] {
             if fields[field] != wanted {
                 let is = &fields[field];
@@ -565,9 +611,10 @@ fn check_dump_records(
             records.len()
         )));
     }
+    let last = exception.and(last);
     if path != last.as_deref() {
         return Err(Finding(format!(
-            "proc.ended names the dump {path:?}, the last one is {last:?}"
+            "proc.ended names the dump {path:?}, expected {last:?}"
         )));
     }
     Ok(())
@@ -581,6 +628,7 @@ pub fn forbids_reports(capture: &Value) -> bool {
         .is_some_and(|mode| mode & ERROR_MODE == ERROR_MODE)
 }
 
+/// Each process of a log writes one line; a log that is named twice has two processes.
 fn captures(expected: &Expected, evidence: &Evidence) -> Outcome {
     for (log, leaves) in &expected.captures {
         let lines: Vec<_> = evidence
@@ -588,30 +636,77 @@ fn captures(expected: &Expected, evidence: &Evidence) -> Outcome {
             .iter()
             .filter(|(name, _)| name == log)
             .collect();
-        let [(_, fields)] = lines[..] else {
+        let wanted = expected.captures.iter().filter(|(name, _)| name == log);
+        let wanted = wanted.count();
+        if lines.len() != wanted {
             return Err(Finding(format!(
-                "the log {log} has {} lines crash.capture",
+                "the log {log} has {} lines crash.capture, expected {wanted}",
                 lines.len()
             )));
-        };
-        if !forbids_reports(fields) {
-            return Err(Finding(format!(
-                "{log} runs with the error mode {}",
-                fields["errorMode"]
-            )));
         }
-        if fields["leavesDumps"] != *leaves {
-            return Err(Finding(format!(
-                "{log} says {} to whether a crash leaves a dump, expected {leaves}",
-                fields["leavesDumps"]
-            )));
+        for (_, fields) in lines {
+            if !forbids_reports(fields) {
+                return Err(Finding(format!(
+                    "{log} runs with the error mode {}",
+                    fields["errorMode"]
+                )));
+            }
+            if fields["leavesDumps"] != *leaves {
+                return Err(Finding(format!(
+                    "{log} says {} to whether a crash leaves a dump, expected {leaves}",
+                    fields["leavesDumps"]
+                )));
+            }
         }
     }
     let logs: Vec<_> = expected.captures.iter().map(|(log, _)| *log).collect();
     Ok(format!(
-        "one crash.capture each in the logs {}",
+        "one crash.capture for each process in the logs {}",
         logs.join(", ")
     ))
+}
+
+/// What the guardian said about the instance of the cell and what core heard, in their order, and the loads of the project.
+fn told(news: &News, evidence: &Evidence) -> Outcome {
+    let about = news.about;
+    let of = |log: &str| -> Vec<&str> {
+        let told = evidence.told.iter();
+        let told = told.filter(|told| told.log == log && told.about == about);
+        told.map(|told| told.event.as_str()).collect()
+    };
+    let said = of(GUARDIAN);
+    if said != news.guardian {
+        return Err(Finding(format!(
+            "the guardian says {said:?} about {about}, expected {:?}",
+            news.guardian
+        )));
+    }
+    let mut seen = format!("the guardian says {} about {about}", said.join(", "));
+    if let Some(wanted) = &news.core {
+        let heard = of(CORE);
+        if heard != *wanted {
+            return Err(Finding(format!(
+                "core heard {heard:?} about {about}, expected {wanted:?}"
+            )));
+        }
+        let heard = if heard.is_empty() {
+            "nothing".into()
+        } else {
+            heard.join(", ")
+        };
+        seen.push_str(&format!("; core heard {heard}"));
+    }
+    let loads = evidence.loads.len();
+    if loads != news.loads {
+        return Err(Finding(format!(
+            "{loads} processes of audio loaded the project of the cell, expected {}",
+            news.loads
+        )));
+    }
+    if loads > 0 {
+        seen.push_str(&format!("; {loads} processes of audio loaded the project"));
+    }
+    Ok(seen)
 }
 
 fn left(event: &str, evidence: &Evidence) -> Outcome {

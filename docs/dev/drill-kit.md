@@ -864,6 +864,9 @@ leaves each crash to Windows (ADR-0027).
 | `guardianAccessViolation`, `guardianFastFail`, `guardianEnded` | the guardian crashes (`diag.inject`) after it has written a dump, or is ended through its handle while it writes dumps; its job ends a second child that does not notice this by itself; another start in the same root puts the crash folder in order, says so in its log and works |
 | `longRoot` | in a root that is too long for the socket the app still runs, and the record of a crash says `noChannel` |
 | `product` | core and the audio engine with null output start, are ready and are ended by the guardian with the default code of `diag.kill` (`errorExit`); each logs how it is prepared for a crash |
+| `audioEnded`, `coreEnded` | as in `product`, once core has its link to audio, the guardian ends one of the two with code 1, as "End task" does (`errorExit`). It is not started again (`restart: never`, the plan of the product). The other one lives on until it is ended: core hears of the end of audio, and audio notices that its link to core has ended |
+| `audioRestarted` | the same for audio under `restart: onFailure`, after core has made a project: core hears the end, the restart and the next start, and the next process of audio loads the project from core. Then the kit ends the guardian through its handle, because audio would be started again after each end |
+| `hang` | a test-child connects and stops its heartbeats under `restart: onFailure` with the shortest limit, 3 seconds. The guardian writes a dump of it from outside (`hangWatchdog`), ends it with 0x20550010 (`hang`) when the dump is over, and starts it again; the next process ends in order, since the kit adds `done` to the commands after the first end |
 
 Each start of a guardian is judged by these checks:
 
@@ -876,12 +879,18 @@ Each start of a guardian is judged by these checks:
 | `CELL_CLASS` | the name of the code and the class of the end in `proc.ended` |
 | `CELL_DUMP` | the number of dumps; each names the pid, the thread of the trigger line and the exception code, every part that it lists lies in the file, and it has the registers and the stack of that thread; no other file lies in the crash folder |
 | `CELL_RECORD` | each dump, or the reason for no dump, has one record, which agrees with `proc.ended` and with the dump and names the trigger and the exception code |
-| `CELL_CAPTURE` | each log has one `crash.capture`, with the error mode that forbids error reports |
+| `CELL_CAPTURE` | each log has one `crash.capture` for each process of it, with the error mode that forbids error reports |
 | `CELL_LEFT` | the second start gave every dump that the first one left a record and a line `crash.previousDump`, and counted the unfinished ones that it removed |
+| `CELL_NEWS` | in the cells about one instance: the lines `proc.started`, `proc.hang`, `proc.ended`, `proc.restarting` and `proc.notRestarted` of the guardian about it, and those that core logs as it hears them, each in their order; and how many processes of audio loaded the project of the cell |
 | `CELL_RUN` | the cell could not be run or its evidence not be collected; it is never a pass. If a process of the start ended before it was made to, `CELL_ENDED` is a finding beside it |
 
 The dumps of `requestDumps` have no exception, so they name neither a thread nor a
-code; the code stands in their records. The window list is that of the desktop on
+code; the code stands in their records. The dump of a hang names neither, and its
+record has no code; `proc.ended` names only the last dump of a crash or a panic,
+so it names none in `hang`. Its record is written with the end and has its code
+and class. A hang is ended when its dump is over; the wait of 2 seconds after a
+dump (`AFTER_ITS_DUMP`) is that of a process whose crash request was accepted
+([guardian.md](guardian.md)). The window list is that of the desktop on
 which the command runs, read every 50 milliseconds. Titles are not read, and
 windows of other programs are only counted. The window of an error report counts
 whichever program it is about, so another program that crashes in the same moment
@@ -905,14 +914,16 @@ No process stays behind. The kit waits at most twelve seconds for an end and 40
 seconds for one start, then it ends the guardian through its handle, whose job
 ends the rest. It begins no cell later than 90 seconds after the start of a
 round, so a round ends within three minutes. If the kit itself is ended, nothing
-tells its guardian to end. So the children end by themselves, and in the cell
-`product`, where core and the audio engine do not, a third child makes the
-guardian crash after 45 seconds. On one development machine nothing was left 46
+tells its guardian to end. So the children end by themselves, and in the cells
+with core and the audio engine, which do not, a third child makes the guardian
+crash after 45 seconds. In `hang` every process of test-child ends after 45
+seconds, and the guardian starts it again at most three times. On one development machine nothing was left 46
 seconds later in the cells that were tried, `product` and two about the guardian
-among them. A round of all 24 cells took 7 seconds there with debug builds.
+among them. A round of all 28 cells took 13 seconds there with debug builds,
+4 of them in `hang`.
 
 The kit does not ask a guardian to crash unless its log says that it forbids
-error reports; only the third child of `product` does not look. test-child refuses
+error reports; only the third child of the cells with core and the audio engine does not look. test-child refuses
 by itself. So the matrix opens no dialog. After a fast-fail or a heap corruption
 Windows starts `WerFault.exe` all the same (ADR-0027). There it ran for at most
 52 milliseconds after a fast-fail and for 379 after a heap corruption. While

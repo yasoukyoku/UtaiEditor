@@ -606,7 +606,7 @@ fn each_check_of_the_crash_matrix_fails_when_its_expectation_is_wrong() {
     };
     type Wrong = fn(&mut Expected);
     // The last start of each cell is the one that is judged.
-    let cells: [(&str, &[(&str, Wrong)]); 3] = [
+    let cells: [(&str, &[(&str, Wrong)]); 4] = [
         (
             "accessViolation",
             &[
@@ -653,6 +653,13 @@ fn each_check_of_the_crash_matrix_fails_when_its_expectation_is_wrong() {
             "guardianEnded",
             &[("CELL_LEFT", |expected| {
                 expected.finished = Some("crash.folderTrimmed");
+            })],
+        ),
+        (
+            "hang",
+            &[("CELL_NEWS", |expected| {
+                // As if the next process had not ended in order.
+                expected.news.as_mut().unwrap().guardian.pop();
             })],
         ),
     ];
