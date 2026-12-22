@@ -8,16 +8,18 @@ use std::{
     time::{Duration, Instant},
 };
 use utai_ipc::{
-    Connection, ConnectionEvent, ConnectionOptions, RunId,
+    Connection, ConnectionEvent, ConnectionOptions, RunId, SendWait,
     pipe::{PipeListener, PipeName, PipeSuffix},
 };
-use utai_protocol::{constants::*, types::*};
+use utai_protocol::{constants::*, methods::ProcStartedMethod, types::*};
 
 enum Peer {
     Refuse,
     CloseBeforeHello,
     CloseAfterReady,
     SilentAfterReady,
+    /// Sends `proc.started` once it is ready, and then answers nothing.
+    TellsAfterReady,
 }
 fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
     let run = RunId::generate().unwrap();
@@ -33,7 +35,8 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
         if matches!(peer, Peer::CloseBeforeHello) {
             drop(stream);
         } else {
-            let silent = matches!(peer, Peer::SilentAfterReady);
+            let tells = matches!(peer, Peer::TellsAfterReady);
+            let silent = tells || matches!(peer, Peer::SilentAfterReady);
             let local = Hello {
                 protocol: ProtocolVersion {
                     major: PROTOCOL_MAJOR as u16,
@@ -74,6 +77,19 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
             )
             .unwrap();
             let _ = connection.wait_ready(Some(Instant::now() + Duration::from_secs(5)));
+            if tells {
+                let started = ProcStarted {
+                    role: Role("audio".into()),
+                    instance: "audio".into(),
+                    pid: 7,
+                    process_start_time: "8".into(),
+                };
+                let wait = SendWait::Until(Instant::now() + Duration::from_secs(5));
+                connection
+                    .sender()
+                    .send_notification::<ProcStartedMethod>(&started, wait)
+                    .unwrap();
+            }
             if silent {
                 // Read every event and answer nothing until the child ends the session.
                 let until = Instant::now() + Duration::from_secs(10);
@@ -143,6 +159,24 @@ fn an_unanswered_job_member_request_is_a_runtime_failure() {
     assert_eq!(
         connect_case(Peer::SilentAfterReady, &["--ask-job-members"]),
         (3, "runtime-failed ask-job-members timeout\n".into())
+    );
+}
+/// Also while it waits for an answer, as a core that asks for the members hears the state at its readiness.
+#[test]
+fn a_notification_is_printed_while_a_request_waits_for_its_answer() {
+    let (code, output) = connect_case(Peer::TellsAfterReady, &["--ask-job-members"]);
+    let lines: Vec<_> = output.lines().collect();
+    let [heard, failed] = lines[..] else {
+        panic!("{output}");
+    };
+    assert!(heard.starts_with("heard proc.started {"), "{output}");
+    let params: serde_json::Value =
+        serde_json::from_str(&heard["heard proc.started ".len()..]).unwrap();
+    assert_eq!(params["instance"], "audio");
+    assert_eq!(params["pid"], 7);
+    assert_eq!(
+        (code, failed),
+        (3, "runtime-failed ask-job-members timeout")
     );
 }
 #[test]

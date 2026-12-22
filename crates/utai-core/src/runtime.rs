@@ -127,6 +127,8 @@ struct Core {
     forwarded: usize,
     transport_seq: u64,
     engine: EngineStatus,
+    /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
+    audio_off: Option<ErrorObject>,
     audio_up_epoch: Option<Option<u32>>,
     last_transport: Option<TransportChanged>,
     started: Instant,
@@ -259,6 +261,7 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
             epoch: None,
             error: None,
         },
+        audio_off: None,
         audio_up_epoch: None,
         last_transport: None,
         started: Instant::now(),
@@ -301,6 +304,10 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         match receive.recv_timeout(DISPATCH_TICK) {
             Ok(Input::Session(id, session)) => {
                 core.sessions.insert(id, *session);
+            }
+            // A link that was made just before core heard that audio stays off.
+            Ok(Input::Audio(connection)) if core.audio_off.is_some() => {
+                connection.close(Duration::ZERO);
             }
             Ok(Input::Audio(connection)) => {
                 core.audio = Some(connection);
@@ -524,6 +531,51 @@ impl Core {
             self.fanout::<EngineStatusMethod>(&status);
         }
     }
+    /// What a request for audio gets while there is no audio link: why audio stays off, once the guardian has said so, and
+    /// otherwise that it is gone for now.
+    fn unavailable(&self) -> ErrorObject {
+        self.audio_off.clone().unwrap_or_else(gone)
+    }
+    /// The guardian tells what became of another process: `proc.started`, `proc.ended` or `proc.restarting`. The connection
+    /// has checked the fields. An end with an error is one after which the process stays off until UtaiEditor starts again.
+    fn heard(&mut self, message: &Envelope) {
+        let Envelope::Notification { method, params } = message else {
+            return;
+        };
+        // Only an end can say that the process stays off.
+        let error = if method == PROC_ENDED {
+            let ended = envelope::typed_params::<ProcEndedMethod>(message, "guardian").ok();
+            ended.and_then(|ended| ended.error)
+        } else {
+            None
+        };
+        match &error {
+            Some(error) => self.log(Level::Warn, method, params.clone(), Some(&error.code)),
+            None => self.log(Level::Info, method, params.clone(), None),
+        }
+        if params["role"] != Role::AUDIO {
+            return;
+        }
+        let Some(error) = error else {
+            return;
+        };
+        let reason = format!("audio stays off ({})", error.code);
+        self.audio_off = Some(error);
+        // No audio comes any more in this run, so core no longer looks for one. A process that the guardian gave up
+        // because it did not end may still hold its link, which would keep requests until they time out.
+        self.audio_control.stop.store(true, Ordering::Release);
+        match self.audio.clone() {
+            Some(audio) => {
+                audio.close(Duration::ZERO);
+                self.audio_lost(reason);
+            }
+            None => self.engine_status(EngineStatus {
+                state: EngineState::Down,
+                epoch: None,
+                error: self.audio_off.clone(),
+            }),
+        }
+    }
     fn event(&mut self, source: Source, event: ConnectionEvent) -> Option<i32> {
         match (source, event) {
             (Source::Session(id), ConnectionEvent::Ready(ready)) => {
@@ -569,7 +621,8 @@ impl Core {
                 );
                 return Some(1);
             }
-            (Source::Audio, ConnectionEvent::Ended(reason)) => {
+            // Unless core has let that link go already, because audio stays off.
+            (Source::Audio, ConnectionEvent::Ended(reason)) if self.audio.is_some() => {
                 self.audio_lost(format!("{reason:?}"))
             }
             (Source::Guardian, ConnectionEvent::Event(Event::Message(message))) => match &message {
@@ -580,10 +633,10 @@ impl Core {
                     self.shutdown(shutdown);
                     return Some(0);
                 }
-                Envelope::Notification { method, params }
+                Envelope::Notification { method, .. }
                     if [PROC_STARTED, PROC_ENDED, PROC_RESTARTING].contains(&method.as_str()) =>
                 {
-                    self.log(Level::Info, method, params.clone(), None)
+                    self.heard(&message)
                 }
                 Envelope::Request { id, method, .. } => {
                     if let Envelope::Error { error, .. } =
@@ -601,7 +654,9 @@ impl Core {
                 Source::Session(session),
                 ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. })),
             ) => self.request(session, message),
-            (Source::Audio, ConnectionEvent::Event(Event::Message(message))) => {
+            (Source::Audio, ConnectionEvent::Event(Event::Message(message)))
+                if self.audio.is_some() =>
+            {
                 self.audio_message(message)
             }
             _ => {}
@@ -701,7 +756,7 @@ impl Core {
             }
             TRANSPORT_COMMAND => {
                 if self.audio.is_none() {
-                    self.error(session, id, gone());
+                    self.error(session, id, self.unavailable());
                 } else if self.forwarded >= FORWARD_LIMIT {
                     self.error(session, id, timeout(0));
                 } else {
@@ -777,7 +832,7 @@ impl Core {
         kind: PendingKind,
     ) -> Result<(), ErrorObject> {
         let Some(audio) = self.audio.as_ref() else {
-            return Err(gone());
+            return Err(self.unavailable());
         };
         let sender = audio.sender();
         let id = sender.allocate_request_id()?;
@@ -969,17 +1024,20 @@ impl Core {
             self.audio_up(None);
         }
         self.audio = None;
+        // Why audio stays off, if core let the link go for that, and otherwise that it is gone.
+        let error = self.unavailable();
         self.log(
             Level::Warn,
             "core.audioDown",
             json!({"reason":reason}),
-            Some(IPC_PEER_GONE),
+            Some(&error.code),
         );
         self.engine_status(EngineStatus {
             state: EngineState::Down,
             epoch: None,
-            error: Some(gone()),
+            error: Some(error),
         });
+        // What was sent may have been carried out, so these keep that error.
         let pending = std::mem::take(&mut self.pending);
         self.forwarded = 0;
         for (_, pending) in pending {
@@ -1018,7 +1076,7 @@ impl Core {
     }
     fn start_export(&mut self, session: u64, id: Id, request: ExportStart) {
         if self.audio.is_none() {
-            self.error(session, id, gone());
+            self.error(session, id, self.unavailable());
             return;
         }
         let path = &request.output_path;

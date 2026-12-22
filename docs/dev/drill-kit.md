@@ -278,9 +278,12 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    `shell.qpcSync`, `shell.openWindow`, `transport.command`, `export.start` and
    `settings.get`. Core sends `transport.stateChanged`, `task.updated`,
    `engine.status` and `doc.changed`. Pages send no `session.hello`. Ceilings are
-   188, 236, 198 and 334 plus JSON path text for the first four, and 234 for the
-   state notice, all from measured messages. `settings.get`, which a page sends at
-   its start, has the ceiling of the core-shell table. The other entries reuse
+   188 and 236 for `shell.qpcSync` and `shell.openWindow` and 234 for the state
+   notice, all from measured messages. `settings.get`, which a page sends at its
+   start, and `transport.command` and `export.start`, which core may refuse with a
+   coded error, have the ceilings of the core-shell table, `export.start` plus
+   JSON path text; its measured 334 is below them.
+   The other entries reuse
    same-method test-link ceilings. All page entries remain unmeasured with a real project. The
    existing provisional core-shell table is preserved.
 4. Runs controlled through a page require test-client hello, project creation,

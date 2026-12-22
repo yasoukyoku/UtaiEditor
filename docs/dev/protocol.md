@@ -760,12 +760,17 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   of the application do not; nothing restores the transport position, and a
   failed task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
   receive engine status alone until the current audio link sends a new state.
+  After a `proc.ended` of audio with an `error`, core lets go of a link to audio
+  that it still has and looks for none any more, reports the engine down with
+  that error and answers `transport.command` and `export.start` with it.
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,
   "A child that hangs"). The shell sends none, and core checks no
-  heartbeat deadline of its sessions. The guardian sends no `session.shutdown` and
-  no `proc.*` notifications yet.
+  heartbeat deadline of its sessions. The guardian sends no `session.shutdown`
+  yet. Of the `proc.*` notifications it sends core `proc.started`, `proc.ended`
+  and `proc.restarting`, and the last of them about each other instance when core
+  becomes ready (docs/dev/guardian.md, "What core hears").
 - Elsewhere: the guardian starts a process again only under `restart:
   onFailure`, which no plan of the application sets, the shell included, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and

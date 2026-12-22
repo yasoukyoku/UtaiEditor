@@ -146,6 +146,29 @@ fn a_page_may_ask_for_its_language_and_get_a_coded_error() {
     }
 }
 #[test]
+fn a_play_or_an_export_may_be_refused_with_the_error_of_an_end_of_audio() {
+    let id = 9_007_199_254_740_991_u64;
+    let detail =
+        "The child ended again after it had been started again as often as the budget allows.";
+    let params = json!({"component":"audio","restarts":3,"minutes":5});
+    let error = json!({"code":"PROC_RESTART_BUDGET_SPENT","params":params,"englishDetail":detail});
+    let answer = json!({"jsonrpc":"2.0","id":id,"error":{"code":1,"message":detail,"data":error}});
+    for pair in [
+        Pair::new("shell", "page"),
+        Pair::new("core", "shell"),
+        Pair::new("core", "test"),
+    ] {
+        // The answer names no path.
+        for method in ["transport.command", "export.start"] {
+            let limit = &page_links::table()[&pair].methods[method];
+            assert!(
+                answer.to_string().len() as u64 <= limit.ceiling(0, 0),
+                "{pair:?} {method}"
+            );
+        }
+    }
+}
+#[test]
 fn one_byte_above_ceiling_is_a_finding() {
     let mut lines = page_lines();
     let ceiling =

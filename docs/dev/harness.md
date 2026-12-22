@@ -172,15 +172,31 @@ additional verdict rule. The working traffic limit remains open. Unsent frames,
 inbound waits and discarded events are recorded but not judged.
 
 Ceilings were set from three ordinary real runs, approximately twice the
-largest message after subtracting path text. Bases are at most 2048 bytes and
-do not depend on source duration. Each path-bearing method adds a JSON path
+largest message after subtracting path text. Bases are at most 2048 bytes, except
+that of `proc.ended`, and do not depend on source duration. Each path-bearing method adds a JSON path
 allowance per path; the smoke uses the longest possible path in its media
 folder, including the temporary export suffix. `diag.jobMembers` uses base 128
 plus 320 bytes per member. Optional `session.done` has a source-derived 128-byte
 ceiling and was not observed in diagnostic-kill runs. The shell link uses the
 same-method test-client measurements and is explicitly not yet measured. Its
 `settings.get`, which no test client sends, has room for a coded error: the page
-asks at its start, and core may not be there yet.
+asks at its start, and core may not be there yet. On the links of the clients of
+core (test, shell and a page), `transport.command` and `export.start` have a base
+of 704 bytes: room for the coded error with which core refuses a play or an
+export while audio stays off, up to 349 bytes with `PROC_RESTART_BUDGET_SPENT`.
+Those rows are not measured. The link to audio keeps the measured 208 bytes,
+since core never sends that answer there.
+
+The link of the guardian to core also carries what core hears of the other
+processes ([guardian.md](guardian.md), "What core hears"); that to audio does
+not. Their ceilings come from the source and are not measured. `proc.started` and
+`proc.restarting` have about twice their largest body with instance names of five
+characters and the largest numbers. `proc.ended` has 2048 bytes for its fields,
+the 20 lines of `lastLogLines` with at most 8 KiB each and 23 bytes for their
+marks, prefix, quotes and comma, and the allowance of two paths for `dumpPath`
+and `stdioLogPath`. Those two are absolute paths under the app root, not under
+the media folder of the allowance, and a line that JSON escapes can be longer, so
+an ordinary run should measure them.
 
 | Method | Largest measured body | Base ceiling | Path count |
 | --- | ---: | ---: | ---: |
@@ -190,7 +206,7 @@ asks at its start, and core may not be there yet.
 | diag.jobMembers | 354 for two members | 128 + 320/member | 0 |
 | diag.kill | 123 | 256 | 0 |
 | engine.loadProject | 728 (560 without path) | 1120 | 1 |
-| transport.command | 100 | 208 | 0 |
+| transport.command | 100; a coded error answer not measured | 208; 704 for a client | 0 |
 | transport.stateChanged | 123 | 256 | 0 |
 | export.run | 616 (258 without paths) | 528 | 2 |
 | export.progress | 150 | 304 | 0 |
@@ -198,9 +214,12 @@ asks at its start, and core may not be there yet.
 | doc.newTestProject | 333 (165 without path) | 336 | 1 |
 | doc.changed | 79 | 160 | 0 |
 | engine.status | 212 | 432 | 0 |
-| export.start | 318 (150 without path) | 304 | 1 |
+| export.start | 318 (150 without path); a coded error answer not measured | 304; 704 for a client | 1 |
 | task.updated | 291 | 592 | 0 |
 | settings.get | not measured | 1024 | 0 |
+| proc.started | not measured | 304 | 0 |
+| proc.restarting | not measured | 288 | 0 |
+| proc.ended | not measured | 166348 | 2 |
 
 The exact allowed and required method sets are in `verdict::table`, with sender
 comments beside entries. To change a ceiling, establish the source of the new
