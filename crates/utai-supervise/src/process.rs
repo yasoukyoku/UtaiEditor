@@ -1069,7 +1069,18 @@ mod tests {
         assert_eq!(written, Ok(DumpSource::Snapshot));
         let pass = pass.unwrap();
         assert!(pass.failed.is_empty(), "{pass:?}");
-        let repaired: Vec<_> = pass.repaired.iter().map(|process| process.pid).collect();
+        // The child and its clone, which has the same name. A console host that Windows gave the child is in the job as well,
+        // and it may get the flag too.
+        let of_the_child = pass
+            .repaired
+            .iter()
+            .find(|process| process.pid == child.process.pid);
+        let name = of_the_child.map(|process| &process.image_name);
+        let same = pass
+            .repaired
+            .iter()
+            .filter(|process| Some(&process.image_name) == name);
+        let repaired: Vec<_> = same.map(|process| process.pid).collect();
         assert_eq!(repaired.len(), 2, "{pass:?}");
         assert!(repaired.contains(&child.process.pid), "{pass:?}");
         assert_ne!(error_mode(handle).unwrap() & SEM_NOGPFAULTERRORBOX, 0);
