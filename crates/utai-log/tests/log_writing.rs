@@ -436,6 +436,198 @@ fn check_timestamp(text: &str) {
         }
     }
 }
+/// The lines of a JSON log file.
+fn lines(file: &std::path::Path) -> Vec<(usize, Value)> {
+    let text = fs::read_to_string(file).unwrap();
+    let line = |line: &str| (line.len(), serde_json::from_str(line).unwrap());
+    text.lines().map(line).collect()
+}
+fn fields(value: Value) -> serde_json::Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+#[test]
+fn a_line_over_the_limit_keeps_its_event_and_code_and_loses_its_long_fields() {
+    const LIMIT: usize = utai_log::LOG_LINE_MAX_BYTES as usize;
+    let path = folder();
+    let log = Logger::new(&path, "core", "core", RUN).unwrap();
+    let write = |pad: usize, more: Value| {
+        let mut f = fields(json!({"pad": "x".repeat(pad), "small": 1}));
+        f.extend(fields(more));
+        log.log(
+            Level::Warn,
+            "test.long",
+            "A long line.",
+            f,
+            Some("TEST_CODE"),
+        )
+    };
+    // The same thread writes every line, so all but the pad have the same length in each.
+    write(0, json!({})).unwrap();
+    let file = log.current_path().unwrap();
+    let rest = lines(&file)[0].0;
+    write(LIMIT - rest, json!({})).unwrap();
+    write(LIMIT - rest + 1, json!({})).unwrap();
+    // Many members of 3 KiB: none is long, so all of them go.
+    let many: serde_json::Map<_, _> = (0..100)
+        .map(|n| (format!("m{n}"), Value::from("y".repeat(3 * 1024))))
+        .collect();
+    write(0, Value::Object(many.clone())).unwrap();
+    let lines = lines(&file);
+    assert_eq!(lines[1].0, LIMIT);
+    assert_eq!(lines[1].1["f"]["pad"].as_str().unwrap().len(), LIMIT - rest);
+    let (bytes, cut) = &lines[2];
+    assert!(*bytes < 1024, "{bytes}");
+    assert_eq!(cut["evt"], "test.long");
+    assert_eq!(cut["code"], "TEST_CODE");
+    assert_eq!(cut["lvl"], "warn");
+    let pad = serde_json::to_string(&"x".repeat(LIMIT - rest + 1)).unwrap();
+    assert_eq!(
+        cut["f"],
+        json!({"pad": {"cutBytes": pad.len()}, "small": 1})
+    );
+    let mut all = fields(json!({"pad": "", "small": 1}));
+    all.extend(many);
+    let all = serde_json::to_string(&all).unwrap().len();
+    assert_eq!(lines[3].1["f"], json!({"cutBytes": all}));
+    assert_eq!(lines[3].1["evt"], "test.long");
+    assert!(lines.iter().all(|line| line.1.get("lost").is_none()));
+    drop(log);
+    cleanup(&path);
+}
+/// The end of a process whose last lines are 8 KiB of bytes that are no UTF-8, as the guardian logs it.
+#[test]
+fn a_cut_end_of_a_process_keeps_its_exit_code_and_instance() {
+    let path = folder();
+    let log = Logger::new(&path, "guardian", "guardian", RUN).unwrap();
+    // Each byte becomes U+FFFD, three bytes, behind the time of reading and the stream.
+    let line = format!(
+        "2026-12-21T13:20:09.128+09:00 out {} [invalid utf-8]",
+        "\u{fffd}".repeat(8 * 1024)
+    );
+    let ended = json!({
+        "role": "core", "instance": "core", "pid": 4242, "exitCode": "0xC0000005",
+        "exitCodeName": "STATUS_ACCESS_VIOLATION", "endClass": "nativeCrash",
+        "lastLogLines": vec![line; 20], "stdioLogPath": "logs/core.01234567.stdio.0.log",
+    });
+    let tail = serde_json::to_string(&ended["lastLogLines"]).unwrap().len();
+    assert!(tail as u64 > utai_log::LOG_LINE_MAX_BYTES, "{tail}");
+    log.log(
+        Level::Info,
+        "proc.ended",
+        "The child process ended.",
+        fields(ended.clone()),
+        None,
+    )
+    .unwrap();
+    let [(_, line)] = &lines(&log.current_path().unwrap())[..] else {
+        panic!("not one line");
+    };
+    let mut expected = ended;
+    expected["lastLogLines"] = json!({"cutBytes": tail});
+    assert_eq!(line["f"], expected);
+    drop(log);
+    cleanup(&path);
+}
+#[test]
+fn lines_that_could_not_be_written_are_counted_in_the_next_one() {
+    let path = folder();
+    let log = Logger::with_limit(&path, "guardian", "guardian", RUN, 1).unwrap();
+    let write = |event: &str| {
+        let f = fields(json!({}));
+        log.log_or_report(Level::Info, event, "A line.", f, None);
+    };
+    write("test.first");
+    // The next file cannot be made while every name that the log tries is taken.
+    let taken = |index: u64| path.join(format!("guardian.01234567.{index}.jsonl"));
+    for index in 1..=NAMES_TRIED {
+        fs::write(taken(index), "taken").unwrap();
+    }
+    write("test.blocked");
+    write("test.blocked");
+    for index in 1..=NAMES_TRIED {
+        fs::remove_file(taken(index)).unwrap();
+    }
+    write("test.free");
+    write("test.after");
+    let read = |index: u64| lines(&taken(index));
+    assert_eq!(read(0)[0].1["evt"], "test.first");
+    let [(_, free)] = &read(1)[..] else {
+        panic!("not one line");
+    };
+    assert_eq!(
+        (&free["evt"], &free["lost"]),
+        (&json!("test.free"), &json!(2))
+    );
+    let [(_, after)] = &read(2)[..] else {
+        panic!("not one line");
+    };
+    assert_eq!(after["evt"], "test.after");
+    assert!(after.get("lost").is_none(), "{after}");
+    // A line that is too long even without its fields is lost as well.
+    let long = format!("test.{}", "x".repeat(utai_log::LOG_LINE_MAX_BYTES as usize));
+    assert!(
+        log.log(Level::Info, &long, "A line.", fields(json!({})), None)
+            .is_err()
+    );
+    write("test.counted");
+    assert_eq!(read(3)[0].1["lost"], 1);
+    drop(log);
+    cleanup(&path);
+}
+/// Threads that lose lines between those that they write: each lost line is told once, by one line.
+#[test]
+fn each_lost_line_is_told_once_while_threads_write() {
+    const THREADS: u64 = 8;
+    const ROUNDS: u64 = 500;
+    let path = folder();
+    let log = Arc::new(Logger::new(&path, "core", "core", RUN).unwrap());
+    let threads: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let log = log.clone();
+            thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    // A text that is not ASCII is refused, so the line is lost.
+                    let refused = log.log(
+                        Level::Info,
+                        "test.lost",
+                        "caf\u{e9}",
+                        fields(json!({})),
+                        None,
+                    );
+                    assert!(refused.is_err());
+                    log.log(
+                        Level::Info,
+                        "test.written",
+                        "A line.",
+                        fields(json!({})),
+                        None,
+                    )
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    log.log(
+        Level::Info,
+        "test.last",
+        "The last line.",
+        fields(json!({})),
+        None,
+    )
+    .unwrap();
+    let lines = lines(&log.current_path().unwrap());
+    assert_eq!(lines.len() as u64, THREADS * ROUNDS + 1);
+    let told: u64 = lines
+        .iter()
+        .map(|(_, line)| line.get("lost").map_or(0, |lost| lost.as_u64().unwrap()))
+        .sum();
+    assert_eq!(told, THREADS * ROUNDS);
+    drop(log);
+    cleanup(&path);
+}
 #[test]
 fn absent_code_and_nested_values() {
     let path = folder();

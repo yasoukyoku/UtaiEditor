@@ -78,7 +78,7 @@ guardian deletes the logs of old runs and says so in `logs.swept`
 whatever happens there.
 
 Each JSON line has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg`, `f`, and
-optional `code`. `t` is local RFC 3339 time with milliseconds and the offset at
+optional `code` and `lost` ([logs.md](logs.md#a-line)). `t` is local RFC 3339 time with milliseconds and the offset at
 the captured instant, based on `GetSystemTimePreciseAsFileTime`. Text owned by
 the program and top-level field names in `f` are ASCII; nested data, including
 nested object keys, remains UTF-8. Each
@@ -452,8 +452,9 @@ failure that repeats is logged when it starts and then once a minute with a
 run ends or its code changes. The listener tries again after a delay that
 starts at 50 ms, doubles up to two seconds and returns to 50 ms after an accept
 attempt that does not fail. Existing sessions and the launch plan continue. Failed
-guardian log writes are reported on stderr once per guardian; the plan and its
-children continue. These failure policies are candidates.
+guardian log writes are reported on stderr once per guardian, and the next line
+that is written counts them in `lost` ([logs.md](logs.md#a-line)); the plan and
+its children continue. These failure policies are candidates.
 Refused hellos produce `session.refused` at warn with role, instance, PID and
 `GUARDIAN_PEER_REFUSED` (candidate). A session end carrying an error is logged
 as `session.ended` at debug. The guardian hello reports the system's actual

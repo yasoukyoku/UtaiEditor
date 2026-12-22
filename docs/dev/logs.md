@@ -50,6 +50,25 @@ JSON line (`utai_log::timestamp`, 29 characters). If the guardian cannot read th
 time and begins with `out ` or `err `. `utai_log::without_time` gives a line without its time to a reader that wants only
 the stream and the text; a line without a time stays as it is.
 
+## A line
+
+A line of a JSON log has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg` and `f`, then `code` and `lost` if there
+is something to say. `lvl` is `error`, `warn`, `info` or `debug`; `evt` is `area.pastEvent`, two parts.
+
+A line has at most `LOG_LINE_MAX_BYTES` (256 KiB) without its line end; the number is in `utai-log` for now. A longer
+line keeps everything but `f`, and in `f` each member whose JSON form has more than 4 KiB becomes `{"cutBytes": n}`, `n`
+being the bytes of that form; the others stay. So the end of a process keeps its exit code and instance when its
+`lastLogLines` are cut. If the line is still too long, all of `f` becomes `{"cutBytes": n}`. If even that is too long, the
+line is not written.
+
+A line that is not written, for that reason or because its file cannot be written, does not vanish without a trace:
+`Logger` counts it, and the next line that it writes has `"lost": n`. The guardian, core and audio write through
+`Logger::log_or_report`, which also reports the first failure once on stderr; for core and audio the guardian keeps that
+in their stdio log. Shell A writes a line that its file does not take to stderr instead; it is counted as well.
+
+The harness's log audit refuses a line with another level, an event that does not have two parts, and a line over the
+limit, as serde_json writes it again.
+
 ## A chain of files
 
 Each log writes a chain of files and goes on in the next one before a line would cross `LOG_ROTATION_BYTES` (16 MiB). A

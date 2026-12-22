@@ -145,12 +145,19 @@ are data. Findings identify the key and `U+XXXX`, without printing rejected
 text. This range check does not establish that every possible sentence is
 English; the eventual scope of the English requirement remains open.
 
+The audit also checks the form of each line ([logs.md](logs.md#a-line)): a
+`lvl` other than `error`, `warn`, `info` and `debug` is `LOG_LEVEL`, an `evt`
+without exactly two parts is `LOG_EVENT_NAME`, and a line over
+`LOG_LINE_MAX_BYTES`, as serde_json writes it again, is `LOG_LINE_TOO_LONG`.
+
 Guardian's captured stdout and stderr, and core/audio stdio files, must exist
 and be empty. For a shell, captured `out ` or `err ` lines containing a JSON
 object with `evt`, or an object-looking line cut by guardian, fail, with or
 without the time at which the guardian read them in front. Other
-browser-engine lines are data. A line rejected by the core or audio logger
-leaves no trace at all; stream inspection cannot recover it.
+browser-engine lines are data. A line that the core or audio logger cannot
+write is counted in `lost` of its next line, and the first failure is reported
+once on stderr, which lands in the stdio file and so fails the audit; the line
+itself cannot be recovered.
 
 ## Byte verdict
 
