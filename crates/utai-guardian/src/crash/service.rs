@@ -34,7 +34,7 @@ pub const TURN_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long an announcement can be ahead of its request. A client sends both at once, so only the dumps of other
 /// processes come in between.
-const REQUEST_WITHIN: Duration = Duration::from_secs(60);
+pub const REQUEST_WITHIN: Duration = Duration::from_secs(60);
 
 pub struct Service {
     shared: Arc<Shared>,
@@ -406,7 +406,7 @@ impl Service {
                         call: "MiniDumpWriteDump",
                         os_error: ERROR_TIMEOUT,
                         detail: format!(
-                            "the dump of a process that hangs did not end within {} ms",
+                            "the dump of a process that hangs, or the start of a process, did not give way within {} ms",
                             TURN_LIMIT.as_millis()
                         ),
                     }

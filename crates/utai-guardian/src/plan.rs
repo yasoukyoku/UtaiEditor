@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::hang::SHORTEST_LIMIT_MS;
+use crate::{hang::SHORTEST_LIMIT_MS, restart::Restart};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -29,6 +29,10 @@ pub struct Entry {
     pub heartbeat_timeout_ms: Option<u64>,
     #[serde(default)]
     pub stdout: Stdout,
+    /// Whether a process of it is started again after it failed (ADR-0013 item 28); a hang also ends it (item 27). Only a
+    /// child that connects can have `onFailure`. The plans of the product keep `never`.
+    #[serde(default)]
+    pub restart: Restart,
 }
 /// What a child writes to stdout.
 #[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -128,6 +132,10 @@ impl Plan {
             if (child.heartbeat_timeout_ms).is_some_and(|limit| limit < SHORTEST_LIMIT_MS) {
                 return Err("heartbeat timeout is shorter than 3000 ms".into());
             }
+            // A child without a link cannot say goodbye, so each of its ends would be a failure and start it again.
+            if child.restart == Restart::OnFailure && !child.connects {
+                return Err("restart onFailure needs a child that connects".into());
+            }
         }
         Ok(plan)
     }
@@ -151,6 +159,25 @@ mod tests {
             assert_eq!(parse(vec![e]).unwrap().children[0].stdout, stdout);
         }
         assert_eq!(plan.children[0].heartbeat_timeout_ms, None);
+        assert_eq!(plan.children[0].restart, Restart::Never);
+        for (value, restart) in [
+            ("never", Some(Restart::Never)),
+            ("onFailure", Some(Restart::OnFailure)),
+            ("onfailure", None),
+            ("always", None),
+        ] {
+            let mut e = entry.clone();
+            e["restart"] = value.into();
+            let parsed = parse(vec![e]).map(|plan| plan.children[0].restart);
+            assert_eq!(parsed.ok(), restart, "{value}");
+        }
+        // A child without a link can never end cleanly, so it cannot be started again after its failures only.
+        for (restart, accepted) in [("never", true), ("onFailure", false)] {
+            let mut e = entry.clone();
+            e["restart"] = restart.into();
+            e["connects"] = false.into();
+            assert_eq!(parse(vec![e]).is_ok(), accepted, "{restart}");
+        }
         for (value, accepted) in [(3000, true), (2999, false), (1001, false), (0, false)] {
             let mut e = entry.clone();
             e["heartbeatTimeoutMs"] = value.into();
@@ -205,7 +232,7 @@ mod tests {
         assert!(parse(vec![e]).is_err());
         assert!(Plan::parse(br#"{"children":[],"unknown":1}"#).is_err());
     }
-    /// The plans that tools/dev/app_root.py writes for the two shells;
+    /// The plans that tools/dev/app_root.py writes for the two shells, which the assembled application uses;
     /// tools/ci/tests/test_app_root.py checks that the file holds what it writes.
     #[test]
     fn the_plans_of_a_development_app_root_are_accepted() {
@@ -216,6 +243,10 @@ mod tests {
             let last = plan.children.last().unwrap();
             assert_eq!(last.role.0, "shell", "{shell}");
             assert_eq!(last.stdout, stdout, "{shell}");
+            // Nothing of the product is started again yet.
+            for child in &plan.children {
+                assert_eq!(child.restart, Restart::Never, "{shell} {}", child.instance);
+            }
         }
     }
 }

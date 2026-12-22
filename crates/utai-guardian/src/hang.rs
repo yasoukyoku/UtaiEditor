@@ -2,8 +2,9 @@
 //! Watches a child by its heartbeats, and writes down when it hangs and what its dump shows (docs/dev/guardian.md).
 //! `utai_supervise::Watch` decides whether it hangs, and [`after_dump`] what follows.
 use crate::{
-    crash::{Hang, HangDump, Outside, Say},
+    crash::{Hang, HangDump, Holding, Outside, Say},
     plan::Entry,
+    restart::Restart,
     runtime::{Record, State},
 };
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use utai_protocol::{
     constants::{HEARTBEAT_TIMEOUT_MS, WORKER_HEARTBEAT_TIMEOUT_MS},
     types::Heartbeat,
 };
-use utai_supervise::{Beat, Stopped, Verdict, Watch};
+use utai_supervise::{Beat, LATE, Stopped, Verdict, Watch};
 
 /// The shortest limit of a silence. A healthy child beats every second and its silence is counted in looks about half a
 /// second apart, so with a shorter limit a child that is well could be found to hang.
@@ -52,6 +53,8 @@ struct Facts {
     exited: bool,
     /// It has said goodbye.
     done: bool,
+    /// The dump server has accepted a request of its crash handler: it is stuck in its own crash.
+    crashed: bool,
     /// It has beaten since it was found to hang.
     beats: bool,
     /// At its limit the dump still waited for its file, or for its turn behind another dump, or a process that asked for
@@ -59,12 +62,16 @@ struct Facts {
     waited: bool,
     /// It may have another dump.
     dumps_left: bool,
+    /// Its plan entry says `onFailure`, so a hang ends it.
+    ends: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Next {
     /// The child ends or has ended.
     Nothing,
+    /// The guardian ends it, as soon as no dump of its own is written any more.
+    End,
     /// It works again. The watch says so when it takes the beat.
     Recovered,
     /// It is watched for a whole limit once more, and then it gets another dump.
@@ -77,10 +84,15 @@ enum Next {
 fn after_dump(facts: Facts) -> Next {
     if facts.exited || facts.done {
         Next::Nothing
+    } else if facts.crashed {
+        // In every role: it has crashed, so whatever keeps a process of its role from being ended for a hang does not count.
+        Next::End
     } else if facts.beats {
         Next::Recovered
     } else if facts.waited && facts.dumps_left {
         Next::Again
+    } else if facts.ends {
+        Next::End
     } else {
         Next::Wait
     }
@@ -89,25 +101,87 @@ fn after_dump(facts: Facts) -> Next {
 /// The watch of one child that has a link to the guardian.
 pub struct Watched {
     watch: Watch,
+    /// The limit of its silence, that of its start until its handshake.
+    limit: Duration,
     ready: bool,
     /// The dump that is being written.
     dump: Option<HangDump>,
+    /// Whether the thread of its newest dump is still in the call that writes it, also once that dump was left to its thread.
+    holding: Option<Holding>,
     /// How many dumps it had.
     dumps: u32,
+    /// A hang ends it: its plan entry says `onFailure`.
+    ends: bool,
+    /// The guardian is to end it, for a hang or because it is stuck in its own crash.
+    end: bool,
+    /// After a debugger or a suspension that kept the loop from ending it: what is left of the time in which it can beat
+    /// before it is ended.
+    grace: Option<Duration>,
 }
 
 impl Watched {
     pub fn new(entry: &Entry) -> Self {
+        let limit = limit_of_the_start(entry);
         Self {
-            watch: Watch::new(limit_of_the_start(entry)),
+            watch: Watch::new(limit),
+            limit,
             ready: false,
             dump: None,
+            holding: None,
             dumps: 0,
+            ends: entry.restart == Restart::OnFailure,
+            end: false,
+            grace: None,
         }
     }
 
-    /// One look at the child, `elapsed` after the one before. The result is whether it hangs and should be dumped now.
-    pub fn look(&mut self, record: &Record, elapsed: Duration, say: Say<'_>) -> bool {
+    /// Whether the guardian is to end the process. The loop does so once no dump of it is written any more (`docs/dev/guardian.md`).
+    pub fn wants_end(&self) -> bool {
+        self.end
+    }
+
+    /// Whether a dump of its own holds it: the thread of its newest dump is still in the call that writes it.
+    fn is_held_by_its_dump(&self) -> bool {
+        self.holding.as_ref().is_some_and(Holding::holds)
+    }
+
+    /// Whether the loop, which wants to end it, may do so now. `stopped` is what keeps it from running, and `elapsed` the
+    /// time since the look before. A debugger, or a suspension that is not that of a dump of its own, keeps it from its
+    /// end; once that is over, it has half its limit to beat, as the watch gives it. A dump of its own that holds it is no
+    /// reason to wait: its end lets that dump return.
+    pub fn may_end(&mut self, stopped: Option<Stopped>, elapsed: Duration) -> bool {
+        let held = match stopped {
+            Some(Stopped::Debugger) => true,
+            Some(Stopped::Suspended) => !self.is_held_by_its_dump(),
+            None => false,
+        };
+        if held {
+            self.grace = Some(self.limit / 2);
+            return false;
+        }
+        let Some(left) = &mut self.grace else {
+            return true;
+        };
+        // As for every silence, only time in which the loop itself ran counts.
+        if elapsed <= LATE {
+            *left = left.saturating_sub(elapsed);
+        }
+        if !left.is_zero() {
+            return false;
+        }
+        self.grace = None;
+        true
+    }
+
+    /// One look at the child, `elapsed` after the one before. `stopped` says what keeps its process from running. The result
+    /// is whether it hangs and should be dumped now.
+    pub fn look(
+        &mut self,
+        record: &Record,
+        elapsed: Duration,
+        stopped: impl FnOnce() -> Option<Stopped>,
+        say: Say<'_>,
+    ) -> bool {
         let (beat, ready) = {
             let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
             let State {
@@ -124,14 +198,17 @@ impl Watched {
         let beat = beat.filter(|_| !has_crashed);
         if ready && !self.ready {
             self.ready = true;
+            self.limit = limit(&record.entry);
             // Its handshake shows that it runs.
-            if let Verdict::Recovered { silent } = self.watch.connected(limit(&record.entry)) {
+            if let Verdict::Recovered { silent } = self.watch.connected(self.limit) {
                 recovered(record, silent, "The child has finished its handshake.", say);
             }
         }
         // Without an answer the process is judged by its silence alone, and later.
         let cpu = record.process.processor_time().ok();
-        let stopped = || record.process.stopped().ok().flatten();
+        // A dump of its own that holds it, which was left to its thread, does not keep it from being judged again.
+        let held_by_its_dump = self.is_held_by_its_dump();
+        let stopped = || stopped().filter(|why| *why == Stopped::Debugger || !held_by_its_dump);
         match self.watch.step(elapsed, beat, cpu, stopped) {
             Verdict::Fine => {}
             Verdict::Unwatched(why) => {
@@ -150,9 +227,15 @@ impl Watched {
             // An end that the loop has not heard of yet is no hang.
             Verdict::Hung { .. } if !record.process.is_running().unwrap_or(true) => {}
             Verdict::Hung { silent, cpu } => {
+                // A process that is stuck in its own crash is ended in every role.
+                let action = if has_crashed || self.ends {
+                    "end"
+                } else {
+                    "report"
+                };
                 let mut fields = with(
                     record.fields(),
-                    json!({"silentMs": millis(silent), "action": "report"}),
+                    json!({"silentMs": millis(silent), "action": action}),
                 );
                 if let Some(cpu) = cpu {
                     fields["cpuMs"] = millis(cpu);
@@ -167,17 +250,30 @@ impl Watched {
                 // The dump of its crash shows more than another one could.
                 let is_due = !has_crashed && self.dump.is_none() && self.dumps < PANIC_DUMPS_MAX;
                 self.dumps += u32::from(is_due);
+                // Without a dump nothing more is to be learned first.
+                self.end |= !is_due && self.dump.is_none() && action == "end";
                 return is_due;
             }
             Verdict::Recovered { silent } => {
                 recovered(record, silent, "The child sends heartbeats again.", say);
             }
         }
+        // It was found hanging before, and now it is stuck in its own crash: the watch says nothing new about this silence.
+        self.end |= has_crashed && self.watch.is_hung() && self.dump.is_none();
+        // It beats again before the loop has ended it. The beats of one that has crashed do not count.
+        self.end &= self.watch.is_hung() || has_crashed;
+        if !self.end {
+            self.grace = None;
+        }
         false
     }
 
     /// Takes the dump that was begun after a look.
     pub fn dump(&mut self, dump: HangDump) {
+        // A thread that was left to itself may still hold it, and no other dump can be written while it does.
+        if !self.is_held_by_its_dump() {
+            self.holding = Some(dump.holding());
+        }
         self.dump = Some(dump);
     }
 
@@ -202,13 +298,16 @@ impl Watched {
         let facts = Facts {
             exited: !record.process.is_running().unwrap_or(true),
             done: state.done,
+            crashed: has_crashed,
             beats: !self.watch.is_hung() || state.beat.is_some() && !has_crashed,
             waited,
             dumps_left: self.dumps < PANIC_DUMPS_MAX,
+            ends: self.ends,
         };
         drop(state);
         match after_dump(facts) {
             Next::Again => self.watch.restart_silence(),
+            Next::End => self.end = true,
             Next::Nothing | Next::Recovered | Next::Wait => {}
         }
         Some(hang)
@@ -256,9 +355,14 @@ mod tests {
     use utai_crash::DUMP_WAIT_MS;
     use utai_crash_format::{Announcement, Trigger};
     use utai_protocol::types::Busy;
-    use utai_supervise::{Child, DumpError, DumpSource, Job, Process};
+    use utai_supervise::{Child, DumpError, DumpKind, DumpSource, Job, Process};
 
     const LOOK: Duration = Duration::from_millis(500);
+
+    /// What keeps its process from running, as the loop asks it.
+    fn stopped(record: &Record) -> impl FnOnce() -> Option<Stopped> + '_ {
+        || record.process.stopped().ok().flatten()
+    }
 
     /// A child that does nothing, and the watch of it. What it would tell stands in its record.
     struct Bench {
@@ -289,7 +393,8 @@ mod tests {
             for look in 1..=seconds * 2 {
                 let before = self.folder.own_lines().len();
                 let say = self.folder.say();
-                self.watched.look(&self.record, LOOK, &say);
+                self.watched
+                    .look(&self.record, LOOK, stopped(&self.record), &say);
                 if let Some(line) = self.folder.own_lines().get(before) {
                     let line = json!({"lvl": line["lvl"], "evt": line["evt"], "f": line["f"]});
                     return Some((look as f64 / 2.0, line));
@@ -343,7 +448,10 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 self.watched.dumped(&self.record, LOOK, outside, &say);
-                if self.watched.look(&self.record, LOOK, &say) {
+                if self
+                    .watched
+                    .look(&self.record, LOOK, stopped(&self.record), &say)
+                {
                     self.watched.dump(outside.start(&self.record, || {}));
                     started = true;
                 }
@@ -355,7 +463,12 @@ mod tests {
         }
         fn outside(
             &self,
-            write: impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
+            write: impl Fn(
+                &Process,
+                &File,
+                DumpKind,
+                &dyn Fn() -> bool,
+            ) -> Result<DumpSource, DumpError>
             + Send
             + Sync
             + 'static,
@@ -366,7 +479,12 @@ mod tests {
         fn outside_with(
             &self,
             crashes: Arc<Crashes>,
-            write: impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
+            write: impl Fn(
+                &Process,
+                &File,
+                DumpKind,
+                &dyn Fn() -> bool,
+            ) -> Result<DumpSource, DumpError>
             + Send
             + Sync
             + 'static,
@@ -389,18 +507,30 @@ mod tests {
         let all = Facts {
             exited: true,
             done: true,
+            crashed: true,
             beats: true,
             waited: true,
             dumps_left: true,
+            ends: true,
         };
         let alive = Facts {
             exited: false,
             done: false,
             ..all
         };
+        // Neither crashed nor beating.
         let silent = Facts {
+            crashed: false,
             beats: false,
             ..alive
+        };
+        let computes = Facts {
+            waited: false,
+            ..silent
+        };
+        let never = |facts| Facts {
+            ends: false,
+            ..facts
         };
         let rows = [
             (all, Next::Nothing),
@@ -412,24 +542,44 @@ mod tests {
                 Next::Nothing,
             ),
             (Facts { done: false, ..all }, Next::Nothing),
-            (alive, Next::Recovered),
+            // Stuck in its own crash: also under `never`, and although it beats and dumps are left.
+            (alive, Next::End),
+            (never(alive), Next::End),
+            // Its crash stopped the dump.
+            (
+                never(Facts {
+                    crashed: true,
+                    ..silent
+                }),
+                Next::End,
+            ),
+            (
+                Facts {
+                    crashed: false,
+                    ..alive
+                },
+                Next::Recovered,
+            ),
             (silent, Next::Again),
+            (never(silent), Next::Again),
             // Another limit would end in a hang without a dump.
             (
                 Facts {
                     dumps_left: false,
                     ..silent
                 },
+                Next::End,
+            ),
+            (
+                never(Facts {
+                    dumps_left: false,
+                    ..silent
+                }),
                 Next::Wait,
             ),
             // It computes, and the dump with it.
-            (
-                Facts {
-                    waited: false,
-                    ..silent
-                },
-                Next::Wait,
-            ),
+            (computes, Next::End),
+            (never(computes), Next::Wait),
         ];
         for (facts, next) in rows {
             assert_eq!(after_dump(facts), next, "{facts:?}");
@@ -439,7 +589,7 @@ mod tests {
     #[test]
     fn a_hang_has_a_dump_and_a_process_has_four_at_most() {
         let mut bench = Bench::new(json!({}));
-        let outside = bench.outside(|process, mut file, _| {
+        let outside = bench.outside(|process, mut file, _, _| {
             file.write_all(&whole_dump(process.pid())).unwrap();
             Ok(DumpSource::Snapshot)
         });
@@ -458,7 +608,7 @@ mod tests {
     #[test]
     fn a_process_in_its_crash_has_no_beat_and_no_other_dump() {
         let mut bench = Bench::new(json!({}));
-        let outside = bench.outside(|_, _, _| panic!("there was a dump"));
+        let outside = bench.outside(|_, _, _, _| panic!("there was a dump"));
         let start = bench.record.process.process_start_time().parse().unwrap();
         let pid = bench.record.process.pid();
         let crash = |trigger| Announcement {
@@ -479,10 +629,43 @@ mod tests {
             .accept(crash(Trigger::PanicHook), "a panic".into())
             .unwrap();
         assert_eq!(bench.run(20, &outside, beating), [""; 0]);
+        assert!(!bench.watched.wants_end());
         requests
             .accept(crash(Trigger::CrashHandler), String::new())
             .unwrap();
         assert_eq!(bench.run(6, &outside, beating), ["proc.hang"]);
+        // Its plan entry says `never`, and still it is to be ended.
+        let lines = bench.folder.own_lines();
+        let hang = lines
+            .iter()
+            .find(|line| line["evt"] == "proc.hang")
+            .unwrap();
+        assert_eq!(hang["f"]["action"], "end");
+        assert!(bench.watched.wants_end());
+    }
+
+    #[test]
+    fn a_hang_ends_the_child_after_its_dump_only_under_on_failure() {
+        for (restart, action, ends) in [("never", "report", false), ("onFailure", "end", true)] {
+            let mut bench = Bench::new(json!({"restart": restart}));
+            let outside = bench.outside(|process, mut file, _, _| {
+                file.write_all(&whole_dump(process.pid())).unwrap();
+                Ok(DumpSource::Snapshot)
+            });
+            let events = bench.run(6, &outside, FINISHES);
+            assert_eq!(count(&events, "crash.dumpWritten"), 1, "{events:?}");
+            let lines = bench.folder.own_lines();
+            let hang = lines
+                .iter()
+                .find(|line| line["evt"] == "proc.hang")
+                .unwrap();
+            assert_eq!(hang["f"]["action"], action, "{restart}");
+            assert_eq!(bench.watched.wants_end(), ends, "{restart}");
+            // It beats again before the loop has ended it: then it is not ended.
+            bench.tell(|state| state.beat = Some(Beat::default()));
+            assert_eq!(bench.run(1, &outside, FINISHES), ["proc.recovered"]);
+            assert!(!bench.watched.wants_end(), "{restart}");
+        }
     }
 
     /// A writer whose file is the pipe after the first `whole` dumps, which are whole. It tells `begins` when it writes into
@@ -491,10 +674,11 @@ mod tests {
         whole: u32,
         begins: mpsc::Sender<()>,
         pipe: std::io::PipeWriter,
-    ) -> impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError> {
+    ) -> impl Fn(&Process, &File, DumpKind, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
+    {
         let (begins, pipe) = (Mutex::new(begins), Mutex::new(pipe));
         let calls = AtomicU32::new(0);
-        move |process: &Process, mut file: &File, _: &dyn Fn() -> bool| {
+        move |process: &Process, mut file: &File, _: DumpKind, _: &dyn Fn() -> bool| {
             if calls.fetch_add(1, Relaxed) < whole {
                 file.write_all(&whole_dump(process.pid())).unwrap();
                 return Ok(DumpSource::Snapshot);
@@ -551,7 +735,7 @@ mod tests {
         let mut bench = Bench::new(json!({}));
         let crashes = Arc::new(Crashes::new(bench.folder.path.join("crash"), true));
         let turn = crashes.turns.urgent(Duration::ZERO).unwrap();
-        let outside = bench.outside_with(crashes, |_, _, _| panic!("it had its turn"));
+        let outside = bench.outside_with(crashes, |_, _, _, _| panic!("it had its turn"));
         let events = bench.run(120, &outside, How::default());
         assert_eq!(count(&events, "proc.hang"), hangs, "{events:?}");
         assert_eq!(count(&events, "crash.dumpFailed"), hangs);
@@ -561,7 +745,7 @@ mod tests {
         let mut bench = Bench::new(json!({}));
         let (begins, begun) = mpsc::channel();
         let begins = Mutex::new(begins);
-        let outside = bench.outside(move |_, _, is_stopped| {
+        let outside = bench.outside(move |_, _, _, is_stopped| {
             begins.lock().unwrap().send(()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(60);
             while !is_stopped() && Instant::now() < deadline {
@@ -593,7 +777,7 @@ mod tests {
         let mut bench = Bench::new(json!({}));
         let crashes = Arc::new(Crashes::new(bench.folder.path.join("crash"), true));
         let turns = crashes.turns.clone();
-        let outside = bench.outside_with(crashes, move |_, _, is_stopped| {
+        let outside = bench.outside_with(crashes, move |_, _, _, is_stopped| {
             // Another process asks for its own dump meanwhile, and has it at once.
             let turns = turns.clone();
             std::thread::spawn(move || drop(turns.urgent(Duration::from_secs(60))));

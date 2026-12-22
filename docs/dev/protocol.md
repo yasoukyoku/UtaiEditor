@@ -729,8 +729,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   window play no part. Core reaches Ready after reading its environment,
   opening its log and creating its listener; it has no journal to replay and
   does not wait for audio.
-- Journal and restart: nothing restarts core, and its document lives in memory
-  only. `doc.apply` answers `committed: true` after the in-memory apply, not
+- Journal and restart: the guardian starts core again only under
+  `restart: onFailure`, which the plans of the application do not set, and its
+  document lives in memory only. `doc.apply` answers `committed: true` after the in-memory apply, not
   after a durable flush; `clientSeq` is only logged. Replay after a restart,
   describing audio and reconciling transport and exports do not exist yet.
 - Snapshots: `doc.getSnapshot` carries the revision and the tracks' ids and
@@ -754,17 +755,21 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   every successful edit and whenever audio connects, and does not use
   `engine.applyEdits` or `engine.describe`.
 - Audio loss: core reports the engine down, fails running exports and pending
-  relayed requests with `IPC_PEER_GONE`, and reconnects. Nothing restarts audio
-  or restores the transport position, a failed task carries no worker
-  diagnostic. Core clears the lost audio's transport state; later sessions
+  relayed requests with `IPC_PEER_GONE`, and reconnects. The guardian starts
+  audio again only if its plan entry says `restart: onFailure`, which the plans
+  of the application do not; nothing restores the transport position, and a
+  failed task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
   receive engine status alone until the current audio link sends a new state.
 - Heartbeats: core and audio send them to the guardian, which reports a silent
-  process in its log and does not end it. The shell sends none, and core checks no
+  process in its log and dumps it. It ends one only if its plan entry says
+  `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,
+  "A child that hangs"). The shell sends none, and core checks no
   heartbeat deadline of its sessions. The guardian sends no `session.shutdown` and
   no `proc.*` notifications yet.
-- Elsewhere: the guardian restarts no process, the shell included, answers
+- Elsewhere: the guardian starts a process again only under `restart:
+  onFailure`, which no plan of the application sets, the shell included, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
-  does not infer the hang or Python-error end classes. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
+  does not infer the Python-error end class. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
   has a WASAPI output that opens at the first Play and a null output for
   tests; `tools/dev/app_root.py` writes a launch plan that starts it;
   core's tests still use the test-only `workers/stand-in-audio`.

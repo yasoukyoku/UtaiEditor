@@ -2,13 +2,13 @@
 use crate::{
     Options,
     crash::{
-        Channel, Crashes, End, Ending, Hang, Outside, Request, Requests, Say, Uptime, Who,
-        WriteDump, clear_sockets,
+        Channel, Crashes, End, Ending, ForAStart, Hang, Outside, Request, Requests, Say, Turn,
+        Turns, Uptime, Who, WriteDump, clear_sockets,
     },
     error_mode::Keeper,
     hang::Watched,
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
-    restart::Instances,
+    restart::{self, Decision, Instances, Why},
     runtime_access,
     server::Server,
 };
@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -28,14 +28,25 @@ use std::{
 use utai_crash::{AfterPanic, DUMP_WAIT_MS, PanicEvent, SOCKET_VARIABLE, StartReport};
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
-use utai_protocol::{constants::*, types::ErrorObject};
+use utai_protocol::{
+    constants::*,
+    types::{EndClass, ErrorObject},
+};
 use utai_supervise::{
-    Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, Process, Spawn, environment::Environment,
-    exit_code_name, exit_code_text,
+    Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped,
+    environment::Environment, exit_code_name, exit_code_text,
 };
 
 /// How often the supervision loop looks after its children while nothing happens.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How long a process that the guardian has ended may take to go, counted in looks. Then the guardian no longer waits for it.
+const NOT_ENDING: Duration = Duration::from_secs(10);
+/// How long a start waits for a dump to be over: longer than one dump of the server (`DUMP_LIMIT`, 8 s) or of a process
+/// that hangs (`DUMP_WAIT_MS` and a second) may take, but not than a series of them. Then the process is started all the
+/// same, and the pass over the error modes gives it the flag against error reports within half a second.
+const START_WAIT: Duration = Duration::from_secs(10);
+/// How often a start that waits for a dump looks whether it is over.
+const START_LOOK: Duration = Duration::from_millis(20);
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
     let params = params
@@ -402,12 +413,27 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
         Ok(())
     }
 }
+/// Ends a process that hangs. A test can take another one.
+type EndHung = fn(&Process) -> utai_supervise::Result<()>;
+/// Whether a debugger or a suspension holds a process now.
+type IsStopped = fn(&Process) -> Option<Stopped>;
+
 /// What a test can replace.
 struct Hooks {
     start_waiter: StartWaiter,
     write_dump: WriteDump,
     /// How long the dump of a process that hangs may take.
     dump_limit: Duration,
+    end_hung: EndHung,
+    is_stopped: IsStopped,
+    /// How long a process that was ended may take to go.
+    not_ending: Duration,
+    /// The turns of the dumps, which a test can hold.
+    turns: Arc<Turns>,
+    /// How long a start waits for a dump to be over.
+    start_wait: Duration,
+    /// How many looks the loop has begun, so that a test can wait for some.
+    looks: Arc<AtomicUsize>,
 }
 
 impl Default for Hooks {
@@ -416,6 +442,12 @@ impl Default for Hooks {
             start_waiter,
             write_dump: Arc::new(Process::write_dump),
             dump_limit: Duration::from_millis(DUMP_WAIT_MS.into()),
+            end_hung: |process| process.terminate(HANG_TERMINATED_EXIT as u32),
+            is_stopped: |process| process.stopped().ok().flatten(),
+            not_ending: NOT_ENDING,
+            turns: Arc::default(),
+            start_wait: START_WAIT,
+            looks: Arc::default(),
         }
     }
 }
@@ -441,11 +473,14 @@ fn supervise(
     let temp = options.app_root.join("data").join("temp");
     let live = clear_sockets(&temp, shared);
     let folder = options.app_root.join("logs").join("crash");
-    let crashes = Arc::new(Crashes::new(folder, live.is_empty()));
+    let mut crashes = Crashes::new(folder, live.is_empty());
+    crashes.turns = hooks.turns;
+    let crashes = Arc::new(crashes);
     crashes.tidy(&|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code));
     // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
     let channel = Channel::start(&temp, &live, &crashes, &options.run, shared, &job);
     let outside = Outside::new(crashes.clone(), hooks.write_dump, hooks.dump_limit);
+    let plan_len = plan.len();
     let supervision = Supervision {
         options,
         shared,
@@ -458,6 +493,12 @@ fn supervise(
         children: Vec::new(),
         error_modes: Keeper::default(),
         start_waiter: hooks.start_waiter,
+        end_hung: hooks.end_hung,
+        is_stopped: hooks.is_stopped,
+        not_ending: hooks.not_ending,
+        start_wait: hooks.start_wait,
+        looks: hooks.looks,
+        starts: Starts::new(plan_len),
         begun: Instant::now(),
         looked: Duration::ZERO,
     };
@@ -479,6 +520,65 @@ struct Running {
     hangs: Vec<Hang>,
     /// Its end, which waits for its dump.
     ended: Option<Ended>,
+    /// The loop has ended its process because it hung or was stuck in its own crash, with `hangTerminatedExit`.
+    ended_by_watch: bool,
+    /// Since the loop ended its process: the time of the looks since then.
+    ending: Option<Duration>,
+    /// It did not go in time, and its waiter no longer waits for it.
+    given_up: bool,
+}
+
+/// What the loop knows of the starts that are due: which ones have had what comes before their turn, and since when one
+/// waits for a dump to be over.
+struct Starts {
+    /// For each place, whether its next start has had what comes before its turn.
+    prepared: Vec<bool>,
+    /// The place whose start waits, and since when.
+    waits: Option<(usize, Duration)>,
+}
+
+impl Starts {
+    fn new(places: usize) -> Self {
+        Self {
+            prepared: vec![false; places],
+            waits: None,
+        }
+    }
+
+    /// Whether the next start at this place still needs what comes before its turn. It needs it once, also when another
+    /// start goes first meanwhile.
+    fn prepare(&mut self, place: usize) -> bool {
+        !mem::replace(&mut self.prepared[place], true)
+    }
+
+    /// How long the start at this place has waited by `now`. Its wait begins when it is due; that of a start at another
+    /// place that was due before does not count.
+    fn waited(&mut self, place: usize, now: Duration) -> Duration {
+        let since = match self.waits {
+            Some((waits, since)) if waits == place => since,
+            _ => {
+                self.waits = Some((place, now));
+                now
+            }
+        };
+        now.saturating_sub(since)
+    }
+
+    /// The start at this place goes ahead. Its next start needs everything again.
+    fn started(&mut self, place: usize) {
+        self.prepared[place] = false;
+        self.waits = None;
+    }
+
+    /// No start is due.
+    fn none_due(&mut self) {
+        self.waits = None;
+    }
+
+    /// Whether a start waits for a dump to be over.
+    fn is_waiting(&self) -> bool {
+        self.waits.is_some()
+    }
 }
 
 /// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. The waiter
@@ -498,6 +598,12 @@ struct Supervision<'a> {
     children: Vec<Running>,
     error_modes: Keeper,
     start_waiter: StartWaiter,
+    end_hung: EndHung,
+    is_stopped: IsStopped,
+    not_ending: Duration,
+    start_wait: Duration,
+    looks: Arc<AtomicUsize>,
+    starts: Starts,
     /// The times that `instances` gets count from here.
     begun: Instant,
     /// When the last look began.
@@ -520,13 +626,28 @@ impl Supervision<'_> {
             if let Some(place) = self.instances.overdue(self.begun.elapsed()) {
                 self.not_ready_in_time(place);
             }
-            if let Some(place) = self.instances.due() {
-                self.start(place);
+            match self.instances.due(self.begun.elapsed()) {
+                Some(place) => {
+                    // Once for each start, and before it takes the turn, which a dump would wait for meanwhile.
+                    if self.starts.prepare(place) {
+                        self.before_start(place);
+                    }
+                    if let Some(turn) = self.turn_for_a_start(place) {
+                        self.starts.started(place);
+                        self.start(place, turn);
+                    }
+                }
+                None => self.starts.none_due(),
             }
             // Also right after the last end or a failed last start of this turn.
-            let Some(left) = self.instances.wait(self.begun.elapsed(), next_look) else {
+            let Some(mut left) = self.instances.wait(self.begun.elapsed(), next_look) else {
                 return;
             };
+            if self.starts.is_waiting() {
+                // A start that waits for a dump looks again soon, but not at once.
+                let look = next_look.saturating_sub(self.begun.elapsed());
+                left = START_LOOK.min(look);
+            }
             if let Ok(event) = events.recv_timeout(left) {
                 self.take(event);
             }
@@ -574,6 +695,8 @@ impl Supervision<'_> {
         let now = self.begun.elapsed();
         // `Instant` only grows, but a panic here would end the supervision.
         let elapsed = now.saturating_sub(mem::replace(&mut self.looked, now));
+        let is_stopped = self.is_stopped;
+        self.looks.fetch_add(1, Ordering::Relaxed);
         self.error_modes
             .look(self.job, self.outside.is_dumping(), say);
         // Before a new dump begins, whose time begins with this look.
@@ -584,21 +707,105 @@ impl Supervision<'_> {
             record,
             child,
             watched,
+            hangs,
             ..
         } in self.children.iter_mut().filter(|child| !child.exited)
         {
             if let Some(watched) = watched
-                && watched.look(record, elapsed, say)
+                && watched.look(record, elapsed, || is_stopped(&record.process), say)
             {
                 let (shared, dumped) = (shared.clone(), record.clone());
                 let over = move || shared.tell(Event::Dumped(dumped));
                 watched.dump(self.outside.start(record, over));
+            }
+            // It beat again before the loop ended it, so the records of its dumps cannot wait for an end that may come in
+            // days. One that has ended gets them with its end.
+            let ends = watched.as_ref().is_some_and(Watched::wants_end);
+            if !ends && !hangs.is_empty() && record.process.is_running().unwrap_or(false) {
+                let tail = child.last_log_lines();
+                for hang in mem::take(hangs) {
+                    let wanted = Some((&hang).into());
+                    self.crashes.record(&record.who(), wanted, None, &tail, say);
+                }
             }
             for request in record.requests.outlived(Instant::now()) {
                 let tail = child.last_log_lines();
                 let wanted = Some((&request).into());
                 self.crashes.record(&record.who(), wanted, None, &tail, say);
             }
+        }
+        for at in 0..self.children.len() {
+            self.end_hung(at, elapsed);
+        }
+    }
+
+    /// Ends a child that the watch wants ended once no dump of it is written any more, and gives up waiting for one that
+    /// does not go (docs/dev/guardian.md, "A child that hangs").
+    fn end_hung(&mut self, at: usize, elapsed: Duration) {
+        let child = &mut self.children[at];
+        if child.exited || child.given_up {
+            return;
+        }
+        if let Some(spent) = &mut child.ending {
+            // As for every silence, only time in which the loop itself ran counts.
+            if elapsed <= LATE {
+                *spent += elapsed;
+            }
+            if *spent >= self.not_ending {
+                self.give_up(at);
+            }
+            return;
+        }
+        let Some(watched) = &mut child.watched else {
+            return;
+        };
+        // The dump server would lose the dump of its crash, or the process the code with which it ends after its dump.
+        let requests = &child.record.requests;
+        if !watched.wants_end() || watched.is_being_dumped() || requests.is_waiting(Instant::now())
+        {
+            return;
+        }
+        // Somebody looks at it in a debugger, or holds it: it waits for that and then has half its limit to beat, and a beat
+        // meanwhile saves it. A dump of its own that holds it is no reason to wait.
+        if !watched.may_end((self.is_stopped)(&child.record.process), elapsed) {
+            return;
+        }
+        let record = child.record.clone();
+        // Under the lock under which its goodbye is noted: either it has said goodbye, or its end is marked as that of a hang.
+        let state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.done || !record.process.is_running().unwrap_or(true) {
+            return;
+        }
+        let ended = (self.end_hung)(&record.process);
+        child.ended_by_watch = ended.is_ok();
+        child.ending = Some(Duration::ZERO);
+        drop(state);
+        // A process that ended by itself just before cannot be ended any more, and that is no failure.
+        if let Err(error) = ended
+            && record.process.is_running().unwrap_or(true)
+        {
+            // It may run on. Then it is given up after the same time as one that does not go.
+            self.shared.failed_call(call_error(error));
+        }
+    }
+
+    /// The guardian no longer waits for a process that it tried to end and that has not gone.
+    fn give_up(&mut self, at: usize) {
+        let child = &mut self.children[at];
+        child.given_up = true;
+        let error = not_ending_error(&child.record);
+        let mut fields = child.record.fields();
+        fields["error"] = json!(error);
+        self.shared.log(
+            Level::Error,
+            "proc.notEnding",
+            "The child did not end in time after the guardian tried to end it, so the guardian no longer waits for it.",
+            fields,
+            Some(&error.code),
+        );
+        // Its waiter reports an end without a code now.
+        if let Err(error) = child.child.give_up() {
+            self.shared.failed_call(call_error(error));
         }
     }
 
@@ -615,7 +822,9 @@ impl Supervision<'_> {
         let Some(hang) = watched.dumped(&child.record, elapsed, &self.outside, say) else {
             return;
         };
-        if child.exited || !child.record.process.is_running().unwrap_or(true) {
+        // One that is to be ended gets the record of its dump with its end.
+        if child.exited || !child.record.process.is_running().unwrap_or(true) || watched.wants_end()
+        {
             child.hangs.push(hang);
         } else {
             let tail = child.child.last_log_lines();
@@ -635,14 +844,51 @@ impl Supervision<'_> {
         }
     }
 
-    fn start(&mut self, place: usize) {
-        let (entry, exe) = self.plan[place].clone();
-        let (options, shared, begun) = (self.options, self.shared, self.begun);
+    /// Whether this instance may start now: not while a dump is written, whose error mode the process would inherit
+    /// (docs/dev/crash-capture.md, "Limits"). `None`: it waits. Else the turn that it holds until its process is created, or
+    /// none if it starts without one, after its wait or because a dump that was left to its thread holds the turn. A start
+    /// that waited says how long.
+    fn turn_for_a_start(&mut self, place: usize) -> Option<Option<Turn>> {
+        let waited = self.starts.waited(place, self.begun.elapsed());
+        let (turn, reason) = match self.crashes.turns.for_a_start() {
+            ForAStart::Free(turn) => (Some(turn), None),
+            ForAStart::Taken if waited < self.start_wait => return None,
+            ForAStart::Taken => (None, Some("limit")),
+            ForAStart::LeftBehind => (None, Some("leftBehind")),
+        };
+        if waited.is_zero() && reason.is_none() {
+            return Some(turn);
+        }
+        let entry = &self.plan[place].0;
+        let mut fields = json!({"role": entry.role, "instance": entry.instance,
+            "waitedMs": waited.as_millis() as u64, "dumpOver": reason.is_none()});
+        let (level, msg) = match reason {
+            None => (Level::Info, "The start waited for a dump to be over."),
+            Some(reason) => {
+                fields["reason"] = reason.into();
+                let msg = "The child is started while a dump may be written, and may lack the error mode that keeps its crashes away from Windows Error Reporting.";
+                (Level::Warn, msg)
+            }
+        };
+        self.shared
+            .log(level, "proc.startWaited", msg, fields, None);
+        Some(turn)
+    }
+
+    /// Grants a shell the access to the folder of its web engine, a walk of a whole folder.
+    fn before_start(&self, place: usize) {
+        let (entry, exe) = &self.plan[place];
         let parent = exe.parent().expect("checked before the first start");
         let folder = parent.join("webview2");
         if entry.role.0 == "shell" && folder.is_dir() {
-            check_runtime_access(shared, &folder);
+            check_runtime_access(self.shared, &folder);
         }
+    }
+
+    fn start(&mut self, place: usize, turn: Option<Turn>) {
+        let (entry, exe) = self.plan[place].clone();
+        let (options, shared, begun) = (self.options, self.shared, self.begun);
+        let parent = exe.parent().expect("checked before the first start");
         let channel = self
             .channel
             .and_then(|channel| Some((channel.socket()?, channel.uptime())));
@@ -663,6 +909,12 @@ impl Supervision<'_> {
                 exe,
             },
             |process| {
+                #[cfg(test)]
+                if let Some(turn) = &turn {
+                    turn.created();
+                }
+                // The process is created, and still suspended: a dump may begin now.
+                drop(turn);
                 let record = Arc::new(Record::new(entry.clone(), process.clone(), uptime));
                 let mut fields = record.fields();
                 fields["crashChannel"] = record.server.is_some().into();
@@ -709,6 +961,9 @@ impl Supervision<'_> {
             watched: entry.connects.then(|| Watched::new(&entry)),
             hangs: Vec::new(),
             ended: None,
+            ended_by_watch: false,
+            ending: None,
+            given_up: false,
         });
     }
 
@@ -724,16 +979,63 @@ impl Supervision<'_> {
             self.shared.forget(&record);
         }
         self.shared.log(Level::Error,"proc.startFailed","The child could not be started.",json!({"role":entry.role,"instance":entry.instance,"call":error.call,"os_error":error.os_error,"detail":error.to_string()}),Some(ErrorCode::ProcStartFailed.as_str()));
-        self.instances.ended(place);
+        self.decide(place, entry, &restart::End::StartFailed);
     }
 
-    /// Finishes one end: its class, its records in the crash folder and its line in the log, in this order.
+    /// Decides whether an instance that ended or could not start is started again, and says so.
+    fn decide(&mut self, place: usize, entry: &Entry, end: &restart::End) {
+        let decision = self
+            .instances
+            .ended(place, entry.restart, end, self.begun.elapsed());
+        let mut fields = json!({"role": entry.role, "instance": entry.instance});
+        match decision {
+            Decision::Again {
+                attempt,
+                remaining,
+                wait,
+            } => {
+                fields["attempt"] = attempt.into();
+                fields["budgetRemaining"] = remaining.into();
+                fields["backoffMs"] = (wait.as_millis() as u64).into();
+                let msg = "The child is started again.";
+                self.shared
+                    .log(Level::Info, "proc.restarting", msg, fields, None);
+            }
+            Decision::Stay(why) => {
+                let (level, error) = match why {
+                    // Under `never` no line says that it stays off.
+                    Why::Policy => return,
+                    Why::Spent => {
+                        let params = json!({"component": entry.role, "restarts": RESTART_MAX, "minutes": RESTART_WINDOW_SEC / 60});
+                        let detail = "The child ended again after it had been started again as often as the budget allows.";
+                        let error = error(ErrorCode::ProcRestartBudgetSpent, params, detail);
+                        (Level::Error, Some(error))
+                    }
+                    Why::Unknown => (Level::Error, None),
+                    Why::Clean => (Level::Info, None),
+                };
+                fields["reason"] = why.name().into();
+                let code = error.as_ref().map(|error| error.code.clone());
+                if let Some(error) = error {
+                    fields["error"] = json!(error);
+                }
+                let msg = "The child is not started again.";
+                self.shared
+                    .log(level, "proc.notRestarted", msg, fields, code.as_deref());
+            }
+        }
+    }
+
+    /// Finishes one end: its class, its records in the crash folder, its line in the log and whether it starts again, in this
+    /// order.
     fn end(&mut self, running: Running, end: Ended) {
         let Running {
             place,
             record,
             watched,
             hangs,
+            ended_by_watch,
+            given_up,
             ..
         } = running;
         let shared = self.shared;
@@ -755,11 +1057,23 @@ impl Supervision<'_> {
                 &failure.last_log_lines,
             ),
         };
+        // The end of a process that comes at the same time as the give-up still counts.
+        let given_up = given_up && exit_code.is_none();
+        // The first class that fits: a process that is stuck in its own crash keeps that class in the crash records.
+        let class = match exit_code {
+            Some(code) if ended_by_watch && code == HANG_TERMINATED_EXIT as u32 => {
+                Some(EndClass::Hang)
+            }
+            _ => class,
+        };
+        // The guardian has tried to end a process that it gave up. If that end failed, it tries once more.
         if exit_code.is_none()
+            && !(given_up && ended_by_watch)
             && record.process.is_running().unwrap_or(true)
             && let Err(error) = record.process.terminate(1)
         {
-            // Its waiter failed, which the line below says, and nobody else would see its end. Now it may run on unseen.
+            // Its waiter failed or no longer waits, which the line below says, and nobody else would see its end. Now it
+            // may run on unseen.
             shared.failed_call(call_error(error));
         }
         let say: Say<'_> =
@@ -781,6 +1095,7 @@ impl Supervision<'_> {
             fields["exitCode"] = exit_code_text(code).into();
             fields["exitCodeName"] = exit_code_name(code).into();
         }
+        let done = class == Some(EndClass::CleanExit);
         if let Some(class) = class {
             fields["endClass"] = json!(class);
         }
@@ -808,6 +1123,21 @@ impl Supervision<'_> {
                     shared.failed_call(call_error(error));
                 }
             }
+            // Nothing failed in the guardian: the process did not go.
+            Err(failure) if given_up => {
+                let error = not_ending_error(&record);
+                if let Some(path) = failure.stdio_log_path {
+                    fields["stdioLogPath"] = json!(path);
+                }
+                fields["error"] = json!(error);
+                shared.log(
+                    Level::Error,
+                    "proc.ended",
+                    "The guardian no longer waits for the child, which did not end.",
+                    fields,
+                    Some(&error.code),
+                );
+            }
             Err(failure) => {
                 shared.failed.store(true, Ordering::Release);
                 let error = call_error(failure.error);
@@ -825,8 +1155,21 @@ impl Supervision<'_> {
             }
         }
         shared.forget(&record);
-        self.instances.ended(place);
+        let end = match exit_code {
+            Some(code) => restart::End::Exited { code, done },
+            None => restart::End::Unknown,
+        };
+        self.decide(place, &record.entry, &end);
     }
+}
+
+/// What a process that hung and did not end when the guardian tried to end it is to the user.
+fn not_ending_error(record: &Record) -> ErrorObject {
+    error(
+        ErrorCode::ProcNotEnding,
+        json!({"component": record.entry.role}),
+        "The process did not end in time after the guardian tried to end it.",
+    )
 }
 
 /// What the waiter of a child found out about its end.
@@ -1115,6 +1458,10 @@ mod tests {
     impl Supervised {
         /// `commands` are there from the start.
         fn start(hooks: Hooks, commands: &str) -> Self {
+            Self::with(hooks, commands, json!({}))
+        }
+        /// `more` are fields of its plan entry.
+        fn with(hooks: Hooks, commands: &str, more: Value) -> Self {
             let (folder, run, shared) = shared(LOG_ROTATION_BYTES);
             fs::create_dir(folder.join("logs")).unwrap();
             fs::create_dir_all(folder.join("data").join("temp")).unwrap();
@@ -1132,8 +1479,12 @@ mod tests {
             let exe = profile.unwrap().join("test-child.exe");
             assert!(exe.is_file(), "run cargo build -p utai-test-child");
             let args = json!(["connect", "--commands", path]);
-            let entry = json!({"role": "test", "instance": "child", "exe": exe, "args": args, "connects": true,
+            let mut entry = json!({"role": "test", "instance": "child", "exe": exe, "args": args, "connects": true,
                 "heartbeatTimeoutMs": 3000});
+            entry
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
             let plan = vec![(serde_json::from_value(entry).unwrap(), exe)];
             let options = Options {
                 plan: folder.join("plan.json"),
@@ -1220,39 +1571,46 @@ mod tests {
         let _one = crate::crash::tests::DBGHELP
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (reader, writer) = io::pipe().unwrap();
-        let writer = Mutex::new(fs::File::from(std::os::windows::io::OwnedHandle::from(
-            writer,
-        )));
-        let hooks = Hooks {
-            write_dump: Arc::new(
-                move |process: &Process, _: &fs::File, is_stopped: &dyn Fn() -> bool| {
-                    process.write_dump(&writer.lock().unwrap(), is_stopped)
-                },
-            ),
-            dump_limit: Duration::from_millis(100),
-            ..Hooks::default()
-        };
-        let child = Supervised::start(hooks, "silent\n");
-        let failed = child.until("crash.dumpFailed");
-        assert_eq!(failed["trigger"], "hangWatchdog");
-        assert_eq!(failed["error"]["params"]["os_error"], 1460);
-        let record = &child.first_record();
-        assert_eq!(record["trigger"], "hangWatchdog");
-        assert_eq!(record["noDumpReason"], "interrupted");
-        assert_eq!(
-            record["noDumpDetail"],
-            "MiniDumpWriteDump failed: the dump took more than 100 ms"
-        );
-        // It runs on.
-        assert_eq!(record.get("exitCode"), None);
-        child.command("beat");
-        child.until("proc.recovered");
-        child.command("done");
-        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
-        assert_eq!(child.records().len(), 1);
-        child.end();
-        drop(reader);
+        // Each kind, not the one that the memory of this machine gives. A dump of the process itself can hold it while
+        // it waits, and that hold is no suspension of the child.
+        for kind in [
+            utai_supervise::DumpKind::Snapshot,
+            utai_supervise::DumpKind::Live,
+        ] {
+            let (reader, writer) = io::pipe().unwrap();
+            let writer = Mutex::new(fs::File::from(std::os::windows::io::OwnedHandle::from(
+                writer,
+            )));
+            let hooks = Hooks {
+                write_dump: Arc::new(
+                    move |process: &Process, _: &fs::File, _, is_stopped: &dyn Fn() -> bool| {
+                        process.write_dump(&writer.lock().unwrap(), kind, is_stopped)
+                    },
+                ),
+                dump_limit: Duration::from_millis(100),
+                ..Hooks::default()
+            };
+            let child = Supervised::start(hooks, "silent\n");
+            let failed = child.until("crash.dumpFailed");
+            assert_eq!(failed["trigger"], "hangWatchdog", "{kind:?}");
+            assert_eq!(failed["error"]["params"]["os_error"], 1460, "{kind:?}");
+            let record = &child.first_record();
+            assert_eq!(record["trigger"], "hangWatchdog");
+            assert_eq!(record["noDumpReason"], "interrupted");
+            assert_eq!(
+                record["noDumpDetail"],
+                "MiniDumpWriteDump failed: the dump took more than 100 ms"
+            );
+            // It runs on.
+            assert_eq!(record.get("exitCode"), None);
+            child.command("beat");
+            child.until("proc.recovered");
+            child.command("done");
+            assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+            assert_eq!(child.records().len(), 1);
+            child.end();
+            drop(reader);
+        }
     }
 
     #[test]
@@ -1262,7 +1620,7 @@ mod tests {
         let (returns, returned) = mpsc::channel();
         let (begins, released) = (Mutex::new(begins), Mutex::new(released));
         let hooks = Hooks {
-            write_dump: Arc::new(move |_: &Process, _: &fs::File, _: &dyn Fn() -> bool| {
+            write_dump: Arc::new(move |_: &Process, _: &fs::File, _, _: &dyn Fn() -> bool| {
                 begins.lock().unwrap().send(()).unwrap();
                 // It does not listen.
                 let _ = released.lock().unwrap().recv_timeout(LONG);
@@ -1307,6 +1665,554 @@ mod tests {
         until("the thread keeps its file", || (parts() == 0).then_some(()));
         assert_eq!(child.lines().len(), lines);
         child.end();
+    }
+
+    /// A writer of whole dumps that writes nothing else.
+    fn whole_dumps() -> WriteDump {
+        Arc::new(
+            |process: &Process, mut file: &fs::File, _, _: &dyn Fn() -> bool| {
+                let dump = crate::crash::tests::whole_dump(process.pid());
+                io::Write::write_all(&mut file, &dump).unwrap();
+                Ok(utai_supervise::DumpSource::Snapshot)
+            },
+        )
+    }
+
+    impl Supervised {
+        /// The lines of this kind, with their level and code.
+        fn all(&self, event: &str) -> Vec<Value> {
+            let lines = self.lines().into_iter();
+            lines.filter(|line| line["evt"] == event).collect()
+        }
+    }
+
+    #[test]
+    fn a_child_that_hangs_under_on_failure_is_ended_after_its_dump_and_started_again() {
+        let hooks = Hooks {
+            write_dump: whole_dumps(),
+            ..Hooks::default()
+        };
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        let restarting = child.until("proc.restarting");
+        let numbers = ["attempt", "budgetRemaining", "backoffMs"].map(|field| &restarting[field]);
+        assert_eq!(numbers, [&json!(1), &json!(2), &json!(0)]);
+        let hang = child.until("proc.hang");
+        assert_eq!(hang["action"], "end");
+        let ended = child.until("proc.ended");
+        assert_eq!(ended["endClass"], "hang");
+        assert_eq!(ended["exitCode"], "0x20550010");
+        assert_eq!(ended["pid"], hang["pid"]);
+        // The dump came first, and its record has the end.
+        let events = child.events();
+        let at = |event| events.iter().position(|seen| seen == event).unwrap();
+        assert!(at("crash.dumpWritten") < at("proc.ended"), "{events:?}");
+        assert!(at("proc.ended") < at("proc.restarting"), "{events:?}");
+        let record = child.first_record();
+        assert_eq!(record["trigger"], "hangWatchdog");
+        assert_eq!(record["pid"], hang["pid"]);
+        assert_eq!(record["endClass"], "hang");
+        assert_eq!(record["exitCode"], "0x20550010");
+        assert_eq!(child.records().len(), 1);
+        // A new process: the first one is gone. It says goodbye after its own silence.
+        child.command("done");
+        let second = until("no second end", || child.all("proc.ended").get(1).cloned());
+        assert_ne!(second["f"]["pid"], hang["pid"]);
+        assert_eq!(second["f"]["endClass"], "cleanExit");
+        let started = child.all("proc.started");
+        assert_eq!(started.len(), 2);
+        assert_eq!(started[1]["f"]["pid"], second["f"]["pid"]);
+        let stays = child.until("proc.notRestarted");
+        assert_eq!(stays["reason"], "clean");
+        assert_eq!(stays.get("error"), None);
+        child.end();
+    }
+
+    #[test]
+    fn a_child_that_does_not_go_after_its_end_is_given_up_and_stays_off() {
+        static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
+        let hooks = Hooks {
+            write_dump: whole_dumps(),
+            // As if a debugger held it, which never answers.
+            end_hung: |_| Ok(()),
+            not_ending: Duration::from_secs(1),
+            start_waiter: |child, record, shared| {
+                STARTED.lock().unwrap().push(record.clone());
+                start_waiter(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        let given_up = child.until("proc.notEnding");
+        assert_eq!(given_up["error"]["code"], "PROC_NOT_ENDING");
+        assert_eq!(given_up["error"]["params"]["component"], "test");
+        let ended = until("no end", || child.all("proc.ended").first().cloned());
+        assert_eq!(ended["lvl"], "error");
+        assert_eq!(ended["code"], "PROC_NOT_ENDING");
+        for field in ["exitCode", "endClass"] {
+            assert_eq!(ended["f"].get(field), None, "{field}");
+        }
+        let stays = child.until("proc.notRestarted");
+        assert_eq!(stays["reason"], "unknown");
+        // The loop has ended without its end. The end of the job was the last that could end it.
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        assert!(!child.shared.failed.load(Ordering::Acquire));
+        assert_eq!(child.all("proc.started").len(), 1);
+        let started = std::mem::take(&mut *STARTED.lock().unwrap());
+        let process = &started[0].process;
+        assert!(process.wait_until(Instant::now() + LONG).unwrap());
+        drop(started);
+        child.end();
+    }
+
+    #[test]
+    fn a_child_whose_end_failed_is_ended_once_more_when_it_is_given_up() {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0},
+            System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, WaitForSingleObject,
+            },
+        };
+        static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
+        let hooks = Hooks {
+            write_dump: whole_dumps(),
+            // The end fails, and the process runs on.
+            end_hung: |_| {
+                Err(utai_supervise::Error {
+                    call: "TerminateProcess",
+                    os_error: 5,
+                    cleanup: vec![],
+                })
+            },
+            not_ending: Duration::from_secs(1),
+            start_waiter: |child, record, shared| {
+                STARTED.lock().unwrap().push(record.clone());
+                start_waiter(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        child.until("proc.notEnding");
+        let started = std::mem::take(&mut *STARTED.lock().unwrap());
+        // A handle of its own, which keeps the exit code after the job is closed. The record holds the process, so the pid is
+        // still its own.
+        // SAFETY: Plain flags and a pid.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                started[0].process.pid(),
+            )
+        };
+        assert!(!handle.is_null(), "OpenProcess");
+        child.until("proc.ended");
+        // Once the loop is over, the job is closed, which would end it as well.
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        // SAFETY: The handle is open and has the right to wait.
+        assert_eq!(
+            unsafe { WaitForSingleObject(handle, 20_000) },
+            WAIT_OBJECT_0
+        );
+        let mut code = 0;
+        // SAFETY: As above, with the right to query; the output is live.
+        assert_ne!(unsafe { GetExitCodeProcess(handle, &mut code) }, 0);
+        // SAFETY: Its own handle, closed once.
+        unsafe { CloseHandle(handle) };
+        // The end of the guardian, before its line, and not that of the job.
+        assert_eq!(code, 1);
+        drop(started);
+        child.end();
+    }
+
+    /// The request of the crash callback of this process, which the server has accepted.
+    fn crashed(record: &Record) -> Announcement {
+        let process = &record.process;
+        let asked = Announcement {
+            trigger: Trigger::CrashHandler,
+            pid: process.pid(),
+            thread_id: 1,
+            process_start_time: process.process_start_time().parse().unwrap(),
+            request_time: filetime(std::time::SystemTime::now()),
+            exception_code: 0xC000_0005,
+        };
+        record.requests.accept(asked, String::new()).unwrap();
+        asked
+    }
+
+    /// The server has given up the dump of that crash.
+    fn no_dump(record: &Record, asked: &Announcement) {
+        let failure = crate::crash::Failure {
+            call: "MiniDumpWriteDump",
+            os_error: 5,
+            detail: "the test wrote none".into(),
+        };
+        let outcome = crate::crash::Outcome::Failed(failure);
+        record.requests.finish(asked, outcome);
+    }
+
+    /// A writer for a child that has crashed: it gets no dump of a hang.
+    fn no_hang_dumps() -> WriteDump {
+        Arc::new(|_: &Process, _: &fs::File, _, _: &dyn Fn() -> bool| {
+            panic!("the dump of its crash shows more")
+        })
+    }
+
+    #[test]
+    fn a_child_that_is_stuck_in_its_own_crash_is_ended_also_under_never() {
+        let hooks = Hooks {
+            write_dump: no_hang_dumps(),
+            // The dump server has given up the dump of its crash, and the process does not end.
+            start_waiter: |child, record, shared| {
+                no_dump(record, &crashed(record));
+                start_waiter(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        // It beats, but no beat counts any more.
+        let child = Supervised::start(hooks, "");
+        let hang = child.until("proc.hang");
+        assert_eq!(hang["action"], "end");
+        let ended = child.until("proc.ended");
+        assert_eq!(ended["exitCode"], "0x20550010");
+        assert_eq!(ended["endClass"], "nativeCrash");
+        assert_eq!(child.all("crash.dumpWritten"), [json!(null); 0]);
+        // The plan says `never`, so it is not started again, and no line says so.
+        child.end_with_one_start();
+    }
+
+    impl Supervised {
+        /// Ends the test of a child whose plan says `never`: once the loop is over, it had one start, and it was neither
+        /// started again nor said to stay off.
+        fn end_with_one_start(self) {
+            until("the loop goes on", || {
+                self.supervising.is_finished().then_some(())
+            });
+            for event in ["proc.restarting", "proc.notRestarted"] {
+                assert_eq!(self.all(event), [json!(null); 0], "{event}");
+            }
+            assert_eq!(self.all("proc.started").len(), 1);
+            self.end();
+        }
+    }
+
+    /// Waits until the loop has begun this many more looks.
+    fn looks_go_by(looks: &AtomicUsize, count: usize) {
+        let seen = looks.load(Ordering::Relaxed);
+        until("the loop does not look", || {
+            (looks.load(Ordering::Relaxed) >= seen + count).then_some(())
+        });
+    }
+
+    #[test]
+    fn a_child_is_not_ended_while_the_server_may_still_write_the_dump_of_its_crash() {
+        static CRASHED: Mutex<Vec<(Arc<Record>, Announcement)>> = Mutex::new(Vec::new());
+        let hooks = Hooks {
+            write_dump: no_hang_dumps(),
+            // The server has accepted its request and writes the dump.
+            start_waiter: |child, record, shared| {
+                let asked = crashed(record);
+                CRASHED.lock().unwrap().push((record.clone(), asked));
+                start_waiter(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::start(hooks, "");
+        assert_eq!(child.until("proc.hang")["action"], "end");
+        looks_go_by(&looks, 4);
+        assert_eq!(child.all("proc.ended"), [json!(null); 0]);
+        let (record, asked) = CRASHED.lock().unwrap().remove(0);
+        no_dump(&record, &asked);
+        let given = Instant::now();
+        let ended = child.until("proc.ended");
+        assert_eq!(ended["exitCode"], "0x20550010");
+        assert_eq!(ended["endClass"], "nativeCrash");
+        // The process had the time to get its answer and end by itself.
+        assert!(given.elapsed() >= crate::crash::AFTER_ITS_DUMP);
+        drop(record);
+        child.end();
+    }
+
+    #[test]
+    fn a_child_that_hung_before_it_is_stuck_in_its_own_crash_is_ended_under_never() {
+        static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
+        let hooks = Hooks {
+            write_dump: whole_dumps(),
+            start_waiter: |child, record, shared| {
+                STARTED.lock().unwrap().push(record.clone());
+                start_waiter(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::start(hooks, "silent\n");
+        assert_eq!(child.until("proc.hang")["action"], "report");
+        child.until("crash.dumpWritten");
+        // The child runs on, so the record of the dump is written at once.
+        assert_eq!(child.first_record()["trigger"], "hangWatchdog");
+        // Then it crashes, and the server gives up the dump of the crash. No new verdict comes for the same silence.
+        let record = STARTED.lock().unwrap().remove(0);
+        no_dump(&record, &crashed(&record));
+        let ended = child.until("proc.ended");
+        assert_eq!(ended["exitCode"], "0x20550010");
+        assert_eq!(ended["endClass"], "nativeCrash");
+        drop(record);
+        child.end_with_one_start();
+    }
+
+    #[test]
+    fn a_child_under_a_debugger_is_not_ended_and_one_that_beats_then_gets_the_record_of_its_dump_at_once()
+     {
+        static DEBUGGER: AtomicBool = AtomicBool::new(false);
+        let hooks = Hooks {
+            write_dump: debugger_after_the_verdict(&DEBUGGER),
+            is_stopped: |_| {
+                DEBUGGER
+                    .load(Ordering::Relaxed)
+                    .then_some(Stopped::Debugger)
+            },
+            ..Hooks::default()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        assert_eq!(child.until("proc.hang")["action"], "end");
+        child.until("crash.dumpWritten");
+        looks_go_by(&looks, 4);
+        assert_eq!(child.all("proc.ended"), [json!(null); 0]);
+        // Its record waits for its end.
+        assert_eq!(child.records().len(), 0);
+        // It works again, so it is not to be ended any more, and the record cannot wait for an end in days.
+        child.command("beat");
+        child.until("proc.recovered");
+        let record = child.first_record();
+        assert_eq!(record["trigger"], "hangWatchdog");
+        assert_eq!(record.get("exitCode"), None);
+        assert_eq!(child.all("proc.ended"), [json!(null); 0]);
+        DEBUGGER.store(false, Ordering::Relaxed);
+        child.command("done");
+        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+        child.end();
+    }
+
+    /// A writer of whole dumps, and a debugger that is attached when the dump begins: after the verdict, so the watch does
+    /// not ask about it any more.
+    fn debugger_after_the_verdict(debugger: &'static AtomicBool) -> WriteDump {
+        let whole = whole_dumps();
+        Arc::new(
+            move |process: &Process, file: &fs::File, kind, is_stopped: &dyn Fn() -> bool| {
+                debugger.store(true, Ordering::Relaxed);
+                whole(process, file, kind, is_stopped)
+            },
+        )
+    }
+
+    #[test]
+    fn a_child_that_a_debugger_lets_go_has_half_its_limit_to_beat() {
+        static DEBUGGER: AtomicBool = AtomicBool::new(false);
+        let hooks = Hooks {
+            write_dump: debugger_after_the_verdict(&DEBUGGER),
+            is_stopped: |_| {
+                DEBUGGER
+                    .load(Ordering::Relaxed)
+                    .then_some(Stopped::Debugger)
+            },
+            ..Hooks::default()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        assert_eq!(child.until("proc.hang")["action"], "end");
+        child.until("crash.dumpWritten");
+        looks_go_by(&looks, 2);
+        DEBUGGER.store(false, Ordering::Relaxed);
+        // Without the time to beat, the first look after the debugger let it go would end it.
+        looks_go_by(&looks, 1);
+        child.command("beat");
+        child.until("proc.recovered");
+        assert_eq!(child.all("proc.ended"), [json!(null); 0]);
+        child.command("done");
+        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+        child.end();
+    }
+
+    #[test]
+    fn a_child_that_its_own_dump_still_holds_is_judged_again_and_ended() {
+        static HOLDING: AtomicBool = AtomicBool::new(false);
+        let (reader, writer) = io::pipe().unwrap();
+        let writer = Mutex::new(writer);
+        let hooks = Hooks {
+            // A dump of the process itself into a file that takes nothing and that does not stop when it is asked to: each
+            // write that is called off begins again. The hook below says that every thread of the process is held
+            // meanwhile, as Windows can hold them.
+            write_dump: Arc::new(
+                move |process: &Process, _: &fs::File, _, _: &dyn Fn() -> bool| {
+                    HOLDING.store(true, Ordering::Relaxed);
+                    let deadline = Instant::now() + LONG;
+                    while process.is_running().unwrap_or(false) && Instant::now() < deadline {
+                        let written =
+                            io::Write::write_all(&mut *writer.lock().unwrap(), &[0; 1 << 20]);
+                        if written.is_err() {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    HOLDING.store(false, Ordering::Relaxed);
+                    let failed = utai_supervise::Error {
+                        call: "MiniDumpWriteDump",
+                        os_error: 5,
+                        cleanup: vec![],
+                    };
+                    Err(failed.into())
+                },
+            ),
+            dump_limit: Duration::from_millis(500),
+            is_stopped: |_| {
+                HOLDING
+                    .load(Ordering::Relaxed)
+                    .then_some(Stopped::Suspended)
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        let first = child.until("proc.hang");
+        // It waited for its file, so the child gets another limit, after which it is judged again although it is held.
+        let ended = child.until("proc.ended");
+        assert_eq!(ended["pid"], first["pid"]);
+        assert_eq!(ended["endClass"], "hang");
+        assert_eq!(ended["exitCode"], "0x20550010");
+        let hangs = child.all("proc.hang");
+        assert_eq!(hangs.len(), 2, "{hangs:?}");
+        // Its end lets the dump return, once its file takes something.
+        drop(reader);
+        until("the dump holds it", || {
+            (!HOLDING.load(Ordering::Relaxed)).then_some(())
+        });
+        child.command("done");
+        let second = until("no second end", || child.all("proc.ended").get(1).cloned());
+        assert_eq!(second["f"]["endClass"], "cleanExit");
+        child.end();
+    }
+
+    #[test]
+    fn a_child_that_ends_by_itself_while_it_is_ended_is_no_failure() {
+        let hooks = Hooks {
+            write_dump: whole_dumps(),
+            // It ends by itself just before the call, which then fails.
+            end_hung: |process| {
+                process.terminate(7)?;
+                assert!(process.wait_until(Instant::now() + LONG)?);
+                Err(utai_supervise::Error {
+                    call: "TerminateProcess",
+                    os_error: 5,
+                    cleanup: vec![],
+                })
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        let ended = child.until("proc.ended");
+        assert_eq!(ended["exitCode"], "0x00000007");
+        assert_eq!(ended["endClass"], "errorExit");
+        assert_eq!(child.all("guardian.failed"), [json!(null); 0]);
+        child.command("done");
+        let second = until("no second end", || child.all("proc.ended").get(1).cloned());
+        assert_eq!(second["f"]["endClass"], "cleanExit");
+        assert_eq!(child.all("guardian.failed"), [json!(null); 0]);
+        assert!(!child.shared.failed.load(Ordering::Acquire));
+        child.end();
+    }
+
+    #[test]
+    fn a_start_waits_while_a_dump_is_written_and_says_how_long() {
+        let turns = Arc::new(Turns::default());
+        // The server writes a dump.
+        let dump = turns.urgent(Duration::ZERO).unwrap();
+        let hooks = Hooks {
+            turns: turns.clone(),
+            ..Hooks::default()
+        };
+        let held = Instant::now();
+        let child = Supervised::start(hooks, "done\n");
+        until("the start does not wait", || {
+            (turns.starts_held_up() > 0).then_some(())
+        });
+        // The start waits at least from here on.
+        let waits = Instant::now();
+        // It looks again and again meanwhile.
+        until("the start does not look again", || {
+            (turns.starts_held_up() > 10).then_some(())
+        });
+        assert_eq!(child.all("proc.started"), [json!(null); 0]);
+        let at_least = waits.elapsed().as_millis() as u64;
+        drop(dump);
+        let waited = child.until("proc.startWaited");
+        let held = held.elapsed().as_millis() as u64;
+        let waited_ms = waited["waitedMs"].as_u64().unwrap();
+        assert!(
+            (at_least..=held).contains(&waited_ms),
+            "{waited_ms} of {at_least} to {held}"
+        );
+        assert_eq!(waited["dumpOver"], true);
+        assert_eq!(waited.get("reason"), None);
+        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+        let events = child.events();
+        let at = |event| events.iter().position(|seen| seen == event).unwrap();
+        assert!(at("proc.startWaited") < at("proc.started"), "{events:?}");
+        let line = &child.all("proc.startWaited")[0];
+        assert_eq!(line["lvl"], "info");
+        // Its process was created while it held the turn.
+        assert_eq!(turns.created_while_held(), 1);
+        child.end();
+    }
+
+    #[test]
+    fn each_start_waits_from_when_it_was_due_and_is_prepared_once() {
+        let at = Duration::from_secs;
+        let mut starts = Starts::new(2);
+        assert!(starts.prepare(0));
+        assert!(!starts.prepare(0));
+        assert_eq!(starts.waited(0, at(1)), Duration::ZERO);
+        assert_eq!(starts.waited(0, at(4)), at(3));
+        // A restart becomes due first, and goes ahead after its own wait.
+        assert!(starts.prepare(1));
+        assert_eq!(starts.waited(1, at(5)), Duration::ZERO);
+        assert_eq!(starts.waited(1, at(7)), at(2));
+        assert!(starts.is_waiting());
+        starts.started(1);
+        assert!(!starts.is_waiting());
+        // The first one keeps what came before its turn, and waits anew.
+        assert!(!starts.prepare(0));
+        assert_eq!(starts.waited(0, at(8)), Duration::ZERO);
+        starts.none_due();
+        assert!(!starts.is_waiting());
+        starts.started(0);
+        // Its next start needs everything again.
+        assert!(starts.prepare(0));
+        assert!(starts.prepare(1));
+    }
+
+    #[test]
+    fn a_start_that_waited_in_vain_starts_all_the_same_and_says_so() {
+        let turns = Arc::new(Turns::default());
+        let dump = turns.urgent(Duration::ZERO).unwrap();
+        let hooks = Hooks {
+            turns: turns.clone(),
+            start_wait: Duration::from_millis(500),
+            ..Hooks::default()
+        };
+        let child = Supervised::start(hooks, "done\n");
+        let line = until("no start", || {
+            child.all("proc.startWaited").first().cloned()
+        });
+        assert_eq!(line["lvl"], "warn");
+        let fields = &line["f"];
+        assert!(fields["waitedMs"].as_u64().unwrap() >= 500);
+        assert_eq!(fields["dumpOver"], false);
+        assert_eq!(fields["reason"], "limit");
+        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
+        child.end();
+        drop(dump);
     }
 
     #[test]

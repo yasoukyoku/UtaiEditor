@@ -15,16 +15,18 @@ mod turns;
 mod voice;
 
 pub use limits::Uptime;
-pub use outside::{Hang, HangDump, Outside, WriteDump};
+pub use outside::{Hang, HangDump, Holding, Outside, WriteDump};
 pub use records::{Crashes, End, Ending, Say, Who};
-pub use requests::{Request, Requests};
+#[cfg(test)]
+pub use requests::{AFTER_ITS_DUMP, Outcome};
+pub use requests::{Failure, Request, Requests};
+pub use turns::{ForAStart, Turn, Turns};
 
 use crate::runtime::{Shared, error};
 use limits::{Repeats, Worker, pause};
 use minidumper::{Server, SocketName};
-use requests::Failure;
 use serde_json::json;
-use service::{Handler, Service, TURN_LIMIT};
+use service::{Handler, REQUEST_WITHIN, Service, TURN_LIMIT};
 use std::{
     ffi::OsStr,
     fs, io,
@@ -54,6 +56,8 @@ const _: () = assert!(
     TURN_LIMIT.as_millis() < DUMP_WAIT_MS as u128
         && DUMP_LIMIT.as_millis() > DUMP_WAIT_MS as u128
         && DUMP_LIMIT.as_millis() < HEARTBEAT_TIMEOUT_MS as u128
+        && requests::OPEN_AT_MOST.as_millis()
+            >= REQUEST_WITHIN.as_millis() + DUMP_LIMIT.as_millis()
 );
 /// How long the end of the guardian waits for the server's thread. The thread looks for its end every 10 ms.
 const STOP_LIMIT: Duration = Duration::from_secs(2);

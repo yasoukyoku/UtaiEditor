@@ -5,7 +5,7 @@ use crate::{
     exit_code_name,
     output::{DRAIN_GRACE, Output},
     quoting::command_line,
-    snapshot::{self, DumpError, DumpSource, Snapshot},
+    snapshot::{self, DumpChoice, DumpError, DumpKind, DumpSource, Snapshot},
     watch::Stopped,
 };
 use std::{
@@ -314,6 +314,11 @@ impl Job {
     ) -> Result<Child> {
         let mut command = command_line(&spec.exe, &spec.args)?;
         let exe = wide(spec.exe.as_os_str())?;
+        // SAFETY: Unnamed, not inheritable, reset by hand and not set: no pointer is passed.
+        let give_up = owned(
+            unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) },
+            "CreateEventW",
+        )?;
         if !spec.current_dir.is_absolute() {
             return Err(Error::invalid("absolute child current directory"));
         }
@@ -465,6 +470,7 @@ impl Job {
             output,
             role: spec.role.clone(),
             instance: spec.instance.clone(),
+            give_up,
         })
     }
 }
@@ -518,6 +524,22 @@ fn private_bytes(handle: &OwnedHandle) -> Result<u64> {
         return Err(Error::last("K32GetProcessMemoryInfo"));
     }
     Ok(memory.PrivateUsage as u64)
+}
+/// The bytes that the machine can still commit before it reaches its commit limit.
+fn commit_headroom() -> Result<u64> {
+    let mut performance = PERFORMANCE_INFORMATION {
+        cb: mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The buffer is live and its size is the one given.
+    if unsafe { K32GetPerformanceInfo(&mut performance, performance.cb) } == 0 {
+        return Err(Error::last("K32GetPerformanceInfo"));
+    }
+    // In pages.
+    let free = performance
+        .CommitLimit
+        .saturating_sub(performance.CommitTotal);
+    Ok((free as u64).saturating_mul(performance.PageSize as u64))
 }
 fn cleanup_start(handle: &OwnedHandle, mut error: Error) -> Error {
     if let Err(cleanup) = terminate(handle, 1) {
@@ -672,20 +694,25 @@ impl Process {
         let suspended = Snapshot::of_the_threads(&self.handle)?.is_suspended()?;
         Ok(suspended.then_some(Stopped::Suspended))
     }
-    /// Writes a dump into the file: the stacks and registers of the process, its modules and its handles. The process does
-    /// nothing for it and runs on meanwhile, because Windows writes what a snapshot has. As long as that exists, a clone of the
-    /// process is in its job and takes about as much memory as the process has for itself. If there can be no snapshot, the
-    /// dump is that of the process itself, which stands still until it is finished. The result says which it was, also when
-    /// the dump failed.
+    /// Writes a dump into the file: the stacks and registers of the process, its modules and its handles. Of
+    /// [`DumpKind::Snapshot`] the process does nothing for it and runs on meanwhile, because Windows writes what a snapshot
+    /// has. As long as that exists, a clone of the process is in its job and commits about as much memory as the process has
+    /// for itself. If there can be no snapshot, and always of [`DumpKind::Live`], the dump is that of the process itself,
+    /// which stands still until it is finished. The result says which it was, also when the dump failed.
     ///
     /// Windows asks `is_cancelled` again and again, but not while it waits for the file. This function must not run twice at
     /// the same time, because DbgHelp can do only one thing at a time.
     pub fn write_dump(
         &self,
         file: &File,
+        kind: DumpKind,
         is_cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<DumpSource, DumpError> {
-        snapshot::write_dump(&self.handle, self.pid, file, is_cancelled)
+        snapshot::write_dump(&self.handle, self.pid, file, kind, is_cancelled)
+    }
+    /// Which dump of this process to write now, by its private bytes and the commit headroom of the machine.
+    pub fn dump_choice(&self) -> DumpChoice {
+        DumpChoice::new(private_bytes(&self.handle).ok(), commit_headroom().ok())
     }
 }
 pub struct Child {
@@ -693,7 +720,15 @@ pub struct Child {
     output: Arc<Output>,
     role: String,
     instance: String,
+    /// Once set, [`Child::wait_exit`] no longer waits for a process that does not end.
+    give_up: OwnedHandle,
 }
+/// The error of [`Child::wait_exit`] after [`Child::give_up`]: ERROR_CANCELLED.
+pub const GIVEN_UP: Error = Error {
+    call: "WaitForMultipleObjects",
+    os_error: ERROR_CANCELLED,
+    cleanup: vec![],
+};
 #[derive(Debug)]
 pub struct EndReport {
     pub role: String,
@@ -731,19 +766,32 @@ impl Child {
             last_log_lines,
         })
     }
+    /// Ends a [`Child::wait_exit`] of another thread that waits for a process that does not end, and every later one.
+    pub fn give_up(&self) -> Result<()> {
+        // SAFETY: The event is held by this child.
+        if unsafe { SetEvent(self.give_up.as_raw_handle()) } == 0 {
+            return Err(Error::last("SetEvent"));
+        }
+        Ok(())
+    }
     /// Both steps of the end in one call. The guardian takes them one by one, with `wait_exit` and `report`.
     pub fn wait(self, session: impl FnOnce(Instant) -> bool) -> Result<EndReport> {
         self.report(self.wait_exit(), session)
             .map_err(|failure| failure.error)
     }
     /// Waits for the process alone and gives its exit code. What it wrote last can still be on its way, and a grandchild can
-    /// keep its output open.
+    /// keep its output open. After [`Child::give_up`] it gives [`GIVEN_UP`] instead, unless the process has ended by then.
     pub fn wait_exit(&self) -> Result<u32> {
-        // SAFETY: The child owns a reference to the original process handle.
-        if unsafe { WaitForSingleObject(self.process.handle.as_raw_handle(), INFINITE) }
-            != WAIT_OBJECT_0
-        {
-            return Err(Error::last("WaitForSingleObject"));
+        // The process comes first, so that an end wins over a give-up that comes at the same time.
+        let handles = [
+            self.process.handle.as_raw_handle(),
+            self.give_up.as_raw_handle(),
+        ];
+        // SAFETY: Both handles are held by this child and grant synchronization.
+        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) } {
+            WAIT_OBJECT_0 => {}
+            given_up if given_up == WAIT_OBJECT_0 + 1 => return Err(GIVEN_UP),
+            _ => return Err(Error::last("WaitForMultipleObjects")),
         }
         let mut code = 0;
         // SAFETY: The process has ended and the output points to a live DWORD.
@@ -1025,13 +1073,13 @@ mod tests {
         }
         let members = job.ids().unwrap().len();
         // Writes one dump and tells what the child did meanwhile, and how many processes were in the job.
-        let dump = |process: &Arc<Process>, cancel: bool| {
+        let dump_as = |process: &Arc<Process>, kind: DumpKind, cancel: bool| {
             let (process, watched, job) = (process.clone(), child.process.clone(), job.clone());
             let path = folder.join("child.dmp");
             let told = aside(move || {
                 let seen = std::cell::Cell::new(None);
                 let file = File::create(&path).unwrap();
-                let written = process.write_dump(&file, &|| {
+                let written = process.write_dump(&file, kind, &|| {
                     seen.set(Some((watched.stopped(), job.ids().unwrap().len())));
                     cancel
                 });
@@ -1041,6 +1089,8 @@ mod tests {
             });
             told.recv_timeout(Duration::from_secs(20)).unwrap()
         };
+        let dump =
+            |process: &Arc<Process>, cancel: bool| dump_as(process, DumpKind::Snapshot, cancel);
         let (written, seen, bytes) = dump(&child.process, false);
         assert_eq!(
             (written, seen),
@@ -1059,7 +1109,7 @@ mod tests {
         let told = aside(move || {
             let pass = std::cell::RefCell::new(None);
             let file = File::create(&path).unwrap();
-            let written = process.write_dump(&file, &|| {
+            let written = process.write_dump(&file, DumpKind::Snapshot, &|| {
                 pass.borrow_mut()
                     .get_or_insert_with(|| all.repair_error_modes().unwrap());
                 false
@@ -1097,6 +1147,14 @@ mod tests {
             (error.call, error.os_error),
             ("PssCaptureSnapshot dump", ERROR_ACCESS_DENIED)
         );
+        assert!(bytes.starts_with(b"MDMP") && bytes.len() > 10_000);
+        assert_eq!(child.process.stopped(), Ok(None));
+
+        // The dump of the process itself, as it was asked for: no clone in the job.
+        let (written, seen, bytes) = dump_as(&child.process, DumpKind::Live, false);
+        let suspended = Ok(Some(Stopped::Suspended));
+        assert_eq!(written, Ok(DumpSource::Live));
+        assert_eq!(seen, (suspended, members));
         assert!(bytes.starts_with(b"MDMP") && bytes.len() > 10_000);
         assert_eq!(child.process.stopped(), Ok(None));
 
@@ -1194,8 +1252,9 @@ mod tests {
         let told = aside(move || {
             let create = |name: &str| File::create(dumps.join(name)).unwrap();
             let read = |name: &str| std::fs::read(dumps.join(name)).unwrap();
-            let snapshot = process.write_dump(&create("snapshot.dmp"), &|| false);
-            let of_itself = itself.write_dump(&create("itself.dmp"), &|| false);
+            let kind = DumpKind::Snapshot;
+            let snapshot = process.write_dump(&create("snapshot.dmp"), kind, &|| false);
+            let of_itself = itself.write_dump(&create("itself.dmp"), kind, &|| false);
             let file = create("memory.dmp");
             // SAFETY: The process and the file are held, and nothing else is passed.
             let memory = unsafe {
@@ -1295,12 +1354,9 @@ mod tests {
         // The end to write stays open and unused.
         let read = owned(read, "CreatePipe").unwrap();
         let _write = owned(write, "CreatePipe").unwrap();
-        let (tell, reading) = std::sync::mpsc::channel();
-        for handle in [read, client] {
-            let tell = tell.clone();
+        let readers = [read, client].map(|handle| {
             std::thread::spawn(move || {
                 let (mut byte, mut got) = (0u8, 0);
-                tell.send(()).unwrap();
                 // SAFETY: The handle is owned by this thread, and the buffer is live. Nobody writes, so this never returns.
                 unsafe {
                     ReadFile(
@@ -1311,28 +1367,77 @@ mod tests {
                         ptr::null_mut(),
                     )
                 };
-            });
+            })
+        });
+        // Well before the parent stops waiting for the line.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !readers
+            .iter()
+            .all(|reader| waits_in_a_read(reader.as_raw_handle()))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the threads do not wait in ReadFile"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
-        for _ in 0..2 {
-            reading.recv().unwrap();
-        }
-        // Time to get into the call.
-        std::thread::sleep(Duration::from_millis(500));
         println!("reading");
         std::thread::sleep(Duration::from_secs(60));
     }
-    #[test]
-    fn a_snapshot_does_not_wait_for_threads_that_wait_for_a_read() {
-        let folder =
-            std::env::temp_dir().join(format!("supervise dump read {}", std::process::id()));
+    /// Whether the thread stands in the call of the kernel in `NtReadFile`, in which a synchronous `ReadFile` waits. Its
+    /// registers say so; the thread is held for the moment in which they are read.
+    #[cfg(target_arch = "x86_64")]
+    fn waits_in_a_read(thread: std::os::windows::io::RawHandle) -> bool {
+        use windows_sys::Win32::System::{
+            Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, GetThreadContext},
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Threading::{ResumeThread, SuspendThread},
+        };
+        /// The context of x86_64 lies on 16 bytes.
+        #[repr(C, align(16))]
+        struct Aligned(CONTEXT);
+        let ntdll = wide(OsStr::new("ntdll.dll")).unwrap();
+        // SAFETY: ntdll is in every process, and both names are live and NUL-terminated.
+        let read = unsafe {
+            GetProcAddress(
+                GetModuleHandleW(ntdll.as_ptr()),
+                c"NtReadFile".as_ptr().cast(),
+            )
+        };
+        let read = read.expect("GetProcAddress NtReadFile") as usize;
+        // SAFETY: CONTEXT is plain data, for which zeros are a value.
+        let mut context: Aligned = unsafe { std::mem::zeroed() };
+        context.0.ContextFlags = CONTEXT_CONTROL_AMD64;
+        // SAFETY: The handle of a thread that std started in this process has every right.
+        assert_ne!(unsafe { SuspendThread(thread) }, u32::MAX);
+        // SAFETY: As above; the context is live and aligned, and its flags ask only for the registers of control.
+        let got = unsafe { GetThreadContext(thread, &mut context.0) };
+        // SAFETY: As above.
+        assert_ne!(unsafe { ResumeThread(thread) }, u32::MAX);
+        assert_ne!(got, 0, "GetThreadContext");
+        // The stub of the system call is a few bytes long, and a thread that waits in the kernel stands right after it.
+        (read..read + 0x20).contains(&(context.0.Rip as usize))
+    }
+    /// Elsewhere the registers are not read, and the thread has time to get into the call.
+    #[cfg(not(target_arch = "x86_64"))]
+    fn waits_in_a_read(_: std::os::windows::io::RawHandle) -> bool {
+        std::thread::sleep(Duration::from_millis(500));
+        true
+    }
+    /// Writes a dump of this kind of a child whose threads wait in a synchronous read of a pipe that nobody writes.
+    fn dump_of_one_that_reads(
+        kind: DumpKind,
+        name: &str,
+    ) -> Option<std::result::Result<DumpSource, DumpError>> {
+        let folder = std::env::temp_dir().join(format!("supervise {name} {}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
         let test = "process::tests::reads_what_never_comes_as_a_child";
         let child = test_as_a_child(&job, &folder, test, &[], Environment::default(), "reading");
         let file = File::create(folder.join("child.dmp")).unwrap();
         let process = child.process.clone();
-        let told = aside(move || process.write_dump(&file, &|| false));
-        let written = told.recv_timeout(Duration::from_secs(20));
+        let told = aside(move || process.write_dump(&file, kind, &|| false));
+        let written = told.recv_timeout(Duration::from_secs(20)).ok();
         // Its end also ends a dump that waits.
         drop(job);
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -1340,7 +1445,65 @@ mod tests {
         let _ = told.recv_timeout(Duration::from_secs(20));
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);
-        assert_eq!(written, Ok(Ok(DumpSource::Snapshot)));
+        written
+    }
+    #[test]
+    fn a_snapshot_does_not_wait_for_threads_that_wait_for_a_read() {
+        let written = dump_of_one_that_reads(DumpKind::Snapshot, "dump read");
+        assert_eq!(written, Some(Ok(DumpSource::Snapshot)));
+    }
+    #[test]
+    fn a_live_dump_does_not_wait_for_threads_that_wait_for_a_read() {
+        let written = dump_of_one_that_reads(DumpKind::Live, "live dump read");
+        assert_eq!(written, Some(Ok(DumpSource::Live)));
+    }
+    #[test]
+    fn a_dump_is_chosen_by_what_can_be_read_of_the_process_and_the_machine() {
+        let folder = std::env::temp_dir().join(format!("supervise choice {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let test = "process::tests::waits_as_a_child";
+        let child = test_as_a_child(&job, &folder, test, &[], Environment::default(), "running");
+        let choice = child.process.dump_choice();
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(child.process.wait_until(deadline).unwrap());
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+        let bytes = choice.private_bytes.unwrap();
+        let headroom = choice.commit_headroom.unwrap();
+        assert!(bytes > 0 && headroom > 0, "{choice:?}");
+        assert_eq!(choice, DumpChoice::new(Some(bytes), Some(headroom)));
+    }
+    #[test]
+    fn a_wait_for_a_process_that_does_not_end_can_be_given_up_but_not_its_end() {
+        let folder = std::env::temp_dir().join(format!("supervise give up {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let test = "process::tests::waits_as_a_child";
+        let child = test_as_a_child(&job, &folder, test, &[], Environment::default(), "running");
+        let child = Arc::new(child);
+        let waiting = {
+            let child = child.clone();
+            let (tell, told) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tell.send(child.wait_exit()));
+            told
+        };
+        assert!(waiting.recv_timeout(Duration::from_millis(300)).is_err());
+        child.give_up().unwrap();
+        assert_eq!(
+            waiting.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Err(GIVEN_UP)
+        );
+        assert_eq!(child.wait_exit(), Err(GIVEN_UP));
+        assert!(child.process.is_running().unwrap());
+        // Once it has ended, its end counts.
+        child.process.terminate(7).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(child.process.wait_until(deadline).unwrap());
+        assert_eq!(child.wait_exit(), Ok(7));
+        drop((child, job));
+        let _ = std::fs::remove_dir_all(&folder);
     }
     #[test]
     fn a_process_outside_the_job_keeps_its_error_mode() {

@@ -29,3 +29,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Where a thread of a test program waits.
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
