@@ -75,8 +75,8 @@ External facts as of 2026-12:
 14. Each Python worker is created suspended, assigned to the guardian's kill-on-close Job Object, which allows no breakaway (ADR-0002), and then resumed. Grandchildren, such as DataLoader workers, stay in the job. Whether each worker also gets a nested job of its own is open in ADR-0002.
 15. Dedicated threads drain each worker's stdout and stderr into rolling log files at all times. The protocol and the heartbeat travel on named pipes, never on stdout (ADR-0003 item 4).
 16. The first line of the bootstrap enables faulthandler, writing to the worker's log file. The bootstrap then installs sys.excepthook, threading.excepthook and sys.unraisablehook.
-17. Python workers report liveness by heartbeat, on the transport of item 15 and ADR-0003 (whether heartbeats get a dedicated channel is open in ADR-0003); hang handling and the heartbeat values follow ADR-0013.
-18. Every Python worker end is classified into one of the five process-end classes of ADR-0013; for a Python error, the traceback arrives over the protocol.
+17. Python workers report liveness by heartbeat, on the transport of item 15 and ADR-0003 (whether heartbeats get a dedicated channel is open in ADR-0003); hang handling follows ADR-0028 and the heartbeat values ADR-0013.
+18. Every Python worker end is classified into one of the process-end classes of ADR-0028; for a Python error, the traceback arrives over the protocol.
 19. File errors during download, extraction and install keep "cannot read" separate from "corrupt", show the OS error code, retry a bounded number of times and name antivirus software as a possible cause.
 
 ## Consequences

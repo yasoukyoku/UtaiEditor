@@ -619,7 +619,9 @@ fn each_check_of_the_crash_matrix_fails_when_its_expectation_is_wrong() {
                     expected.ends[0].1.exit = 0xC000_0374
                 }),
                 ("CELL_EXIT", |expected| expected.guardian = 1),
-                ("CELL_CLASS", |expected| expected.ends[0].1.class = None),
+                ("CELL_CLASS", |expected| {
+                    expected.ends[0].1.class = "errorExit"
+                }),
                 ("CELL_CLASS", |expected| expected.ends[0].1.name = "unknown"),
                 ("CELL_DUMP", |expected| {
                     if let Leaves::Dumps { code, .. } = &mut expected.ends[0].1.leaves {

@@ -50,6 +50,7 @@ pub struct Who {
 pub struct End {
     /// `None`: Windows did not tell it.
     pub exit_code: Option<u32>,
+    /// `None` without an exit code: such an end has no class.
     pub class: Option<EndClass>,
     /// Whether the process could reach a dump server around its end.
     pub served: bool,
@@ -122,8 +123,8 @@ impl Crashes {
         say: Say<'_>,
     ) -> Ending {
         // The callback runs only in a crash, whatever code the process then ends with. But another process can have sent a
-        // request that did not pass the check.
-        if requests.iter().any(|request| {
+        // request that did not pass the check. An end without a code has no class, also that of a process that crashed.
+        if end.exit_code.is_some() && requests.iter().any(|request| {
             request.announcement.trigger == Trigger::CrashHandler
                 && !matches!(request.outcome, Outcome::Refused(why) if why != Refusal::ProcessEnded)
         }) {
@@ -375,11 +376,13 @@ mod tests {
             ),
         ];
         let tail = ["last line".to_owned()];
-        let ending = crashes.ended(&who(), end(101, None), &requests, &[], &tail, &folder.say());
-        assert_eq!(ending.class, None);
+        let panicked = end(101, Some(EndClass::NativeCrash));
+        let ending = crashes.ended(&who(), panicked, &requests, &[], &tail, &folder.say());
+        assert_eq!(ending.class, Some(EndClass::NativeCrash));
         assert_eq!(ending.dump_path, Some(crashes.files.folder().join(&dump)));
         assert_eq!(ending.no_dump_reason, None);
         assert_eq!(folder.own_lines(), [json!(null); 0]);
+        // The panic that ended it has its record, so the end has no other.
         let records = records(&crashes);
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].0, dump.replace(".dmp", ".json"));
@@ -387,9 +390,9 @@ mod tests {
             records[0].1,
             json!({
                 "role": "a role", "instance": "first", "pid": 7, "processStartTime": "9",
-                "exitCode": "0x00000065", "exitCodeName": "unknown", "exceptionCode": "0x20550020",
-                "trigger": "panicHook", "panicMessage": "the text", "logTail": ["last line"], "dumpFile": dump,
-                "dumpBytes": 2,
+                "exitCode": "0x00000065", "exitCodeName": "RUST_PANIC_EXIT", "endClass": "nativeCrash",
+                "exceptionCode": "0x20550020", "trigger": "panicHook", "panicMessage": "the text",
+                "logTail": ["last line"], "dumpFile": dump, "dumpBytes": 2,
             })
         );
         assert_eq!(records[1].1["noDumpReason"], "refused");
@@ -404,10 +407,15 @@ mod tests {
         let folder = Folder::new();
         let crashes = Crashes::new(folder.path.join("crash"), true);
         let before = filetime(SystemTime::now());
-        for (code, class) in [(0, Some(EndClass::SilentExit)), (7, None), (1, None)] {
-            let end = end(code, class.clone());
+        for (code, class) in [
+            (0, EndClass::SilentExit),
+            (7, EndClass::ErrorExit),
+            (1, EndClass::ErrorExit),
+            (0xC000_0354, EndClass::ErrorExit),
+        ] {
+            let end = end(code, Some(class.clone()));
             let ending = crashes.ended(&who(), end, &[], &[], &[], &folder.say());
-            assert_eq!(ending.class, class);
+            assert_eq!(ending.class, Some(class));
             assert_eq!((ending.dump_path, ending.no_dump_reason), (None, None));
         }
         assert!(!crashes.files.folder().exists());
@@ -451,8 +459,9 @@ mod tests {
             outcome: Outcome::Interrupted(failure),
         };
         // Somebody ended it, which is no crash.
-        let ending = crashes.ended(&who(), end(1, None), &[], &[ends], &[], &folder.say());
-        assert_eq!(ending.class, None);
+        let killed = end(1, Some(EndClass::ErrorExit));
+        let ending = crashes.ended(&who(), killed, &[], &[ends], &[], &folder.say());
+        assert_eq!(ending.class, Some(EndClass::ErrorExit));
         assert_eq!((ending.dump_path, ending.no_dump_reason), (None, None));
         let records = records(&crashes);
         let records: Vec<_> = records.iter().map(|(_, record)| record).collect();
@@ -465,8 +474,9 @@ mod tests {
                 }),
                 &json!({
                     "role": "a role", "instance": "first", "pid": 7, "processStartTime": "9",
-                    "exitCode": "0x00000001", "exitCodeName": "unknown", "trigger": "hangWatchdog",
-                    "logTail": [], "noDumpReason": "interrupted", "noDumpDetail": "test failed: os error 5",
+                    "exitCode": "0x00000001", "exitCodeName": "unknown", "endClass": "errorExit",
+                    "trigger": "hangWatchdog", "logTail": [], "noDumpReason": "interrupted",
+                    "noDumpDetail": "test failed: os error 5",
                 }),
             ]
         );
@@ -530,6 +540,27 @@ mod tests {
         assert_eq!(records[1].1["noDumpReason"], "interrupted");
         assert_eq!(records[2].1["noDumpReason"], "interrupted");
         assert_eq!(records[2].1["noDumpDetail"], "processEnded");
+    }
+
+    #[test]
+    fn an_end_without_a_code_has_no_class_also_after_a_crash() {
+        let folder = Folder::new();
+        let crashes = Crashes::new(folder.path.join("crash"), true);
+        let request = request(Trigger::CrashHandler, this_moment(), Outcome::Accepted);
+        // The guardian no longer waits for the process, or could not read its code.
+        let end = End {
+            exit_code: None,
+            class: None,
+            served: true,
+        };
+        let ending = crashes.ended(&who(), end, &[request], &[], &[], &folder.say());
+        assert_eq!(ending.class, None);
+        // Its record has neither.
+        let records = records(&crashes);
+        assert_eq!(records.len(), 1);
+        for field in ["exitCode", "endClass"] {
+            assert_eq!(records[0].1.get(field), None, "{field}");
+        }
     }
 
     #[test]

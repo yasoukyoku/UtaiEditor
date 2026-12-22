@@ -746,12 +746,12 @@ impl Supervision<'_> {
         let (exit_code, class, log_tail) = match &report {
             Ok(report) => (
                 Some(report.exit_code),
-                &report.end_class,
+                Some(report.end_class.clone()),
                 &report.last_log_lines,
             ),
             Err(failure) => (
                 failure.exit_code,
-                &failure.end_class,
+                failure.end_class.clone(),
                 &failure.last_log_lines,
             ),
         };
@@ -766,7 +766,7 @@ impl Supervision<'_> {
             &|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code);
         let end = End {
             exit_code,
-            class: class.clone(),
+            class,
             served,
         };
         let Ending {
@@ -1045,6 +1045,8 @@ mod tests {
         assert_eq!(broken["lvl"], "error");
         assert_eq!(broken["f"]["error"]["params"]["call"], "child waiter");
         assert_eq!(broken["f"].get("exitCode"), None);
+        // It crashed, and still an end without a code has no class.
+        assert_eq!(broken["f"].get("endClass"), None);
         let started = std::mem::take(&mut *STARTED.lock().unwrap());
         assert_eq!(started.len(), 4);
         let unwatched = ["refused", "broken"];

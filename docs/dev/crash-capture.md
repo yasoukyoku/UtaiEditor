@@ -162,8 +162,9 @@ The request has a connection of its own, so the waiting connection stays for a c
 crash-handler's `simulate_exception`, which would run the callback.
 
 The other threads run on while the hook waits, and the end of the process would take the dump away. So core and audio,
-when their work ends in that time, wait for the hook. A panic that ends the process still ends it, with 101. Shell A does
-not wait: if its main window closes in that time, the dump is lost.
+when their work ends in that time, wait for the hook. A panic that ends the process still ends it, with 101
+(`RUST_PANIC_EXIT`), which is a crash ([guardian.md](guardian.md)). Shell A does not wait: if its main window closes in
+that time, the dump is lost.
 
 `report_cleaned_panics` is `report_panics` for a process that keeps something out of the texts. Shell A takes the text of
 Windows out, which is in the language of the user, so it is neither in the shell's log nor in the announcement.
@@ -259,12 +260,12 @@ These get a record:
 
 - every request that the check found to be that of a process of this guardian, whether it left a dump, failed or was
   refused;
-- every end with a crash code ([guardian.md](guardian.md)) that no request belongs to;
+- every end with a crash code ([guardian.md](guardian.md)), 101 of a panic among them, that no request belongs to;
 - every [dump of a process that hangs](#the-dump-of-a-process-that-hangs), whether it was written or not.
 
-Any other end gets none. A request with a wrong start time is in the record of the child that has the announced pid. A
-request that names neither a child nor another process of the job is only in the log. A process can ask without end, so
-only 16 of its refused requests get a record (`REFUSED_MAX`).
+Any other end gets none, an `errorExit` among them. A request with a wrong start time is in the record of the child that
+has the announced pid. A request that names neither a child nor another process of the job is only in the log. A process
+can ask without end, so only 16 of its refused requests get a record (`REFUSED_MAX`).
 
 The guardian writes the records of a child when it has ended, so that its exit code and its last lines are in them. A
 dump that is still being written gets two more seconds. A child that runs on after a panic would make its record wait for
@@ -276,7 +277,7 @@ the end otherwise.
 
 `proc.ended` has `noDumpReason` if the process ended with a crash that left no dump. The request that belongs to an end is
 that of the crash callback. Without one it is a panic of the last seconds, but only if the exit code can be that of a
-panic: not 0, and of the crash codes only that of a fast-fail. Any other crash is one of its own.
+panic: not 0, and of the crash codes only 101 and that of a fast-fail. Any other crash is one of its own.
 
 `dumpPath` in `proc.ended` is the dump of the crash callback or, without one, the last dump of a panic. That panic can be
 days older than the end, so `dumpPath` can stand beside a `noDumpReason`, and in the line of a process that ended in

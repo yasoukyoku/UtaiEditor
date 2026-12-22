@@ -342,8 +342,8 @@ fn classes(expected: &Expected, evidence: &Evidence) -> Outcome {
             format!("{name} of class {}", class.unwrap_or("none"))
         };
         let is = say(name, class);
-        if (name, class) != (end.name, end.class) {
-            let wanted = say(end.name, end.class);
+        if (name, class) != (end.name, Some(end.class)) {
+            let wanted = say(end.name, Some(end.class));
             return Err(Finding(format!("{instance} is {is}, expected {wanted}")));
         }
         seen.push(format!("{instance} is {is}"));

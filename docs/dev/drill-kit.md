@@ -852,15 +852,15 @@ leaves each crash to Windows (ADR-0027).
 
 | Cells | What they show |
 | --- | --- |
-| `accessViolation`, `stackOverflow`, `stackOverflowThread`, `heapCorruption`, `abort`, `purecall`, `invalidParameter`, `cppRaised`, `cppRethrown`, `cppTyped`, `panic` | one dump with its record |
+| `accessViolation`, `stackOverflow`, `stackOverflowThread`, `heapCorruption`, `abort`, `purecall`, `invalidParameter`, `cppRaised`, `cppRethrown`, `cppTyped`, `panic` | one dump with its record; the end is a `nativeCrash`, that of `panic` with 101 (`RUST_PANIC_EXIT`) |
 | `fastFail`, `rustAbort` | no code of the process runs any more, so there is no dump, and the record says `notRequested` |
 | `missingDll` | Windows cannot start the program; the record says `notStarted` |
 | `requestDumps` | a process that lives on gets each of its three dumps |
 | `noClient` | an access violation without the client leaves no dump, so the dumps of the other cells come from it |
-| `exitOne`, `endDefault`, `endOwnCode` | exit code 1 and `diag.kill` with its default code and with 0xE0000001 are no crashes and leave nothing |
+| `exitOne`, `endDefault`, `endOwnCode` | exit code 1 and `diag.kill` with its default code and with 0xE0000001 are no crashes but `errorExit`, and leave nothing |
 | `guardianAccessViolation`, `guardianFastFail`, `guardianEnded` | the guardian crashes (`diag.inject`) after it has written a dump, or is ended through its handle while it writes dumps; its job ends a second child that does not notice this by itself; another start in the same root puts the crash folder in order, says so in its log and works |
 | `longRoot` | in a root that is too long for the socket the app still runs, and the record of a crash says `noChannel` |
-| `product` | core and the audio engine with null output start, are ready and are ended by the guardian; each logs how it is prepared for a crash |
+| `product` | core and the audio engine with null output start, are ready and are ended by the guardian with the default code of `diag.kill` (`errorExit`); each logs how it is prepared for a crash |
 
 Each start of a guardian is judged by these checks:
 

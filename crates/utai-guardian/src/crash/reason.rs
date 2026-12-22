@@ -2,7 +2,7 @@
 //! Why a crash has no dump. Both functions ask nobody: they decide from what is known, so tables can test them.
 use super::requests::{Outcome, Refusal, Request};
 use utai_crash_format::{DumpAbsence, Trigger};
-use utai_supervise::{FAST_FAIL, is_crash, never_started};
+use utai_supervise::{FAST_FAIL, RUST_PANIC_EXIT, is_crash, never_started};
 
 /// Why there is no dump. `None`: there is one, or nothing crashed.
 ///
@@ -38,10 +38,11 @@ pub fn request_of_the_end(requests: &[Request], exit_code: Option<u32>) -> Optio
             .rfind(|request| matches!(request.outcome, Outcome::Written { .. }))
             .or_else(|| of_these().next_back())
     };
-    // A panic can end the process with a code of the program, but not with that of success, or, if it cannot unwind, with a
-    // fast-fail. Every other crash is one of its own, and so is whatever comes long after a panic.
-    let may_be_a_panic =
-        exit_code.is_none_or(|code| code == FAST_FAIL || code != 0 && !is_crash(code));
+    // A panic can end the process with the code of a panic or another code of the program, but not with that of success, or,
+    // if it cannot unwind, with a fast-fail. Every other crash is one of its own, and so is whatever comes long after a panic.
+    let may_be_a_panic = exit_code.is_none_or(|code| {
+        code == RUST_PANIC_EXIT || code == FAST_FAIL || code != 0 && !is_crash(code)
+    });
     last(|request| request.announcement.trigger == Trigger::CrashHandler).or_else(|| {
         may_be_a_panic
             .then(|| last(|request| !request.recorded))
@@ -112,6 +113,28 @@ mod tests {
                 NotRequested,
                 (None, Some(FAST_FAIL), true),
                 (None, Some(0), true),
+                None,
+            ),
+            // A panic that ended a program without a hook for dumps, and a program that gave up.
+            (
+                NotRequested,
+                (None, Some(RUST_PANIC_EXIT), true),
+                (None, Some(1), true),
+                None,
+            ),
+            // A crash, and a process whose debugger ended.
+            (
+                NotRequested,
+                (None, crash, true),
+                (None, Some(0xC000_0354), true),
+                None,
+            ),
+            // Crashpad could not write the crash of a web engine, and a code next to the codes with which Crashpad ends a
+            // process (0xFFFF7001 to 0xFFFF7003) that is none of them.
+            (
+                NotRequested,
+                (None, Some(0xFFFF_7001), true),
+                (None, Some(0xFFFF_7000), true),
                 None,
             ),
             // The loader ended a process, and it had sent a request that was refused: so it did run.

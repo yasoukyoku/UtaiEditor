@@ -116,8 +116,8 @@ class ProcEnded(TypedDict):
     lastLogLines: list[str]
     taskId: NotRequired[str]
     error: NotRequired[ErrorObject]
-# Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
-EndClass = Literal['cleanExit', 'pythonError', 'nativeCrash', 'hang', 'silentExit']
+# Candidate: The six end classes of ADR-0028 item 1; errorExit is an exit code that is neither 0 nor a crash. Wire labels are settled by exit-classification measurements.
+EndClass = Literal['cleanExit', 'pythonError', 'nativeCrash', 'hang', 'silentExit', 'errorExit']
 # Candidate: Settled by process supervision and restart measurements.
 Lifecycle = Literal['Spawned', 'InJob', 'Running', 'Ready', 'ShuttingDown', 'Ended']
 # Candidate: Settled by process supervision and restart measurements.

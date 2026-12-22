@@ -396,7 +396,8 @@
         },
         "endClass": {
           "type": "EndClass",
-          "optional": true
+          "optional": true,
+          "note": "Absent when exitCode is absent: an end without an exit code has no class. Every end with an exit code has one."
         },
         "dumpPath": {
           "type": "string",
@@ -434,10 +435,11 @@
         "pythonError",
         "nativeCrash",
         "hang",
-        "silentExit"
+        "silentExit",
+        "errorExit"
       ],
       "candidate": true,
-      "note": "Wire labels for the five established end classes are settled by exit-classification measurements."
+      "note": "The six end classes of ADR-0028 item 1; errorExit is an exit code that is neither 0 nor a crash. Wire labels are settled by exit-classification measurements."
     },
     "Lifecycle": {
       "kind": "enum",

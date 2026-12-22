@@ -288,9 +288,8 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
         assert_eq!(record["trigger"], dumped["trigger"]);
         assert_eq!(record["exceptionCode"], dumped["exceptionCode"]);
         assert_eq!(record["dumpFile"], dumped["file"]);
-        // A program that panics chooses its code itself.
-        let class = (instance != "panic").then_some("nativeCrash");
-        assert_eq!(record.get("endClass").and_then(Value::as_str), class);
+        // A program that panics ends with the code of a panic, which is a crash as well.
+        assert_eq!(record["endClass"], "nativeCrash", "{instance}");
         assert_eq!(dumped["processStartTime"], child["processStartTime"]);
         let facts = dump(&app, &dumped);
         assert_eq!(facts.thread_id, Some(thread), "{instance}");
@@ -543,7 +542,11 @@ fn runs_without_dumps(app: &App, test: &Test) -> Value {
     }
     assert_eq!(socket_variable(app), None);
     assert_eq!(events(&lines, "proc.ended").len(), 2);
-    assert_eq!(crash_files(app), BTreeSet::new());
+    // No dump: the panic, which ended its process, has only a record that says why.
+    assert_eq!(crash_files(app).len(), 1);
+    let record = only_record(app, "panic");
+    assert_eq!(record["noDumpReason"], "noChannel");
+    assert_eq!(record["endClass"], "nativeCrash");
     error
 }
 
@@ -781,12 +784,14 @@ fn each_reason_comes_from_a_real_end_and_a_close_one_gives_another_answer() {
         assert_eq!(found, absence, "{instance}");
         assert_eq!(record["endClass"], "nativeCrash", "{instance}");
     }
+    // The panics have their records, and the end that the last of them caused has none of its own.
     let panics = records(&app, "panics");
     assert_eq!(panics.len(), 5);
     for (number, record) in panics.iter().enumerate() {
         assert_eq!(record.get("dumpFile").is_some(), number < 4);
         assert_eq!(record["exitCode"], "0x00000065");
-        assert_eq!(record.get("endClass"), None);
+        assert_eq!(record["exitCodeName"], "RUST_PANIC_EXIT");
+        assert_eq!(record["endClass"], "nativeCrash");
     }
     assert_eq!(panics[4]["noDumpReason"], "refused");
     assert_eq!(panics[4]["noDumpDetail"], "panicLimit");
@@ -832,11 +837,13 @@ fn a_crash_in_a_run_without_a_server_has_a_record() {
         ("av", "noChannel"),
         ("fast", "noChannel"),
         ("loader", "notStarted"),
+        // Nobody heard the request of the panic that ended it.
+        ("panic", "noChannel"),
     ] {
-        assert_eq!(only_record(&app, instance)["noDumpReason"], reason);
+        let record = only_record(&app, instance);
+        assert_eq!(record["noDumpReason"], reason, "{instance}");
+        assert_eq!(record["endClass"], "nativeCrash", "{instance}");
     }
-    // Its end is no crash, and nobody heard its request.
-    assert_eq!(records(&app, "panic"), [json!(null); 0]);
     app.cleanup();
 }
 

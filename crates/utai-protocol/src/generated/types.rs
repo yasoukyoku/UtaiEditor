@@ -296,7 +296,7 @@ pub struct ProcEnded {
     #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
 }
-/// Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
+/// Candidate: The six end classes of ADR-0028 item 1; errorExit is an exit code that is neither 0 nor a crash. Wire labels are settled by exit-classification measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EndClass {
     #[serde(rename = "cleanExit")]
@@ -309,6 +309,8 @@ pub enum EndClass {
     Hang,
     #[serde(rename = "silentExit")]
     SilentExit,
+    #[serde(rename = "errorExit")]
+    ErrorExit,
 }
 /// Candidate: Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
