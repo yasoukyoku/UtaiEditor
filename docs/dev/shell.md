@@ -160,7 +160,9 @@ python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNT
 
 `WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, stops, exports,
 opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). Only that choice and what the page
-says about the settings are translated; the rest of the page is English. Then start everything with
+says about the settings are translated; the rest of the page is English. `WORK/log-page` gives the log test page
+(`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start
+([logs.md](logs.md#reading)); it is English. Then start everything with
 `ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to `ROOT/logs/`. Closing the window ends only the
 shell so far: the guardian, core and audio stay until the guardian is ended, which ends them too. The shell can also be
 started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables above. Start the root once through the guardian

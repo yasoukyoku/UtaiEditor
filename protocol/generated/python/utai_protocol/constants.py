@@ -44,9 +44,9 @@ CLOCK_REPEAT_HZ = 20
 CLOCK_READ_ATTEMPTS = 3
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 LOG_ROTATION_BYTES = 16777216
-# Candidate: The most bytes of a line of a JSON log without its end; a longer line loses its long fields. Settled by the first log page.
+# Candidate: The most bytes of a line of a JSON log without its end; a longer line loses its long fields. Settled by a run of the log test page in both shells.
 LOG_LINE_MAX_BYTES = 262144
-# Candidate: The most that maxBytes of log.read counts. Settled by the first log page.
+# Candidate: The most that maxBytes of log.read counts. Settled by a run of the log test page in both shells.
 LOG_READ_MAX_BYTES = 65536
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 CRASH_SOCKET_MAX_BYTES = 107

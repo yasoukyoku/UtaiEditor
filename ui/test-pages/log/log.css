@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+body {
+  margin: 0;
+  background: var(--c-pane-rest);
+  color: var(--c-text-primary);
+  font-family: var(--f-family-ui);
+}
+
+.log {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 24px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.log button {
+  padding: 6px 12px;
+  border: 1px solid var(--c-border-default);
+  background: var(--c-surface-control);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.log button:hover {
+  background: var(--c-surface-hover);
+}
+
+.log button[aria-pressed="true"],
+.lines button[aria-current="true"] {
+  background: var(--c-surface-selected);
+}
+
+.log button[aria-disabled="true"] {
+  color: var(--c-text-disabled);
+}
+
+.log :focus-visible {
+  outline: 2px solid var(--c-border-focus);
+}
+
+.hint {
+  margin: 0;
+  color: var(--c-text-muted);
+}
+
+.run h2 {
+  margin: 0 0 4px;
+  font-size: var(--f-size-body);
+  font-weight: var(--f-weight-strong);
+}
+
+/* A path and a raw line have no spaces to break at. */
+.reading {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.reading span {
+  color: var(--c-text-muted);
+}
+
+.lines {
+  container: lines / inline-size;
+  max-height: 60vh;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  font-family: var(--f-family-mono);
+}
+
+.lines .file {
+  padding: 8px 0 4px;
+  color: var(--c-text-muted);
+}
+
+.lines button {
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+}
+
+/* Inside, so that the list, which scrolls, does not clip the ring. */
+.lines button:focus-visible {
+  outline-offset: -2px;
+}
+
+.lines button.event {
+  display: grid;
+  grid-template-columns: 30ch 6ch 10ch 28ch minmax(0, 1fr);
+  gap: 8px;
+}
+
+.lines button.event > span {
+  overflow-wrap: anywhere;
+}
+
+/* Where the five columns do not fit, as at 200 % zoom, the time, level and role share a row, and the event and its
+   message have a row each, so that the list needs no scrolling sideways. */
+@container lines (width < 60em) {
+  .lines button.event {
+    grid-template-columns: minmax(0, 30ch) 6ch minmax(0, 1fr);
+    gap: 0 8px;
+  }
+
+  .lines button.event > span:nth-child(n + 4) {
+    grid-column: 1 / -1;
+  }
+}
+
+.lines button.raw {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* On a surface of its own, on which it has 4.9:1, while it has less than 4.5:1 on the surfaces of a button. */
+.level-error {
+  background: var(--c-status-error-surface);
+  color: var(--c-status-error);
+}
+
+.level-warn {
+  color: var(--c-status-warning);
+}

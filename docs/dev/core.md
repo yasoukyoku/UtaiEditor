@@ -501,7 +501,7 @@ not settled by this implementation.
 | Stand-in invalid-configuration exit 2; four export steps of 100 ms; epoch 1 | Later test-tool policy. |
 | Compile-time `diag` plus `UTAI_DIAG=1`; admitting role test only then | ADR-0013 diagnostic-switch and release policy. |
 | Log files named after instance | Later log-consumer integration. |
-| One log request open per session; `log.sources` within 512 KiB; a cut line keeps 1,024 bytes; a line of more than 512 KiB + 2 bytes as JSON is cut; one read looks at less than 4 MiB of the file | The first log page. |
+| One log request open per session; `log.sources` within 512 KiB; a cut line keeps 1,024 bytes; a line of more than 512 KiB + 2 bytes as JSON is cut; one read looks at less than 4 MiB of the file | A run of the log test page in both shells. |
 | Guardian retry every 20 ms for 10 seconds | Startup and supervision measurements. |
 | 16 sessions with atomic admission | Session-load measurements. |
 | clientSeq is logged and has no other effect | Later journal and deduplication design. |

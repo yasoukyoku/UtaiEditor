@@ -995,7 +995,7 @@
         "text"
       ],
       "candidate": true,
-      "note": "A chain of JSON events, or of the captured text of a child. Settled by the first log page."
+      "note": "A chain of JSON events, or of the captured text of a child. Settled by a run of the log test page in both shells."
     },
     "LogSource": {
       "kind": "object",
@@ -1028,7 +1028,7 @@
         }
       },
       "candidate": true,
-      "note": "One chain of log files. Settled by the first log page."
+      "note": "One chain of log files. Settled by a run of the log test page in both shells."
     },
     "LogSources": {
       "kind": "object",
@@ -1050,7 +1050,7 @@
         }
       },
       "candidate": true,
-      "note": "The log folder and its chains. Settled by the first log page."
+      "note": "The log folder and its chains. Settled by a run of the log test page in both shells."
     },
     "LogRead": {
       "kind": "object",
@@ -1074,7 +1074,7 @@
         }
       },
       "candidate": true,
-      "note": "A page of one log file, forwards or backwards; not both offsets. Settled by the first log page."
+      "note": "A page of one log file, forwards or backwards; not both offsets. Settled by a run of the log test page in both shells."
     },
     "LogReadResult": {
       "kind": "object",
@@ -1111,7 +1111,7 @@
         }
       },
       "candidate": true,
-      "note": "Settled by the first log page."
+      "note": "Settled by a run of the log test page in both shells."
     },
     "EngineState": {
       "kind": "enum",
@@ -3205,7 +3205,7 @@
       "route": "ui->core",
       "diagnostic": false,
       "candidate": true,
-      "note": "Settled by the first log page."
+      "note": "Settled by a run of the log test page in both shells."
     },
     {
       "name": "log.read",
@@ -3215,7 +3215,7 @@
       "route": "ui->core",
       "diagnostic": false,
       "candidate": true,
-      "note": "One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page."
+      "note": "One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells."
     },
     {
       "name": "engine.status",
@@ -3981,12 +3981,12 @@
     "logLineMaxBytes": {
       "value": 262144,
       "candidate": true,
-      "note": "The most bytes of a line of a JSON log without its end; a longer line loses its long fields. Settled by the first log page."
+      "note": "The most bytes of a line of a JSON log without its end; a longer line loses its long fields. Settled by a run of the log test page in both shells."
     },
     "logReadMaxBytes": {
       "value": 65536,
       "candidate": true,
-      "note": "The most that maxBytes of log.read counts. Settled by the first log page."
+      "note": "The most that maxBytes of log.read counts. Settled by a run of the log test page in both shells."
     },
     "crashSocketMaxBytes": {
       "value": 107,

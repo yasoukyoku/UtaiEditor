@@ -315,9 +315,9 @@ export interface SettingsResult {
   values: Record<string, JsonValue>;
   setAside?: SettingsSetAside;
 }
-// Candidate: A chain of JSON events, or of the captured text of a child. Settled by the first log page.
+// Candidate: A chain of JSON events, or of the captured text of a child. Settled by a run of the log test page in both shells.
 export type LogKind = "events" | "text";
-// Candidate: One chain of log files. Settled by the first log page.
+// Candidate: One chain of log files. Settled by a run of the log test page in both shells.
 export interface LogSource {
   source: string;
   instance: string;
@@ -327,21 +327,21 @@ export interface LogSource {
   bytes: number;
   modified?: string;
 }
-// Candidate: The log folder and its chains. Settled by the first log page.
+// Candidate: The log folder and its chains. Settled by a run of the log test page in both shells.
 export interface LogSources {
   folder: string;
   run: string;
   sources: Array<LogSource>;
   omitted: number;
 }
-// Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by the first log page.
+// Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by a run of the log test page in both shells.
 export interface LogRead {
   source: string;
   fromOffset?: number;
   beforeOffset?: number;
   maxBytes: number;
 }
-// Candidate: Settled by the first log page.
+// Candidate: Settled by a run of the log test page in both shells.
 export interface LogReadResult {
   startOffset: number;
   lines: Array<string>;

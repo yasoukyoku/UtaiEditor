@@ -71,7 +71,7 @@ export const CLOCK_SLAVE = [];
 export const POPOUT_ALLOWED = [];
 // Form controls: the control kit and the test pages that need a native control.
 export const CONTROL_KIT = ["src/kit/**"];
-export const FORM_CONTROL_ALLOWED = ["test-pages/slice/**"];
+export const FORM_CONTROL_ALLOWED = ["test-pages/slice/**", "test-pages/log/**"];
 
 const alternation = (names) => names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
 const MEDIA = alternation(MEDIA_TAGS);

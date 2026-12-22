@@ -52,9 +52,9 @@ SETTINGS_GET = "settings.get"
 SETTINGS_SET = "settings.set"
 # Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
 SETTINGS_CHANGED = "settings.changed"
-# Candidate: Settled by the first log page.
+# Candidate: Settled by a run of the log test page in both shells.
 LOG_SOURCES = "log.sources"
-# Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page.
+# Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells.
 LOG_READ = "log.read"
 ENGINE_STATUS = "engine.status"
 # Candidate: Settled by the audio engine prototype and recovery measurements.

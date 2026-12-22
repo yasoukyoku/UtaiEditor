@@ -87,7 +87,7 @@ def main():
     parser.add_argument('--shell', choices=ENGINES, default='tauri', help='which shell to lay down (default: tauri)')
     parser.add_argument('--runtime', type=Path, required=True,
                         help='the unpacked WebView2 Fixed Version folder, or the folder that electron_package.py made')
-    parser.add_argument('--ui', type=Path, required=True, help='a build of the UI or of the slice test page')
+    parser.add_argument('--ui', type=Path, required=True, help='a build of the UI or of a test page')
     args = parser.parse_args()
     folder = assemble(args.out.resolve(), args.programs.resolve(), args.shell, args.runtime.resolve(), args.ui.resolve())
     files = sum(1 for path in folder.rglob('*') if path.is_file())
