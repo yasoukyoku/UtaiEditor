@@ -3,13 +3,13 @@
 use super::*;
 use crate::crash::{
     service::TURN_LIMIT,
-    tests::{DBGHELP, Folder, idle_child, whole_dump},
+    tests::{Folder, dbghelp, idle_child, real_dump, whole_dump},
 };
 use serde_json::Value;
 use std::{
     io::{PipeReader, Read, Write},
     os::windows::io::OwnedHandle,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 use utai_supervise::{Child, Job, Stopped};
 use windows_sys::Win32::Foundation::ERROR_BUSY;
@@ -19,6 +19,10 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// One look of the loop.
 const LOOK: Duration = Duration::from_millis(500);
 const NONE: [&str; 0] = [];
+/// How long a real dump of the idle child may take for its first byte. It takes well under a second.
+const FIRST_BYTE: Duration = Duration::from_secs(20);
+/// How long a dump that wrote nothing has to end once it is asked to stop, before the test says it went on.
+const STOPS: Duration = Duration::from_secs(10);
 
 struct Bench {
     outside: Outside,
@@ -40,6 +44,7 @@ impl Bench {
         let folder = Folder::new();
         let job = Job::new().unwrap();
         let child = idle_child(&job, &folder, "idle");
+        until_it_runs(&child);
         let entry = json!({"role": "test", "instance": "idle", "exe": "idle.exe"});
         let record = Record::new(
             serde_json::from_value(entry).unwrap(),
@@ -107,9 +112,23 @@ impl Bench {
     }
 }
 
-/// The real dump, one at a time in this test program.
-fn dbghelp() -> MutexGuard<'static, ()> {
-    DBGHELP.lock().unwrap_or_else(PoisonError::into_inner)
+/// Waits until the child runs its test. A live dump of a child that Windows has not finished loading fails at once and
+/// writes nothing: with ERROR_PARTIAL_COPY before its first thread runs, with ERROR_BAD_LENGTH while its loader works. A
+/// dump of a snapshot of it succeeds. Under load a dump right after the start came that early. The tests here are about
+/// the dump of a process that runs, not about that moment.
+fn until_it_runs(child: &Child) {
+    let deadline = Instant::now() + LONG;
+    // libtest says so on stdout, and the log of the child marks each line with its stream.
+    let runs = |lines: &[String]| lines.iter().any(|line| line.contains("running 1 test"));
+    loop {
+        let lines = child.last_log_lines();
+        if runs(&lines) {
+            return;
+        }
+        let late = Instant::now() >= deadline;
+        assert!(!late, "the idle child does not run its test: {lines:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn interrupted(hang: &Hang) -> (u32, &str) {
@@ -130,8 +149,10 @@ fn until_idle(outside: &Outside) {
 
 #[test]
 fn a_dump_shows_the_process_and_gets_its_name_with_the_time_of_the_hang() {
-    let _one = dbghelp();
-    let bench = Bench::new(Process::write_dump);
+    let turn = dbghelp();
+    let bench = Bench::new(move |process, file, kind, is_stopped| {
+        real_dump(&turn, process, file, kind, is_stopped)
+    });
     let mut dump = bench.start();
     let hang = bench.over(&mut dump);
     let Outcome::Written { file, bytes } = &hang.outcome else {
@@ -222,25 +243,104 @@ fn a_live_dump_that_waits_for_its_file_is_marked_as_holding_until_its_limit() {
     waits_for_its_file(DumpKind::Live, true);
 }
 
+/// How often DbgHelp asked whether a dump goes on, and when it asked the last time.
+#[derive(Default)]
+struct Asked(Mutex<(u32, Option<Instant>)>);
+
+impl Asked {
+    fn note(&self) {
+        let mut asked = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *asked = (asked.0 + 1, Some(Instant::now()));
+    }
+}
+
+/// Waits for the first byte of a dump in the pipe of `stuck`. A dump that ends before it fails the test at once with what
+/// became of it; one that is still at work after `FIRST_BYTE` fails it with what the test sees of it.
+fn first_byte(
+    bench: &Bench,
+    dump: &mut HangDump,
+    begun: &Receiver<PipeReader>,
+    kind: DumpKind,
+    asked: &Asked,
+) -> PipeReader {
+    let started = Instant::now();
+    let say = bench.folder.say();
+    loop {
+        match begun.recv_timeout(Duration::from_millis(10)) {
+            Ok(reader) => return reader,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the reader of the pipe is gone"),
+        }
+        // No time passes, so this only hears whether the dump has ended.
+        let (outside, record) = (&bench.outside, &bench.record);
+        if let Some(hang) = outside.look(dump, record, Duration::ZERO, &say) {
+            let after = started.elapsed();
+            let what = format!("the {kind:?} dump ended without a byte after {after:?}");
+            panic!("{what}: {:?}", hang.outcome);
+        }
+        if started.elapsed() >= FIRST_BYTE {
+            panic!("{}", nothing_written(bench, dump, kind, asked));
+        }
+    }
+}
+
+/// What the test sees of a dump that is still at work and wrote nothing in time, and what became of it when its limit
+/// asked it to stop. So a dump that never begins fails the test in well under a minute and says where it was.
+fn nothing_written(bench: &Bench, dump: &mut HangDump, kind: DumpKind, asked: &Asked) -> String {
+    let (times, last) = *asked.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut what = format!(
+        "the {kind:?} dump wrote nothing in {FIRST_BYTE:?}; in MiniDumpWriteDump: {}; asked {times} times whether to go \
+         on, the last time {:?} ago; the child: {:?}",
+        dump.holding().holds(),
+        last.map(|at| at.elapsed()),
+        bench.child.process.stopped(),
+    );
+    let say = bench.folder.say();
+    for _ in 0..LIMIT.as_millis() / LOOK.as_millis() {
+        if let Some(hang) = bench.outside.look(dump, &bench.record, LOOK, &say) {
+            return what + &format!("; it ended: {:?}", hang.outcome);
+        }
+    }
+    let asked_to_stop = Instant::now();
+    what += "; asked to stop at its limit, it";
+    while asked_to_stop.elapsed() < STOPS {
+        let (outside, record) = (&bench.outside, &bench.record);
+        if let Some(hang) = outside.look(dump, record, Duration::ZERO, &say) {
+            let after = asked_to_stop.elapsed();
+            return what + &format!(" ended after {after:?}: {:?}", hang.outcome);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    what + &format!(" went on for {STOPS:?}")
+}
+
 /// A dump of this kind into a file that takes nothing. `may_hold`: whether the dump may hold the threads of the process
 /// while it waits.
 fn waits_for_its_file(kind: DumpKind, may_hold: bool) {
-    let _one = dbghelp();
+    let turn = dbghelp();
     let (begun, pipe) = stuck();
     let pipe = Mutex::new(pipe);
+    let asked = Arc::new(Asked::default());
     // Not the kind that the memory of this machine gives.
-    let bench = Bench::new(move |process, _, _, is_stopped| {
-        process.write_dump(&pipe.lock().unwrap(), kind, is_stopped)
+    let bench = Bench::new({
+        let asked = asked.clone();
+        move |process, _, _, is_stopped| {
+            let ask = || {
+                asked.note();
+                is_stopped()
+            };
+            real_dump(&turn, process, &pipe.lock().unwrap(), kind, &ask)
+        }
     });
     let mut dump = bench.start();
     // Time that the loop did not run itself does not count.
     for _ in 0..3 {
         let say = bench.folder.say();
         let hang = bench.outside.look(&mut dump, &bench.record, LONG, &say);
-        assert!(hang.is_none());
+        assert!(hang.is_none(), "{:?}", hang.map(|hang| hang.outcome));
     }
     // The dump has begun: it fills the pipe and then waits. Its limit counts only the looks below.
-    let reader = begun.recv_timeout(LONG).unwrap();
+    let reader = first_byte(&bench, &mut dump, &begun, kind, &asked);
     thread::sleep(Duration::from_millis(100));
     let stopped = bench.child.process.stopped().unwrap();
     let held = may_hold && stopped == Some(Stopped::Suspended);

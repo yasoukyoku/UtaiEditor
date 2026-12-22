@@ -465,7 +465,16 @@ impl Default for Hooks {
     fn default() -> Self {
         Self {
             start_waiter,
+            #[cfg(not(test))]
             write_dump: Arc::new(Process::write_dump),
+            // In a test it waits for the turn of DbgHelp in the test program.
+            #[cfg(test)]
+            write_dump: Arc::new(
+                |process: &Process, file: &fs::File, kind, is_stopped: &dyn Fn() -> bool| {
+                    let turn = crate::crash::tests::dbghelp();
+                    crate::crash::tests::real_dump(&turn, process, file, kind, is_stopped)
+                },
+            ),
             dump_limit: Duration::from_millis(DUMP_WAIT_MS.into()),
             end_hung: |process| process.terminate(HANG_TERMINATED_EXIT as u32),
             is_stopped: |process| process.stopped().ok().flatten(),
@@ -1693,9 +1702,8 @@ mod tests {
 
     #[test]
     fn a_dump_into_a_file_that_takes_nothing_is_interrupted_and_the_child_lives_on() {
-        let _one = crate::crash::tests::DBGHELP
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        // For the whole test: its dumps have a limit of 100 ms, which a wait for the turn would take.
+        let turn = Arc::new(crate::crash::tests::dbghelp());
         // Each kind, not the one that the memory of this machine gives. A dump of the process itself can hold it while
         // it waits, and that hold is no suspension of the child.
         for kind in [
@@ -1706,10 +1714,12 @@ mod tests {
             let writer = Mutex::new(fs::File::from(std::os::windows::io::OwnedHandle::from(
                 writer,
             )));
+            let turn = turn.clone();
             let hooks = Hooks {
                 write_dump: Arc::new(
                     move |process: &Process, _: &fs::File, _, is_stopped: &dyn Fn() -> bool| {
-                        process.write_dump(&writer.lock().unwrap(), kind, is_stopped)
+                        let file = &writer.lock().unwrap();
+                        crate::crash::tests::real_dump(&turn, process, file, kind, is_stopped)
                     },
                 ),
                 dump_limit: Duration::from_millis(100),
