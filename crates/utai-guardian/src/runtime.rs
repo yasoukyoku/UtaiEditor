@@ -213,7 +213,6 @@ pub struct Shared {
     /// Leads to the supervision loop, once there is one.
     events: OnceLock<Sender<Event>>,
     pub failed: AtomicBool,
-    log_failed: AtomicBool,
     pub diag: bool,
 }
 impl Shared {
@@ -223,7 +222,6 @@ impl Shared {
             records: Mutex::default(),
             events: OnceLock::new(),
             failed: AtomicBool::new(false),
-            log_failed: AtomicBool::new(false),
             diag,
         }
     }
@@ -240,21 +238,8 @@ impl Shared {
             .retain(|known| !Arc::ptr_eq(known, record));
     }
     pub fn log(&self, level: Level, evt: &str, msg: &str, fields: Value, code: Option<&str>) {
-        if let Err(error) = self.log.log(
-            level,
-            evt,
-            msg,
-            fields.as_object().expect("log fields").clone(),
-            code,
-        ) && !self.log_failed.swap(true, Ordering::AcqRel)
-        {
-            use std::io::Write as _;
-            let _ = writeln!(
-                std::io::stderr(),
-                "The guardian log write failed (os error {}).",
-                error.raw_os_error().unwrap_or(0)
-            );
-        }
+        let fields = fields.as_object().expect("log fields").clone();
+        self.log.log_or_report(level, evt, msg, fields, code);
     }
     pub fn failed_call(&self, e: ErrorObject) {
         self.log(
@@ -2479,8 +2464,22 @@ mod tests {
                 None,
             );
         }
-        assert!(shared.log_failed.load(Ordering::Acquire));
         assert!(!shared.failed.load(Ordering::Acquire));
+        // Once a name is free again, the next line says how many were lost.
+        let second = folder.join(format!("guardian.{}.1.jsonl", &run.as_str()[..8]));
+        fs::remove_file(&second).unwrap();
+        shared.log(
+            Level::Info,
+            "test.again",
+            "The log writes again.",
+            json!({}),
+            None,
+        );
+        let line: Value = serde_json::from_str(&fs::read_to_string(&second).unwrap()).unwrap();
+        assert_eq!(
+            (&line["evt"], &line["lost"]),
+            (&json!("test.again"), &json!(2))
+        );
         drop(shared);
         assert_eq!(
             fs::read(folder.join("test-owned")).unwrap(),

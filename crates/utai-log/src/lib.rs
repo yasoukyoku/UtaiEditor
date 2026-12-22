@@ -5,14 +5,17 @@ pub mod files;
 
 use files::LogFile;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
     collections::VecDeque,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use utai_protocol::constants::LOG_ROTATION_BYTES;
 
@@ -269,14 +272,26 @@ pub fn is_event(line: &str) -> bool {
         && serde_json::from_str::<Event>(line).is_ok()
 }
 
+/// The most bytes that a line of a JSON log may have, without its line end. Above it [`Logger`] cuts the line's fields.
+/// For now the number is here; the log of the Electron shell and the guardian's reading of a child's stdout have the
+/// same one.
+pub const LOG_LINE_MAX_BYTES: u64 = 256 * 1024;
+
+/// In a line that is too long, each member of `f` whose JSON form has more bytes than this becomes `{"cutBytes": n}`.
+const MEMBER_CUT_BYTES: usize = 4 * 1024;
+
 pub struct Logger {
     output: TextLog,
     role: String,
     run: String,
+    /// The lines that could not be written since the last one that was.
+    lost: AtomicU64,
+    /// [`Logger::log_or_report`] has reported a failure on stderr.
+    reported: AtomicBool,
 }
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 struct Line<'a> {
-    t: String,
+    t: &'a str,
     lvl: Level,
     role: &'a str,
     pid: u32,
@@ -287,6 +302,39 @@ struct Line<'a> {
     f: &'a Map<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_zero")]
+    lost: u64,
+}
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+impl Line<'_> {
+    /// The line as it is written: whole if it fits, else with the long members of `f` cut, else with all of `f` cut.
+    fn bounded(&self) -> io::Result<String> {
+        let fits = |text: &String| text.len() as u64 <= LOG_LINE_MAX_BYTES;
+        let text = serde_json::to_string(self)?;
+        if fits(&text) {
+            return Ok(text);
+        }
+        let mut f = self.f.clone();
+        for value in f.values_mut() {
+            let bytes = serde_json::to_vec(value)?.len();
+            if bytes > MEMBER_CUT_BYTES {
+                *value = json!({ "cutBytes": bytes });
+            }
+        }
+        let text = serde_json::to_string(&Line { f: &f, ..*self })?;
+        if fits(&text) {
+            return Ok(text);
+        }
+        let bytes = serde_json::to_vec(self.f)?.len();
+        let f = Map::from_iter([("cutBytes".to_owned(), Value::from(bytes))]);
+        let text = serde_json::to_string(&Line { f: &f, ..*self })?;
+        if fits(&text) {
+            return Ok(text);
+        }
+        Err(invalid("a log line is too long even without its fields"))
+    }
 }
 impl Logger {
     pub fn new(folder: &Path, name: &str, role: &str, run: &str) -> io::Result<Self> {
@@ -306,14 +354,53 @@ impl Logger {
             output: TextLog::create(folder, name, run, limit, false)?,
             role: role.into(),
             run: run.into(),
+            lost: AtomicU64::new(0),
+            reported: AtomicBool::new(false),
         })
     }
+    /// Writes one line of at most [`LOG_LINE_MAX_BYTES`]. A line that cannot be written is counted, and the next line
+    /// that is written says how many in `lost`.
     pub fn log(
         &self,
         lvl: Level,
         evt: &str,
         msg: &str,
         f: Map<String, Value>,
+        code: Option<&str>,
+    ) -> io::Result<()> {
+        let written = self.write(lvl, evt, msg, &f, code);
+        if written.is_err() {
+            self.lost.fetch_add(1, Ordering::AcqRel);
+        }
+        written
+    }
+    /// [`Logger::log`] for a program that goes on without its log. The first failure is reported once on stderr, which
+    /// the guardian keeps; every failed line is counted in `lost` of the next line that is written.
+    pub fn log_or_report(
+        &self,
+        lvl: Level,
+        evt: &str,
+        msg: &str,
+        f: Map<String, Value>,
+        code: Option<&str>,
+    ) {
+        if let Err(error) = self.log(lvl, evt, msg, f, code)
+            && !self.reported.swap(true, Ordering::AcqRel)
+        {
+            let _ = writeln!(
+                io::stderr(),
+                "The {} log write failed (os error {}).",
+                self.role,
+                error.raw_os_error().unwrap_or(0)
+            );
+        }
+    }
+    fn write(
+        &self,
+        lvl: Level,
+        evt: &str,
+        msg: &str,
+        f: &Map<String, Value>,
         code: Option<&str>,
     ) -> io::Result<()> {
         if !evt.is_ascii()
@@ -323,9 +410,12 @@ impl Logger {
         {
             return Err(invalid("log text and field names must be ASCII"));
         }
-        self.output.write_generated(|| {
-            let line = Line {
-                t: timestamp()?,
+        let mut told = 0;
+        let written = self.output.write_generated(|| {
+            // Taken under the lock of the file, so that no other line tells the same failures.
+            told = self.lost.swap(0, Ordering::AcqRel);
+            Line {
+                t: &timestamp()?,
                 lvl,
                 role: &self.role,
                 pid: std::process::id(),
@@ -333,11 +423,17 @@ impl Logger {
                 run: &self.run,
                 evt,
                 msg,
-                f: &f,
+                f,
                 code,
-            };
-            Ok(serde_json::to_string(&line)?)
-        })
+                lost: told,
+            }
+            .bounded()
+        });
+        if written.is_err() {
+            // The line that told them was not written; a later one tells them.
+            self.lost.fetch_add(told, Ordering::AcqRel);
+        }
+        written
     }
     pub fn current_path(&self) -> io::Result<PathBuf> {
         self.output.current_path()

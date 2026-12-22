@@ -395,13 +395,8 @@ pub(crate) fn write_log(
         "crash.panicDump" => "The request for the dump of a panic ended.",
         _ => "Core received a process lifecycle notification.",
     };
-    let _ = log.log(
-        level,
-        event,
-        message,
-        fields.as_object().expect("log fields").clone(),
-        code,
-    );
+    let fields = fields.as_object().expect("log fields").clone();
+    log.log_or_report(level, event, message, fields, code);
 }
 impl Core {
     fn log(&self, level: Level, event: &str, fields: Value, code: Option<&str>) {

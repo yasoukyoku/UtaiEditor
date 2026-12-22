@@ -131,13 +131,8 @@ pub(crate) fn write_log(
         "storage.missing" => "A file of the project is not there.",
         _ => "An audio operation or link failed.",
     };
-    let _ = log.log(
-        level,
-        event,
-        message,
-        fields.as_object().expect("log fields").clone(),
-        code,
-    );
+    let fields = fields.as_object().expect("log fields").clone();
+    log.log_or_report(level, event, message, fields, code);
 }
 /// How long files are held on the machines of users is only known from this line.
 pub(crate) fn log_held(log: &Logger, path: &str, waited: Option<Waited>, ok: bool) {

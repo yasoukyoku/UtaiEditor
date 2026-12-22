@@ -58,6 +58,50 @@ fn text_findings(text: &str, file: &str, line: usize, key: &str, findings: &mut 
         findings.push(finding);
     }
 }
+/// The levels that a line may have (docs/dev/logs.md).
+const LEVELS: [&str; 4] = ["error", "warn", "info", "debug"];
+
+/// What breaks the form of a line: a level that is none of [`LEVELS`], an event that is not `area.pastEvent`, and a line
+/// over `LOG_LINE_MAX_BYTES`. The length is that of the line as serde_json writes it again, which is the length that the
+/// Rust programs wrote.
+fn form_findings(
+    value: &Value,
+) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    let level = value["lvl"]
+        .as_str()
+        .is_some_and(|lvl| LEVELS.contains(&lvl));
+    let event = value["evt"].as_str().is_some_and(|evt| {
+        let mut parts = evt.split('.');
+        let two = (parts.next(), parts.next(), parts.next());
+        matches!(two, (Some(area), Some(name), None) if !area.is_empty() && !name.is_empty())
+    });
+    let bytes = serde_json::to_string(value).map_or(0, |text| text.len());
+    let short = bytes as u64 <= utai_log::LOG_LINE_MAX_BYTES;
+    [
+        (
+            level,
+            "LOG_LEVEL",
+            "the level is not one of error, warn, info and debug",
+            "lvl",
+        ),
+        (
+            event,
+            "LOG_EVENT_NAME",
+            "the event name does not have two parts",
+            "evt",
+        ),
+        (
+            short,
+            "LOG_LINE_TOO_LONG",
+            "the line is over the limit of a log line",
+            "line",
+        ),
+    ]
+    .into_iter()
+    .filter(|(good, ..)| !good)
+    .map(|(_, code, detail, key)| (code, detail, key))
+}
+
 pub fn check(processes: &[ProcessLog], streams: &[Streams]) -> Vec<Finding> {
     let mut findings = Vec::new();
     for process in processes {
@@ -97,6 +141,9 @@ pub fn check(processes: &[ProcessLog], streams: &[Streams]) -> Vec<Finding> {
                     text_findings(key, &line.file, line.number, "f.<field>", &mut findings);
                 }
             }
+            findings.extend(form_findings(&line.value).map(|(code, detail, key)| {
+                Finding::new(code, detail).location(&line.file, line.number, key)
+            }));
         }
     }
     for group in streams {
@@ -233,7 +280,7 @@ mod tests {
             lines: vec![Line {
                 file: "core.0.jsonl".into(),
                 number: 1,
-                value: json!({"evt":"core.started","role":"core","msg":"Core started.","code":"OK","f":{}}),
+                value: json!({"lvl":"info","evt":"core.started","role":"core","msg":"Core started.","code":"OK","f":{}}),
             }],
         }
     }
@@ -247,7 +294,8 @@ mod tests {
             if key == "f" {
                 line.value["f"] = json!({"bad\u{3042}":1});
             } else {
-                line.value[key] = Value::String("bad\u{3042}".into());
+                // Two parts, so that an event has only the finding of its language.
+                line.value[key] = Value::String("bad.\u{3042}".into());
             }
             process.lines.push(line);
             let findings = check(&[process], &[]);
@@ -256,6 +304,49 @@ mod tests {
             assert_eq!(findings[0].code_point.as_deref(), Some("U+3042"));
             assert_eq!(findings[0].line, Some(2));
             assert!(!findings[0].json().to_string().contains("bad"));
+        }
+    }
+    #[test]
+    fn a_line_with_a_wrong_level_event_or_length_has_one_finding() {
+        // A line of exactly the limit, and one of a byte more.
+        let limit = utai_log::LOG_LINE_MAX_BYTES as usize;
+        let padded = |more: usize| {
+            let mut process = good();
+            let value = &mut process.lines[0].value;
+            value["f"]["pad"] = "".into();
+            let bytes = serde_json::to_string(value).unwrap().len();
+            value["f"]["pad"] = "x".repeat(limit - bytes + more).into();
+            process
+        };
+        assert!(check(&[padded(0)], &[]).is_empty());
+        let findings = check(&[padded(1)], &[]);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, "LOG_LINE_TOO_LONG");
+        assert_eq!(findings[0].key.as_deref(), Some("line"));
+        for (code, key, change) in [
+            ("LOG_LEVEL", "lvl", json!({"lvl": "trace"})),
+            ("LOG_LEVEL", "lvl", json!({"lvl": null})),
+            (
+                "LOG_EVENT_NAME",
+                "evt",
+                json!({"evt": "core.started.again"}),
+            ),
+            ("LOG_EVENT_NAME", "evt", json!({"evt": "started"})),
+            ("LOG_EVENT_NAME", "evt", json!({"evt": ".started"})),
+        ] {
+            let mut process = good();
+            // Keep the start event intact so this changes only the form of a second line.
+            let mut line = process.lines[0].clone();
+            line.number = 2;
+            for (name, value) in change.as_object().unwrap() {
+                line.value[name] = value.clone();
+            }
+            process.lines.push(line);
+            let findings = check(&[process], &[]);
+            assert_eq!(findings.len(), 1, "{change}: {findings:?}");
+            assert_eq!(findings[0].code, code);
+            assert_eq!(findings[0].key.as_deref(), Some(key));
+            assert_eq!(findings[0].line, Some(2));
         }
     }
     #[test]
