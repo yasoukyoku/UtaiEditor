@@ -16,7 +16,8 @@ All logs of an installation lie in `logs` below the app root:
 
 `run8` is the first 8 digits of the run id, `n` the index of the file in its chain, from 0, without leading zeros.
 `utai_log::files::LogFile` is the only code of the programs that builds or reads these names; the harness has a reader of
-its own for its checks. It refuses every other name, also one whose
+its own for its checks, and the log test page takes the index from a name to find the files next to one that is gone. It
+refuses every other name, also one whose
 instance is a device name of Windows such as `NUL` or `COM1` (ADR-0014 item 14): with an extension such a name may still
 open the device.
 
@@ -130,6 +131,15 @@ only when it has read the file to its end. A log never writes a file again once 
 start of the instance in the run begins above the highest index of the chain ([A chain of files](#a-chain-of-files)), so
 the order of the indexes is that of time, and a page that follows `next` loses no line and reaches the start that is
 running.
+
+A page can fall behind the bound of a chain, as in a flood, and then asks for a file that is gone (`STORAGE_CANNOT_READ`
+with OS error 2). The log test page (`ui/src/bridge/logFollower.ts`) then lists the folder, walks from the chain's file
+with the highest index down through `previous` with reads that ask for no line, and goes on in the next file that is
+there, forwards or backwards. The page says that lines before a line are gone by one rule, whichever way it came to the
+lines: at the first line of a file whose index is not next to that of the file of the line before it, or, at the start
+of the chain, of a file other than file 0. The ring makes such holes before a page comes, as `previous` and `next` name
+the nearest file that is there. A file that went while the page had read only part of it leaves a gap that the indexes
+do not show, so the page marks the line after it as well.
 
 ## Old runs
 

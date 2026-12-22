@@ -269,7 +269,7 @@ impl Method for SettingsChangedMethod {
     const NAME: &'static str = SETTINGS_CHANGED;
     const NOTIFICATION: bool = true;
 }
-/// Candidate: Settled by the first log page.
+/// Candidate: Settled by a run of the log test page in both shells.
 pub const LOG_SOURCES: &str = "log.sources";
 pub struct LogSourcesMethod;
 impl Method for LogSourcesMethod {
@@ -278,7 +278,7 @@ impl Method for LogSourcesMethod {
     const NAME: &'static str = LOG_SOURCES;
     const NOTIFICATION: bool = false;
 }
-/// Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page.
+/// Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells.
 pub const LOG_READ: &str = "log.read";
 pub struct LogReadMethod;
 impl Method for LogReadMethod {

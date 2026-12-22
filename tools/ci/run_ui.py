@@ -3,9 +3,9 @@
 The script copies the tracked files of ui/, and the files of the rest of the repository that the UI checks read,
 into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
-the whole output for media, rule 10), the CSP check of the built pages, the build of the slice test page into
-WORK/slice-page and its CSP check, the lint controls, the tripwire tests, the bridge tests and the tests of the slice
-test page.
+the whole output for media, rule 10), the CSP check of the built pages, the builds of the slice test page into
+WORK/slice-page and of the log test page into WORK/log-page with their CSP checks, the lint controls, the tripwire
+tests, the bridge tests and the tests of the slice test page.
 Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it. A step
 that does not end within its time limit is ended with all its processes and counts as failed.
 
@@ -207,10 +207,10 @@ def main():
 
     dist = work / 'dist'
     slice_page = work / 'slice-page'
+    log_page = work / 'log-page'
     controls = work / 'controls'
-    clear(dist)
-    clear(slice_page)
-    clear(controls)
+    for folder in (dist, slice_page, log_page, controls):
+        clear(folder)
     # Each step passes only on exit status 0, and the steps whose tools can exit 0 without checking anything (a test
     # runner that finds no test file, a controls run that loads no case) must also print what they checked. ESLint,
     # Stylelint and tsc fail by themselves when they find no input, and the coverage case of the lint controls checks
@@ -224,18 +224,23 @@ def main():
         return [sys.executable, '-I', '-B', csp_check, '--root', str(root), '--tree', str(tree)]
 
     csp_seen = (r'^ui-csp: checked [1-9]\d* pages in the build output$',)
-    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page}
+    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page}
+
+    def test_page(name, out):
+        # A test page takes the place of the UI's pages in a test, so it is built like them, as its own root.
+        return [node, vite, 'build', f'test-pages/{name}', '--config', 'vite.config.ts', '--outDir', str(out),
+                '--emptyOutDir']
+
     steps = [
         ('UI_ESLINT', 'ESLint', [npm, 'run', 'lint'], ()),
         ('UI_STYLELINT', 'Stylelint', [npm, 'run', 'lint:css'], ()),
         ('UI_TYPECHECK', 'type check', [npm, 'run', 'typecheck'], ()),
         ('UI_BUILD', 'build', [node, vite, 'build', '--outDir', str(dist), '--emptyOutDir'], (r'built in ',)),
         ('UI_DIST_CSP', 'CSP of the built pages', csp(dist), csp_seen),
-        # The slice test page takes the place of the UI's pages in a test, so it is built like them, as its own root.
-        ('UI_SLICE_BUILD', 'build of the slice test page',
-         [node, vite, 'build', 'test-pages/slice', '--config', 'vite.config.ts', '--outDir', str(slice_page),
-          '--emptyOutDir'], (r'built in ',)),
+        ('UI_SLICE_BUILD', 'build of the slice test page', test_page('slice', slice_page), (r'built in ',)),
         ('UI_SLICE_CSP', 'CSP of the slice test page', csp(slice_page), csp_seen),
+        ('UI_LOG_BUILD', 'build of the log test page', test_page('log', log_page), (r'built in ',)),
+        ('UI_LOG_CSP', 'CSP of the log test page', csp(log_page), csp_seen),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], NODE_TESTS),

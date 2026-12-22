@@ -702,7 +702,7 @@ pub struct SettingsResult {
     #[serde(rename = "setAside", default, skip_serializing_if = "Option::is_none")]
     pub set_aside: Option<SettingsSetAside>,
 }
-/// Candidate: A chain of JSON events, or of the captured text of a child. Settled by the first log page.
+/// Candidate: A chain of JSON events, or of the captured text of a child. Settled by a run of the log test page in both shells.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogKind {
     #[serde(rename = "events")]
@@ -710,7 +710,7 @@ pub enum LogKind {
     #[serde(rename = "text")]
     Text,
 }
-/// Candidate: One chain of log files. Settled by the first log page.
+/// Candidate: One chain of log files. Settled by a run of the log test page in both shells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogSource {
     #[serde(rename = "source")]
@@ -728,7 +728,7 @@ pub struct LogSource {
     #[serde(rename = "modified", default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<String>,
 }
-/// Candidate: The log folder and its chains. Settled by the first log page.
+/// Candidate: The log folder and its chains. Settled by a run of the log test page in both shells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogSources {
     #[serde(rename = "folder")]
@@ -740,7 +740,7 @@ pub struct LogSources {
     #[serde(rename = "omitted")]
     pub omitted: u32,
 }
-/// Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by the first log page.
+/// Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by a run of the log test page in both shells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogRead {
     #[serde(rename = "source")]
@@ -762,7 +762,7 @@ pub struct LogRead {
     #[serde(rename = "maxBytes")]
     pub max_bytes: u32,
 }
-/// Candidate: Settled by the first log page.
+/// Candidate: Settled by a run of the log test page in both shells.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogReadResult {
     #[serde(rename = "startOffset", with = "safe_u64")]

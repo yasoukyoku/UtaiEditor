@@ -263,9 +263,9 @@ class SettingsSetAside(TypedDict):
 class SettingsResult(TypedDict):
     values: dict[str, JsonValue]
     setAside: NotRequired[SettingsSetAside]
-# Candidate: A chain of JSON events, or of the captured text of a child. Settled by the first log page.
+# Candidate: A chain of JSON events, or of the captured text of a child. Settled by a run of the log test page in both shells.
 LogKind = Literal['events', 'text']
-# Candidate: One chain of log files. Settled by the first log page.
+# Candidate: One chain of log files. Settled by a run of the log test page in both shells.
 class LogSource(TypedDict):
     source: str
     instance: str
@@ -274,19 +274,19 @@ class LogSource(TypedDict):
     files: int
     bytes: int
     modified: NotRequired[str]
-# Candidate: The log folder and its chains. Settled by the first log page.
+# Candidate: The log folder and its chains. Settled by a run of the log test page in both shells.
 class LogSources(TypedDict):
     folder: str
     run: str
     sources: list[LogSource]
     omitted: int
-# Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by the first log page.
+# Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by a run of the log test page in both shells.
 class LogRead(TypedDict):
     source: str
     fromOffset: NotRequired[int]
     beforeOffset: NotRequired[int]
     maxBytes: int
-# Candidate: Settled by the first log page.
+# Candidate: Settled by a run of the log test page in both shells.
 class LogReadResult(TypedDict):
     startOffset: int
     lines: list[str]

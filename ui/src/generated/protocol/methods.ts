@@ -53,9 +53,9 @@ interface Definitions {
 "settings.set": {params:T.SettingsSet; result:T.Empty; notification:false};
   // Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
 "settings.changed": {params:T.SettingsChanged; result:void; notification:true};
-  // Candidate: Settled by the first log page.
+  // Candidate: Settled by a run of the log test page in both shells.
 "log.sources": {params:T.Empty; result:T.LogSources; notification:false};
-  // Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page.
+  // Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells.
 "log.read": {params:T.LogRead; result:T.LogReadResult; notification:false};
 "engine.status": {params:T.EngineStatus; result:void; notification:true};
   // Candidate: Settled by the audio engine prototype and recovery measurements.
