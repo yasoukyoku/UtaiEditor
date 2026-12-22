@@ -702,45 +702,83 @@ pub struct SettingsResult {
     #[serde(rename = "setAside", default, skip_serializing_if = "Option::is_none")]
     pub set_aside: Option<SettingsSetAside>,
 }
-/// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+/// Candidate: A chain of JSON events, or of the captured text of a child. Settled by the first log page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogKind {
+    #[serde(rename = "events")]
+    Events,
+    #[serde(rename = "text")]
+    Text,
+}
+/// Candidate: One chain of log files. Settled by the first log page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogSource {
     #[serde(rename = "source")]
     pub source: String,
-    #[serde(rename = "path")]
-    pub path: String,
+    #[serde(rename = "instance")]
+    pub instance: String,
+    #[serde(rename = "run")]
+    pub run: String,
+    #[serde(rename = "kind")]
+    pub kind: LogKind,
+    #[serde(rename = "files")]
+    pub files: u32,
+    #[serde(rename = "bytes", with = "safe_u64")]
+    pub bytes: u64,
+    #[serde(rename = "modified", default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
 }
-/// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+/// Candidate: The log folder and its chains. Settled by the first log page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogSources {
+    #[serde(rename = "folder")]
+    pub folder: String,
+    #[serde(rename = "run")]
+    pub run: String,
     #[serde(rename = "sources")]
     pub sources: Vec<LogSource>,
+    #[serde(rename = "omitted")]
+    pub omitted: u32,
 }
+/// Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by the first log page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogRead {
     #[serde(rename = "source")]
     pub source: String,
-    #[serde(rename = "fromOffset", with = "safe_u64")]
-    pub from_offset: u64,
+    #[serde(
+        rename = "fromOffset",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "safe_u64_option"
+    )]
+    pub from_offset: Option<u64>,
+    #[serde(
+        rename = "beforeOffset",
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "safe_u64_option"
+    )]
+    pub before_offset: Option<u64>,
     #[serde(rename = "maxBytes")]
     pub max_bytes: u32,
 }
+/// Candidate: Settled by the first log page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogReadResult {
+    #[serde(rename = "startOffset", with = "safe_u64")]
+    pub start_offset: u64,
     #[serde(rename = "lines")]
     pub lines: Vec<String>,
     #[serde(rename = "nextOffset", with = "safe_u64")]
     pub next_offset: u64,
     #[serde(rename = "eof")]
     pub eof: bool,
-}
-/// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LogAppended {
-    #[serde(rename = "source")]
-    pub source: String,
-    #[serde(rename = "nextOffset", with = "safe_u64")]
-    pub next_offset: u64,
+    #[serde(rename = "unfinishedBytes", with = "safe_u64")]
+    pub unfinished_bytes: u64,
+    #[serde(rename = "previous", default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    #[serde(rename = "next", default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EngineState {
@@ -1450,53 +1488,6 @@ pub struct ImportFinished {
     pub trim_frames: FrameRange,
     #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
-}
-/// Candidate: Settled by logging, rotation and data-value encoding measurements.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LogRecord {
-    #[serde(rename = "t")]
-    pub t: String,
-    #[serde(rename = "lvl")]
-    pub lvl: LogLevel,
-    #[serde(rename = "role")]
-    pub role: Role,
-    #[serde(rename = "pid")]
-    pub pid: u32,
-    #[serde(rename = "tid")]
-    pub tid: u32,
-    #[serde(rename = "run")]
-    pub run: String,
-    #[serde(rename = "evt")]
-    pub evt: String,
-    #[serde(rename = "msg")]
-    pub msg: String,
-    #[serde(rename = "f")]
-    pub f: std::collections::BTreeMap<String, serde_json::Value>,
-    #[serde(rename = "code", default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-    #[serde(rename = "task", default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<String>,
-    #[serde(
-        rename = "qpc",
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "safe_i64_option"
-    )]
-    pub qpc: Option<i64>,
-}
-/// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LogLevel {
-    #[serde(rename = "trace")]
-    Trace,
-    #[serde(rename = "debug")]
-    Debug,
-    #[serde(rename = "info")]
-    Info,
-    #[serde(rename = "warn")]
-    Warn,
-    #[serde(rename = "error")]
-    Error,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DumpTrigger {

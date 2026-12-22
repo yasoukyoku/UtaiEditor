@@ -25,7 +25,6 @@ import {
   HW_SUBSCRIBE,
   HW_UNSUBSCRIBE,
   HW_USAGE,
-  LOG_APPENDED,
   LOG_READ,
   LOG_SOURCES,
   PEAKS_READY,
@@ -103,7 +102,6 @@ const TO_CORE: ReadonlySet<string> = new Set([
 export const FROM_CORE: ReadonlySet<string> = new Set([
   DOC_CHANGED,
   SETTINGS_CHANGED,
-  LOG_APPENDED,
   ENGINE_STATUS,
   RENDER_PHRASE_STATE,
   PRODUCT_READY,

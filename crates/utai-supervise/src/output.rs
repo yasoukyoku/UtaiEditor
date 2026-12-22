@@ -13,8 +13,9 @@ use std::{
 use utai_log::TextLog;
 pub const LAST_LINES: usize = 20;
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
-/// For stdout that carries the child's own log: an event with many fields is longer than a line of text.
-pub const MAX_EVENT_BYTES: usize = 256 * 1024;
+/// For stdout that carries the child's own log: an event with many fields is longer than a line of text. The contract's
+/// `logLineMaxBytes`, like the lines of every JSON log.
+pub const MAX_EVENT_BYTES: usize = utai_protocol::constants::LOG_LINE_MAX_BYTES as usize;
 pub const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const CUT: &str = " [cut]";
 const INVALID_UTF8: &str = " [invalid utf-8]";

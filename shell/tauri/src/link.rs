@@ -522,8 +522,8 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use utai_ipc::{Envelope, MemoryTransport, SendWait, connection_failed};
-    use utai_protocol::methods::LogAppendedMethod;
-    use utai_protocol::types::{LogAppended, ProtocolVersion, Role};
+    use utai_protocol::methods::SettingsChangedMethod;
+    use utai_protocol::types::{ProtocolVersion, Role, SettingsChanged};
 
     /// Ends the test process when a test hangs, so that a deadlock fails instead of stopping the run.
     struct Watchdog(Option<mpsc::Sender<()>>);
@@ -673,7 +673,7 @@ mod tests {
             (
                 report["generation"].as_u64().unwrap(),
                 report["peer"].as_str().unwrap().into(),
-                rows["log.appended"]["msgsIn"].as_u64().unwrap_or(0),
+                rows["settings.changed"]["msgsIn"].as_u64().unwrap_or(0),
             )
         }
         /// Waits until the link thread has ended; then nothing can report any more.
@@ -727,12 +727,12 @@ mod tests {
         }
     }
     fn notify(peer: &Connection, n: u64) {
-        let params = LogAppended {
-            source: "core".into(),
-            next_offset: n,
+        let params = SettingsChanged {
+            key: "core".into(),
+            value: json!(n),
         };
         peer.sender()
-            .send_notification::<LogAppendedMethod>(&params, SendWait::UntilEnd)
+            .send_notification::<SettingsChangedMethod>(&params, SendWait::UntilEnd)
             .unwrap();
     }
 
@@ -742,16 +742,16 @@ mod tests {
         let peer = test.serve(CORE);
         assert_eq!(name(&test.next()), "up 1");
         notify(&peer, 1);
-        assert_eq!(name(&test.next()), "core 1 log.appended");
+        assert_eq!(name(&test.next()), "core 1 settings.changed");
         peer.close(Duration::ZERO);
         assert!(name(&test.next()).starts_with("down 1"));
         assert_eq!(test.report(), (1, CORE.into(), 1));
         let again = test.serve(CORE);
         assert_eq!(name(&test.next()), "up 2");
         notify(&again, 2);
-        assert_eq!(name(&test.next()), "core 2 log.appended");
+        assert_eq!(name(&test.next()), "core 2 settings.changed");
         notify(&again, 3);
-        assert_eq!(name(&test.next()), "core 2 log.appended");
+        assert_eq!(name(&test.next()), "core 2 settings.changed");
         assert!(test.handle.stop());
         assert_eq!(test.report(), (2, CORE.into(), 2));
         test.finish();
@@ -1127,13 +1127,13 @@ mod tests {
         let LinkEvent::Up { sender, .. } = test.next() else {
             panic!("not up");
         };
-        let params = LogAppended {
-            source: "x".repeat(100_000),
-            next_offset: 1,
+        let params = SettingsChanged {
+            key: "x".repeat(100_000),
+            value: json!(1),
         };
         let wait = || SendWait::Until(Instant::now() + Duration::from_millis(300));
         while sender
-            .send_notification::<LogAppendedMethod>(&params, wait())
+            .send_notification::<SettingsChangedMethod>(&params, wait())
             .is_ok()
         {}
         assert!(test.handle.stop());

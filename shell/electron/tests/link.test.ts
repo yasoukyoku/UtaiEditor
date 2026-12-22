@@ -13,7 +13,7 @@ import {
   PROTOCOL_MAJOR,
   PROTOCOL_MINOR,
 } from "../../../ui/src/generated/protocol/constants.ts";
-import { LOG_APPENDED, SESSION_HELLO, TASK_LIST } from "../../../ui/src/generated/protocol/methods.ts";
+import { SESSION_HELLO, SETTINGS_CHANGED, TASK_LIST } from "../../../ui/src/generated/protocol/methods.ts";
 import type {
   ErrorObject,
   Hello,
@@ -89,10 +89,10 @@ const range = (from: number, count: number) => Array.from({ length: count }, (_,
 /** Notifications of core with these numbers, and what is heard of them. */
 const notes = (from: number, count: number) =>
   Buffer.concat(
-    range(from, count).map((nextOffset) => frame({ method: LOG_APPENDED, params: { source: "core", nextOffset } })),
+    range(from, count).map((value) => frame({ method: SETTINGS_CHANGED, params: { key: "core", value } })),
   );
 const noted = (generation: number, from: number, count: number) =>
-  range(from, count).map((n) => `core ${generation} ${LOG_APPENDED} ${n}`);
+  range(from, count).map((n) => `core ${generation} ${SETTINGS_CHANGED} ${n}`);
 
 /** A message of the shell, as core reads it. */
 interface Message {
@@ -205,8 +205,8 @@ function sender({ events }: Started<unknown>) {
 /** Core reads nothing more, and messages are sent until one has to wait. */
 function fill(started: Started<Wire>): void {
   last(started).reading = false;
-  const params = { source: "x".repeat(800), nextOffset: 1 };
-  for (let i = 0; i < 100; i++) if (sender(started).notify(LOG_APPENDED, params).kind === "waits") return;
+  const params = { key: "x".repeat(800), value: 1 };
+  for (let i = 0; i < 100; i++) if (sender(started).notify(SETTINGS_CHANGED, params).kind === "waits") return;
   assert.fail("the queue has no bound");
 }
 
@@ -219,7 +219,7 @@ function words(event: LinkEvent): string {
       const { generation, event: core } = event;
       if (core.kind !== "message" || core.message.kind !== "notification") return `core ${generation} ${core.kind}`;
       const { method, params } = core.message;
-      return `core ${generation} ${method} ${(params as { nextOffset: number }).nextOffset}`;
+      return `core ${generation} ${method} ${(params as { value: number }).value}`;
     }
     case "waited":
       return `waited ${event.generation} ${event.ticket} ${event.error?.englishDetail ?? "sent"}`;
@@ -291,7 +291,7 @@ test("the link hands core s messages over and connects again after a loss", asyn
   assert.deepEqual(news(started), noted(2, 2, 2));
   assert.equal(started.link.stop(), true);
   assert.deepEqual(news(started), ["stats 2"]);
-  const received = started.reports.map(({ stats }) => stats.byMethod[LOG_APPENDED]?.msgsIn);
+  const received = started.reports.map(({ stats }) => stats.byMethod[SETTINGS_CHANGED]?.msgsIn);
   assert.deepEqual(received, [1, 2]);
 });
 
@@ -746,7 +746,7 @@ test("a stop while the link waits for the main thread leaves one report", async 
     await turn();
     assert.equal(started.link.stop(), true);
     assert.deepEqual(news(started), [...noted(1, 0, 128), "stats 1"]);
-    assert.equal(started.reports[0]?.stats.byMethod[LOG_APPENDED]?.msgsIn, 200);
+    assert.equal(started.reports[0]?.stats.byMethod[SETTINGS_CHANGED]?.msgsIn, 200);
     await pass(LONG_MS);
     assert.deepEqual([started.streams.length, started.heard], [1, []]);
   }
@@ -956,7 +956,7 @@ const BROKEN = "broken on purpose";
 const NOT_A_CHUNK = "not a buffer";
 /** Params that break the connection's encoder, which reads them with Object.entries and rethrows what is not its. */
 const breaking = () => ({
-  get source(): string {
+  get key(): string {
     throw new Error(BROKEN);
   },
 });
@@ -1131,7 +1131,7 @@ test("what the relay's handler or the log throws goes on unchanged; a fault of t
     throw frozen;
   };
   other.react = (event) => {
-    if (event.kind === "up") event.sender.notify(LOG_APPENDED, breaking());
+    if (event.kind === "up") event.sender.notify(SETTINGS_CHANGED, breaking());
   };
   last(other).emit("connect");
   assert.throws(() => last(other).emit("data", answer()), (error) => error === frozen);
@@ -1195,8 +1195,8 @@ test("a sender call of the handler that fails the link is refused; the failure f
   const sent: Sending[] = [];
   started.react = (event) => {
     if (event.kind !== "up") return;
-    sent.push(event.sender.notify(LOG_APPENDED, breaking()));
-    sent.push(event.sender.notify(LOG_APPENDED, { source: "core", nextOffset: 1 }));
+    sent.push(event.sender.notify(SETTINGS_CHANGED, breaking()));
+    sent.push(event.sender.notify(SETTINGS_CHANGED, { key: "core", value: 1 }));
   };
   const wire = last(started);
   wire.emit("connect");
@@ -1211,7 +1211,7 @@ test("a sender call of the handler that fails the link is refused; the failure f
 test("the sender refuses a call that fails the link and every call after it; a request keeps its id", async () => {
   const breakWith: [string, (core: CoreSender) => unknown, unknown][] = [
     ["request", (core) => core.request(TASK_LIST, breaking()), { id: 2, sending: FAILED }],
-    ["notify", (core) => core.notify(LOG_APPENDED, breaking()), FAILED],
+    ["notify", (core) => core.notify(SETTINGS_CHANGED, breaking()), FAILED],
     ["refuse", (core) => core.refuse(9, breakingError()), FAILED],
   ];
   for (const [name, call, refused] of breakWith) {
@@ -1221,7 +1221,7 @@ test("the sender refuses a call that fails the link and every call after it; a r
     assert.deepEqual(call(core), refused, name);
     const next = name === "request" ? 3 : 2;
     assert.deepEqual(
-      [core.request(TASK_LIST, {}), core.notify(LOG_APPENDED, {}), core.refuse(9, rpcError(-32601, OWNER))],
+      [core.request(TASK_LIST, {}), core.notify(SETTINGS_CHANGED, {}), core.refuse(9, rpcError(-32601, OWNER))],
       [{ id: next, sending: FAILED }, FAILED, FAILED],
       name,
     );

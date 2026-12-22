@@ -269,7 +269,7 @@ impl Method for SettingsChangedMethod {
     const NAME: &'static str = SETTINGS_CHANGED;
     const NOTIFICATION: bool = true;
 }
-/// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+/// Candidate: Settled by the first log page.
 pub const LOG_SOURCES: &str = "log.sources";
 pub struct LogSourcesMethod;
 impl Method for LogSourcesMethod {
@@ -278,6 +278,7 @@ impl Method for LogSourcesMethod {
     const NAME: &'static str = LOG_SOURCES;
     const NOTIFICATION: bool = false;
 }
+/// Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page.
 pub const LOG_READ: &str = "log.read";
 pub struct LogReadMethod;
 impl Method for LogReadMethod {
@@ -285,15 +286,6 @@ impl Method for LogReadMethod {
     type Result = LogReadResult;
     const NAME: &'static str = LOG_READ;
     const NOTIFICATION: bool = false;
-}
-/// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-pub const LOG_APPENDED: &str = "log.appended";
-pub struct LogAppendedMethod;
-impl Method for LogAppendedMethod {
-    type Params = LogAppended;
-    type Result = ();
-    const NAME: &'static str = LOG_APPENDED;
-    const NOTIFICATION: bool = true;
 }
 pub const ENGINE_STATUS: &str = "engine.status";
 pub struct EngineStatusMethod;
@@ -687,7 +679,6 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (SETTINGS_CHANGED, "SettingsChanged", None),
     (LOG_SOURCES, "Empty", Some("LogSources")),
     (LOG_READ, "LogRead", Some("LogReadResult")),
-    (LOG_APPENDED, "LogAppended", None),
     (ENGINE_STATUS, "EngineStatus", None),
     (UI_ENGINE_STATUS, "EngineStatus", None),
     (RENDER_PHRASE_STATE, "PhraseState", None),

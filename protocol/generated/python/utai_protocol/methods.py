@@ -52,11 +52,10 @@ SETTINGS_GET = "settings.get"
 SETTINGS_SET = "settings.set"
 # Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
 SETTINGS_CHANGED = "settings.changed"
-# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+# Candidate: Settled by the first log page.
 LOG_SOURCES = "log.sources"
+# Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page.
 LOG_READ = "log.read"
-# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-LOG_APPENDED = "log.appended"
 ENGINE_STATUS = "engine.status"
 # Candidate: Settled by the audio engine prototype and recovery measurements.
 UI_ENGINE_STATUS = "ui.engineStatus"
@@ -155,7 +154,6 @@ SETTINGS_SET: (T.SettingsSet, T.Empty),
 SETTINGS_CHANGED: (T.SettingsChanged, None),
 LOG_SOURCES: (T.Empty, T.LogSources),
 LOG_READ: (T.LogRead, T.LogReadResult),
-LOG_APPENDED: (T.LogAppended, None),
 ENGINE_STATUS: (T.EngineStatus, None),
 UI_ENGINE_STATUS: (T.EngineStatus, None),
 RENDER_PHRASE_STATE: (T.PhraseState, None),

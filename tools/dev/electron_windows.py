@@ -564,7 +564,7 @@ const ticking = setInterval(async () => {
   if (me === "main") {
     await ask("shell.openWindow", { kind: "second", params: {} });
     await later(1000);
-    const text = JSON.stringify({ jsonrpc: "2.0", method: "log.appended", params: { text: "x".repeat(1000) } });
+    const text = JSON.stringify({ jsonrpc: "2.0", method: "settings.changed", params: { text: "x".repeat(1000) } });
     for (let count = 0; count < 200000; count++) shell.send(text);
     say("sent");
     say(`clock ${await clock()}`);
@@ -598,11 +598,11 @@ const ticking = setInterval(async () => {
             said = re.search(r'longest (\d+)$', other[0]['error']['englishDetail']) if other else None
             longest = int(said.group(1)) if said else None
             grown = (max(sizes) - sizes[0]) >> 20
-            # Main drops each of them with a line of its own, since a log.appended without its source is malformed. The
+            # Main drops each of them with a line of its own, since a settings.changed without its key is malformed. The
             # page asks for the clock behind them, so once it is answered, main has taken them all.
             taken = run.count('page.messageDropped', view='main:1', error={
                 'code': 'IPC_FRAME_MALFORMED', 'params': {'component': 'ui'},
-                'englishDetail': 'missing or null required field source'})
+                'englishDetail': 'missing or null required field key'})
             print(f'  private bytes of main: {sizes[0] >> 20} MiB before, {max(sizes) >> 20} MiB at most; main answered '
                   f'after {took:.1f} s and took {taken} messages; the other window waited at most {longest} ms')
             # Measured with the brake: 29 ms and 55 MiB; without it 6273 ms and 587 MiB (docs/dev/shell-electron.md).

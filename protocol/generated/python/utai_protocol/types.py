@@ -263,25 +263,38 @@ class SettingsSetAside(TypedDict):
 class SettingsResult(TypedDict):
     values: dict[str, JsonValue]
     setAside: NotRequired[SettingsSetAside]
-# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+# Candidate: A chain of JSON events, or of the captured text of a child. Settled by the first log page.
+LogKind = Literal['events', 'text']
+# Candidate: One chain of log files. Settled by the first log page.
 class LogSource(TypedDict):
     source: str
-    path: str
-# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+    instance: str
+    run: str
+    kind: LogKind
+    files: int
+    bytes: int
+    modified: NotRequired[str]
+# Candidate: The log folder and its chains. Settled by the first log page.
 class LogSources(TypedDict):
+    folder: str
+    run: str
     sources: list[LogSource]
+    omitted: int
+# Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by the first log page.
 class LogRead(TypedDict):
     source: str
-    fromOffset: int
+    fromOffset: NotRequired[int]
+    beforeOffset: NotRequired[int]
     maxBytes: int
+# Candidate: Settled by the first log page.
 class LogReadResult(TypedDict):
+    startOffset: int
     lines: list[str]
     nextOffset: int
     eof: bool
-# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-class LogAppended(TypedDict):
-    source: str
-    nextOffset: int
+    unfinishedBytes: int
+    previous: NotRequired[str]
+    next: NotRequired[str]
 EngineState = Literal['running', 'restarting', 'down']
 class EngineStatus(TypedDict):
     state: EngineState
@@ -550,22 +563,6 @@ class ImportFinished(TypedDict):
     sampleRateHz: int
     trimFrames: FrameRange
     error: NotRequired[ErrorObject]
-# Candidate: Settled by logging, rotation and data-value encoding measurements.
-class LogRecord(TypedDict):
-    t: str
-    lvl: LogLevel
-    role: Role
-    pid: int
-    tid: int
-    run: str
-    evt: str
-    msg: str
-    f: dict[str, JsonValue]
-    code: NotRequired[str]
-    task: NotRequired[str]
-    qpc: NotRequired[int]
-# Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-LogLevel = Literal['trace', 'debug', 'info', 'warn', 'error']
 DumpTrigger = Literal['crashHandler', 'panicHook', 'hangWatchdog']
 # Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover. interrupted also stands for the dump of a hang that was stopped: by its limit, by the end of the process, or for a process that asked for its own dump; noDumpDetail tells which.
 DumpAbsence = Literal['noChannel', 'notRequested', 'refused', 'interrupted', 'writeFailed', 'notStarted']

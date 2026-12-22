@@ -55,7 +55,8 @@ the stream and the text; a line without a time stays as it is.
 A line of a JSON log has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg` and `f`, then `code` and `lost` if there
 is something to say. `lvl` is `error`, `warn`, `info` or `debug`; `evt` is `area.pastEvent`, two parts.
 
-A line has at most `LOG_LINE_MAX_BYTES` (256 KiB) without its line end; the number is in `utai-log` for now. A longer
+A line has at most the contract's `logLineMaxBytes` (`LOG_LINE_MAX_BYTES`, 256 KiB) without its line end; the guardian
+reads no longer line of a child's stdout, and the log of the Electron shell takes the same constant. A longer
 line keeps everything but `f`, and in `f` each member whose JSON form has more than 4 KiB becomes `{"cutBytes": n}`, `n`
 being the bytes of that form; the others stay. So the end of a process keeps its exit code and instance when its
 `lastLogLines` are cut. If the line is still too long, all of `f` becomes `{"cutBytes": n}`. If even that is too long, the

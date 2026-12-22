@@ -53,11 +53,10 @@ interface Definitions {
 "settings.set": {params:T.SettingsSet; result:T.Empty; notification:false};
   // Candidate: Sent to every window after the answer to settings.set. Settled by the first settings page.
 "settings.changed": {params:T.SettingsChanged; result:void; notification:true};
-  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+  // Candidate: Settled by the first log page.
 "log.sources": {params:T.Empty; result:T.LogSources; notification:false};
+  // Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by the first log page.
 "log.read": {params:T.LogRead; result:T.LogReadResult; notification:false};
-  // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-"log.appended": {params:T.LogAppended; result:void; notification:true};
 "engine.status": {params:T.EngineStatus; result:void; notification:true};
   // Candidate: Settled by the audio engine prototype and recovery measurements.
 "ui.engineStatus": {params:T.EngineStatus; result:void; notification:true};
@@ -161,7 +160,6 @@ export const SETTINGS_SET = "settings.set" as const;
 export const SETTINGS_CHANGED = "settings.changed" as const;
 export const LOG_SOURCES = "log.sources" as const;
 export const LOG_READ = "log.read" as const;
-export const LOG_APPENDED = "log.appended" as const;
 export const ENGINE_STATUS = "engine.status" as const;
 export const UI_ENGINE_STATUS = "ui.engineStatus" as const;
 export const RENDER_PHRASE_STATE = "render.phraseState" as const;
@@ -238,7 +236,6 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "settings.changed": ["SettingsChanged", null],
 "log.sources": ["Empty", "LogSources"],
 "log.read": ["LogRead", "LogReadResult"],
-"log.appended": ["LogAppended", null],
 "engine.status": ["EngineStatus", null],
 "ui.engineStatus": ["EngineStatus", null],
 "render.phraseState": ["PhraseState", null],
