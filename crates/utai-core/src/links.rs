@@ -167,7 +167,7 @@ pub fn peer_role(peer: &PeerHello) -> &str {
     }
 }
 
-fn thread_error(error: io::Error) -> ErrorObject {
+pub(crate) fn thread_error(error: io::Error) -> ErrorObject {
     utai_ipc::connection_failed(
         "core",
         error.raw_os_error().unwrap_or(0) as u32,

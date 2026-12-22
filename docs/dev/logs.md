@@ -1,8 +1,8 @@
 # Logs
 
-What every program's logs share: names, the bounds of a chain of files and of the folder. Each program's page lists its
-own events ([guardian.md](guardian.md), [core.md](core.md), [audio.md](audio.md), [shell.md](shell.md),
-[shell-electron.md](shell-electron.md)). Crash records and dumps lie in `logs/crash` and have their own rules
+What every program's logs share: names, the bounds of a chain of files and of the folder, and how a window reads them.
+Each program's page lists its own events ([guardian.md](guardian.md), [core.md](core.md), [audio.md](audio.md),
+[shell.md](shell.md), [shell-electron.md](shell-electron.md)). Crash records and dumps lie in `logs/crash` and have their own rules
 ([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)); nothing here touches them.
 
 ## Files
@@ -87,6 +87,49 @@ most four such names (`LAST_FILES_KEPT` and one), because a folder that refuses 
 A log file is opened so that other programs may read it, but not write, rename or delete it while it is open. A viewer
 that shares everything, as most do, can open it; one that shares reading only cannot, because the log writes. The first
 file stays open until the log ends.
+
+## Reading
+
+A window reads the logs through core with `log.sources` and `log.read` ([protocol.md](protocol.md),
+[core.md](core.md#reading-the-logs)), which call `utai_log::files::sources` and `utai_log::files::read`. Both take only
+what the listing calls a regular file in `logs` itself whose whole name `LogFile` accepts, as the sweep does: a folder or a
+link with such a name counts as no file, and `logs/crash` is not listed. `read` takes a name, never a path, and opens the
+file shared for reading, writing and deletion, so it never blocks a log or a sweep.
+
+Reading a log file has the outcomes and the retries of every read of a file (ADR-0014 items 10 and 16): the lines; a file
+that is not there, which core answers with `STORAGE_CANNOT_READ` and OS error 2; or a file or folder that cannot be read.
+While another program holds the file or the folder (OS error 5, 32 or 33), the listing and the read are tried again for
+up to `utai_storage::PATIENCE`, one second, and then fail with the last error and the wait, which core logs as
+`storage.held`.
+
+`sources` gives one entry for each chain, that is for each instance, run and kind; a second start of an instance in the
+same run is in the same entry. The entry carries the name of the file with the highest index, how many files the chain
+has and their bytes, as the listing gives them. For a file that a log holds open the listing lags behind: the core tests see 0 bytes for
+a log that has lines. The chains of the running run come first, then those of the other runs from the newest on; what
+does not fit into 512 KiB of JSON is counted in `omitted`.
+
+`read` judges each line, not the window. It collects whole lines forwards from `fromOffset`, or backwards from
+`beforeOffset` or from the end of the file, always at least one if there is one, then while their JSON form stays within
+`maxBytes`, of which at most 64 KiB counts. A line that is longer than `LOG_LINE_MAX_BYTES`, as zero bytes after a
+power loss can be, or whose JSON form alone has more than twice that and two bytes (512 KiB + 2), as a line of control
+characters can have, comes as its first 1,024 bytes and ` [cut]`. Every line that our writers make comes whole: its JSON
+has no control character unescaped, so its JSON form is at most twice as long. That holds at the end of the file too: no
+writer has a line of more than `LOG_LINE_MAX_BYTES` in flight, so more bytes than that after the last line end are damage
+and come as such a line. So every answer fits a message, and every read that does not stand at the end moves on. Fewer
+bytes after the last line end are no line; `unfinishedBytes` says how many there are, for an offset that core gave.
+
+The work of one read does not grow with the file. A stretch without a line end ends at each multiple of 512 KiB in the
+file that lies more than `LOG_LINE_MAX_BYTES` behind the last line end, and every part comes cut as above, so no line is
+longer than 768 KiB, and either walk finds each end by looking at less than that and a line. A line after the first is
+read only while its length in the file fits the bytes that the answer has left, so besides its first line a read finds
+the ends only of lines that fit the answer and of the line that it leaves. One read therefore looks at less than 4 MiB,
+also in a file that no writer of ours made, such as one copied in by hand.
+
+`read` lists the folder before it opens the file and names the file of the chain with the next higher index as `next`
+only when it has read the file to its end. A log never writes a file again once it has made the next one, and a later
+start of the instance in the run begins above the highest index of the chain ([A chain of files](#a-chain-of-files)), so
+the order of the indexes is that of time, and a page that follows `next` loses no line and reaches the start that is
+running.
 
 ## Old runs
 

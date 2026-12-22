@@ -3,12 +3,12 @@ use crate::{
     config::Config,
     crash,
     links::{self, Control},
-    platform,
+    logs, platform,
     settings::Settings,
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     sync::{
         Arc, Mutex,
@@ -27,7 +27,7 @@ use utai_ipc::{
     pipe::{PipeCloser, PipeListener, PipeName, PipeSuffix},
 };
 use utai_jobs::TaskTable;
-use utai_log::{Level, Logger};
+use utai_log::{Level, Logger, files::ReadError};
 use utai_protocol::{constants::*, methods::*, types::*};
 
 pub const AUDIO_REQUEST_TIMEOUT_MS: u64 = 10000;
@@ -49,6 +49,8 @@ pub(crate) enum Input {
     Audio(Arc<Connection>),
     Event(Source, Box<ConnectionEvent>),
     Failure(Box<ErrorObject>),
+    /// The answer of the log thread to a request of a session.
+    Log(u64, Id, Box<logs::Answer>),
 }
 type Admission = Arc<Mutex<Option<(Hello, bool)>>>;
 pub(crate) struct Session {
@@ -125,6 +127,10 @@ struct Core {
     jobs: TaskTable,
     pending: BTreeMap<Id, Pending>,
     forwarded: usize,
+    /// The requests for the log thread.
+    logs: mpsc::SyncSender<logs::Job>,
+    /// The sessions whose log request is open.
+    log_requests: BTreeSet<u64>,
     transport_seq: u64,
     engine: EngineStatus,
     /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
@@ -201,7 +207,12 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         ..Control::default()
     });
     let listener_closer = listener.closer();
-    let threads = (|| -> Result<(), ErrorObject> {
+    let threads = (|| -> Result<_, ErrorObject> {
+        let logs = logs::start(
+            config.log_dir.clone(),
+            config.run.as_str()[..8].to_owned(),
+            send.clone(),
+        )?;
         links::pump(guardian.clone(), Source::Guardian, send.clone())?;
         links::accept(
             listener,
@@ -222,25 +233,28 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
             send.clone(),
             log.clone(),
         )?;
-        Ok(())
+        Ok(logs)
     })();
-    if let Err(error) = threads {
-        accept_control.stop.store(true, Ordering::Release);
-        listener_closer.close();
-        audio_control.stop.store(true, Ordering::Release);
-        for c in registry.seal() {
-            c.close(Duration::ZERO);
+    let logs = match threads {
+        Ok(logs) => logs,
+        Err(error) => {
+            accept_control.stop.store(true, Ordering::Release);
+            listener_closer.close();
+            audio_control.stop.store(true, Ordering::Release);
+            for c in registry.seal() {
+                c.close(Duration::ZERO);
+            }
+            registry.report_closed(&log);
+            write_log(
+                &log,
+                Level::Error,
+                "core.forwardFailed",
+                json!({"error":error}),
+                Some(&error.code),
+            );
+            return exiting(&log, 1);
         }
-        registry.report_closed(&log);
-        write_log(
-            &log,
-            Level::Error,
-            "core.forwardFailed",
-            json!({"error":error}),
-            Some(&error.code),
-        );
-        return exiting(&log, 1);
-    }
+    };
     let settings = Settings::new(config.app_root.clone(), log.clone());
     let mut core = Core {
         #[cfg(feature = "diag")]
@@ -255,6 +269,8 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         jobs: TaskTable::default(),
         pending: BTreeMap::new(),
         forwarded: 0,
+        logs,
+        log_requests: BTreeSet::new(),
         transport_seq: 0,
         engine: EngineStatus {
             state: EngineState::Down,
@@ -334,6 +350,7 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
                     break exit;
                 }
             }
+            Ok(Input::Log(session, id, answer)) => core.log_answer(session, id, *answer),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break 1,
         }
@@ -790,6 +807,8 @@ impl Core {
                 }
             }
             EXPORT_START => self.start_export(session, id, decode(params)),
+            LOG_SOURCES => self.log_request(session, id, logs::Work::Sources),
+            LOG_READ => self.log_request(session, id, logs::Work::Read(decode(params))),
             TASK_LIST => self.reply::<TaskListMethod>(session, id, &self.jobs.list()),
             TASK_CANCEL => {
                 let cancel: TaskCancel = decode(params);
@@ -818,6 +837,72 @@ impl Core {
                     self.rpc_error(session, id, error);
                 }
             }
+        }
+    }
+
+    /// Hands a log request to the log thread. A session has at most one open; a second one, and one that finds the queue
+    /// full, gets `IPC_TIMEOUT` at once.
+    fn log_request(&mut self, session: u64, id: Id, work: logs::Work) {
+        if self.log_requests.contains(&session) {
+            let detail = "Another log request of this session is still open.";
+            return self.error(session, id, utai_ipc::timeout("core", 0, detail));
+        }
+        match self.logs.try_send(logs::Job { session, id, work }) {
+            Ok(()) => {
+                self.log_requests.insert(session);
+            }
+            // The thread ends only after the dispatcher, or with a panic, which ends core; were it gone all the same, the
+            // page would ask again later, as when the queue is full.
+            Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) => {
+                let detail = "The log thread has no room for another request.";
+                self.error(session, job.id, utai_ipc::timeout("core", 0, detail));
+            }
+        }
+    }
+    /// The answer of the log thread. One for a session that has ended is dropped by `reply`.
+    fn log_answer(&mut self, session: u64, id: Id, answer: logs::Answer) {
+        self.log_requests.remove(&session);
+        match answer {
+            logs::Answer::Sources(Ok(sources)) => {
+                self.reply::<LogSourcesMethod>(session, id, &sources)
+            }
+            logs::Answer::Read(Ok(lines)) => self.reply::<LogReadMethod>(session, id, &lines),
+            logs::Answer::Sources(Err(error)) | logs::Answer::Read(Err(error)) => match error {
+                ReadError::Request(detail) => {
+                    let role = self
+                        .sessions
+                        .get(&session)
+                        .map(|peer| peer.role.clone())
+                        .unwrap_or_default();
+                    let error = utai_ipc::malformed(&role, detail);
+                    self.rpc_error(session, id, RpcError::protocol(INVALID_PARAMS, error));
+                }
+                ReadError::Absent(path) => {
+                    // ERROR_FILE_NOT_FOUND, by which a page knows a file that is gone.
+                    let params = json!({"path":path,"os_error":2});
+                    let detail = "A log file could not be read.";
+                    self.error(
+                        session,
+                        id,
+                        app_error(ErrorCode::StorageCannotRead, params, detail),
+                    );
+                }
+                ReadError::Unreadable(failure) => {
+                    // How long files are held on the machines of users is only known from this line, as for the settings.
+                    if let Some(waited) = failure.waited {
+                        let fields = json!({"path":failure.path,"tries":waited.tries,
+                            "waited_ms":waited.time.as_millis() as u64,"os_error":waited.os_error,"ok":false});
+                        self.log(Level::Warn, "storage.held", fields, None);
+                    }
+                    let params = json!({"path":failure.path,"os_error":failure.os_error as u32});
+                    let detail = "A log file could not be read.";
+                    self.error(
+                        session,
+                        id,
+                        app_error(ErrorCode::StorageCannotRead, params, detail),
+                    );
+                }
+            },
         }
     }
 

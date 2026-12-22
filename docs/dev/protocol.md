@@ -774,7 +774,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   window cannot refetch track kinds, clips, mix settings, the format, the tempo
   or the meter until that type grows; `doc.getRange` checks the tick order, the
   track id and that the track exists, and returns no items.
-- Messages a window sends to core: core answers `log.*`,
+- Messages a window sends to core: core serves `log.sources` and `log.read` on
+  a thread of its own ([core.md](core.md#reading-the-logs)). It answers
   `hw.subscribe`, `hw.unsubscribe`, `audition.start`, `device.list`,
   `device.select` and `engine.counters` with -32601 `IPC_METHOD_NOT_FOUND`
   (component core), and ignores every notification from a session,

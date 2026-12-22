@@ -3,6 +3,7 @@
 pub mod config;
 mod crash;
 mod links;
+mod logs;
 pub mod platform;
 mod runtime;
 mod settings;
