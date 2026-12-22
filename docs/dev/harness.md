@@ -123,8 +123,13 @@ the command takes effect immediately. Both smoke parts require at least 48000
 frames. Beyond the source, only positive zero is accepted. Errors identify
 part, file frame, expected source frame, channel and expected/actual bits.
 
-Logs rotate numerically, so index 10 follows 9. Only complete live lines are
-read. A complete non-object JSON line is an error with file and line number.
+Logs rotate numerically, so index 10 follows 9. That is the order of time: a
+later start of the instance in the same run begins above the highest index of
+the earlier ones, also where the bound of their chain freed lower numbers. A
+file that a log deletes between the listing and the read is left out (Windows
+reports OS error 2 for it). On a file system without POSIX deletion, such as
+FAT32 or exFAT, a file whose deletion is still pending gives OS error 5 instead,
+and the read fails with it. Only complete live lines are read. A complete non-object JSON line is an error with file and line number.
 A final incomplete line is an error unless that process was ended externally. At
 the end of a file before the last one it is also allowed if the next file with a
 whole line has the `pid` of another process: then the instance was started again.

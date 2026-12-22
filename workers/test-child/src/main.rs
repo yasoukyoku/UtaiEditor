@@ -28,7 +28,7 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>] [--flood <bytes>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
 
 enum Mode {
     Connect(connect::Options),
@@ -293,7 +293,7 @@ fn zero_write() -> io::Result<()> {
     println!("zeroWrite done");
     Ok(())
 }
-fn flood(bytes: u64) -> io::Result<()> {
+pub(crate) fn flood(bytes: u64) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut remaining = bytes;
     let mut line = [b'x'; 4096];

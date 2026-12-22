@@ -95,62 +95,237 @@ fn a_second_start_writes_its_own_files_after_those_of_the_first() {
     }
     cleanup(&path);
 }
+/// The names of the files in a test folder, without its mark.
+fn names(path: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "test-owned")
+        .collect();
+    names.sort_by_key(|name| {
+        let index = name.rsplit('.').nth(1).unwrap();
+        index.parse::<u64>().unwrap()
+    });
+    names
+}
 #[test]
-fn two_writers_that_rotate_at_each_line_lose_none() {
+fn a_chain_keeps_its_first_file_and_its_last_three() {
+    let path = folder();
+    let log = TextLog::new(&path, "child", RUN, 4).unwrap();
+    // Each line fills a file, so ten rotations make the files 0 to 10.
+    for line in 0..11 {
+        log.write_line(&format!("{line:03}")).unwrap();
+    }
+    assert_eq!(
+        names(&path),
+        [0, 8, 9, 10].map(|index| format!("child.01234567.stdio.{index}.log"))
+    );
+    for index in [0, 8, 9, 10] {
+        let file = path.join(format!("child.01234567.stdio.{index}.log"));
+        assert_eq!(fs::read_to_string(file).unwrap(), format!("{index:03}\n"));
+    }
+    drop(log);
+    cleanup(&path);
+}
+#[test]
+fn the_first_and_the_current_file_can_be_read_but_not_deleted() {
+    let path = folder();
+    let log = TextLog::events(&path, "child", RUN, 8).unwrap();
+    for line in ["abc", "def", "ghi", "jkl", "mno"] {
+        log.write_line(line).unwrap();
+    }
+    let file = |index: u32| path.join(format!("child.01234567.{index}.jsonl"));
+    assert_eq!(log.current_path().unwrap(), file(2));
+    for (index, text) in [(0, "abc\ndef\n"), (2, "mno\n")] {
+        // A reader that shares everything, as most viewers do, can open it.
+        assert_eq!(fs::read_to_string(file(index)).unwrap(), text);
+        let error = fs::remove_file(file(index)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32), "file {index}");
+        let error = fs::rename(file(index), path.join("moved")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32), "file {index}");
+    }
+    // A file in between is closed.
+    fs::remove_file(file(1)).unwrap();
+    log.write_line("pqr").unwrap();
+    drop(log);
+    for index in [0, 2] {
+        fs::remove_file(file(index)).unwrap();
+    }
+    cleanup(&path);
+}
+#[test]
+fn two_writers_that_rotate_at_each_line_keep_their_own_chains() {
     const LINES: usize = 200;
     let path = folder();
     let writers = ["a", "b"].map(|name| {
         let log = TextLog::events(&path, "child", RUN, 1).unwrap();
         thread::spawn(move || {
             for line in 0..LINES {
-                log.write_line(&format!("{name}{line}")).unwrap();
+                let text = format!("{name}{line}");
+                log.write_line(&text).unwrap();
+                // Neither log deletes or takes a file of the other one.
+                let current = log.current_path().unwrap();
+                assert_eq!(fs::read_to_string(current).unwrap(), format!("{text}\n"));
             }
         })
     });
     for writer in writers {
         writer.join().unwrap();
     }
-    let mut files = 0;
     let mut seen = std::collections::BTreeSet::new();
-    for entry in fs::read_dir(&path).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        if name.starts_with("child.") {
-            files += 1;
-            seen.insert(fs::read_to_string(path.join(name)).unwrap());
-        }
+    let names = names(&path);
+    for name in &names {
+        seen.insert(fs::read_to_string(path.join(name)).unwrap());
     }
     let expected = ["a", "b"]
         .iter()
-        .flat_map(|name| (0..LINES).map(move |line| format!("{name}{line}\n")))
+        .flat_map(|name| [0, 197, 198, 199].map(move |line| format!("{name}{line}\n")))
         .collect();
     assert_eq!(seen, expected);
-    assert_eq!(files, 2 * LINES);
+    assert_eq!(names.len(), 2 * (1 + utai_log::LAST_FILES_KEPT));
     cleanup(&path);
 }
+/// A later start of an instance in the run begins above the highest index of its chain, also where the bound of the chain
+/// of an earlier start freed lower numbers, so the order of the indexes is that of time. Other chains do not count.
+#[test]
+fn a_later_start_writes_above_the_highest_index_of_its_chain() {
+    let path = folder();
+    let file = |index: u64| path.join(format!("child.01234567.stdio.{index}.log"));
+    let first = TextLog::new(&path, "child", RUN, 4).unwrap();
+    // Each line fills a file: the files 0 to 5, of which the chain keeps 0 and 3 to 5.
+    for line in 0..6 {
+        first.write_line(&format!("{line:03}")).unwrap();
+    }
+    drop(first);
+    assert_eq!(
+        names(&path),
+        [0, 3, 4, 5].map(|index| format!("child.01234567.stdio.{index}.log"))
+    );
+    // The events of the instance, another run and another instance are other chains.
+    for name in ["child.fedcba98.stdio.9.log", "other.01234567.stdio.9.log"] {
+        fs::write(path.join(name), "").unwrap();
+    }
+    let events = TextLog::events(&path, "child", RUN, 4).unwrap();
+    assert_eq!(
+        events.current_path().unwrap(),
+        path.join("child.01234567.0.jsonl")
+    );
+    let second = TextLog::new(&path, "child", RUN, 4).unwrap();
+    assert_eq!(second.current_path().unwrap(), file(6));
+    second.write_line("six").unwrap();
+    // Windows takes the name in another case of its letters as the same.
+    fs::write(path.join("CHILD.01234567.stdio.8.log"), "").unwrap();
+    let third = TextLog::new(&path, "child", RUN, 4).unwrap();
+    assert_eq!(third.current_path().unwrap(), file(9));
+    drop((events, second, third));
+    assert_eq!(fs::read_to_string(file(6)).unwrap(), "six\n");
+    cleanup(&path);
+}
+/// A name at the highest index that there is leaves no index above it: a log cannot begin after it, and a log that reaches
+/// it cannot roll. Neither overflows.
+#[test]
+fn no_index_is_left_above_the_highest_one() {
+    let path = folder();
+    let file = |index: u64| path.join(format!("child.01234567.stdio.{index}.log"));
+    fs::write(file(u64::MAX), "").unwrap();
+    let error = TextLog::new(&path, "child", RUN, 4).err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    fs::remove_file(file(u64::MAX)).unwrap();
+    fs::write(file(u64::MAX - 1), "").unwrap();
+    let log = TextLog::new(&path, "child", RUN, 4).unwrap();
+    assert_eq!(log.current_path().unwrap(), file(u64::MAX));
+    log.write_line("abc").unwrap();
+    let error = log.write_line("def").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    drop(log);
+    assert_eq!(fs::read_to_string(file(u64::MAX)).unwrap(), "abc\n");
+    cleanup(&path);
+}
+/// A log of the same name that wrote at the same time can have taken every name that a roll tries.
 #[test]
 fn a_log_gives_up_when_every_name_that_it_tries_is_taken() {
     let path = folder();
     let taken = |index: u64| path.join(format!("child.01234567.{index}.jsonl"));
-    for index in 0..NAMES_TRIED {
+    let log = TextLog::events(&path, "child", RUN, 4).unwrap();
+    log.write_line("abc").unwrap();
+    for index in 1..=NAMES_TRIED {
         fs::write(taken(index), "taken").unwrap();
     }
-    let error = TextLog::events(&path, "child", RUN, 8).err().unwrap();
+    let error = log.write_line("def").unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     // One of them is free, and it is the last one that is tried.
-    fs::remove_file(taken(NAMES_TRIED - 1)).unwrap();
-    let log = TextLog::events(&path, "child", RUN, 8).unwrap();
-    assert_eq!(log.current_path().unwrap(), taken(NAMES_TRIED - 1));
-    log.write_line("line").unwrap();
-    for index in 0..NAMES_TRIED - 1 {
+    fs::remove_file(taken(NAMES_TRIED)).unwrap();
+    log.write_line("ghi").unwrap();
+    assert_eq!(log.current_path().unwrap(), taken(NAMES_TRIED));
+    for index in 1..NAMES_TRIED {
         assert_eq!(fs::read(taken(index)).unwrap(), b"taken");
     }
     drop(log);
     cleanup(&path);
 }
+/// Writes a file and marks it for deletion through a handle that stays open: Windows keeps the name until the last handle
+/// of the file is closed and refuses to create it until then with OS error 5.
+fn being_deleted(path: &std::path::Path) -> fs::File {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileDispositionInfo, SetFileInformationByHandle,
+    };
+    fs::write(path, "deleted").unwrap();
+    let held = fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+        .unwrap();
+    let delete = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: The handle is open with DELETE access, and the structure is live and of the size given.
+    let set = unsafe {
+        SetFileInformationByHandle(
+            held.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const delete).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    assert_ne!(set, 0, "{}", io::Error::last_os_error());
+    let error = fs::File::create_new(path).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5), "the name is being deleted");
+    held
+}
+/// A log of the same name that writes at the same time can be deleting a name that a roll meets. Such a name counts as
+/// taken, as often as a chain has files and once more; then the roll gives up, because a folder that refuses to create any
+/// file gives the same error 5.
+#[test]
+fn a_name_that_is_being_deleted_counts_as_taken_a_few_times() {
+    let path = folder();
+    let file = |index: u64| path.join(format!("child.01234567.stdio.{index}.log"));
+    let passed = utai_log::LAST_FILES_KEPT as u64 + 1;
+    let log = TextLog::new(&path, "child", RUN, 4).unwrap();
+    log.write_line("abc").unwrap();
+    let held: Vec<_> = (1..=passed)
+        .map(|index| being_deleted(&file(index)))
+        .collect();
+    log.write_line("def").unwrap();
+    assert_eq!(log.current_path().unwrap(), file(passed + 1));
+    let more: Vec<_> = (passed + 2..=2 * passed + 2)
+        .map(|index| being_deleted(&file(index)))
+        .collect();
+    let error = log.write_line("ghi").unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5), "{error}");
+    drop((held, more));
+    for index in (1..=2 * passed + 2).filter(|index| *index != passed + 1) {
+        assert!(!file(index).exists(), "{index}");
+    }
+    assert_eq!(fs::read_to_string(file(passed + 1)).unwrap(), "def\n");
+    drop(log);
+    cleanup(&path);
+}
 #[test]
 fn json_fields_utf8_and_concurrent_whole_lines() {
+    // About 200 KB of lines roll twice and stay within the files that a chain keeps.
+    const LIMIT: u64 = 96 * 1024;
     let path = folder();
-    let log = Arc::new(Logger::with_limit(&path, "guardian", "guardian", RUN, 2048).unwrap());
+    let log = Arc::new(Logger::with_limit(&path, "guardian", "guardian", RUN, LIMIT).unwrap());
     let threads: Vec<_> = (0..8)
         .map(|writer| {
             let log = log.clone();
@@ -176,6 +351,7 @@ fn json_fields_utf8_and_concurrent_whole_lines() {
         thread.join().unwrap();
     }
     let mut seen = std::collections::HashSet::new();
+    let mut files = 0;
     for entry in fs::read_dir(&path).unwrap() {
         let entry = entry.unwrap();
         if entry
@@ -185,13 +361,14 @@ fn json_fields_utf8_and_concurrent_whole_lines() {
         {
             continue;
         }
+        files += 1;
         let name = entry.file_name().to_string_lossy().into_owned();
         let index = name
             .strip_prefix("guardian.01234567.")
             .and_then(|name| name.strip_suffix(".jsonl"))
             .expect("JSON filename");
         assert!(index.parse::<u64>().is_ok(), "{name}");
-        assert!(entry.metadata().unwrap().len() <= 2048);
+        assert!(fs::metadata(entry.path()).unwrap().len() <= LIMIT);
         let text = fs::read_to_string(entry.path()).unwrap();
         assert!(text.ends_with('\n'));
         assert!(text.contains("caf\u{e9}"));
@@ -224,6 +401,7 @@ fn json_fields_utf8_and_concurrent_whole_lines() {
         }
     }
     assert_eq!(seen.len(), 800);
+    assert!((2..=4).contains(&files), "{files} files");
     drop(log);
     cleanup(&path);
 }

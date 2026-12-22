@@ -366,11 +366,12 @@ mod tests {
 
     /// A child that does nothing, and the watch of it. What it would tell stands in its record.
     struct Bench {
-        folder: Folder,
         _job: Job,
         _child: Child,
         record: Record,
         watched: Watched,
+        // Dropped after the job, whose process works in it and has its output open.
+        folder: Folder,
     }
     impl Bench {
         /// `more` are fields of its plan entry.

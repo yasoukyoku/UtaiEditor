@@ -60,6 +60,18 @@ pub fn numbered(
     Ok(paths.into_iter().map(|(_, path)| path).collect())
 }
 
+/// The bytes of a file that a listing of [`numbered`] gave, or `None` if it is gone: a chain deletes the files that it no
+/// longer keeps, also between the listing and the read (OS error 2). On a file system without POSIX deletion, such as
+/// FAT32 or exFAT, a file whose deletion is pending gives OS error 5 until its last handle is closed; that error fails the
+/// read, which is the safe side. `call` names the read in the error.
+pub fn read_listed(path: &Path, call: &str, wait: &Deadline) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(wait.os(call, error)),
+    }
+}
+
 pub fn parse_lines(
     bytes: &[u8],
     file: &str,
@@ -110,7 +122,9 @@ pub fn read(
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| wait.fail("invalid log filename"))?;
-        let bytes = fs::read(&path).map_err(|e| wait.os("read log", e))?;
+        let Some(bytes) = read_listed(&path, "read log", wait)? else {
+            continue;
+        };
         files.push((file.to_owned(), bytes));
     }
     let mut lines = Vec::new();
@@ -155,6 +169,26 @@ mod tests {
     use std::time::Duration;
     fn deadline() -> Deadline {
         Deadline::after("read", "logs", Duration::from_secs(1))
+    }
+    /// A file that a chain deleted between the listing and the read is left out; any other failure is an error.
+    #[test]
+    fn a_listed_file_that_is_gone_is_left_out() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!("listed-{}-{nanos}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("core.01234567.0.jsonl");
+        fs::write(&file, b"{}\n").unwrap();
+        let read = || read_listed(&file, "read log", &deadline());
+        assert_eq!(read().unwrap(), Some(b"{}\n".to_vec()));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(read().unwrap(), None);
+        // A folder with the name cannot be read as a file: OS error 5.
+        fs::create_dir(&file).unwrap();
+        assert!(read().unwrap_err().detail.contains("read log: Win32 5"));
+        fs::remove_dir_all(&folder).unwrap();
     }
     #[test]
     fn names_include_only_short_run_and_index() {

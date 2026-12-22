@@ -166,7 +166,23 @@ fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {
     );
     assert!(app.process.wait(&test, Duration::from_secs(110)).success());
     let files = app.output_files("flood");
-    assert!(files.len() > 1);
+    // About seven files were written: the chain keeps the first one and the last three.
+    let indexes: Vec<u64> = files
+        .iter()
+        .map(|path| {
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            stem.rsplit('.').next().unwrap().parse().unwrap()
+        })
+        .collect();
+    assert_eq!(indexes.len(), 1 + utai_log::LAST_FILES_KEPT, "{indexes:?}");
+    assert_eq!(indexes[0], 0, "{indexes:?}");
+    assert!(indexes[1] > 1, "{indexes:?}");
+    assert!(
+        indexes
+            .windows(2)
+            .skip(1)
+            .all(|pair| pair[1] == pair[0] + 1)
+    );
     for path in &files {
         assert!(fs::metadata(path).unwrap().len() <= LOG_ROTATION_BYTES);
     }

@@ -35,6 +35,8 @@ pub struct Options {
     code: Option<u32>,
     /// Asks for `diag.jobMembers` before the timers start.
     ask_members: bool,
+    /// Writes that many bytes of lines to stdout after the handshake, before the timers start.
+    flood: Option<u64>,
     /// When to ask for the access violation of `diag.inject`, which ends the guardian and its job.
     ask_inject: Option<Duration>,
 }
@@ -78,6 +80,10 @@ pub fn parse(hang: Option<Hang>, args: impl Iterator<Item = String>) -> Result<O
             }
             "--exit-code" if options.code.is_none() => {
                 options.code = Some(crate::number(&args.next().ok_or("missing exit code")?)?)
+            }
+            "--flood" if options.flood.is_none() => {
+                let bytes = args.next().ok_or("missing byte count")?;
+                options.flood = Some(bytes.parse().map_err(|_| "invalid byte count")?)
             }
             _ => return Err("unknown or repeated connect option".into()),
         }
@@ -278,6 +284,9 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
     let sender = connection.sender();
     if options.ask_members {
         ask::<DiagJobMembersMethod>(&connection, &sender, "ask-job-members", &Empty {})?;
+    }
+    if let Some(bytes) = options.flood {
+        crate::flood(bytes).map_err(|error| runtime(&error.to_string()))?;
     }
     let started = Instant::now();
     let mut beats = Beats {

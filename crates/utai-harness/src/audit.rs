@@ -187,7 +187,9 @@ pub fn child_stream(
     )?;
     let mut files = Vec::new();
     for path in paths {
-        let bytes = fs::read(&path).map_err(|e| wait.os("read captured child stream", e))?;
+        let Some(bytes) = logs::read_listed(&path, "read captured child stream", wait)? else {
+            continue;
+        };
         let file = path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
