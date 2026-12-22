@@ -150,4 +150,25 @@ mod tests {
                 "stdioLogPath":"logs/worker-1.log","lastLogLines":[]}),
         );
     }
+    #[test]
+    fn an_end_says_why_a_process_stays_off_also_without_a_code() {
+        let spent = json!({
+            "role":"audio","instance":"audio-1","pid":41,"exitCode":"0xC0000005","exitCodeName":"STATUS_ACCESS_VIOLATION",
+            "endClass":"nativeCrash","stdioLogPath":"logs/audio-1.log","lastLogLines":["last line"],
+            "error":{"code":"PROC_RESTART_BUDGET_SPENT","params":{"component":"audio","restarts":3,"minutes":5},
+                "englishDetail":"The restart budget of audio-1 is spent."}
+        });
+        round_trip::<ProcEnded>("ProcEnded", &spent);
+        // A process that could not be ended: the guardian gives up on its waiter, so there is no code, and the output file
+        // only if the guardian knows it. This one leaves it out.
+        let not_ending = json!({
+            "role":"core","instance":"core-1","pid":42,"lastLogLines":[],
+            "error":{"code":"PROC_NOT_ENDING","params":{"component":"core"},
+                "englishDetail":"core-1 did not end within 10 s of its termination."}
+        });
+        round_trip::<ProcEnded>("ProcEnded", &not_ending);
+        let mut broken = spent;
+        broken["error"] = json!({"code":"PROC_RESTART_BUDGET_SPENT"});
+        assert!(runtime::project("ProcEnded", broken).is_err());
+    }
 }

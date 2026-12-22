@@ -124,14 +124,15 @@ export interface ProcEnded {
   role: Role;
   instance: string;
   pid: number;
-  exitCode: string;
-  exitCodeName: string;
+  exitCode?: string;
+  exitCodeName?: string;
   endClass?: EndClass;
   dumpPath?: string;
   noDumpReason?: DumpAbsence;
-  stdioLogPath: string;
+  stdioLogPath?: string;
   lastLogLines: Array<string>;
   taskId?: string;
+  error?: ErrorObject;
 }
 // Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
 export type EndClass = "cleanExit" | "pythonError" | "nativeCrash" | "hang" | "silentExit";

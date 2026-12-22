@@ -17,7 +17,7 @@ export const INTERNAL_ERROR = -32603;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const PROTOCOL_MAJOR = 0;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-export const PROTOCOL_MINOR = 6;
+export const PROTOCOL_MINOR = 7;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const HANDSHAKE_TIMEOUT_MS = 5000;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

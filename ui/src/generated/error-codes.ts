@@ -131,6 +131,20 @@ export const errorCodes = {
     ],
     "fluentId": "error-proc-call-failed"
   },
+  "PROC_RESTART_BUDGET_SPENT": {
+    "params": [
+      "component",
+      "restarts",
+      "minutes"
+    ],
+    "fluentId": "error-proc-restart-budget-spent"
+  },
+  "PROC_NOT_ENDING": {
+    "params": [
+      "component"
+    ],
+    "fluentId": "error-proc-not-ending"
+  },
   "CRASH_CHANNEL_PATH_TOO_LONG": {
     "params": [
       "path",
