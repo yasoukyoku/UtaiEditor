@@ -129,7 +129,13 @@ succeeded does not say so, so that such a wait is in no log.
 
 ADR-0014 says that all disk access goes through it. These places do not, on purpose:
 
-- **Log files** are only appended to, with one write for each line.
+- **Log files** are only appended to, with one write for each line. Each log deletes the oldest file of its chain after
+  the first as it rolls (the ring of a chain), the guardian deletes the runs that its limits no longer keep file by
+  file, and core reads them shared for reading, writing and deletion ([logs.md](logs.md), ADR-0014 item 16a). Reading
+  them has the outcomes of item 10 and tries a file that another program holds again as item 16 says, through `retry`:
+  absent, or unreadable with the OS error and the wait, which core logs as `storage.held`.
+- **Crash records and dumps** in `logs/crash` are written and deleted by the guardian itself, with rules of their own
+  ([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)).
 - **The folders for logs and temporary files** are made with `create_dir_all` by the guardian, core, the audio engine and
   shell A. They lie below the app root, from which the programs themselves run, so its drive is there. Once the data root
   can be moved to another drive, they have to be made only below a root that is there, as `Slot::write` does.

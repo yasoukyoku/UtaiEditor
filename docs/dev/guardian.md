@@ -599,12 +599,13 @@ failed roots remain for inspection. Heavy tests share a poison-tolerant mutex.
 The names of the roots have five characters, so that the path of the socket in
 them fits when the folder for temporary files has a path of up to 75 bytes.
 
-All the following are candidates, not settled policy:
+The fields of a log line, the names of the files, the data values as raw UTF-8, the separate stdio files, the chain of
+the first file and the last three, and the retention of 30 days and 256 MiB are settled by ADR-0013 items 17a to 17d
+([logs.md](logs.md)). All the following are candidates, not settled policy:
 
 | Choice implemented | What settles it |
 | --- | --- |
-| JSONL fields, file naming by name/run8/index, raw UTF-8 field values, separate stdio files | Log reader integration and the ADR-0013 logging decision; later. |
-| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; a chain of the first file and the last three; ended runs kept for 30 days and 256 MiB besides the newest | Logging measurements and the owner's answer on retention. |
+| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB | Logging measurements. |
 | Direct `CreateProcessW` with an explicit handle list | Stable std support for handle lists and concurrent-start measurements. |
 | Child current directory is the app root | Packaged component startup measurements; later. |
 | Combined last 20 output lines, the time of reading and `out ` / `err ` in front of each | Diagnostic readability and stream-drain measurements. |

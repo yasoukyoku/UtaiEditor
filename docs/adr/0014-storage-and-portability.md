@@ -76,6 +76,7 @@ Storage layer (all disk access goes through it)
 14. Every name we generate passes a Windows reserved-name check.
 15. Models load from bytes or through wide-character APIs, so CJK paths work.
 16. On suspected antivirus interference: a bounded number of retries, then a message that names antivirus as a likely cause. "Cannot read" is reported apart from "corrupt" and carries the OS error code (ADR-0013).
+16a. ADR-0013 items 6 and 17a to 18a decide how the log files are written, rolled, deleted and read. (settled on 2026-12-22)
 
 Honest boundaries
 
