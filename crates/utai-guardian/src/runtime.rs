@@ -7,6 +7,7 @@ use crate::{
     },
     error_mode::Keeper,
     hang::Watched,
+    news::{Message, News, Next},
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
     restart::{self, Decision, Instances, Why},
     runtime_access,
@@ -30,7 +31,7 @@ use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
 use utai_protocol::{
     constants::*,
-    types::{EndClass, ErrorObject},
+    types::{EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, Role},
 };
 use utai_supervise::{
     Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped,
@@ -108,6 +109,8 @@ pub struct Record {
     server: Option<Arc<Uptime>>,
     /// What the child asked the dump server for.
     pub requests: Arc<Requests>,
+    /// The link of its newest session that became ready, over which a core hears about the other processes.
+    link: Mutex<Option<utai_ipc::Sender>>,
 }
 impl Record {
     pub fn new(entry: Entry, process: Arc<Process>, server: Option<Arc<Uptime>>) -> Self {
@@ -118,10 +121,32 @@ impl Record {
             changed: Condvar::new(),
             server,
             requests: Arc::default(),
+            link: Mutex::default(),
         }
     }
     pub fn fields(&self) -> Value {
         json!({"role":self.entry.role,"instance":self.entry.instance,"pid":self.process.pid(),"processStartTime":self.process.process_start_time()})
+    }
+    fn started(&self) -> ProcStarted {
+        ProcStarted {
+            role: self.entry.role.clone(),
+            instance: self.entry.instance.clone(),
+            pid: self.process.pid(),
+            process_start_time: self.process.process_start_time(),
+        }
+    }
+    /// Before its readiness, which the loop then takes. Only core hears what becomes of the others, so the link of any
+    /// other child is not kept.
+    pub fn linked(&self, sender: utai_ipc::Sender) {
+        if self.entry.role.0 == Role::CORE {
+            *self.link.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        }
+    }
+    fn link(&self) -> Option<utai_ipc::Sender> {
+        self.link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
     fn who(&self) -> Who {
         Who {
@@ -489,6 +514,7 @@ fn supervise(
         crashes: &crashes,
         outside,
         instances: Instances::new(plan.len()),
+        news: News::new(plan.len()),
         plan,
         children: Vec::new(),
         error_modes: Keeper::default(),
@@ -526,6 +552,8 @@ struct Running {
     ending: Option<Duration>,
     /// It did not go in time, and its waiter no longer waits for it.
     given_up: bool,
+    /// A core that has heard the state of the other instances, and so hears what becomes of them.
+    told: bool,
 }
 
 /// What the loop knows of the starts that are due: which ones have had what comes before their turn, and since when one
@@ -595,6 +623,8 @@ struct Supervision<'a> {
     outside: Outside,
     plan: Vec<(Entry, PathBuf)>,
     instances: Instances,
+    /// What core hears.
+    news: News,
     children: Vec<Running>,
     error_modes: Keeper,
     start_waiter: StartWaiter,
@@ -668,7 +698,10 @@ impl Supervision<'_> {
             return;
         };
         match event {
-            Event::Ready(_) => self.instances.released(self.children[at].place),
+            Event::Ready(_) => {
+                self.instances.released(self.children[at].place);
+                self.tell_state(at);
+            }
             Event::Exited(_) => {
                 self.children[at].exited = true;
                 self.instances.released(self.children[at].place);
@@ -844,6 +877,26 @@ impl Supervision<'_> {
         }
     }
 
+    /// A core that has just become ready hears the state of every other instance, and from then on what becomes of them
+    /// (docs/dev/guardian.md, "What core hears").
+    fn tell_state(&mut self, at: usize) {
+        let child = &self.children[at];
+        if child.told || child.record.entry.role.0 != Role::CORE {
+            return;
+        }
+        // A child without a link to the guardian hears nothing.
+        let Some(link) = child.record.link() else {
+            return;
+        };
+        let state = self.news.state(child.place);
+        send(self.shared, &child.record, &link, &state);
+        self.children[at].told = true;
+    }
+
+    fn tell(&self, place: usize, messages: &[Message]) {
+        tell(self.shared, &self.children, place, messages);
+    }
+
     /// Whether this instance may start now: not while a dump is written, whose error mode the process would inherit
     /// (docs/dev/crash-capture.md, "Limits"). `None`: it waits. Else the turn that it holds until its process is created, or
     /// none if it starts without one, after its wait or because a dump that was left to its thread holds the turn. A start
@@ -953,6 +1006,7 @@ impl Supervision<'_> {
         if !entry.connects {
             record.ready(shared);
         }
+        let started = self.news.started(place, record.started());
         self.children.push(Running {
             place,
             record,
@@ -964,7 +1018,9 @@ impl Supervision<'_> {
             ended_by_watch: false,
             ending: None,
             given_up: false,
+            told: false,
         });
+        self.tell(place, &started);
     }
 
     fn not_started(
@@ -979,11 +1035,14 @@ impl Supervision<'_> {
             self.shared.forget(&record);
         }
         self.shared.log(Level::Error,"proc.startFailed","The child could not be started.",json!({"role":entry.role,"instance":entry.instance,"call":error.call,"os_error":error.os_error,"detail":error.to_string()}),Some(ErrorCode::ProcStartFailed.as_str()));
-        self.decide(place, entry, &restart::End::StartFailed);
+        let next = self.decide(place, entry, &restart::End::StartFailed);
+        let said = self.news.ended(place, None, next);
+        self.tell(place, &said);
     }
 
-    /// Decides whether an instance that ended or could not start is started again, and says so.
-    fn decide(&mut self, place: usize, entry: &Entry, end: &restart::End) {
+    /// Decides whether an instance that ended or could not start is started again, and says so. Returns what core hears of
+    /// it.
+    fn decide(&mut self, place: usize, entry: &Entry, end: &restart::End) -> Next {
         let decision = self
             .instances
             .ended(place, entry.restart, end, self.begun.elapsed());
@@ -994,34 +1053,38 @@ impl Supervision<'_> {
                 remaining,
                 wait,
             } => {
+                let backoff_ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
                 fields["attempt"] = attempt.into();
                 fields["budgetRemaining"] = remaining.into();
-                fields["backoffMs"] = (wait.as_millis() as u64).into();
+                fields["backoffMs"] = backoff_ms.into();
                 let msg = "The child is started again.";
                 self.shared
                     .log(Level::Info, "proc.restarting", msg, fields, None);
+                Next::Again(ProcRestarting {
+                    role: entry.role.clone(),
+                    instance: entry.instance.clone(),
+                    attempt,
+                    budget_remaining: remaining,
+                    backoff_ms,
+                })
             }
             Decision::Stay(why) => {
                 let (level, error) = match why {
                     // Under `never` no line says that it stays off.
-                    Why::Policy => return,
-                    Why::Spent => {
-                        let params = json!({"component": entry.role, "restarts": RESTART_MAX, "minutes": RESTART_WINDOW_SEC / 60});
-                        let detail = "The child ended again after it had been started again as often as the budget allows.";
-                        let error = error(ErrorCode::ProcRestartBudgetSpent, params, detail);
-                        (Level::Error, Some(error))
-                    }
+                    Why::Policy => return Next::Stay(None),
+                    Why::Spent => (Level::Error, Some(spent_error(entry))),
                     Why::Unknown => (Level::Error, None),
                     Why::Clean => (Level::Info, None),
                 };
                 fields["reason"] = why.name().into();
                 let code = error.as_ref().map(|error| error.code.clone());
-                if let Some(error) = error {
+                if let Some(error) = &error {
                     fields["error"] = json!(error);
                 }
                 let msg = "The child is not started again.";
                 self.shared
                     .log(level, "proc.notRestarted", msg, fields, code.as_deref());
+                Next::Stay(error)
             }
         }
     }
@@ -1109,57 +1172,59 @@ impl Supervision<'_> {
             fields["longestSilenceMs"] = watched.longest_silence();
         }
         fields["lastLogLines"] = json!(log_tail);
-        match report {
+        let mut output_error = None;
+        let (level, msg, error) = match report {
             Ok(report) => {
                 fields["stdioLogPath"] = json!(report.stdio_log_path);
-                shared.log(
-                    Level::Info,
-                    "proc.ended",
-                    "The child process ended.",
-                    fields,
-                    None,
-                );
-                if let Some(error) = report.output_error {
-                    shared.failed_call(call_error(error));
-                }
+                output_error = report.output_error;
+                (Level::Info, "The child process ended.", None)
             }
             // Nothing failed in the guardian: the process did not go.
             Err(failure) if given_up => {
-                let error = not_ending_error(&record);
                 if let Some(path) = failure.stdio_log_path {
                     fields["stdioLogPath"] = json!(path);
                 }
-                fields["error"] = json!(error);
-                shared.log(
-                    Level::Error,
-                    "proc.ended",
-                    "The guardian no longer waits for the child, which did not end.",
-                    fields,
-                    Some(&error.code),
-                );
+                let msg = "The guardian no longer waits for the child, which did not end.";
+                (Level::Error, msg, Some(not_ending_error(&record)))
             }
             Err(failure) => {
                 shared.failed.store(true, Ordering::Release);
-                let error = call_error(failure.error);
                 if let Some(path) = failure.stdio_log_path {
                     fields["stdioLogPath"] = json!(path);
                 }
-                fields["error"] = json!(error);
-                shared.log(
-                    Level::Error,
-                    "proc.ended",
-                    "The child waiter failed.",
-                    fields,
-                    Some(&error.code),
-                );
+                let msg = "The child waiter failed.";
+                (Level::Error, msg, Some(call_error(failure.error)))
             }
+        };
+        // What core hears has the fields of the line, and those that the contract does not have are left out. The error of
+        // the line is not among them: what core hears of an end carries only the error of what comes of it (below).
+        let ended = match serde_json::from_value::<ProcEnded>(fields.clone()) {
+            Ok(ended) => Some(ended),
+            Err(error) => {
+                shared.failed_call(utai_ipc::malformed("guardian", error.to_string()));
+                None
+            }
+        };
+        let code = error.as_ref().map(|error| error.code.clone());
+        if let Some(error) = error {
+            fields["error"] = json!(error);
+        }
+        shared.log(level, "proc.ended", msg, fields, code.as_deref());
+        if let Some(error) = output_error {
+            shared.failed_call(call_error(error));
         }
         shared.forget(&record);
         let end = match exit_code {
             Some(code) => restart::End::Exited { code, done },
             None => restart::End::Unknown,
         };
-        self.decide(place, &record.entry, &end);
+        let next = match self.decide(place, &record.entry, &end) {
+            // It stays off because it did not go, whatever its plan entry says.
+            Next::Stay(None) if given_up => Next::Stay(Some(not_ending_error(&record))),
+            next => next,
+        };
+        let said = self.news.ended(place, ended, next);
+        self.tell(place, &said);
     }
 }
 
@@ -1170,6 +1235,66 @@ fn not_ending_error(record: &Record) -> ErrorObject {
         json!({"component": record.entry.role}),
         "The process did not end in time after the guardian tried to end it.",
     )
+}
+
+/// What an instance whose restarts are used up is to the user.
+fn spent_error(entry: &Entry) -> ErrorObject {
+    let params = json!({"component": entry.role, "restarts": RESTART_MAX, "minutes": RESTART_WINDOW_SEC / 60});
+    let detail =
+        "The child ended again after it had been started again as often as the budget allows.";
+    error(ErrorCode::ProcRestartBudgetSpent, params, detail)
+}
+
+/// Tells every core that has heard the state what became of the instance at this place. A core that is linked but has not
+/// heard the state yet hears nothing, because the state that it hears next already has it.
+fn tell(shared: &Shared, children: &[Running], place: usize, messages: &[Message]) {
+    if messages.is_empty() {
+        return;
+    }
+    for child in children {
+        if child.told
+            && child.place != place
+            && let Some(link) = child.record.link()
+        {
+            send(shared, &child.record, &link, messages);
+        }
+    }
+}
+
+/// Sends these messages to a core, and writes one line for each that cannot be sent.
+fn send(shared: &Shared, core: &Record, link: &utai_ipc::Sender, messages: &[Message]) {
+    for message in messages {
+        let Err(error) = message.send(link) else {
+            continue;
+        };
+        let (role, instance) = message.about();
+        let mut fields = core.fields();
+        fields["method"] = message.method().into();
+        fields["about"] = json!({"role": role, "instance": instance});
+        let code = match error {
+            utai_ipc::SendError::Error(error) => {
+                let code = error.code.clone();
+                fields["error"] = json!(error);
+                Some(code)
+            }
+            utai_ipc::SendError::NoRoom => {
+                fields["reason"] = "noRoom".into();
+                None
+            }
+            utai_ipc::SendError::Closed => {
+                fields["reason"] = "closed".into();
+                None
+            }
+        };
+        let msg = "A notification to a child could not be sent.";
+        shared.log(
+            Level::Warn,
+            "session.notifyFailed",
+            msg,
+            fields,
+            code.as_deref(),
+        );
+    }
 }
 
 /// What the waiter of a child found out about its end.
@@ -2247,5 +2372,237 @@ mod tests {
             b"utai-guardian"
         );
         let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A link of the guardian to a core whose hello nobody answers, so that every message to it finds no room.
+    fn unready_link() -> (utai_ipc::Connection, utai_ipc::MemoryTransport) {
+        let (near, far) = utai_ipc::MemoryTransport::pair();
+        let hello = utai_protocol::types::Hello {
+            protocol: utai_protocol::types::ProtocolVersion {
+                major: PROTOCOL_MAJOR as u16,
+                minor: PROTOCOL_MINOR as u16,
+            },
+            role: Role(Role::CORE.into()),
+            instance: "core".into(),
+            pid: 1,
+            process_start_time: "1".into(),
+            build_id: "test".into(),
+            capabilities: vec![],
+            max_message_bytes: MAX_MESSAGE_BYTES as u32,
+            qpc_frequency: 10_000_000,
+        };
+        let options = utai_ipc::ConnectionOptions::default();
+        let connection =
+            utai_ipc::Connection::client(near, hello, [], Some("guardian"), None, options).unwrap();
+        (connection, far)
+    }
+
+    #[test]
+    fn only_the_link_of_a_core_is_kept() {
+        let folder = crate::crash::tests::Folder::new();
+        let job = Job::new().unwrap();
+        for (role, kept) in [("core", true), ("audio", false), ("test", false)] {
+            let child = crate::crash::tests::idle_child(&job, &folder, role);
+            let entry = json!({"role": role, "instance": role, "exe": "idle.exe"});
+            let record = Record::new(
+                serde_json::from_value(entry).unwrap(),
+                child.process.clone(),
+                None,
+            );
+            let (connection, _far) = unready_link();
+            record.linked(connection.sender());
+            assert_eq!(record.link().is_some(), kept, "{role}");
+        }
+    }
+
+    #[test]
+    fn only_a_core_that_has_heard_the_state_hears_what_becomes_of_the_others() {
+        let folder = crate::crash::tests::Folder::new();
+        let job = Job::new().unwrap();
+        let mut links = Vec::new();
+        let mut child_at = |place: usize, told: bool| {
+            let child = crate::crash::tests::idle_child(&job, &folder, &format!("core{place}"));
+            let entry =
+                json!({"role": "core", "instance": format!("core{place}"), "exe": "core.exe"});
+            let record = Record::new(
+                serde_json::from_value(entry).unwrap(),
+                child.process.clone(),
+                None,
+            );
+            let (connection, far) = unready_link();
+            record.linked(connection.sender());
+            links.push((connection, far));
+            Running {
+                place,
+                record: Arc::new(record),
+                child: Arc::new(child),
+                exited: false,
+                watched: None,
+                hangs: Vec::new(),
+                ended: None,
+                ended_by_watch: false,
+                ending: None,
+                given_up: false,
+                told,
+            }
+        };
+        // One has heard the state, one is linked but has not heard it yet, and one is the instance that this is about.
+        let children = [child_at(0, true), child_at(1, false), child_at(2, true)];
+        let started = Message::Started(ProcStarted {
+            role: Role(Role::CORE.into()),
+            instance: "core2".into(),
+            pid: 2,
+            process_start_time: "2".into(),
+        });
+        tell(&folder.shared(), &children, 2, &[started]);
+        let lines: Vec<_> = folder
+            .own_lines()
+            .into_iter()
+            .filter(|line| line["evt"] == "session.notifyFailed")
+            .collect();
+        // Only the first one was to hear it, and its link has no room.
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["f"]["instance"], "core0");
+        assert_eq!(lines[0]["f"]["reason"], "noRoom");
+        drop(links);
+    }
+
+    #[test]
+    fn core_hears_that_a_child_given_up_under_never_stays_off() {
+        static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
+        let (folder, run, shared) = shared(LOG_ROTATION_BYTES);
+        fs::create_dir(folder.join("logs")).unwrap();
+        fs::create_dir_all(folder.join("data").join("temp")).unwrap();
+        let commands = folder.join("core.commands");
+        fs::write(&commands, "").unwrap();
+        let this = std::env::current_exe().unwrap();
+        let folder_of = |name| {
+            this.ancestors()
+                .find(|folder| folder.file_name() == Some(name))
+        };
+        let deps = folder_of("deps".as_ref()).and_then(std::path::Path::parent);
+        let build = || folder_of("build".as_ref()).and_then(std::path::Path::parent);
+        let exe = deps.or_else(build).unwrap().join("test-child.exe");
+        assert!(exe.is_file(), "run cargo build -p utai-test-child");
+        let core = json!({"role": "core", "instance": "core", "exe": exe,
+            "args": ["connect", "--commands", commands], "connects": true, "heartbeatTimeoutMs": 3000});
+        // Under `never`, the default.
+        let audio = json!({"role": "audio", "instance": "audio", "exe": exe, "args": ["connect"],
+            "connects": true, "heartbeatTimeoutMs": 3000});
+        let plan = vec![
+            (serde_json::from_value(core).unwrap(), exe.clone()),
+            (serde_json::from_value(audio).unwrap(), exe.clone()),
+        ];
+        let hooks = Hooks {
+            write_dump: no_hang_dumps(),
+            // Audio is stuck in its crash, and does not go when it is ended.
+            end_hung: |_| Ok(()),
+            not_ending: Duration::from_secs(1),
+            start_waiter: |child, record, shared| {
+                if record.entry.role.0 == "audio" {
+                    no_dump(record, &crashed(record));
+                }
+                STARTED.lock().unwrap().push(record.clone());
+                start_waiter(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let options = Options {
+            plan: folder.join("plan.json"),
+            app_root: folder.clone(),
+            run,
+        };
+        let supervising = thread::spawn({
+            let shared = shared.clone();
+            move || supervise(&options, &shared, plan, hooks)
+        });
+        // The output of core: the test child prints each notification that it hears.
+        let heard = || {
+            let logs = fs::read_dir(folder.join("logs")).unwrap();
+            let paths = logs.map(|entry| entry.unwrap().path());
+            let outputs = paths.filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                name.starts_with("core.") && name.ends_with(".log")
+            });
+            let text: String = outputs
+                .map(|path| fs::read_to_string(path).unwrap_or_default())
+                .collect();
+            let mut lines = text
+                .lines()
+                .filter(|line| line.contains("heard proc.ended"));
+            lines.next().map(str::to_owned)
+        };
+        let line = until("core heard no end of audio", heard);
+        assert!(line.contains("\"PROC_NOT_ENDING\""), "{line}");
+        assert!(line.contains("\"instance\":\"audio\""), "{line}");
+        let mut file = fs::OpenOptions::new().append(true).open(&commands).unwrap();
+        io::Write::write_all(&mut file, b"done\n").unwrap();
+        until("the loop goes on", || {
+            supervising.is_finished().then_some(())
+        });
+        assert_eq!(supervising.join().unwrap(), Ok(()));
+        // The end of the job was the last that could end audio.
+        let started = std::mem::take(&mut *STARTED.lock().unwrap());
+        for record in &started {
+            assert!(record.process.wait_until(Instant::now() + LONG).unwrap());
+        }
+        drop((started, shared));
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_notification_that_cannot_be_sent_is_one_line_for_each() {
+        let folder = crate::crash::tests::Folder::new();
+        let job = Job::new().unwrap();
+        let child = crate::crash::tests::idle_child(&job, &folder, "core");
+        let entry = json!({"role": "core", "instance": "core", "exe": "core.exe"});
+        let entry = serde_json::from_value(entry).unwrap();
+        let core = Record::new(entry, child.process.clone(), None);
+        // Nobody answers its hello, so it is never ready.
+        let (connection, _far) = unready_link();
+        let link = connection.sender();
+        let role = Role("audio".into());
+        let started = Message::Started(ProcStarted {
+            role: role.clone(),
+            instance: "audio".into(),
+            pid: 2,
+            process_start_time: "2".into(),
+        });
+        let restarting = Message::Restarting(ProcRestarting {
+            role,
+            instance: "audio".into(),
+            attempt: 1,
+            budget_remaining: 2,
+            backoff_ms: 0,
+        });
+        send(
+            &folder.shared(),
+            &core,
+            &link,
+            &[started.clone(), restarting],
+        );
+        connection.close(Duration::ZERO);
+        send(&folder.shared(), &core, &link, &[started]);
+        let lines: Vec<_> = folder
+            .own_lines()
+            .into_iter()
+            .filter(|line| line["evt"] == "session.notifyFailed")
+            .collect();
+        let said: Vec<_> = lines
+            .iter()
+            .map(|line| json!([line["lvl"], line["f"]["method"], line["f"]["reason"]]))
+            .collect();
+        let expected = [
+            ["warn", "proc.started", "noRoom"],
+            ["warn", "proc.restarting", "noRoom"],
+            ["warn", "proc.started", "closed"],
+        ];
+        assert_eq!(said, expected.map(|line| json!(line)));
+        for line in &lines {
+            assert_eq!(line["f"]["pid"], core.process.pid(), "{line}");
+            assert_eq!(line["f"]["role"], "core", "{line}");
+            let about = json!({"role": "audio", "instance": "audio"});
+            assert_eq!(line["f"]["about"], about, "{line}");
+        }
     }
 }

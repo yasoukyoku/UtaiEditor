@@ -78,9 +78,32 @@ drains audio for at most 500 ms or a third of the remaining deadline, and closes
 all session connections in parallel under one shared drain of at most one
 second or half the remaining deadline. It then sends `session.done`, drains
 the guardian for at most one second or the remaining deadline, and exits.
-A guardian disconnect without shutdown exits 1. `proc.started`, `proc.ended`
-and `proc.restarting` are logged; guardian requests, including
+A guardian disconnect without shutdown exits 1. Guardian requests, including
 `app.prepareQuit`, receive method-not-found.
+
+The guardian tells core what becomes of the other processes: `proc.started`,
+`proc.ended` and `proc.restarting`, and when core becomes ready the last of them
+about each other instance ([guardian.md](guardian.md), "What core hears"). Core
+logs each under its method name with its parameters as fields: at info, and an
+end with an `error` at warn with the code of that error. Such an end means that
+the process stays off until UtaiEditor starts again (`PROC_RESTART_BUDGET_SPENT`
+or `PROC_NOT_ENDING`). For audio core keeps that error for the rest of its run and
+no longer looks for an audio link; a link that it still has, to a process that
+the guardian gave up because it did not end, it lets go as if it had ended.
+`transport.command` and `export.start` then get the error instead of
+`IPC_PEER_GONE`, and the engine status is down with it. Requests that were sent to
+audio before its link ended, and exports that ran in it, keep `IPC_PEER_GONE`,
+whose detail says that audio may have carried them out. Under the `never` restart
+policy, the plans of the product today, an end has no `error` unless the guardian
+gave the process up (`PROC_NOT_ENDING`), so core says `IPC_PEER_GONE` for an audio
+process that has ended and stays off.
+
+What a page can show of this today: the product page (`ui/src/App.tsx`) shows
+nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
+English detail of a failed play, stop or export as its last failure, and so the
+error of an end after which audio stays off. No page shows `engine.status`; the
+pages read it only to ask for their language again. The shells pass core's
+answers and notifications to the pages unchanged.
 
 ## Admission and methods
 
@@ -110,7 +133,7 @@ with a repeat count.
 | `doc.getRange` | Checks reversed ticks, UUID syntax, then track existence; otherwise returns empty items. Errors are `DOC_COMMAND_INVALID {op}` or `DOC_TARGET_NOT_FOUND {target}`. |
 | `doc.apply` | Applies one validated command, answers revision and `committed: true`, broadcasts its resolved form, then refreshes audio. `clientSeq` is logged only. |
 | `doc.newTestProject` | Diagnostics only; replaces content, answers revision, broadcasts `refetch: true`, then refreshes audio. |
-| `transport.command` | Without a Ready audio link: `IPC_PEER_GONE` (component audio). Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. Otherwise replaces the client's sequence with core's sequence and forwards to audio. |
+| `transport.command` | Without a Ready audio link: `IPC_PEER_GONE` (component audio), or the error of an end after which audio stays off. Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. Otherwise replaces the client's sequence with core's sequence and forwards to audio. |
 | `export.start` | Creates an export task after validating audio, path and range, in that order. |
 | `task.cancel` | Forwards cancellation of a running export while audio is ready; otherwise answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
@@ -305,8 +328,9 @@ a line without an epoch counts as different.
 Without format, audio Ready directly produces running status without epoch. Engine notifications suppress identical states, epochs and errors;
 load errors report running with any known epoch and the error. Before audio
 exists status is down. Lost audio reports down with `IPC_PEER_GONE {component:
-audio}`, fails running exports and answers pending forwarded requests with that
-error. Its English detail acknowledges that audio may have carried them out.
+audio}`, or with the error of an end after which audio stays off, fails running
+exports and answers pending forwarded requests with `IPC_PEER_GONE`. Its English
+detail acknowledges that audio may have carried them out.
 
 Core assigns transport sequence numbers from 1, across all sessions and audio
 reconnections. A client's own `seq` has no meaning outside that client. Commands
@@ -332,7 +356,8 @@ Export validation checks: audio ready, then an absolute output file path whose
 last component (splitting on either Windows separator) is a file name that
 Windows takes as it stands ([storage.md](storage.md), "Names"), then a nonempty
 range. A name such as `song:1.wav` would otherwise write into a stream of the
-file `song`, and `song.wav.` would replace `song.wav`. Errors are `IPC_PEER_GONE`,
+file `song`, and `song.wav.` would replace `song.wav`. Errors are `IPC_PEER_GONE`
+(or the error of an end after which audio stays off, as for `transport.command`),
 `EXPORT_PATH_INVALID {path}` and `EXPORT_RANGE_EMPTY`, respectively. The default
 range is `[0, content end)`. No format, no clips, negative start or start at or
 past end is empty. Other format fields pass unchanged to audio.

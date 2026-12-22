@@ -137,7 +137,7 @@ fn send_failure(
             match connection.next_event(Some(deadline)) {
                 Some(ConnectionEvent::Ended(_)) => return Ok(0),
                 None => return Err(runtime("session end timeout")),
-                _ => {}
+                Some(event) => heard(&event),
             }
         }
     }
@@ -193,8 +193,16 @@ fn ask<M: Method>(
             }
             Some(ConnectionEvent::Ended(_)) => return Err(failure("session ended")),
             None => return Err(failure("timeout")),
-            _ => {}
+            Some(event) => heard(&event),
         }
+    }
+}
+/// Prints a notification as `heard <method> <params>`, wherever the child waits: what the guardian tells a child in the
+/// role of core.
+fn heard(event: &ConnectionEvent) {
+    if let ConnectionEvent::Event(Event::Message(Envelope::Notification { method, params })) = event
+    {
+        println!("heard {method} {params}");
     }
 }
 fn connect(mut options: Options) -> Result<i32, Failure> {
@@ -352,8 +360,10 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             commands.is_some().then(|| now + COMMANDS_EVERY),
         ];
         let deadline = deadline.into_iter().flatten().min();
-        if let Some(ConnectionEvent::Ended(_)) = connection.next_event(deadline) {
-            return Ok(0);
+        match connection.next_event(deadline) {
+            Some(ConnectionEvent::Ended(_)) => return Ok(0),
+            Some(event) => heard(&event),
+            None => {}
         }
     }
 }

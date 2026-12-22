@@ -42,6 +42,32 @@ pub struct LinkRule {
     pub required: BTreeSet<String>,
 }
 pub type Table = BTreeMap<Pair, LinkRule>;
+/// Methods whose ceilings come from their source and not from runs.
+const NOT_MEASURED: [&str; 4] = [
+    "session.done",
+    "proc.started",
+    "proc.ended",
+    "proc.restarting",
+];
+/// What the guardian tells core of an end, without its two paths: 2048 bytes for the other fields, and the 20 lines of
+/// `lastLogLines`, each at most 8 KiB with its marks, prefix, quotes and comma (23 bytes). Text that JSON escapes can
+/// exceed it.
+const PROC_ENDED_BASE: u64 = 2048 + 20 * (8 * 1024 + 23);
+/// Room for a coded error: while audio stays off, core refuses a play or an export with the error of its end, up to 349
+/// bytes with PROC_RESTART_BUDGET_SPENT. Only a client of core gets that answer, and no run has measured it.
+pub const REFUSAL_BASE: u64 = 704;
+/// What a client asks of core that needs audio.
+const REFUSABLE: [&str; 2] = ["transport.command", "export.start"];
+/// The rule of a link of a client of core: its requests for audio have the room of a refusal and are not measured.
+fn with_refusals(mut rule: LinkRule) -> LinkRule {
+    for method in REFUSABLE {
+        if let Some(limit) = rule.methods.get_mut(method) {
+            limit.base = limit.base.max(REFUSAL_BASE);
+            limit.measured = false;
+        }
+    }
+    rule
+}
 fn rule(entries: &[(&str, u64, u64)], required: &[&str], measured: bool) -> LinkRule {
     LinkRule {
         methods: entries
@@ -69,11 +95,14 @@ fn rule(entries: &[(&str, u64, u64)], required: &[&str], measured: bool) -> Link
                             // Room for a coded error: the page asks at its start, and core may not be there yet.
                             "settings.get" => 1024,
                             "task.updated" => 592,
+                            "proc.started" => 304,
+                            "proc.restarting" => 288,
+                            "proc.ended" => PROC_ENDED_BASE,
                             _ => 2048,
                         },
                         paths: *paths,
                         per_member: *per_member,
-                        measured: measured && *method != "session.done",
+                        measured: measured && !NOT_MEASURED.contains(method),
                     },
                 )
             })
@@ -109,7 +138,7 @@ pub fn table() -> Table {
     );
     table.insert(
         Pair::new("core", "test"),
-        rule(
+        with_refusals(rule(
             &[
                 ("session.hello", 0, 0),          // test: Client::connect.
                 ("doc.newTestProject", 1, 0),     // test: wavPlayback request.
@@ -129,20 +158,24 @@ pub fn table() -> Table {
                 "task.updated",
             ],
             true,
-        ),
+        )),
     );
     for peer in ["core", "audio"] {
+        let mut methods = vec![
+            ("session.hello", 0, 0),     // core/audio: guardian connection startup.
+            ("session.heartbeat", 0, 0), // core/audio: dispatcher heartbeat timer.
+            ("session.done", 0, 0),      // core/audio: orderly shutdown.
+        ];
+        if peer == "core" {
+            methods.extend([
+                ("proc.started", 0, 0), // guardian: runtime.rs::start, and the state when core is ready.
+                ("proc.ended", 2, 0),   // guardian: runtime.rs::end; dumpPath and stdioLogPath.
+                ("proc.restarting", 0, 0), // guardian: runtime.rs::decide.
+            ]);
+        }
         table.insert(
             Pair::new("guardian", peer),
-            rule(
-                &[
-                    ("session.hello", 0, 0),     // core/audio: guardian connection startup.
-                    ("session.heartbeat", 0, 0), // core/audio: dispatcher heartbeat timer.
-                    ("session.done", 0, 0),      // core/audio: orderly shutdown.
-                ],
-                &["session.hello"],
-                true,
-            ),
+            rule(&methods, &["session.hello"], true),
         );
     }
     table.insert(
@@ -161,7 +194,7 @@ pub fn table() -> Table {
     );
     table.insert(
         Pair::new("core", "shell"),
-        rule(
+        with_refusals(rule(
             &[
                 ("session.hello", 0, 0),          // shell: core connection startup.
                 ("transport.command", 0, 0), // shell: ui/test-pages/slice/SlicePage.tsx play and stop.
@@ -180,7 +213,7 @@ pub fn table() -> Table {
                 "task.updated",
             ],
             false,
-        ),
+        )),
     );
     table
 }

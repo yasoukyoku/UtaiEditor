@@ -389,3 +389,58 @@ fn an_independent_adapter_and_an_added_pair_use_the_same_rules_and_table() {
         ["LINK_CEILING"]
     );
 }
+#[test]
+fn only_the_link_of_the_guardian_to_core_carries_what_core_hears() {
+    let table = verdict::table();
+    let stats = |method: &str, max_bytes| {
+        let row = |bytes| MethodStats {
+            msgs_in: 0,
+            bytes_in: 0,
+            msgs_out: 1,
+            bytes_out: bytes,
+            max_bytes: bytes,
+        };
+        BTreeMap::from([
+            ("session.hello".into(), row(10)),
+            (method.into(), row(max_bytes)),
+        ])
+    };
+    for (method, bytes) in [
+        ("proc.started", 304),
+        ("proc.restarting", 288),
+        ("proc.ended", 2048),
+    ] {
+        for (peer, codes) in [("core", vec![]), ("audio", vec!["LINK_METHOD"])] {
+            let expected = [ExpectedEnd::new("guardian", peer, "guardian", 1)];
+            let pair = Pair::new("guardian", peer);
+            let end = verdict::counted(pair, "guardian", 1, stats(method, bytes));
+            let verdict = verdict::judge(&[end], &expected, &table, &context(), &wait()).unwrap();
+            let found: Vec<_> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(found, codes, "{method} {peer}");
+        }
+    }
+}
+/// Core refuses a client while audio stays off, and never sends that answer to audio.
+#[test]
+fn only_the_links_of_clients_have_room_for_a_refusal_which_is_not_measured() {
+    let table = verdict::table();
+    let limit = |a: &str, b: &str, method: &str| {
+        let limit = &table[&Pair::new(a, b)].methods[method];
+        (limit.base, limit.measured)
+    };
+    assert_eq!(limit("core", "audio", "transport.command"), (208, true));
+    // Raised above what was measured for them.
+    for (method, base) in [("transport.command", 208), ("export.start", 304)] {
+        assert!(base < verdict::REFUSAL_BASE);
+        assert_eq!(
+            limit("core", "test", method),
+            (verdict::REFUSAL_BASE, false)
+        );
+        assert_eq!(
+            limit("core", "shell", method),
+            (verdict::REFUSAL_BASE, false)
+        );
+    }
+    // The rows that are not raised keep what was measured.
+    assert_eq!(limit("core", "test", "task.updated"), (592, true));
+}

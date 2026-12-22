@@ -375,6 +375,8 @@ fn serve(
                         .as_ref()
                 {
                     told.frequency = hello.qpc_frequency;
+                    // Before the loop hears of its readiness, so that a core then hears the state over it.
+                    record.linked(sender.clone());
                     record.ready(&shared);
                 }
             }

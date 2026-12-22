@@ -290,6 +290,32 @@ the child would inherit an error mode without the flag against error reports for
 those milliseconds. The loop goes on meanwhile; `proc.startWaited` says how long a
 start waited ([crash-capture.md](crash-capture.md#limits)).
 
+What core hears. Every child in the role `core` that has a link to the guardian
+hears what becomes of the other children, over the session that became ready last:
+`proc.started` when a process of another instance has started, `proc.ended` when
+one has ended, and `proc.restarting` when an instance is started again, each after
+the line of the same name. A core hears them from its readiness on. Then it first
+hears the last word about every other instance, in the order of the plan:
+`proc.started` of one whose process runs, `proc.restarting` of one that waits for
+its restart, the last `proc.ended` of one that stays off, and nothing of one whose
+first start has not come yet. It hears nothing about itself, and children of other
+roles hear nothing; the guardian keeps no link to them for it. `proc.ended` has the fields of its line except
+`processStartTime` and `longestSilenceMs`, and its `error` is there only when the
+instance stays off until UtaiEditor starts again: `PROC_RESTART_BUDGET_SPENT`, as
+in `proc.notRestarted`, when its restarts are used up, and `PROC_NOT_ENDING` when
+the guardian gave the process up, under either value of `restart`. Any other end
+under `never`, a clean exit and the end of a waiter that failed carry none to
+core, although the line of the waiter has `PROC_CALL_FAILED`. A start that failed creates no process, so core hears only the
+`proc.restarting` that follows it; if the restarts are used up by failed starts,
+core hears the last end of the instance again with the error, and of an instance
+whose process never ran it hears nothing more. Each message is sent without
+waiting. One that cannot be sent is one warning `session.notifyFailed`, with the
+role, instance, pid and `processStartTime` of the child that was to hear it,
+`method`, `about` (the role and instance that it is about), and `reason`
+(`noRoom` or `closed`), or `error` and its code. Such a message is not sent again:
+a core that missed the `proc.ended` with an `error` of audio hears it only when it
+becomes ready once more.
+
 When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
 end. It then writes `guardian.exiting` as the last line of its log and exits 0,
@@ -377,7 +403,7 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
 `proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
-`session.ended`, `session.replyFailed`, `session.heartbeatInvalid`, `job.memberSkipped`,
+`session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`, `job.memberSkipped`,
 `shell.runtimeAccess` and those of the dump server. The two events of the error
 mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
@@ -473,7 +499,7 @@ These additional modes are test-only and are not added to the contract:
 | `requestDump` | Ask the dump server of `UTAI_CRASH_SOCKET` for a dump without crashing, print `trigger <thread id> requestDump` and then `dump <outcome>` for each request, and exit zero. Without a server exit 1. |
 | `requestDump --trigger crashHandler\|panicHook`, `--pid <n>`, `--start <FILETIME>` | What the announcement says; by default `panicHook` and the truth about the process. |
 | `requestDump --count <n>`, `--silent`, `--exit-after-ms <n>`, `--exit <n>` | Ask that many times, leave the announcement out, stay for that time after the last request, exit with that code. |
-| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. |
+| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. Print `heard <method> <params>` for each notification that comes, with the parameters as JSON, such as those that a child in the role `core` hears. |
 | `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
 | `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
@@ -570,6 +596,7 @@ All the following are candidates, not settled policy:
 | Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
 | Clean, silent, native and error classification from the code, `hang` from the end by the guardian; no `pythonError` yet | Crash drills and the first Python worker. |
 | `proc.notRestarted` only under `onFailure`, `clean` at info; a restart has no `proc.readyTimeout` | What core and the pages need of these lines. |
+| Core hears the last word about each instance at its readiness; no `error` after a clean exit, after a failed waiter, or under `never` unless the process was given up; nothing more about an instance whose process never ran | What core and the pages need of these messages (ADR-0013, the open question on how the UI learns that audio is restarting). |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
