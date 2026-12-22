@@ -2,6 +2,7 @@
 // The shell's lines in the log, with one JSON object per line like those of the other processes (ADR-0013 item 17). The
 // shell writes them to stdout, and the guardian puts them into the file. Identifiers and sentences are English; data
 // values stay as they are, except that no line shows how to reach a pipe of this run.
+import { LOG_LINE_MAX_BYTES } from "../../../../ui/src/generated/protocol/constants.ts";
 import {
   SHELL_PIN_CHECK,
   SHELL_REFUSED,
@@ -60,7 +61,7 @@ export interface Head {
 }
 
 /** The guardian takes no longer line, counted without its end. */
-const MAX_LINE_BYTES = 256 * 1024;
+const MAX_LINE_BYTES = LOG_LINE_MAX_BYTES;
 const MAX_TEXT_LENGTH = 2048;
 
 /** The line of an event, without its end. */

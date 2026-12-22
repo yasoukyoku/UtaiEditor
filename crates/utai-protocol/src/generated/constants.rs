@@ -37,7 +37,7 @@ pub const INTERNAL_ERROR: i32 = -32603;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const PROTOCOL_MAJOR: u64 = 0;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-pub const PROTOCOL_MINOR: u64 = 7;
+pub const PROTOCOL_MINOR: u64 = 8;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 5000;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -64,6 +64,10 @@ pub const CLOCK_REPEAT_HZ: u64 = 20;
 pub const CLOCK_READ_ATTEMPTS: u64 = 3;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const LOG_ROTATION_BYTES: u64 = 16777216;
+/// Candidate: The most bytes of a line of a JSON log without its end; a longer line loses its long fields. Settled by the first log page.
+pub const LOG_LINE_MAX_BYTES: u64 = 262144;
+/// Candidate: The most that maxBytes of log.read counts. Settled by the first log page.
+pub const LOG_READ_MAX_BYTES: u64 = 65536;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const CRASH_SOCKET_MAX_BYTES: u64 = 107;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

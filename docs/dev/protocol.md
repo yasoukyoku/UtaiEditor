@@ -1,6 +1,6 @@
-# Protocol contract 0.7
+# Protocol contract 0.8
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 7.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 8.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -518,7 +518,8 @@ then `settings.changed` gives every window the key with its new value. `setAside
 in an answer says that the file was bad and where it was kept; core repeats it
 until it ends (docs/dev/core.md, "Settings"). A setting cannot be
 removed, because the wire takes no null for a required field; a key that needs
-"as if it were not set" gets a value for it. Logs are read from disk by offset.
+"as if it were not set" gets a value for it. Logs are read from disk by offset
+(see the log messages below).
 Exports are core tasks. Transport and audition have identical types whether core
 relays them or audio.direct is negotiated. The initial integration routes them
 through core; the minimal core relays only `transport.command` so far (see "What
@@ -592,12 +593,45 @@ failure, native failures, busy loops, held locks, long calls, stdout flooding,
 grandchildren and clock writing. This contract defines the names of those modes,
 not what they do.
 
-Each process writes English rolling logs from startup. Candidate JSONL keys are
-t, lvl, role, pid, tid, run, evt, msg, f and optional code, task, qpc. Timestamps
+Each process writes English rolling logs from startup. The keys and levels of a
+line are listed in [logs.md](logs.md) alone; the contract has no type for a
+line, only its limit `logLineMaxBytes` (256 KiB without the line end). Timestamps
 carry local UTC offset and milliseconds. Candidate rotation is 16 MiB; chains and
 retention are in [logs.md](logs.md). Stdio placement, run sentinels and shell
 logging route need measurements. Raw
 device/path values versus escaped non-ASCII values remain a logging choice.
+
+A window reads the log files through core (candidates, contract 0.8).
+`log.sources` gives the folder, the first 8 digits of this run and one
+`LogSource` per chain of files (instance, run and kind): this run first, then the
+newest runs. `source` is the name of the chain's file with the highest index,
+its newest one, because a later start of the instance in the run begins above
+the highest index ([logs.md](logs.md#a-chain-of-files)); `bytes` and
+`modified`, the last write, come from the folder listing, which lags behind for
+a file that is open, so no offset may be computed from them. Chains that do not fit into the
+answer are counted in `omitted`. `log.read` takes a file name, never a path, and
+at most one of two offsets: with `fromOffset` core collects whole lines from
+there on, with `beforeOffset`, or without an offset from the end of the file,
+backwards. Either way at least one line comes if there is one, then lines while
+their JSON form stays within `maxBytes`, of which at most `logReadMaxBytes`
+(64 KiB) counts. A line that has no end within `logLineMaxBytes`, also at the
+end of the file, or whose JSON form alone is over twice `logLineMaxBytes` and
+two bytes (512 KiB + 2), comes as its first 1,024 bytes and ` [cut]`; a long
+stretch without a line end also ends at each multiple of 512 KiB in the file.
+So an answer always fits a message, and every read that does not stand at the
+end moves on. `startOffset` is the next `beforeOffset` and `nextOffset` the next
+`fromOffset`; `eof` says that no whole line follows, `unfinishedBytes` how many
+bytes after `nextOffset` have no line end yet, at most `logLineMaxBytes` for an
+offset that core gave. A file that is not there is `STORAGE_CANNOT_READ` with
+OS error 2; one that another program holds is tried again for up to a second.
+`previous` names the next lower file of the chain when the lines reach the start
+of the file, and `next` the next higher one with `eof`; core looks for the later
+file before it reads, so a file with a `next` has been read to its end. There is no
+notification: a page that follows a file asks again. One log request of a
+session is open at a time; all windows of a shell share its session, and a
+request while another is open gets `IPC_TIMEOUT` with `timeout_ms` 0, after
+which a page asks again.
+
 Dump sidecars carry identity, exit decoding, trigger, log tail and size. How long
 and how much is kept is provisional
 ([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)); dump flags

@@ -315,29 +315,41 @@ export interface SettingsResult {
   values: Record<string, JsonValue>;
   setAside?: SettingsSetAside;
 }
-// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+// Candidate: A chain of JSON events, or of the captured text of a child. Settled by the first log page.
+export type LogKind = "events" | "text";
+// Candidate: One chain of log files. Settled by the first log page.
 export interface LogSource {
   source: string;
-  path: string;
+  instance: string;
+  run: string;
+  kind: LogKind;
+  files: number;
+  bytes: number;
+  modified?: string;
 }
-// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
+// Candidate: The log folder and its chains. Settled by the first log page.
 export interface LogSources {
+  folder: string;
+  run: string;
   sources: Array<LogSource>;
+  omitted: number;
 }
+// Candidate: A page of one log file, forwards or backwards; not both offsets. Settled by the first log page.
 export interface LogRead {
   source: string;
-  fromOffset: number;
+  fromOffset?: number;
+  beforeOffset?: number;
   maxBytes: number;
 }
+// Candidate: Settled by the first log page.
 export interface LogReadResult {
+  startOffset: number;
   lines: Array<string>;
   nextOffset: number;
   eof: boolean;
-}
-// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-export interface LogAppended {
-  source: string;
-  nextOffset: number;
+  unfinishedBytes: number;
+  previous?: string;
+  next?: string;
 }
 export type EngineState = "running" | "restarting" | "down";
 export interface EngineStatus {
@@ -661,23 +673,6 @@ export interface ImportFinished {
   trimFrames: FrameRange;
   error?: ErrorObject;
 }
-// Candidate: Settled by logging, rotation and data-value encoding measurements.
-export interface LogRecord {
-  t: string;
-  lvl: LogLevel;
-  role: Role;
-  pid: number;
-  tid: number;
-  run: string;
-  evt: string;
-  msg: string;
-  f: Record<string, JsonValue>;
-  code?: string;
-  task?: string;
-  qpc?: number;
-}
-// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
-export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 export type DumpTrigger = "crashHandler" | "panicHook" | "hangWatchdog";
 // Candidate: The reasons are settled by crashing every process in every way that the dumps have to cover. interrupted also stands for the dump of a hang that was stopped: by its limit, by the end of the process, or for a process that asked for its own dump; noDumpDetail tells which.
 export type DumpAbsence = "noChannel" | "notRequested" | "refused" | "interrupted" | "writeFailed" | "notStarted";

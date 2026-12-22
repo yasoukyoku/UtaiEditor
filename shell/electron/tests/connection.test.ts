@@ -18,12 +18,12 @@ import {
   WRITE_TIMEOUT_MS,
 } from "../../../ui/src/generated/protocol/constants.ts";
 import {
-  LOG_APPENDED,
   SESSION_DONE,
   SESSION_HEARTBEAT,
   SESSION_HELLO,
   SESSION_PROTOCOL_ERROR,
   SESSION_STATS,
+  SETTINGS_CHANGED,
   TASK_CANCEL,
   TASK_LIST,
 } from "../../../ui/src/generated/protocol/methods.ts";
@@ -1365,9 +1365,9 @@ test("a partial body is counted before peer and local close return", async () =>
 
 test("a notification of core is handed over as it is", async () => {
   const { stream, events } = await up();
-  const params = { source: "core", nextOffset: 1 };
-  stream.push(frame({ method: LOG_APPENDED, params }));
+  const params = { key: "core", value: 1 };
+  stream.push(frame({ method: SETTINGS_CHANGED, params }));
   await turns();
-  const message = { kind: "notification", method: LOG_APPENDED, params };
+  const message = { kind: "notification", method: SETTINGS_CHANGED, params };
   assert.deepEqual(events, [{ kind: "core", event: { kind: "message", message } }]);
 });

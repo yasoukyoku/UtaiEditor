@@ -272,10 +272,10 @@ pub fn is_event(line: &str) -> bool {
         && serde_json::from_str::<Event>(line).is_ok()
 }
 
-/// The most bytes that a line of a JSON log may have, without its line end. Above it [`Logger`] cuts the line's fields.
-/// For now the number is here; the log of the Electron shell and the guardian's reading of a child's stdout have the
-/// same one.
-pub const LOG_LINE_MAX_BYTES: u64 = 256 * 1024;
+/// The most bytes that a line of a JSON log may have, without its line end: the contract's `logLineMaxBytes`. Above it
+/// [`Logger`] cuts the line's fields. The log of the Electron shell and the guardian's reading of a child's stdout take
+/// the same constant.
+pub use utai_protocol::constants::LOG_LINE_MAX_BYTES;
 
 /// In a line that is too long, each member of `f` whose JSON form has more bytes than this becomes `{"cutBytes": n}`.
 const MEMBER_CUT_BYTES: usize = 4 * 1024;

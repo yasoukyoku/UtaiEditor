@@ -93,7 +93,6 @@ fn send_typed<M: Method>(
 pub const FROM_CORE: &[&str] = &[
     DOC_CHANGED,
     SETTINGS_CHANGED,
-    LOG_APPENDED,
     ENGINE_STATUS,
     RENDER_PHRASE_STATE,
     PRODUCT_READY,
@@ -403,8 +402,8 @@ mod tests {
         let mut pages = Pages::default();
         pages.receive("p", "1", b"", 0).unwrap();
         let notice = Envelope::Notification {
-            method: LOG_APPENDED.into(),
-            params: json!({"source": "x".repeat(MAX_MESSAGE_BYTES as usize), "nextOffset": 1}),
+            method: SETTINGS_CHANGED.into(),
+            params: json!({"key": "x".repeat(MAX_MESSAGE_BYTES as usize), "value": 1}),
         };
         let (text, error) = pages.deliver(&notice);
         assert_eq!(error.unwrap().code, "IPC_MESSAGE_TOO_LARGE");

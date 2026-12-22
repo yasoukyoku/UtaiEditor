@@ -181,8 +181,8 @@ test("each window gets its own answers and its own copy of a notification", () =
 test("a notification too large for the page becomes a protocol error", () => {
   const [hop] = linked();
   say(hop, "p", LIST);
-  const params = { source: "x".repeat(MAX_MESSAGE_BYTES), nextOffset: 1 };
-  const effects = fromCore(hop, { kind: "notification", method: "log.appended", params });
+  const params = { key: "x".repeat(MAX_MESSAGE_BYTES), value: 1 };
+  const effects = fromCore(hop, { kind: "notification", method: "settings.changed", params });
   assert.deepEqual(told(effects), ["page.messageDropped: outbound message exceeds maximum", "post main:1 p"]);
   const { view, error } = fields(effects, "page.messageDropped") as { view: string; error: ErrorObject };
   assert.deepEqual([view, error.code], ["main:1", TOO_LARGE]);
