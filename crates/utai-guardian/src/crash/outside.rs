@@ -16,7 +16,7 @@ use std::{
     os::windows::io::AsRawHandle,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -64,6 +64,7 @@ pub struct HangDump {
     stop: Arc<Stop>,
     result: Receiver<Result<Whole, Unwritten>>,
     thread: Option<JoinHandle<()>>,
+    cancels: Cancels,
     waited_for_its_file: bool,
     never_began: bool,
     gave_way: bool,
@@ -162,6 +163,7 @@ impl Outside {
         let time = filetime(SystemTime::now());
         let stop = Arc::new(Stop::default());
         let holding = Holding::default();
+        let cancels = Cancels::default();
         let work = Work {
             crashes: self.crashes.clone(),
             write: self.write.clone(),
@@ -171,6 +173,7 @@ impl Outside {
             time,
             stop: stop.clone(),
             holding: holding.clone(),
+            cancels: cancels.clone(),
         };
         #[cfg(test)]
         let working = self.working.clone();
@@ -197,6 +200,7 @@ impl Outside {
             stop,
             result,
             thread: thread.ok(),
+            cancels,
             waited_for_its_file: false,
             never_began: false,
             gave_way: false,
@@ -323,10 +327,8 @@ impl HangDump {
         let reason = self.stop.reason()?;
         // The question whether to go on reaches only a dump that computes, and this call only one that waits for its file.
         let cancel = || {
-            self.thread.as_ref().is_some_and(|thread| {
-                // SAFETY: The handle is that of the thread, which nobody joins, and it has every right.
-                unsafe { CancelSynchronousIo(thread.as_raw_handle()) != 0 }
-            })
+            let thread = self.thread.as_ref();
+            thread.is_some_and(|thread| self.cancels.cancel(thread))
         };
         // A request needs DbgHelp, and nothing else: a dump that has given the turn back flushes and reads its file in peace.
         let waited = if is_late {
@@ -345,18 +347,42 @@ impl HangDump {
     }
 }
 
-/// Removes the part of a dump that is not handed on, also when the writer panics.
-struct Part(Option<PathBuf>);
+/// Whether the loop may still cancel the file operations of the thread of a dump. The thread ends the cancels before it
+/// removes its part: a cancel could end that removal as well, and the part would stay.
+#[derive(Clone, Default)]
+struct Cancels(Arc<Mutex<bool>>);
+
+impl Cancels {
+    /// Cancels the file operation that the thread waits for, unless the thread has ended the cancels. Whether there was one.
+    fn cancel<T>(&self, thread: &JoinHandle<T>) -> bool {
+        // Held through the cancel, so that the thread cannot end the cancels meanwhile and go on to its removal.
+        let ended = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: The handle is that of the thread, which nobody joins, and it has every right.
+        !*ended && unsafe { CancelSynchronousIo(thread.as_raw_handle()) != 0 }
+    }
+
+    /// No cancel reaches the thread any more.
+    fn end(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+}
+
+/// Removes the part of a dump that is not handed on, also when the writer panics. No cancel ends that removal.
+struct Part {
+    path: Option<PathBuf>,
+    cancels: Cancels,
+}
 
 impl Part {
     fn hand_on(mut self) -> PathBuf {
-        self.0.take().unwrap_or_default()
+        self.path.take().unwrap_or_default()
     }
 }
 
 impl Drop for Part {
     fn drop(&mut self) {
-        if let Some(part) = self.0.take() {
+        if let Some(part) = self.path.take() {
+            self.cancels.end();
             let _ = fs::remove_file(part);
         }
     }
@@ -372,6 +398,7 @@ struct Work {
     time: u64,
     stop: Arc<Stop>,
     holding: Holding,
+    cancels: Cancels,
 }
 
 impl Work {
@@ -381,7 +408,10 @@ impl Work {
             .files
             .create(&self.instance, self.time, self.process.pid())
             .map_err(|(call, error)| self.failed(Failure::new(call, &error)))?;
-        let part = Part(Some(part));
+        let part = Part {
+            path: Some(part),
+            cancels: self.cancels.clone(),
+        };
         // After the part, so that it is closed before the part is removed.
         let mut file = file;
         let written = self.write_into(&mut file);
