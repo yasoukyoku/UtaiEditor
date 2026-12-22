@@ -1,15 +1,65 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use serde_json::Value;
-use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    os::windows::fs::OpenOptionsExt,
+    path::PathBuf,
+    sync::{Condvar, Mutex, PoisonError},
+};
 use utai_log::Logger;
-use utai_supervise::{Child, Spawn, environment::Environment};
+use utai_supervise::{
+    Child, DumpError, DumpKind, DumpSource, Process, Spawn, environment::Environment,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-/// Held by each test that writes a real dump. DbgHelp does one thing at a time in a process.
-pub static DBGHELP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The one turn of DbgHelp in this test program. DbgHelp does one thing at a time in a process, and the turns of the dumps
+/// reach only those of one guardian, while the tests of many run here at once. A test that lets a real dump be written
+/// holds the turn for as long as one can be, and only [`real_dump`] writes one.
+pub struct DbgHelp(());
+
+/// The thread of the test that holds the turn, by its name.
+static HOLDER: Mutex<Option<String>> = Mutex::new(None);
+static FREED: Condvar = Condvar::new();
+/// Far longer than a test holds the turn: one that waits longer fails and names the holder, instead of waiting for ever.
+const TURN_WAIT: Duration = Duration::from_secs(180);
+
+/// Takes the turn of DbgHelp.
+pub fn dbghelp() -> DbgHelp {
+    let name = thread::current().name().unwrap_or("a thread").to_owned();
+    let deadline = Instant::now() + TURN_WAIT;
+    let mut holder = HOLDER.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Some(other) = holder.as_deref() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let busy = format!("DbgHelp was not free for {TURN_WAIT:?}: {other} holds it");
+        assert!(!left.is_zero(), "{busy}");
+        let freed = FREED.wait_timeout(holder, left);
+        holder = freed.unwrap_or_else(PoisonError::into_inner).0;
+    }
+    *holder = Some(name);
+    DbgHelp(())
+}
+
+impl Drop for DbgHelp {
+    fn drop(&mut self) {
+        *HOLDER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        FREED.notify_all();
+    }
+}
+
+/// The real dump of utai-supervise, for a test that holds the turn of DbgHelp.
+pub fn real_dump(
+    _turn: &DbgHelp,
+    process: &Process,
+    file: &File,
+    kind: DumpKind,
+    is_stopped: &dyn Fn() -> bool,
+) -> Result<DumpSource, DumpError> {
+    process.write_dump(file, kind, is_stopped)
+}
 
 /// A folder of its own for a test, with a log of the guardian in it. The path of a socket in it has to stay short.
 pub struct Folder {
@@ -121,6 +171,47 @@ pub fn whole_dump(pid: u32) -> Vec<u8> {
 #[ignore = "the program that other tests start"]
 fn waits_as_a_child() {
     thread::sleep(Duration::from_secs(60));
+}
+
+/// Each call of the writer of utai-supervise in a test goes through [`real_dump`], so it has the turn of DbgHelp: a test
+/// that called that writer itself would share DbgHelp with the dump of another test. This reads the text of the sources
+/// only. It does not see a call under another name, nor the other users of DbgHelp in this program, which take no turn:
+/// minidumper's server, which writes a real dump only for a crash request, and no test here sends one; and the panic hook
+/// of the standard library, which walks the stack of a panic only with `RUST_BACKTRACE`, which the CI does not set.
+#[test]
+fn only_a_test_with_the_turn_of_dbghelp_writes_a_real_dump() {
+    fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|suffix| suffix == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    // Put together, so that these lines are no such call themselves.
+    let method = [".write", "_dump("].concat();
+    let function = ["Process::", "write_dump"].concat();
+    let is_call = |line: &&str| {
+        let line = line.trim_start();
+        !line.starts_with("//") && (line.contains(&method) || line.contains(&function))
+    };
+    let mut calls = BTreeMap::new();
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap();
+        let count = text.lines().filter(is_call).count();
+        if count > 0 {
+            let name = path.strip_prefix(&src).unwrap().to_string_lossy();
+            calls.insert(name.replace('\\', "/"), count);
+        }
+    }
+    // The one in `real_dump`, and the writer of the guardian outside its tests.
+    let only = ["crash/tests.rs", "runtime.rs"].map(|name| (name.to_owned(), 1));
+    assert_eq!(calls, BTreeMap::from(only));
 }
 
 /// minidumper cannot read such a request, and its server ends.
