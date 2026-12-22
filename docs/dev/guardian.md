@@ -54,11 +54,21 @@ with the app root as its current directory. JSON logs are
 `logs/guardian.<run8>.<n>.jsonl`; captured child streams are
 `logs/<instance>.<run8>.stdio.<n>.log`, starting at zero. Files rotate before a
 line would cross `LOG_ROTATION_BYTES` (currently 16 MiB). Oversized lines occupy
-a file alone. Files are created exclusively, never overwritten or deleted. A
-name that is taken is skipped, so a second start of an instance in the same run
-writes files of its own, with the next free indexes. A log that finds 1000 names
-in a row taken cannot open its file.
-Retention is deferred. Library constructors accept smaller rotation limits.
+a file alone. Files are created exclusively and never overwritten. A log begins
+above the highest index of its chain in the folder, so a later start of an
+instance in the same run, such as a restart, writes files of its own after those
+of the earlier starts, and the order of the indexes is that of time. A name that
+is taken all the same is skipped. A name that another log is deleting counts as
+taken, at most four times in a row (`LAST_FILES_KEPT` and one), because a folder
+that refuses to create files gives the same error. A log that finds 1000 names in
+a row taken cannot open its file.
+A log keeps its first file and its last three (`LAST_FILES_KEPT` in `utai-log`):
+when it rolls, it deletes the oldest file of its own after the first, never one
+of another start. A file is opened so that other programs may read it but not
+delete, rename or write it, and the first one stays open until the log ends, so
+a run that is still writing cannot look ended to anybody who probes it. A file
+that another program holds when the log wants to delete it stays.
+Retention of ended runs is deferred. Library constructors accept smaller rotation limits.
 
 Each JSON line has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg`, `f`, and
 optional `code`. `t` is local RFC 3339 time with milliseconds and the offset at
@@ -505,6 +515,7 @@ These additional modes are test-only and are not added to the contract:
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
 | `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
 | `connect --exit-code <n>` | Exit with this decimal or `0x` hexadecimal code instead of zero after done or the exit timer. |
+| `connect --flood <bytes>` | After the handshake, write lines as `floodStdout` does, and only then start the timers. |
 | `connect --commands <file>` | Do what the lines of this file say, below. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
 | `failFirst <count> <code> <mode> [options]` | Count this start by creating `starts.<k>` exclusively in `temp` of `UTAI_DATA_ROOT`, from 1 on, and print `start <k>`. In the first `count` starts exit with the code at once, without a crash client; in every later one do what the mode says. Without `UTAI_DATA_ROOT` exit 2. |
@@ -585,7 +596,7 @@ All the following are candidates, not settled policy:
 | Choice implemented | What settles it |
 | --- | --- |
 | JSONL fields, file naming by name/run8/index, raw UTF-8 field values, separate stdio files | Log reader integration and the ADR-0013 logging decision; later. |
-| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; no retention | Logging measurements and a retention decision; later. |
+| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; a chain of the first file and the last three; no retention of ended runs | Logging measurements and a retention decision; later. |
 | Direct `CreateProcessW` with an explicit handle list | Stable std support for handle lists and concurrent-start measurements. |
 | Child current directory is the app root | Packaged component startup measurements; later. |
 | Combined last 20 output lines, `out ` / `err ` prefixes | Diagnostic readability and stream-drain measurements. |
@@ -614,6 +625,6 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, retention of the logs and the packaged default plan remain outside this implementation. Starting again and
-the end of a child that hangs are there, but no plan of the assembled application asks for them (`restart: never`); only
-a child stuck in its own crash is ended there too.
+Shutdown, retention of the logs of ended runs and the packaged default plan remain outside this implementation.
+Starting again and the end of a child that hangs are there, but no plan of the assembled application asks for them
+(`restart: never`); only a child stuck in its own crash is ended there too.

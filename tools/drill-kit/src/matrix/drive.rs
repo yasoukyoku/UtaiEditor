@@ -855,7 +855,10 @@ fn files(folder: &Path, wait: &Deadline) -> Result<Vec<String>> {
 fn trigger(app: &App, instance: &str, wait: &Deadline) -> Result<Option<(u32, String)>> {
     let prefix = format!("{instance}.{}.stdio.", run8(&app.folder.run));
     for path in logs::numbered(&app.folder.root.join("logs"), &prefix, ".log", wait)? {
-        let bytes = fs::read(&path).map_err(|error| wait.os("read output", error))?;
+        // The chain of a child that still runs can delete a file between the listing and the read.
+        let Some(bytes) = logs::read_listed(&path, "read output", wait)? else {
+            continue;
+        };
         let text = String::from_utf8_lossy(&bytes);
         let whole = text
             .split_inclusive('\n')

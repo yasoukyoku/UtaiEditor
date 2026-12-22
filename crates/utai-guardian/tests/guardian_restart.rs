@@ -6,10 +6,13 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     fs::{self, File},
+    path::Path,
+    sync::PoisonError,
     time::Duration,
 };
 use support::*;
 use utai_crash_format::read_dump;
+use utai_protocol::constants::LOG_ROTATION_BYTES;
 
 /// The fields of the events of this kind about this child.
 fn about(lines: &[Value], event: &str, instance: &str) -> Vec<Value> {
@@ -91,6 +94,56 @@ fn failures_and_failed_starts_are_started_again_until_the_budget_is_spent() {
     assert_eq!(files.len(), 3);
     let stays = about(&lines, "proc.notRestarted", "later").remove(0);
     assert_eq!(stays["reason"], "clean");
+    app.cleanup();
+}
+
+/// A child that is started again writes its output above the files of its earlier start, also where the bound of the chain
+/// of that start freed lower numbers: the order of the indexes is that of time (docs/dev/logs.md, "A chain of files").
+#[test]
+fn a_start_again_writes_above_the_files_of_the_earlier_start() {
+    let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
+    let test = Test::new(120);
+    // Lines of 4 KiB, a little more with the prefix of the guardian, for five files of 16 MiB and part of a sixth: the
+    // chain of each start keeps its first file and its last three, and frees the two in between.
+    let bytes = (5 * LOG_ROTATION_BYTES + LOG_ROTATION_BYTES / 2).to_string();
+    // Only a child that connects may be started again; it ends with a failure once it has written its lines.
+    let args = [
+        "connect",
+        "--flood",
+        bytes.as_str(),
+        "--exit-after-ms",
+        "0",
+        "--exit-code",
+        "1",
+    ];
+    let children = vec![on_failure(entry("flood", &args, true))];
+    let app = App::start(&test, children, false);
+    let ended = |lines: &[Value]| about(lines, "proc.ended", "flood").len() >= 2;
+    let lines = app.until_within(&test, Duration::from_secs(90), ended);
+    let index = |path: &Path| -> u64 {
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        stem.rsplit('.').next().unwrap().parse().unwrap()
+    };
+    // The last file of each of the first two starts.
+    let last: Vec<u64> = about(&lines, "proc.ended", "flood")[..2]
+        .iter()
+        .map(|f| index(Path::new(f["stdioLogPath"].as_str().unwrap())))
+        .collect();
+    let mut indexes: Vec<u64> = app.output_files("flood").iter().map(|p| index(p)).collect();
+    indexes.sort_unstable();
+    let of = |low: Option<u64>, high: u64| -> Vec<u64> {
+        let after = |index: &u64| low.is_none_or(|low| *index > low);
+        indexes
+            .iter()
+            .copied()
+            .filter(|i| after(i) && *i <= high)
+            .collect()
+    };
+    let first = of(None, last[0]);
+    assert_eq!(first, [0, 3, 4, 5], "{indexes:?}");
+    // The second start begins above the highest file of the first one and keeps its own first file and last three.
+    let second = of(Some(last[0]), last[1]);
+    assert_eq!(second, [6, 9, 10, 11], "{indexes:?}");
     app.cleanup();
 }
 

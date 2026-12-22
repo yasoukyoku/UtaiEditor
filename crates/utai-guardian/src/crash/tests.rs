@@ -66,6 +66,8 @@ pub struct Folder {
     pub path: PathBuf,
     pub run: RunId,
     shared: Arc<Shared>,
+    /// After the log, which Windows does not let anybody delete while it is open: fields go in their order.
+    _removal: Removal,
 }
 
 impl Folder {
@@ -75,7 +77,13 @@ impl Folder {
         fs::create_dir(&path).unwrap();
         let log = Logger::new(&path, "guardian", "guardian", run.as_str()).unwrap();
         let shared = Arc::new(Shared::new(log, false));
-        Self { path, run, shared }
+        let removal = Removal(path.clone());
+        Self {
+            path,
+            run,
+            shared,
+            _removal: removal,
+        }
     }
 
     pub fn shared(&self) -> Arc<Shared> {
@@ -131,12 +139,15 @@ impl Folder {
     }
 }
 
-impl Drop for Folder {
+/// Removes the folder of a test.
+struct Removal(PathBuf);
+
+impl Drop for Removal {
     fn drop(&mut self) {
-        // The log file is still open here, and Windows lets it go with its last handle. The processes of the test, which are
-        // ending now, hold the folder itself for a moment more.
+        // The processes of the test, which are ending now, and threads that still have the log hold the folder for a
+        // moment more.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while fs::remove_dir_all(&self.path).is_err() && Instant::now() < deadline {
+        while fs::remove_dir_all(&self.0).is_err() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
     }

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Unbuffered, thread-safe rolling logs. Retention belongs to the caller.
+//! Unbuffered, thread-safe rolling logs. A log bounds its own chain of files; the runs that have ended belong to the
+//! caller.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
     borrow::Cow,
-    fs::{File, OpenOptions},
+    collections::VecDeque,
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -15,6 +17,10 @@ pub const JSON_EXTENSION: &str = "jsonl";
 
 /// How many names a log tries for its next file before it reports that the name is taken.
 pub const NAMES_TRIED: u64 = 1000;
+
+/// How many of its last files a chain keeps besides its first one, which holds the versions, the devices and the start.
+/// A chain therefore has at most this many and one files of `LOG_ROTATION_BYTES`.
+pub const LAST_FILES_KEPT: usize = 3;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,13 +36,26 @@ struct State {
     index: u64,
     bytes: u64,
     path: PathBuf,
+    /// The first file once a later one is written. It stays open until the log is dropped: the guardian's sweep takes a run
+    /// whose files can all be opened for deletion as ended, and between its listing and its probe the chain can roll.
+    first: Option<File>,
+    /// The files of this log after the first one, oldest first, the one being written last. Only these are deleted, never
+    /// a file of an earlier start of the same instance.
+    later: VecDeque<PathBuf>,
 }
 
 /// A rotation unit writes exactly one complete line per OS write. Files are
-/// created exclusively and never overwritten. A taken name belongs to another
-/// start of the same instance in this run, so the next free index is used. The
-/// caller keeps the names of different logs apart: the guardian refuses a child
-/// with its own name.
+/// created exclusively and never overwritten. A log begins above the highest
+/// index that its chain has in the folder, so a later start of an instance in
+/// the run writes after the files of the earlier ones, and the order of the
+/// indexes is that of time. A name that is taken all the same belongs to a log
+/// of the same name that writes at the same time, so the next free index is
+/// used. The caller keeps the names of different logs apart: the guardian
+/// refuses a child with its own name.
+///
+/// Other programs may read the files but not write, rename or delete them while they are open. A log keeps its first file
+/// and its last [`LAST_FILES_KEPT`] and deletes the others of its own as it rolls; a file that another program holds then
+/// stays for the guardian's sweep.
 pub struct TextLog {
     folder: PathBuf,
     stem: String,
@@ -54,22 +73,82 @@ fn component(name: &str) -> bool {
 fn invalid(detail: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, detail)
 }
+/// The index above the highest one that the chain `<stem>.<n>.<extension>` has in the folder, or 0 for a chain that has no
+/// file yet. Every entry counts whose name is that of a file of the chain, whatever it is.
+fn first_index(folder: &Path, stem: &str, extension: &str) -> io::Result<u64> {
+    let mut first = 0;
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        let Some(index) = name
+            .to_str()
+            .and_then(|name| index_of(name, stem, extension))
+        else {
+            continue;
+        };
+        first = first.max(index.checked_add(1).ok_or_else(no_index)?);
+    }
+    Ok(first)
+}
+/// The index of a file `<stem>.<n>.<extension>`. Windows takes a name in any case of its ASCII letters as the same.
+fn index_of(name: &str, stem: &str, extension: &str) -> Option<u64> {
+    let head = name.get(..stem.len())?;
+    let index = name[stem.len()..]
+        .strip_prefix('.')?
+        .strip_suffix(extension)?
+        .strip_suffix('.')?;
+    let digits = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit());
+    if !head.eq_ignore_ascii_case(stem) || !digits {
+        return None;
+    }
+    index.parse().ok()
+}
+fn no_index() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no index is left above the highest one of the chain",
+    )
+}
+/// How many names that Windows refuses with OS error 5 a log passes over before it gives up. A name whose deletion is
+/// pending gives that error, but so does a folder that refuses to create any file, where each further name would be one
+/// more call under the lock of the log, at every line. A chain and one: more deletions of another log of the same name
+/// are not expected to be pending at once.
+const REFUSED_NAMES_PASSED: u32 = LAST_FILES_KEPT as u32 + 1;
 /// Creates the file with the first free index from this one on.
 fn open(folder: &Path, stem: &str, extension: &str, mut index: u64) -> io::Result<State> {
-    let last = index + (NAMES_TRIED - 1);
+    let last = index.saturating_add(NAMES_TRIED - 1);
+    let mut refused = 0;
     loop {
         let path = folder.join(format!("{stem}.{index}.{extension}"));
-        let created = OpenOptions::new().write(true).create_new(true).open(&path);
-        match created {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // Readers only: no other program can delete the file, or open it for deletion, while it is written.
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(
+            &mut options,
+            windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ,
+        );
+        match options.open(&path) {
             Ok(file) => {
                 return Ok(State {
                     file,
                     index,
                     bytes: 0,
                     path,
+                    first: None,
+                    later: VecDeque::new(),
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && index < last => {
+                index += 1;
+            }
+            // A name that another log of the instance is deleting stays until the last handle of that file is closed, and
+            // Windows refuses to create it until then with OS error 5, access denied: it is taken as well, a few times.
+            Err(error)
+                if error.raw_os_error() == Some(5)
+                    && refused < REFUSED_NAMES_PASSED
+                    && index < last =>
+            {
+                refused += 1;
                 index += 1;
             }
             Err(error) => return Err(error),
@@ -97,7 +176,8 @@ impl TextLog {
         }
         let stem = format!("{name}.{}{}", &run[..8], if stdio { ".stdio" } else { "" });
         let extension = if stdio { "log" } else { JSON_EXTENSION };
-        let state = Mutex::new(open(folder, &stem, extension, 0)?);
+        let first = first_index(folder, &stem, extension)?;
+        let state = Mutex::new(open(folder, &stem, extension, first)?);
         Ok(Self {
             folder: folder.into(),
             stem,
@@ -123,7 +203,9 @@ impl TextLog {
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
         if state.bytes > 0 && state.bytes.saturating_add(bytes.len() as u64) > self.limit {
-            *state = open(&self.folder, &self.stem, self.extension, state.index + 1)?;
+            let index = state.index.checked_add(1).ok_or_else(no_index)?;
+            let next = open(&self.folder, &self.stem, self.extension, index)?;
+            state.roll(next);
         }
         // File is not buffered. A successful call hands the whole line to the OS;
         // a short write is an error rather than a second write of a partial line.
@@ -141,6 +223,28 @@ impl TextLog {
             .map_err(|_| io::Error::other("log lock poisoned"))?
             .path
             .clone())
+    }
+}
+impl State {
+    /// Goes on in `next`, which is already open, so that the chain is never without an open file, and deletes the file of
+    /// this log that the chain no longer keeps.
+    fn roll(&mut self, next: State) {
+        let previous = std::mem::replace(&mut self.file, next.file);
+        if self.first.is_none() {
+            self.first = Some(previous);
+        } else {
+            drop(previous);
+        }
+        self.index = next.index;
+        self.bytes = 0;
+        self.path = next.path;
+        self.later.push_back(self.path.clone());
+        while self.later.len() > LAST_FILES_KEPT {
+            if let Some(old) = self.later.pop_front() {
+                // A file that another program holds stays; the guardian's sweep deletes it with its run.
+                let _ = fs::remove_file(old);
+            }
+        }
     }
 }
 
