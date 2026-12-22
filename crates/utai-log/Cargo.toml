@@ -11,6 +11,7 @@ license = "GPL-3.0-or-later"
 serde.workspace = true
 serde_json.workspace = true
 utai-protocol = { path = "../utai-protocol" }
+utai-storage = { path = "../utai-storage" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -20,3 +21,6 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Time",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_IO", "Win32_System_Ioctl"] }

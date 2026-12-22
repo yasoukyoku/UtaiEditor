@@ -594,8 +594,9 @@ not what they do.
 
 Each process writes English rolling logs from startup. Candidate JSONL keys are
 t, lvl, role, pid, tid, run, evt, msg, f and optional code, task, qpc. Timestamps
-carry local UTC offset and milliseconds. Candidate rotation is 16 MiB; retention,
-stdio placement, run sentinels and shell logging route need measurements. Raw
+carry local UTC offset and milliseconds. Candidate rotation is 16 MiB; chains and
+retention are in [logs.md](logs.md). Stdio placement, run sentinels and shell
+logging route need measurements. Raw
 device/path values versus escaped non-ASCII values remain a logging choice.
 Dump sidecars carry identity, exit decoding, trigger, log tail and size. How long
 and how much is kept is provisional

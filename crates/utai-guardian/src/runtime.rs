@@ -24,7 +24,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use utai_crash::{AfterPanic, DUMP_WAIT_MS, PanicEvent, SOCKET_VARIABLE, StartReport};
 use utai_errors::ErrorCode;
@@ -376,6 +376,52 @@ fn log_capture(shared: &Shared, capture: &StartReport) {
         None,
     );
 }
+/// Deletes the logs of old runs, once, before any child starts (docs/dev/logs.md). The start goes on in every case.
+fn sweep_logs(shared: &Shared, folder: &std::path::Path) {
+    let begun = Instant::now();
+    let swept = utai_log::files::sweep(folder, &utai_log::files::Limits::RUNS, SystemTime::now());
+    log_swept(shared, swept, begun.elapsed().as_millis() as u64);
+}
+/// Logs `logs.swept`: at warn if a file was skipped, or the folder is a link or could not be listed.
+fn log_swept(shared: &Shared, swept: io::Result<utai_log::files::Swept>, elapsed: u64) {
+    match swept {
+        Ok(swept) if swept.folder_is_link => shared.log(
+            Level::Warn,
+            "logs.swept",
+            "The log folder is a link, so no old log was deleted.",
+            json!({"folderIsLink": true, "elapsedMs": elapsed}),
+            None,
+        ),
+        Ok(swept) => {
+            let first = swept
+                .skipped
+                .first()
+                .map(|(name, os_error)| json!({"name": name, "osError": os_error}));
+            let level = if first.is_some() {
+                Level::Warn
+            } else {
+                Level::Info
+            };
+            shared.log(
+                level,
+                "logs.swept",
+                "The logs of ended runs were held to their limits.",
+                json!({"deletedRuns": swept.deleted_runs, "deletedFiles": swept.deleted_files,
+                    "deletedBytes": swept.deleted_bytes, "keptRuns": swept.kept_runs, "keptBytes": swept.kept_bytes,
+                    "inUse": swept.in_use, "skipped": swept.skipped.len(), "firstSkipped": first,
+                    "elapsedMs": elapsed}),
+                None,
+            );
+        }
+        Err(error) => shared.log(
+            Level::Warn,
+            "logs.swept",
+            "The log folder could not be listed, so no old log was deleted.",
+            json!({"osError": error.raw_os_error().unwrap_or(0), "elapsedMs": elapsed}),
+            None,
+        ),
+    }
+}
 pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
     let logs = options.app_root.join("logs");
     let data = options.app_root.join("data");
@@ -387,6 +433,7 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
     report_panics(&shared);
     shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":options.plan,"diagnostics":shared.diag}),None);
     log_capture(&shared, capture);
+    sweep_logs(&shared, &logs);
     let plan = match fs::read(&options.plan) {
         Ok(bytes) => match Plan::parse(&bytes) {
             Ok(plan) => plan,
@@ -1431,6 +1478,54 @@ mod tests {
             .map(|line| line["lvl"].clone())
             .collect();
         assert_eq!(levels, ["info", "warn"]);
+        drop(shared);
+        let _ = fs::remove_dir_all(folder);
+    }
+    /// A sweep that skipped a file, one that could not list the folder and one in a folder that is a link are warnings;
+    /// the start goes on in each.
+    #[test]
+    fn a_sweep_that_skipped_could_not_list_or_met_a_link_is_a_warning() {
+        let (folder, _, shared) = shared(LOG_ROTATION_BYTES);
+        let swept = utai_log::files::Swept {
+            kept_runs: 3,
+            skipped: vec![("core.01234567.0.jsonl".into(), 5), ("x".into(), 1)],
+            ..Default::default()
+        };
+        log_swept(&shared, Ok(swept), 7);
+        sweep_logs(&shared, &folder.join("not there"));
+        use std::os::windows::process::CommandExt;
+        let link = folder.with_extension("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &folder])
+            // With a console of its own, so that a Ctrl+C in that of the tests cannot end it.
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        sweep_logs(&shared, &link);
+        fs::remove_dir(&link).unwrap();
+        let text = fs::read_to_string(shared.log.current_path().unwrap()).unwrap();
+        let lines: Vec<_> = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["evt"] == "logs.swept")
+            .collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        let skipped = &lines[0];
+        assert_eq!(skipped["lvl"], "warn", "{skipped}");
+        assert_eq!(skipped["f"]["skipped"], 2, "{skipped}");
+        assert_eq!(skipped["f"]["keptRuns"], 3, "{skipped}");
+        let first = json!({"name": "core.01234567.0.jsonl", "osError": 5});
+        assert_eq!(skipped["f"]["firstSkipped"], first, "{skipped}");
+        let listing = &lines[1];
+        assert_eq!(listing["lvl"], "warn", "{listing}");
+        assert_eq!(listing["f"]["osError"], 3, "{listing}");
+        assert!(listing["f"]["deletedRuns"].is_null(), "{listing}");
+        let linked = &lines[2];
+        assert_eq!(linked["lvl"], "warn", "{linked}");
+        assert_eq!(linked["f"]["folderIsLink"], true, "{linked}");
+        assert!(linked["f"]["deletedRuns"].is_null(), "{linked}");
         drop(shared);
         let _ = fs::remove_dir_all(folder);
     }

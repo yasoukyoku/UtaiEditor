@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Unbuffered, thread-safe rolling logs. A log bounds its own chain of files; the runs that have ended belong to the
-//! caller.
+//! Unbuffered, thread-safe rolling logs. A log bounds its own chain of files; [`files::sweep`] deletes the runs that
+//! have ended and that the limits no longer keep.
+pub mod files;
+
+use files::LogFile;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -58,8 +61,8 @@ struct State {
 /// stays for the guardian's sweep.
 pub struct TextLog {
     folder: PathBuf,
-    stem: String,
-    extension: &'static str,
+    /// The instance, run and kind of the files. Its index is unused: [`open`] is given the index of each file.
+    name: LogFile,
     limit: u64,
     state: Mutex<State>,
 }
@@ -73,34 +76,23 @@ fn component(name: &str) -> bool {
 fn invalid(detail: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, detail)
 }
-/// The index above the highest one that the chain `<stem>.<n>.<extension>` has in the folder, or 0 for a chain that has no
-/// file yet. Every entry counts whose name is that of a file of the chain, whatever it is.
-fn first_index(folder: &Path, stem: &str, extension: &str) -> io::Result<u64> {
+/// The index above the highest one that the chain of `name` has in the folder, or 0 for a chain that has no file yet. Every
+/// entry counts whose name is that of a file of the chain, whatever it is.
+fn first_index(folder: &Path, name: &LogFile) -> io::Result<u64> {
     let mut first = 0;
     for entry in fs::read_dir(folder)? {
-        let name = entry?.file_name();
-        let Some(index) = name
-            .to_str()
-            .and_then(|name| index_of(name, stem, extension))
-        else {
+        let Some(file) = entry?.file_name().to_str().and_then(LogFile::parse) else {
             continue;
         };
-        first = first.max(index.checked_add(1).ok_or_else(no_index)?);
+        // Windows takes a name in any case of its ASCII letters as the same.
+        let same = file.instance.eq_ignore_ascii_case(&name.instance)
+            && file.run8 == name.run8
+            && file.text == name.text;
+        if same {
+            first = first.max(file.index.checked_add(1).ok_or_else(no_index)?);
+        }
     }
     Ok(first)
-}
-/// The index of a file `<stem>.<n>.<extension>`. Windows takes a name in any case of its ASCII letters as the same.
-fn index_of(name: &str, stem: &str, extension: &str) -> Option<u64> {
-    let head = name.get(..stem.len())?;
-    let index = name[stem.len()..]
-        .strip_prefix('.')?
-        .strip_suffix(extension)?
-        .strip_suffix('.')?;
-    let digits = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit());
-    if !head.eq_ignore_ascii_case(stem) || !digits {
-        return None;
-    }
-    index.parse().ok()
 }
 fn no_index() -> io::Error {
     io::Error::new(
@@ -114,11 +106,17 @@ fn no_index() -> io::Error {
 /// are not expected to be pending at once.
 const REFUSED_NAMES_PASSED: u32 = LAST_FILES_KEPT as u32 + 1;
 /// Creates the file with the first free index from this one on.
-fn open(folder: &Path, stem: &str, extension: &str, mut index: u64) -> io::Result<State> {
+fn open(folder: &Path, name: &LogFile, mut index: u64) -> io::Result<State> {
     let last = index.saturating_add(NAMES_TRIED - 1);
     let mut refused = 0;
     loop {
-        let path = folder.join(format!("{stem}.{index}.{extension}"));
+        let path = folder.join(
+            LogFile {
+                index,
+                ..name.clone()
+            }
+            .name(),
+        );
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         // Readers only: no other program can delete the file, or open it for deletion, while it is written.
@@ -174,14 +172,16 @@ impl TextLog {
         {
             return Err(invalid("invalid log name, run id or rotation limit"));
         }
-        let stem = format!("{name}.{}{}", &run[..8], if stdio { ".stdio" } else { "" });
-        let extension = if stdio { "log" } else { JSON_EXTENSION };
-        let first = first_index(folder, &stem, extension)?;
-        let state = Mutex::new(open(folder, &stem, extension, first)?);
+        let name = LogFile {
+            instance: name.into(),
+            run8: run[..8].into(),
+            text: stdio,
+            index: 0,
+        };
+        let state = Mutex::new(open(folder, &name, first_index(folder, &name)?)?);
         Ok(Self {
             folder: folder.into(),
-            stem,
-            extension,
+            name,
             limit,
             state,
         })
@@ -204,7 +204,7 @@ impl TextLog {
         bytes.push(b'\n');
         if state.bytes > 0 && state.bytes.saturating_add(bytes.len() as u64) > self.limit {
             let index = state.index.checked_add(1).ok_or_else(no_index)?;
-            let next = open(&self.folder, &self.stem, self.extension, index)?;
+            let next = open(&self.folder, &self.name, index)?;
             state.roll(next);
         }
         // File is not buffered. A successful call hands the whole line to the OS;

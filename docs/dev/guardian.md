@@ -68,7 +68,12 @@ of another start. A file is opened so that other programs may read it but not
 delete, rename or write it, and the first one stays open until the log ends, so
 a run that is still writing cannot look ended to anybody who probes it. A file
 that another program holds when the log wants to delete it stays.
-Retention of ended runs is deferred. Library constructors accept smaller rotation limits.
+Library constructors accept smaller rotation limits.
+
+After `guardian.started` and `crash.capture`, and before it reads the plan, the
+guardian deletes the logs of old runs and says so in `logs.swept`
+([logs.md](logs.md#old-runs) has the rules and the fields). The start goes on
+whatever happens there.
 
 Each JSON line has `t`, `lvl`, `role`, `pid`, `tid`, `run`, `evt`, `msg`, `f`, and
 optional `code`. `t` is local RFC 3339 time with milliseconds and the offset at
@@ -408,7 +413,7 @@ clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
-`guardian.panic`, `crash.capture`, `diag.injected`, `proc.started`, `proc.ready`,
+`guardian.panic`, `crash.capture`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
 `proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
@@ -596,7 +601,7 @@ All the following are candidates, not settled policy:
 | Choice implemented | What settles it |
 | --- | --- |
 | JSONL fields, file naming by name/run8/index, raw UTF-8 field values, separate stdio files | Log reader integration and the ADR-0013 logging decision; later. |
-| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; a chain of the first file and the last three; no retention of ended runs | Logging measurements and a retention decision; later. |
+| Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; a chain of the first file and the last three; ended runs kept for 30 days and 256 MiB besides the newest | Logging measurements and the owner's answer on retention. |
 | Direct `CreateProcessW` with an explicit handle list | Stable std support for handle lists and concurrent-start measurements. |
 | Child current directory is the app root | Packaged component startup measurements; later. |
 | Combined last 20 output lines, `out ` / `err ` prefixes | Diagnostic readability and stream-drain measurements. |
@@ -625,6 +630,6 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, retention of the logs of ended runs and the packaged default plan remain outside this implementation.
-Starting again and the end of a child that hangs are there, but no plan of the assembled application asks for them
-(`restart: never`); only a child stuck in its own crash is ended there too.
+Shutdown and the packaged default plan remain outside this implementation. Starting again and the end of a child that
+hangs are there, but no plan of the assembled application asks for them (`restart: never`); only a child stuck in its own
+crash is ended there too.
