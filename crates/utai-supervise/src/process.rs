@@ -702,7 +702,7 @@ pub struct EndReport {
     pub process_start_time: String,
     pub exit_code: u32,
     pub exit_code_name: &'static str,
-    pub end_class: Option<EndClass>,
+    pub end_class: EndClass,
     pub stdio_log_path: PathBuf,
     pub last_log_lines: Vec<String>,
     pub output_error: Option<Error>,
@@ -711,6 +711,7 @@ pub struct EndReport {
 pub struct EndFailure {
     pub error: Error,
     pub exit_code: Option<u32>,
+    /// `None` without an exit code: such an end has no class.
     pub end_class: Option<EndClass>,
     pub stdio_log_path: Option<PathBuf>,
     pub last_log_lines: Vec<String>,
@@ -725,7 +726,7 @@ impl Child {
         Box::new(EndFailure {
             error,
             exit_code,
-            end_class: exit_code.and_then(|code| classify(code, done)),
+            end_class: exit_code.map(|code| classify(code, done)),
             stdio_log_path,
             last_log_lines,
         })

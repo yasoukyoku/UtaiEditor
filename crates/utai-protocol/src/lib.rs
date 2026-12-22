@@ -143,12 +143,16 @@ mod tests {
         assert!(runtime::project("ProcEnded", unknown).is_err());
     }
     #[test]
-    fn an_end_with_a_code_of_the_program_has_no_class() {
-        round_trip::<ProcEnded>(
-            "ProcEnded",
-            &json!({"role":"worker","instance":"worker-1","pid":43,"exitCode":"0x00000007","exitCodeName":"unknown",
-                "stdioLogPath":"logs/worker-1.log","lastLogLines":[]}),
-        );
+    fn an_end_with_a_code_of_the_program_is_an_error_exit() {
+        let end = json!({"role":"worker","instance":"worker-1","pid":43,"exitCode":"0x00000007","exitCodeName":"unknown",
+            "endClass":"errorExit","stdioLogPath":"logs/worker-1.log","lastLogLines":[]});
+        round_trip::<ProcEnded>("ProcEnded", &end);
+        let (decoded, _): (ProcEnded, _) =
+            runtime::decode("ProcEnded", &serde_json::to_vec(&end).unwrap()).unwrap();
+        assert_eq!(decoded.end_class, Some(EndClass::ErrorExit));
+        let mut unknown = end;
+        unknown["endClass"] = json!("otherExit");
+        assert!(runtime::project("ProcEnded", unknown).is_err());
     }
     #[test]
     fn an_end_says_why_a_process_stays_off_also_without_a_code() {

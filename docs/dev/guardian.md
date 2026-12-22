@@ -272,7 +272,7 @@ written, the list has one process more: the clone of that child, with its image
 name.
 `diag.kill` requires `pid` and decimal FILETIME `processStartTime`, and takes an
 optional decimal or `0x` hexadecimal 32-bit `exitCode`. Without it the process
-ends with `diagKillDefaultExitCode` (1), which has no end class. Direct
+ends with `diagKillDefaultExitCode` (1), an `errorExit`. Direct
 children use their retained handles; other members are opened once, checked and
 terminated through that same handle. Outside, mismatched and invalid-code
 targets get the corresponding `DIAG_*` error. An `exitCode` of another JSON type
@@ -335,30 +335,41 @@ as `session.ended` at debug. The guardian hello reports the system's actual
 `QueryPerformanceFrequency` value.
 
 Exit text is eight uppercase hex digits after `0x`. Known NTSTATUS values,
-`MSVC_CPP_EXCEPTION`, `CHROMIUM_OUT_OF_MEMORY` and the three reserved protocol exits have symbolic names;
-others have name `unknown`. Code zero is `cleanExit` with `session.done` and
-`silentExit` without it. `nativeCrash` is one of these codes, and any end after
-the crash callback asked for a dump, unless the server refused the request as
-that of another process:
+`MSVC_CPP_EXCEPTION`, `CHROMIUM_OUT_OF_MEMORY`, `CRASHPAD_CRASH_NO_DUMP`, `CRASHPAD_SNAPSHOT_FAILED`,
+`RUST_PANIC_EXIT` (101) and the three reserved protocol exits have
+symbolic names; others have name `unknown`. The classes are those of ADR-0028
+item 1. Code zero is `cleanExit` with `session.done` and `silentExit` without
+it. `nativeCrash` is one of these codes, and any end with a code after the crash
+callback asked for a dump, unless the server refused the request as that of
+another process:
 
-- an error code of Windows itself (0xC0000000 to 0xC000FFFF, without 0xC000013A);
+- an error code of Windows itself (0xC0000000 to 0xC000FFFF), except Ctrl+C
+  (0xC000013A), a debugger that ended (0xC0000354, `STATUS_DEBUGGER_INACTIVE`)
+  and an end while the process was being started (0xC000010A,
+  `STATUS_PROCESS_IS_TERMINATING`);
 - a wrong alignment, a breakpoint or a single step (0x80000002 to 0x80000004);
 - the exception of C++ (0xE06D7363), of its loader for late DLLs (0xC06D0000 to
-  0xC06DFFFF), of .NET (0xE0434352) or of Chromium without memory (0xE0000008).
+  0xC06DFFFF), of .NET (0xE0434352) or of Chromium without memory (0xE0000008);
+- the end with which Crashpad, the crash reporter of a web engine, follows a crash
+  that it could not write: its handler did not answer (0xFFFF7001), could not
+  take its snapshot (0xFFFF7002) or was not connected (0xFFFF7003);
+- 101, a Rust panic that ended the program.
 
-There is no end with `hang`, because the guardian ends no child for that reason,
-and `pythonError` is not inferred. Every other end has no class, because ADR-0013
-item 12 names none and leaves this open:
+Every other code is `errorExit`:
 
 | Exit code | Who ends like this |
 | --- | --- |
 | 1 | `diag.kill` without a code, and the Task Manager |
-| Any small number | A program that gave up; 101 is a Rust program that panicked |
+| Any other small number | A program that gave up |
 | 0x20550001, 0x20550002 | A shell that could not start (`shellPinRefusedExit`, `shellRuntimeMissingExit`) |
 | 0x20550010 | A process that the guardian ended because the dump of its panic took too long (`hangTerminatedExit`) |
-| 0xC000013A | A program that Ctrl+C ended |
+| 0xC000013A, 0xC0000354, 0xC000010A | A program that Ctrl+C ended, whose debugger ended, or that was ended while it was being started |
 | Any other large number | A program that ends with a number or an exception of its own, such as -1 |
-| None | The guardian could not read the code |
+
+An end without a code, because the guardian could not read it, has no class,
+also that of a process that crashed.
+There is no end with `hang`, because the guardian ends no child for that reason,
+and `pythonError` is not inferred.
 
 `test-child <mode> [options]` supports these contract mode names:
 
@@ -473,7 +484,7 @@ All the following are candidates, not settled policy:
 | Refused hello uses warn `session.refused` with role, instance, PID and `GUARDIAN_PEER_REFUSED` | Session diagnostics and log consumer review; later. |
 | Two seconds shared by stream EOF and session Ended consumption | Delayed final-message and inherited-pipe measurements. |
 | Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
-| Clean/silent/native classification only; all other nonzero exits unclassified | Crash drills and ADR-0013's unclassified-exit decision. |
+| Clean, silent, native and error classification from the code only; no `hang` and no `pythonError` yet | Crash drills, hang handling and the first Python worker. |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |

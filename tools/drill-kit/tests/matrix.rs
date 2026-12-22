@@ -306,7 +306,8 @@ fn core_and_audio_each_need_their_own_capture_line() {
     let expected = &cell("product").expected()[0];
     let child = |(index, instance): (usize, &&str)| {
         let pid = 10 + index as u32;
-        let end = json!({"instance": instance, "pid": pid, "exitCode": "0x00000001", "exitCodeName": "unknown"});
+        let end = json!({"instance": instance, "pid": pid, "exitCode": "0x00000001", "exitCodeName": "unknown",
+            "endClass": "errorExit"});
         process(instance, pid, Exit::Ended(end))
     };
     let mut evidence = good();
@@ -359,9 +360,19 @@ fn an_end_that_is_no_crash_leaves_nothing() {
     let mut evidence = good();
     evidence.dumps.clear();
     evidence.records.clear();
-    let end = json!({"instance": "child", "pid": PID, "exitCode": "0x00000001", "exitCodeName": "unknown"});
-    evidence.children[0].exit = Exit::Ended(end);
+    let end = json!({"instance": "child", "pid": PID, "exitCode": "0x00000001", "exitCodeName": "unknown",
+        "endClass": "errorExit"});
+    evidence.children[0].exit = Exit::Ended(end.clone());
     assert_eq!(failed(expected, &evidence), []);
+    // An end with a code always has a class.
+    let mut classless = end;
+    classless.as_object_mut().unwrap().remove("endClass");
+    let mut without = evidence.clone();
+    without.children[0].exit = Exit::Ended(classless);
+    assert_eq!(
+        failed(expected, &without),
+        [("CELL_CLASS", Status::Finding)]
+    );
     evidence.records = good().records;
     assert_eq!(
         failed(expected, &evidence),

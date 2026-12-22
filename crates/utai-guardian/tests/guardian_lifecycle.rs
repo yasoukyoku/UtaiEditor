@@ -88,12 +88,16 @@ fn end_decoding_uses_process_handles_and_session_done() {
     assert_eq!(missing["exitCode"], "0xC0000135");
     assert_eq!(missing["exitCodeName"], "STATUS_DLL_NOT_FOUND");
     assert_eq!(missing["endClass"], "nativeCrash");
-    // A panic is no crash of Windows: the process ends with a code of the standard library.
-    for (instance, code) in [("panic", "0x00000065"), ("seven", "0x00000007")] {
+    // A panic is no crash of Windows, but the process ends with the code of the standard library for it. A program that
+    // gives up ends with an error.
+    for (instance, code, name, class) in [
+        ("panic", "0x00000065", "RUST_PANIC_EXIT", "nativeCrash"),
+        ("seven", "0x00000007", "unknown", "errorExit"),
+    ] {
         let f = ended_fields(&app, instance);
         assert_eq!(f["exitCode"], code, "{f}");
-        assert_eq!(f["exitCodeName"], "unknown");
-        assert!(f.get("endClass").is_none());
+        assert_eq!(f["exitCodeName"], name, "{f}");
+        assert_eq!(f["endClass"], class, "{f}");
     }
     assert_eq!(ended_fields(&app, "done")["endClass"], "cleanExit");
     assert_eq!(ended_fields(&app, "silent")["endClass"], "silentExit");
@@ -102,20 +106,21 @@ fn end_decoding_uses_process_handles_and_session_done() {
     remove_folder(&copies);
 }
 #[test]
-fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_has_no_class_and_no_record() {
+fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_is_an_error_exit_without_a_record() {
     let test = Test::new(60);
     let codes = [
         // Of diag.kill and of the Task Manager.
         DIAG_KILL_DEFAULT_EXIT_CODE as u32,
-        // Of a program that gave up, and of a Rust program that panicked.
+        // Of a program that gave up.
         7,
-        101,
         // Of the shells and of the limit for a process that hangs.
         SHELL_PIN_REFUSED_EXIT as u32,
         SHELL_RUNTIME_MISSING_EXIT as u32,
         HANG_TERMINATED_EXIT as u32,
-        // Ctrl+C, an exception of a program and -1.
+        // Ctrl+C, a debugger that ended, an end during the start, an exception of a program and -1.
         0xC000_013A,
+        0xC000_0354,
+        0xC000_010A,
         0xE000_0001,
         0xFFFF_FFFF,
     ];
@@ -130,7 +135,8 @@ fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_has_no_class_and_no_recor
     for name in &names {
         let ended = ended_fields(&app, name);
         assert_eq!(ended["exitCode"], *name);
-        for field in ["endClass", "noDumpReason", "dumpPath"] {
+        assert_eq!(ended["endClass"], "errorExit", "{ended}");
+        for field in ["noDumpReason", "dumpPath"] {
             assert!(ended.get(field).is_none(), "{ended}");
         }
         // The contract allows such an end.
@@ -1323,7 +1329,7 @@ mod diagnostics {
             let ended = ended_fields(&app, instance);
             assert_eq!(ended["exitCode"], "0x00000001");
             assert_eq!(ended["exitCodeName"], "unknown");
-            assert!(ended.get("endClass").is_none(), "{ended}");
+            assert_eq!(ended["endClass"], "errorExit", "{ended}");
         }
         app.cleanup();
     }

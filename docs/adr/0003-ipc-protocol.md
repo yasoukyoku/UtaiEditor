@@ -48,7 +48,7 @@ External precedents (2026-12):
    - it always reaches a terminal state: completed, failed, cancelled or lost;
    - core owns task scheduling (ADR-0002);
    - when a worker dies, its running tasks end as failed, with a diagnostic: which process died, its exit code decoded as NTSTATUS, the last log lines and the dump location (ADR-0013);
-   - a process that exits with code 0 without reporting completion is a silent exit and counts as a failure (ADR-0013 classifies every process end).
+   - a process that exits with code 0 without reporting completion is a silent exit and counts as a failure (ADR-0028 classifies every process end).
 
 6. The control channel does no compute and carries no bulk data. Requests on it carry commands and state. Compute runs in tasks, never in the handler that serves the channel.
 

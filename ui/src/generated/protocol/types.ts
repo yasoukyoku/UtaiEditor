@@ -134,8 +134,8 @@ export interface ProcEnded {
   taskId?: string;
   error?: ErrorObject;
 }
-// Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
-export type EndClass = "cleanExit" | "pythonError" | "nativeCrash" | "hang" | "silentExit";
+// Candidate: The six end classes of ADR-0028 item 1; errorExit is an exit code that is neither 0 nor a crash. Wire labels are settled by exit-classification measurements.
+export type EndClass = "cleanExit" | "pythonError" | "nativeCrash" | "hang" | "silentExit" | "errorExit";
 // Candidate: Settled by process supervision and restart measurements.
 export type Lifecycle = "Spawned" | "InJob" | "Running" | "Ready" | "ShuttingDown" | "Ended";
 // Candidate: Settled by process supervision and restart measurements.

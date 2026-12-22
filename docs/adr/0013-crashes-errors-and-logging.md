@@ -1,6 +1,6 @@
 # ADR-0013: Crashes, errors and logging
 
-- Status: Accepted; items 5 and 7 superseded by ADR-0027
+- Status: Accepted; items 5 and 7 superseded by ADR-0027; items 9 and 12 superseded by ADR-0028
 - Date: 2026-12-06
 
 ## Context
@@ -55,7 +55,7 @@ Crash capture
 
 Hangs and GPU resets
 
-9. Workers report liveness by heartbeat. When a heartbeat deadline passes, the guardian writes a dump of the worker from outside, terminates it, reports, and restarts it. This ADR owns the heartbeat interval and timeout values (open).
+9. Workers report liveness by heartbeat. When a heartbeat deadline passes, the guardian writes a dump of the worker from outside, terminates it, reports, and restarts it. This ADR owns the heartbeat interval and timeout values (open). (superseded by ADR-0028)
 10. CUDA errors 700, 719 and 702 and DXGI `DEVICE_REMOVED` are classified as "GPU reset, restart the worker". Restarts count against a crash budget, and a fallback strategy applies when the budget is spent. This ADR owns the crash budget and the fallback rule; the lanes a GPU fallback can move to are defined in ADR-0010. A fallback is never silent; the user is told what happened.
 
 Tasks and process ends
@@ -66,7 +66,7 @@ Tasks and process ends
     - Python error: the traceback came over the protocol.
     - Native crash: the decoded exit code, with the faulthandler file or the dump.
     - Hang: the heartbeat stopped; dump, then terminate.
-    - Silent exit: exit code 0 without a "done" message. It is a failure.
+    - Silent exit: exit code 0 without a "done" message. It is a failure. (superseded by ADR-0028)
 13. When the shell's main process dies (the whole ui, ADR-0002), the guardian acts as ADR-0002 item 3 defines; renderer deaths alone are handled by item 4.
 
 Errors
@@ -137,7 +137,6 @@ Liveness of core, the audio process and the shell
 - A per-launch sentinel so that the next start can report guardian death and power loss (research recommends one). This also settles how a guardian death is reported (ADR-0002).
 - Bundle redaction scope (paths only, or also user names inside file and project names), whether dumps go into the bundle by default, and whether any upload channel is ever wanted.
 - The threshold for "nearly silent".
-- The five end classes name Python errors. Not spelled out yet: how the end of a Rust worker that sent a structured error and then exited is classified, and how to classify non-zero exit codes that are not crash codes (for example 3 from CRT abort reaching `_exit(3)`, or an external kill such as Task Manager's "End task", whose code is believed to be 1, unverified).
 - How the UI learns that audio is restarting, and where the restarted engine takes the last published position from (item 25). The transport state machine runs in the audio process (ADR-0008 item 16), so it cannot report its own death; the guardian knows of the death and decodes the exit code (item 8), but no path from the guardian to the UI is defined for this case. Candidates for the position: the last good clock record, which the UI keeps (ADR-0003 item 7b), or core; also open is whether the restarted engine marks the new run through the record's state and epoch (ADR-0008 item 18). Related: ADR-0003's open question on a direct UI-to-audio path for transport commands.
 - What a hang of core, audio or the shell's main process triggers. Item 9 gives hang handling for workers only, and item 26 says how the guardian finds such a hang. No ADR says what follows beyond the Hang class of item 12, for example whether the death handling of that process then applies (ADR-0002 item 3 for the shell's main process, ADR-0002 item 8 for core, item 25 of this ADR for audio). A false hang kill of audio stops playback (ADR-0002), and inside audio the stall watchdog of ADR-0020 item 16 already covers device stalls. Which process receives the workers' heartbeats is open in ADR-0002; the values belong to the heartbeat question above.
 - Which process reads the log files for the in-app log panel (item 18): core, which aggregates the logs (ADR-0002), or a named module of the shell. Rule 6 of `docs/dev/ui-audio-lint.md` bans file access in UI code, the TS of the shell's main process included, except in one allow-listed settings import and export module. Also open: whether the stdout and stderr that the guardian captures for a process (item 6, ADR-0002 item 3) go into that process's own log (item 17) or into a separate file.

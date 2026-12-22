@@ -75,8 +75,8 @@ pub struct End {
     pub exit: u32,
     /// The name of the code in `proc.ended`.
     pub name: &'static str,
-    /// The class of the end in `proc.ended`; most codes have none.
-    pub class: Option<&'static str>,
+    /// The class of the end in `proc.ended`.
+    pub class: &'static str,
     pub leaves: Leaves,
 }
 
@@ -110,7 +110,7 @@ const fn crash(exit: u32, name: &'static str, leaves: Leaves) -> End {
     End {
         exit,
         name,
-        class: Some("nativeCrash"),
+        class: "nativeCrash",
         leaves,
     }
 }
@@ -123,12 +123,12 @@ const fn fast_fail(leaves: Leaves) -> End {
 const fn stack_overflow() -> End {
     crash(0xC000_00FD, "STATUS_STACK_OVERFLOW", dump(0xC000_00FD))
 }
-/// An end that Windows and the guardian do not take for a crash.
+/// An end that the guardian does not take for a crash, with a code that is not 0: an error exit.
 const fn plain(exit: u32) -> End {
     End {
         exit,
         name: "unknown",
-        class: None,
+        class: "errorExit",
         leaves: Leaves::Nothing,
     }
 }
@@ -153,14 +153,14 @@ pub const CELLS: &[Cell] = &[
     // Neither runs code of the process any more, so nobody asks for a dump.
     Cell { name: "fastFail", act: Act::Trigger(words("fastFail --code 2")), end: fast_fail(NOT_REQUESTED) },
     Cell { name: "rustAbort", act: Act::Trigger(words("rustAbort")), end: fast_fail(NOT_REQUESTED) },
-    // Exit code 101 is no crash, but the panic hook asks for a dump.
-    Cell { name: "panic", act: Act::Trigger(words("panic")), end: End {
-        leaves: Leaves::Dumps { count: 1, trigger: PANIC, code: PANIC_DUMP, names_thread: true }, ..plain(101) } },
+    // A panic that ends the program is a crash, and the panic hook asks for a dump.
+    Cell { name: "panic", act: Act::Trigger(words("panic")), end: crash(101, "RUST_PANIC_EXIT",
+        Leaves::Dumps { count: 1, trigger: PANIC, code: PANIC_DUMP, names_thread: true }) },
     Cell { name: "missingDll", act: Act::MissingDll,
         end: crash(0xC000_0135, "STATUS_DLL_NOT_FOUND", Leaves::Reason("notStarted")) },
     // The process lives on after each dump and then ends without a word to the guardian.
     Cell { name: "requestDumps", act: Act::Trigger(Words { says: "requestDump", more: &["--count", "3"] }), end: End {
-        exit: 0, name: "STATUS_SUCCESS", class: Some("silentExit"),
+        exit: 0, name: "STATUS_SUCCESS", class: "silentExit",
         leaves: Leaves::Dumps { count: 3, trigger: PANIC, code: PANIC_DUMP, names_thread: false } } },
     // Without the client there is no dump, so the dumps of the other cells come from it.
     Cell { name: "noClient", act: Act::Trigger(Words { says: "accessViolation", more: &["--no-client"] }),

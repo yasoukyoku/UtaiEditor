@@ -478,8 +478,9 @@ Lifecycle is Spawned, InJob, Running, Ready, ShuttingDown, Ended. Readiness mean
 core replay complete, audio opened or reported its device, and shell pin checks
 passed with its primary window created. Its candidate limit is 30 seconds.
 Shutdown carries reason and deadlineMs; a clean child sends done and exits 0.
-The five end classes are clean exit, Python error, native crash, hang and silent
-exit. Structured Rust errors and other nonzero exits need measured policy.
+The six end classes of ADR-0028 are hang, Python error, native crash, clean
+exit, silent exit and error exit; an exit code that is neither 0 nor a crash is
+an error exit, also after a structured error.
 Reserved customer exit values and the initial three restarts per 300 seconds
 are named constants. Backoff uses named delay steps instead of forbidden numeric
 arrays. Exhaustion reports `PROC_RESTART_BUDGET_SPENT`.
@@ -613,11 +614,9 @@ handler, or else the last dump of a panic, which can be older than the end; so i
 can be there beside a reason. The guardian writes the dumps and the records
 ([crash-capture.md](crash-capture.md)).
 
-`endClass` of `ProcEnded` is optional, because the five classes of ADR-0013 item
-12 have no place for every end: how to call an exit code that is neither 0 nor a
-crash is an open question there. A program that gives up and one that the Task
-Manager ends have such a code. The end then carries the code and no class
-([guardian.md](guardian.md)).
+`endClass` of `ProcEnded` is optional, because an end without an exit code has no
+class. Every end with a code has one of ADR-0028 item 1; a program that gives up
+and one that the Task Manager ends are `errorExit` ([guardian.md](guardian.md)).
 
 `exitCode` and `exitCodeName` of `ProcEnded` are absent when the guardian could
 not read the exit code, and `stdioLogPath` when it does not know the file that
