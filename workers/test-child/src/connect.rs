@@ -31,6 +31,8 @@ pub struct Options {
     commands: Option<PathBuf>,
     done: Option<Duration>,
     exit: Option<Duration>,
+    /// The exit code after its goodbye or its timer. 0 without it.
+    code: Option<u32>,
     /// Asks for `diag.jobMembers` before the timers start.
     ask_members: bool,
     /// When to ask for the access violation of `diag.inject`, which ends the guardian and its job.
@@ -73,6 +75,9 @@ pub fn parse(hang: Option<Hang>, args: impl Iterator<Item = String>) -> Result<O
             }
             "--exit-after-ms" if options.exit.is_none() => {
                 options.exit = Some(timer(&args.next().ok_or("missing exit time")?)?)
+            }
+            "--exit-code" if options.code.is_none() => {
+                options.code = Some(crate::number(&args.next().ok_or("missing exit code")?)?)
             }
             _ => return Err("unknown or repeated connect option".into()),
         }
@@ -312,6 +317,8 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             Some(Command::Done) => done = true,
             None => {}
         }
+        // As a 32-bit code of Windows, which `std::process::exit` takes as an `i32`.
+        let code = options.code.unwrap_or(0) as i32;
         if done {
             if let Err(error) =
                 sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait)
@@ -319,13 +326,13 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
                 return send_failure(&connection, &sender, error);
             }
             connection.close(Duration::from_secs(1));
-            return Ok(0);
+            return Ok(code);
         }
         if options
             .exit
             .is_some_and(|after| now.duration_since(started) >= after)
         {
-            return Ok(0);
+            return Ok(code);
         }
         if heartbeat.is_some_and(|at| now >= at) {
             if let Err(error) = beats.send(busy) {

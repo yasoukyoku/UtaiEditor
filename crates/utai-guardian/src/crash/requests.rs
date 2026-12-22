@@ -15,6 +15,12 @@ use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
 const REFUSED_MAX: usize = 16;
 /// A process whose panic is this old lives on. One that ends because of its panic needs a moment for that.
 pub const LIVES_ON: Duration = Duration::from_secs(5);
+/// The longest time for which an accepted request can still get its dump: its request comes within `REQUEST_WITHIN` of the
+/// announcement, and its dump then takes at most `DUMP_LIMIT` (`crash/mod.rs` checks both). A request that is open for
+/// longer was forgotten by a server that ended, and a process that is stuck in its crash cannot ask again.
+pub const OPEN_AT_MOST: Duration = Duration::from_secs(68);
+/// A process gets the answer to its request only after the server is done with it, and then ends with a code of its own.
+pub const AFTER_ITS_DUMP: Duration = Duration::from_secs(2);
 
 /// One request, from its announcement on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +31,8 @@ pub struct Request {
     pub outcome: Outcome,
     /// What becomes of it if nothing else does: a dump failed that may have been its own.
     suspicion: Option<Outcome>,
+    /// When it came.
+    since: Instant,
     /// When the server was done with it.
     done: Option<Instant>,
     /// It has its record already. It did not wait for the end of the process.
@@ -38,6 +46,7 @@ impl Request {
         Self {
             announcement,
             text,
+            since: Instant::now(),
             done: (outcome != Outcome::Accepted).then(Instant::now),
             outcome,
             suspicion: None,
@@ -234,6 +243,20 @@ impl Requests {
     pub fn has_crashed(&self) -> bool {
         self.lock().iter().any(|request| {
             request.announcement.trigger == Trigger::CrashHandler && !request.is_refused()
+        })
+    }
+
+    /// Whether the server writes a dump of the process or may still do so (for at most `OPEN_AT_MOST`), or was done with
+    /// one less than `AFTER_ITS_DUMP` ago. Nobody else may end the process meanwhile: the dump would be lost, or the code
+    /// with which the process ends after its answer.
+    pub fn is_waiting(&self, now: Instant) -> bool {
+        self.lock().iter().any(|request| match request.done {
+            None => {
+                request.is_open() && now.saturating_duration_since(request.since) < OPEN_AT_MOST
+            }
+            Some(done) => {
+                !request.is_refused() && now.saturating_duration_since(done) < AFTER_ITS_DUMP
+            }
         })
     }
 
@@ -438,6 +461,34 @@ mod tests {
         );
         assert_eq!(taken[1].text, "panic 1");
         assert!(requests.take(Instant::now()).is_empty());
+    }
+
+    #[test]
+    fn nobody_ends_a_process_while_its_dump_may_come_and_shortly_after_it_but_not_for_ever() {
+        let requests = Requests::default();
+        assert!(!requests.is_waiting(Instant::now()));
+        let crash = announcement(Trigger::CrashHandler, 1);
+        requests.accept(crash, String::new()).unwrap();
+        let accepted = Instant::now();
+        assert!(requests.is_waiting(accepted));
+        assert!(requests.is_waiting(accepted + OPEN_AT_MOST - Duration::from_secs(1)));
+        // The server that accepted it ended and forgot it, and a process that is stuck in its crash does not ask again.
+        assert!(!requests.is_waiting(accepted + OPEN_AT_MOST + Duration::from_secs(1)));
+        // Once the dump is there, the process gets its answer and ends with its own code.
+        requests.finish(&crash, written("c"));
+        let done = Instant::now();
+        assert!(requests.is_waiting(done));
+        assert!(!requests.is_waiting(done + AFTER_ITS_DUMP));
+        // So does one whose dump failed.
+        let other = announcement(Trigger::CrashHandler, 2);
+        requests.accept(other, String::new()).unwrap();
+        let failure = Failure::new("test", &"no dump");
+        requests.finish(&other, Outcome::Failed(failure));
+        assert!(requests.is_waiting(Instant::now()));
+        // A refused request is no reason to wait.
+        let refused = Requests::default();
+        refused.refuse(panic(3), String::new(), Refusal::NotAnnounced);
+        assert!(!refused.is_waiting(Instant::now()));
     }
 
     #[test]

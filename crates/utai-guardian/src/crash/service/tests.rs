@@ -465,7 +465,7 @@ fn a_request_whose_turn_does_not_come_has_no_dump_and_the_next_one_has() {
     assert!(bench.handler.create_minidump_file().is_err());
     let late = failure(&of_a);
     assert_eq!(late.os_error, ERROR_TIMEOUT);
-    let detail = "the dump of a process that hangs did not end within 3000 ms";
+    let detail = "the dump of a process that hangs, or the start of a process, did not give way within 3000 ms";
     assert_eq!(late.detail, detail);
     let failed = bench.events("crash.dumpFailed");
     assert_eq!(failed.len(), 1);
@@ -554,7 +554,7 @@ fn a_process_that_crashes_while_it_is_dumped_for_its_hang_has_the_dump_of_its_cr
     let began = Mutex::new(began);
     let crashes = bench.handler.0.crashes.clone();
     // A dump that computes, so only the question whether it is still wanted stops it.
-    let write: WriteDump = Arc::new(move |_, _, is_stopped| {
+    let write: WriteDump = Arc::new(move |_, _, _, is_stopped| {
         began.lock().unwrap().send(()).unwrap();
         let deadline = Instant::now() + LONG;
         while !is_stopped() && Instant::now() < deadline {

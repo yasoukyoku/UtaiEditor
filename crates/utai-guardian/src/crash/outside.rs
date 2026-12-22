@@ -17,6 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -24,7 +25,7 @@ use std::{
 };
 use utai_crash_format::{filetime, read_dump};
 use utai_protocol::types::DumpTrigger;
-use utai_supervise::{DumpError, DumpSource, LATE, Process};
+use utai_supervise::{DumpChoice, DumpError, DumpKind, DumpSource, LATE, Process};
 use windows_sys::Win32::{
     Foundation::{ERROR_CANCELLED, ERROR_INVALID_DATA, ERROR_TIMEOUT},
     System::IO::CancelSynchronousIo,
@@ -33,9 +34,13 @@ use windows_sys::Win32::{
 /// A dump that was stopped at its limit has this long to end.
 const GRACE: Duration = Duration::from_secs(1);
 
-/// Writes a dump into the file, until the last argument says that nobody wants it any more. A test can take another one.
-pub type WriteDump =
-    Arc<dyn Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError> + Send + Sync>;
+/// Writes a dump of this kind into the file, until the last argument says that nobody wants it any more. A test can take
+/// another one.
+pub type WriteDump = Arc<
+    dyn Fn(&Process, &File, DumpKind, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
+        + Send
+        + Sync,
+>;
 
 /// Whoever writes the dumps of the processes that hang.
 pub struct Outside {
@@ -62,7 +67,36 @@ pub struct HangDump {
     waited_for_its_file: bool,
     never_began: bool,
     gave_way: bool,
+    holding: Holding,
     _open: Arc<()>,
+}
+
+/// Whether the thread of a dump is inside the call that writes it, also one that was left to itself. A dump of the process
+/// itself can hold every thread of the process until that call returns, and so can one of a snapshot that could not be
+/// taken: then the dump is that of the process itself, which the thread learns only when the call returns.
+#[derive(Clone, Default)]
+pub struct Holding(Arc<AtomicBool>);
+
+impl Holding {
+    pub fn holds(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Marks the call, until it returns or the writer panics.
+struct InTheCall<'a>(&'a AtomicBool);
+
+impl<'a> InTheCall<'a> {
+    fn new(holding: &'a Holding) -> Self {
+        holding.0.store(true, Ordering::Release);
+        Self(&holding.0)
+    }
+}
+
+impl Drop for InTheCall<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// What became of the dump of a process that hung.
@@ -77,11 +111,15 @@ struct Whole {
     part: PathBuf,
     bytes: u64,
     source: DumpSource,
+    choice: DumpChoice,
 }
 
-/// A dump that is not there, and why there was no snapshot if it was to be that of the process itself.
+/// A dump that is not there, which kind it was to be if it had its turn, and why there was no snapshot if it was to be
+/// that of the process itself.
 struct Unwritten {
     outcome: Outcome,
+    /// Boxed, so that the error stays small.
+    choice: Option<Box<DumpChoice>>,
     without_snapshot: Option<utai_supervise::Error>,
 }
 
@@ -89,6 +127,7 @@ impl From<Outcome> for Unwritten {
     fn from(outcome: Outcome) -> Self {
         Self {
             outcome,
+            choice: None,
             without_snapshot: None,
         }
     }
@@ -122,6 +161,7 @@ impl Outside {
     pub fn start(&self, record: &Record, over: impl FnOnce() + Send + 'static) -> HangDump {
         let time = filetime(SystemTime::now());
         let stop = Arc::new(Stop::default());
+        let holding = Holding::default();
         let work = Work {
             crashes: self.crashes.clone(),
             write: self.write.clone(),
@@ -130,6 +170,7 @@ impl Outside {
             instance: record.entry.instance.clone(),
             time,
             stop: stop.clone(),
+            holding: holding.clone(),
         };
         #[cfg(test)]
         let working = self.working.clone();
@@ -159,6 +200,7 @@ impl Outside {
             waited_for_its_file: false,
             never_began: false,
             gave_way: false,
+            holding,
             _open: self.open.clone(),
         }
     }
@@ -187,6 +229,20 @@ impl Outside {
         let without_snapshot = without_snapshot.map(ToString::to_string);
         if let Some(why) = &without_snapshot {
             fields["snapshotFailed"] = why.as_str().into();
+        }
+        let choice = match &result {
+            Ok(whole) => Some(whole.choice),
+            Err(unwritten) => unwritten.choice.as_deref().copied(),
+        };
+        if let Some(choice) = choice {
+            fields["dumpKind"] = choice.kind.name().into();
+            fields["dumpReason"] = choice.reason.name().into();
+            if let Some(bytes) = choice.private_bytes {
+                fields["privateBytes"] = bytes.into();
+            }
+            if let Some(bytes) = choice.commit_headroom {
+                fields["commitHeadroom"] = bytes.into();
+            }
         }
         let mut outcome = match result {
             Ok(Whole { part, bytes, .. }) => {
@@ -236,6 +292,11 @@ impl HangDump {
     /// Whether a process that asked for its own dump stopped it. Then the process that hangs is not to blame either.
     pub fn gave_way(&self) -> bool {
         self.gave_way
+    }
+
+    /// Whether its thread is in the call that writes it, for as long as that thread runs.
+    pub fn holding(&self) -> Holding {
+        self.holding.clone()
     }
 
     fn look(&mut self, elapsed: Duration, turns: &Turns) -> Option<Result<Whole, Unwritten>> {
@@ -310,6 +371,7 @@ struct Work {
     instance: String,
     time: u64,
     stop: Arc<Stop>,
+    holding: Holding,
 }
 
 impl Work {
@@ -324,15 +386,16 @@ impl Work {
         let mut file = file;
         let written = self.write_into(&mut file);
         drop(file);
-        let (bytes, source) = written?;
+        let (bytes, source, choice) = written?;
         Ok(Whole {
             part: part.hand_on(),
             bytes,
             source,
+            choice,
         })
     }
 
-    fn write_into(&self, file: &mut File) -> Result<(u64, DumpSource), Unwritten> {
+    fn write_into(&self, file: &mut File) -> Result<(u64, DumpSource, DumpChoice), Unwritten> {
         let turn = self
             .crashes
             .turns
@@ -349,7 +412,11 @@ impl Work {
                 NoTurn::LeftBehind => Outcome::Failed(held_by_one_left_behind()),
             })?;
         let is_stopped = || self.stop.reason().is_some();
-        let written = (self.write)(&self.process, file, &is_stopped);
+        // With the turn, so that it is chosen by the memory of the process just before its dump.
+        let choice = self.process.dump_choice();
+        let in_the_call = InTheCall::new(&self.holding);
+        let written = (self.write)(&self.process, file, choice.kind, &is_stopped);
+        drop(in_the_call);
         drop(turn);
         let source = written.map_err(|failed| {
             let error = failed.error;
@@ -363,22 +430,24 @@ impl Work {
             };
             Unwritten {
                 outcome,
+                choice: Some(Box::new(choice)),
                 without_snapshot: failed.without_snapshot,
             }
         })?;
         // The turn is given back, so a request no longer stops what follows. Only the limit does.
         let after_the_turn = |failure| Unwritten {
             outcome: self.failed_after_the_turn(failure),
+            choice: Some(Box::new(choice)),
             without_snapshot: match &source {
                 DumpSource::Process(error) => Some(error.clone()),
-                DumpSource::Snapshot => None,
+                DumpSource::Snapshot | DumpSource::Live => None,
             },
         };
         file.sync_all()
             .map_err(|error| after_the_turn(Failure::new("FlushFileBuffers", &error)))?;
         let facts =
             read_dump(file).map_err(|error| after_the_turn(Failure::new("read_dump", &error)))?;
-        Ok((facts.bytes, source))
+        Ok((facts.bytes, source, choice))
     }
 
     /// After a dump was stopped, every failure comes from that.

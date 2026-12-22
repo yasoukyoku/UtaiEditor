@@ -146,6 +146,20 @@ fn an_unanswered_job_member_request_is_a_runtime_failure() {
     );
 }
 #[test]
+fn a_goodbye_and_a_timer_end_with_the_exit_code_that_was_asked_for() {
+    for (args, code) in [
+        (&["--done-after-ms", "0", "--exit-code", "7"][..], 7),
+        (
+            &["--exit-after-ms", "0", "--exit-code", "0xC0000005"],
+            0xC000_0005_u32 as i32,
+        ),
+        (&["--exit-after-ms", "0"], 0),
+    ] {
+        let ended = connect_case(Peer::SilentAfterReady, args);
+        assert_eq!(ended, (code, String::new()), "{args:?}");
+    }
+}
+#[test]
 fn pipe_closure_after_ready_exits_zero() {
     assert_eq!(connect_case(Peer::CloseAfterReady, &[]), (0, String::new()));
     assert_eq!(

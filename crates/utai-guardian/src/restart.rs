@@ -1,21 +1,132 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Which instance of the launch plan starts next. This part knows no process and reads no clock: the loop in `runtime.rs`
-//! says what happened, and every time is the one since that loop began.
+//! Which instance of the launch plan starts next, and whether one that ended starts again (ADR-0013 item 28). This part knows
+//! no process and reads no clock: the loop in `runtime.rs` says what happened, and every time is the one since that loop began.
+use serde::Deserialize;
 use std::time::Duration;
+use utai_protocol::constants::{RESTART_MAX, RESTART_WINDOW_SEC};
+
+/// What the launch plan says about an instance whose process ended or could not start.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Restart {
+    /// It stays off, whatever its end was.
+    #[default]
+    Never,
+    /// It is started again after a failed start and after every end but a clean exit, as often as the budget allows, and not
+    /// after an end without a code.
+    OnFailure,
+}
+
+/// How a process ended, as far as its restart is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// `done`: its end is a clean exit, so it said goodbye and nothing made its end a crash.
+    Exited { code: u32, done: bool },
+    /// The process could not be started.
+    StartFailed,
+    /// Nobody knows how it ended: its waiter failed, or the guardian no longer waits for a process that does not end. It may
+    /// still run.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// It is started again after `wait`. `attempt` counts the restarts within the window, this one included, and `remaining`
+    /// those that are left after it.
+    Again {
+        attempt: u32,
+        remaining: u32,
+        wait: Duration,
+    },
+    /// It stays off until UtaiEditor starts again.
+    Stay(Why),
+}
+
+/// Why an instance stays off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Its plan entry says `never`.
+    Policy,
+    /// It exited cleanly.
+    Clean,
+    /// Its end is not known, so the old process may still run.
+    Unknown,
+    /// It was started again as often as the budget allows within the window.
+    Spent,
+}
+
+impl Why {
+    /// The name in the log.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Policy => "policy",
+            Self::Clean => "clean",
+            Self::Unknown => "unknown",
+            Self::Spent => "spent",
+        }
+    }
+}
+
+/// The waits before the first, the second and the third restart within the window. A larger budget waits as long as the
+/// last one.
+const WAITS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+];
+
+/// A restart counts against the budget for this long.
+const WINDOW: Duration = Duration::from_secs(RESTART_WINDOW_SEC);
+
+/// Whether an instance that ended is started again. `earlier`: when it was decided before to start it again. `now`: the
+/// time since the loop began. The first answer that fits counts: the policy, a clean exit, an unknown end, the budget.
+pub fn decide(restart: Restart, end: &End, earlier: &[Duration], now: Duration) -> Decision {
+    if restart == Restart::Never {
+        return Decision::Stay(Why::Policy);
+    }
+    match end {
+        End::Exited {
+            code: 0,
+            done: true,
+        } => return Decision::Stay(Why::Clean),
+        End::Unknown => return Decision::Stay(Why::Unknown),
+        End::Exited { .. } | End::StartFailed => {}
+    }
+    // As in the budget of the Tauri shell: a restart counts while less than the window has passed since.
+    let within = earlier
+        .iter()
+        .filter(|at| now.saturating_sub(**at) < WINDOW)
+        .count();
+    let budget = RESTART_MAX as usize;
+    if within >= budget {
+        return Decision::Stay(Why::Spent);
+    }
+    Decision::Again {
+        attempt: within as u32 + 1,
+        remaining: (budget - within - 1) as u32,
+        wait: WAITS[within.min(WAITS.len() - 1)],
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
-    /// Its turn has not come yet.
+    /// Its first turn has not come yet.
     Queued,
     Running,
-    /// It has ended or could not start.
+    /// It ended and starts again at this time.
+    Waiting {
+        due: Duration,
+    },
+    /// It has ended or could not start, and stays off.
     Stopped,
 }
 
 /// The state of every instance, by its place in the plan.
 pub struct Instances {
     slots: Vec<Slot>,
-    /// The instance that started last, while the next start waits for it, and until when it does.
+    /// When it was decided to start each one again.
+    restarts: Vec<Vec<Duration>>,
+    /// The instance that started first last, while the next first start waits for it, and until when it does.
     awaited: Option<(usize, Duration)>,
 }
 
@@ -23,17 +134,23 @@ impl Instances {
     pub fn new(count: usize) -> Self {
         Self {
             slots: vec![Slot::Queued; count],
+            restarts: vec![Vec::new(); count],
             awaited: None,
         }
     }
 
-    /// The instance to start now, in the order of the plan. The next one starts when the one before is ready, has exited or
-    /// has used up its time.
-    pub fn due(&self) -> Option<usize> {
-        match self.awaited {
+    /// The instance to start now: one whose wait for its restart is over, else the next one in the order of the plan. That
+    /// starts when the one before is ready, has exited or has used up its time. A restart waits for nobody, and nobody waits
+    /// for it.
+    pub fn due(&self, now: Duration) -> Option<usize> {
+        let again = self
+            .slots
+            .iter()
+            .position(|slot| matches!(slot, Slot::Waiting { due } if *due <= now));
+        again.or_else(|| match self.awaited {
             Some(_) => None,
             None => self.slots.iter().position(|slot| *slot == Slot::Queued),
-        }
+        })
     }
 
     /// The instance that was not ready in time. Each one is named once, and the next start no longer waits for it.
@@ -43,10 +160,12 @@ impl Instances {
             .map(|(place, _)| place)
     }
 
-    /// The process of this instance runs. The next start waits for it until this time at most.
+    /// The process of this instance runs. After its first start the next one waits for it until this time at most.
     pub fn started(&mut self, place: usize, until: Duration) {
+        if self.slots[place] == Slot::Queued {
+            self.awaited = Some((place, until));
+        }
         self.slots[place] = Slot::Running;
-        self.awaited = Some((place, until));
     }
 
     /// The instance is ready, or its process has exited.
@@ -54,23 +173,37 @@ impl Instances {
         self.awaited.take_if(|(awaited, _)| *awaited == place);
     }
 
-    /// Nothing more comes of this start, or the instance could not start at all.
-    pub fn ended(&mut self, place: usize) {
+    /// Nothing more comes of this start, or the instance could not start at all. This decides whether it starts again.
+    pub fn ended(&mut self, place: usize, restart: Restart, end: &End, now: Duration) -> Decision {
         self.released(place);
-        self.slots[place] = Slot::Stopped;
+        // Only the restarts within the window count, so only those are kept: never more than the budget.
+        self.restarts[place].retain(|at| now.saturating_sub(*at) < WINDOW);
+        let decision = decide(restart, end, &self.restarts[place], now);
+        self.slots[place] = match decision {
+            Decision::Again { wait, .. } => {
+                self.restarts[place].push(now);
+                Slot::Waiting { due: now + wait }
+            }
+            Decision::Stay(_) => Slot::Stopped,
+        };
+        decision
     }
 
-    /// How long the loop may wait for something to happen, at most until its next look at `look`: until the start that waits
-    /// is due, or not at all if a start is due now. `None` when it is over, and the loop must not wait at all.
+    /// How long the loop may wait for something to happen, at most until its next look at `look`: until a start is due, or
+    /// not at all if one is due now. `None` when it is over, and the loop must not wait at all.
     pub fn wait(&self, now: Duration, look: Duration) -> Option<Duration> {
         if self.over() {
             return None;
         }
-        let until = match self.awaited {
-            Some((_, until)) => until.min(look),
-            None if self.due().is_some() => now,
-            None => look,
-        };
+        if self.due(now).is_some() {
+            return Some(Duration::ZERO);
+        }
+        let waiting = self.slots.iter().filter_map(|slot| match slot {
+            Slot::Waiting { due } => Some(*due),
+            _ => None,
+        });
+        let awaited = self.awaited.map(|(_, until)| until);
+        let until = waiting.chain(awaited).fold(look, Duration::min);
         Some(until.saturating_sub(now))
     }
 
@@ -91,16 +224,153 @@ mod tests {
     /// When the loop looks next in these tests: later than every time that they use.
     const LOOK: Duration = at(100);
 
+    const FAILED: End = End::Exited {
+        code: 1,
+        done: false,
+    };
+
+    fn again(attempt: u32, remaining: u32, wait: u64) -> Decision {
+        Decision::Again {
+            attempt,
+            remaining,
+            wait: at(wait),
+        }
+    }
+
     /// Three instances, of which the first one has started and gets 30 s.
     fn first_started() -> Instances {
         let mut instances = Instances::new(3);
         assert_eq!(instances.wait(at(1), LOOK), Some(Duration::ZERO));
-        assert_eq!(instances.due(), Some(0));
+        assert_eq!(instances.due(at(1)), Some(0));
         instances.started(0, at(30));
-        assert_eq!(instances.due(), None);
+        assert_eq!(instances.due(at(1)), None);
         assert_eq!(instances.wait(at(1), LOOK), Some(at(29)));
         assert_eq!(instances.wait(at(1), at(2)), Some(at(1)));
         instances
+    }
+
+    /// Its end under `never`.
+    fn stop(instances: &mut Instances, place: usize) {
+        let decision = instances.ended(place, Restart::Never, &FAILED, at(0));
+        assert_eq!(decision, Decision::Stay(Why::Policy));
+    }
+
+    #[test]
+    fn a_restart_is_decided_by_the_policy_a_clean_exit_an_unknown_end_and_the_budget() {
+        let ms = Duration::from_millis;
+        let exited = |code, done| End::Exited { code, done };
+        let failed = |code| exited(code, false);
+        let (never, on) = (Restart::Never, Restart::OnFailure);
+        let stay = Decision::Stay;
+        let none: &[Duration] = &[];
+        let (one, two, three): (&[_], &[_], &[_]) =
+            (&[at(0)], &[at(0), at(10)], &[at(0), at(10), at(20)]);
+        // In this order.
+        let rows = [
+            (never, failed(0xC000_0005), none, at(0), stay(Why::Policy)),
+            (never, End::StartFailed, none, at(0), stay(Why::Policy)),
+            (never, End::Unknown, none, at(0), stay(Why::Policy)),
+            (on, failed(0xC000_0005), none, at(0), again(1, 2, 0)),
+            // Every failure counts.
+            (on, failed(101), none, at(0), again(1, 2, 0)),
+            (on, failed(1), none, at(0), again(1, 2, 0)),
+            (on, failed(0x2055_0010), none, at(0), again(1, 2, 0)),
+            (on, failed(0xC000_0135), none, at(0), again(1, 2, 0)),
+            (on, End::StartFailed, none, at(0), again(1, 2, 0)),
+            // A silent exit is a failure.
+            (on, failed(0), none, at(0), again(1, 2, 0)),
+            // A clean exit comes before the budget.
+            (on, exited(0, true), none, at(0), stay(Why::Clean)),
+            (on, exited(0, true), three, at(30), stay(Why::Clean)),
+            // A goodbye alone is no clean exit.
+            (on, exited(0xC000_0005, true), none, at(0), again(1, 2, 0)),
+            // The old process may still run.
+            (on, End::Unknown, none, at(0), stay(Why::Unknown)),
+            (on, End::Unknown, three, at(30), stay(Why::Unknown)),
+            (on, FAILED, one, at(10), again(2, 1, 1)),
+            (on, FAILED, two, at(20), again(3, 0, 5)),
+            (on, FAILED, three, at(30), stay(Why::Spent)),
+            (on, FAILED, three, ms(299_999), stay(Why::Spent)),
+            // The edge, as in the budget of the Tauri shell.
+            (on, FAILED, three, at(300), again(3, 0, 5)),
+            // Time is the only reset.
+            (on, FAILED, three, at(3600), again(1, 2, 0)),
+        ];
+        for (restart, end, earlier, now, decision) in rows {
+            let decided = decide(restart, &end, earlier, now);
+            assert_eq!(decided, decision, "{restart:?} {end:?} {earlier:?} {now:?}");
+        }
+    }
+
+    #[test]
+    fn each_restart_counts_and_the_waits_grow_until_the_budget_is_spent() {
+        let mut instances = Instances::new(1);
+        let mut decisions = Vec::new();
+        for now in [0, 0, 1, 6] {
+            let place = instances.due(at(now)).expect("nothing is due");
+            instances.started(place, at(now + 30));
+            decisions.push(instances.ended(place, Restart::OnFailure, &FAILED, at(now)));
+            if let Some(Decision::Again { wait, .. }) = decisions.last() {
+                let due = at(now) + *wait;
+                if !wait.is_zero() {
+                    assert_eq!(instances.due(due - Duration::from_millis(1)), None);
+                    assert_eq!(instances.wait(at(now), LOOK), Some(*wait));
+                }
+                assert_eq!(instances.due(due), Some(0));
+            }
+        }
+        let expected = [
+            again(1, 2, 0),
+            again(2, 1, 1),
+            again(3, 0, 5),
+            Decision::Stay(Why::Spent),
+        ];
+        assert_eq!(decisions, expected);
+        assert_eq!(instances.due(at(1000)), None);
+        assert!(instances.over());
+        assert_eq!(instances.wait(at(6), LOOK), None);
+    }
+
+    #[test]
+    fn only_the_restarts_within_the_window_are_kept() {
+        let mut instances = Instances::new(1);
+        // Failures 101 s apart: each one finds fewer restarts within the window than the budget allows.
+        for cycle in 0..10 {
+            let now = at(101 * cycle);
+            instances.started(0, now + at(30));
+            let decision = instances.ended(0, Restart::OnFailure, &FAILED, now);
+            assert!(
+                matches!(decision, Decision::Again { .. }),
+                "{cycle} {decision:?}"
+            );
+            let kept = &instances.restarts[0];
+            assert!(kept.len() <= RESTART_MAX as usize, "{cycle} {kept:?}");
+        }
+        assert_eq!(instances.restarts[0], [at(707), at(808), at(909)]);
+    }
+
+    #[test]
+    fn two_that_end_together_have_a_budget_each() {
+        for first in [0, 1] {
+            let mut instances = Instances::new(2);
+            for place in [0, 1] {
+                assert_eq!(instances.due(at(0)), Some(place));
+                instances.started(place, at(30));
+                instances.released(place);
+            }
+            // The first one has used up two restarts already.
+            for _ in 0..2 {
+                let decision = instances.ended(0, Restart::OnFailure, &FAILED, at(0));
+                assert!(matches!(decision, Decision::Again { .. }), "{decision:?}");
+                instances.started(0, at(30));
+            }
+            let mut decisions = [None, None];
+            for place in [first, 1 - first] {
+                decisions[place] = Some(instances.ended(place, Restart::OnFailure, &FAILED, at(9)));
+            }
+            let expected = [Some(again(3, 0, 5)), Some(again(1, 2, 0))];
+            assert_eq!(decisions, expected, "{first}");
+        }
     }
 
     #[test]
@@ -110,21 +380,39 @@ mod tests {
         assert_eq!(instances.overdue(at(29)), None);
         instances.released(0);
         assert_eq!(instances.wait(at(29), LOOK), Some(Duration::ZERO));
-        assert_eq!(instances.due(), Some(1));
+        assert_eq!(instances.due(at(29)), Some(1));
         assert_eq!(instances.overdue(at(31)), None);
 
         // Too late, which is said once.
         let mut instances = first_started();
         assert_eq!(instances.overdue(at(30)), Some(0));
         assert_eq!(instances.overdue(at(30)), None);
-        assert_eq!(instances.due(), Some(1));
+        assert_eq!(instances.due(at(30)), Some(1));
 
         // Ended, or not started at all.
         let mut instances = first_started();
-        instances.ended(0);
-        assert_eq!(instances.due(), Some(1));
-        instances.ended(1);
-        assert_eq!(instances.due(), Some(2));
+        stop(&mut instances, 0);
+        assert_eq!(instances.due(at(1)), Some(1));
+        stop(&mut instances, 1);
+        assert_eq!(instances.due(at(1)), Some(2));
+    }
+
+    #[test]
+    fn a_restart_holds_up_nobody_and_waits_for_nobody() {
+        let mut instances = first_started();
+        instances.released(0);
+        instances.started(1, at(60));
+        // The first one fails while the second one is awaited, and starts again at once.
+        let decision = instances.ended(0, Restart::OnFailure, &FAILED, at(5));
+        assert_eq!(decision, again(1, 2, 0));
+        assert_eq!(instances.due(at(5)), Some(0));
+        instances.started(0, at(35));
+        // The second one is still awaited, and nothing else.
+        assert_eq!(instances.due(at(5)), None);
+        assert_eq!(instances.wait(at(5), LOOK), Some(at(55)));
+        assert_eq!(instances.overdue(at(35)), None);
+        assert_eq!(instances.overdue(at(60)), Some(1));
+        assert_eq!(instances.due(at(60)), Some(2));
     }
 
     #[test]
@@ -134,11 +422,11 @@ mod tests {
         instances.started(1, at(60));
         // It is ready after all, and ends.
         instances.released(0);
-        instances.ended(0);
-        assert_eq!(instances.due(), None);
+        stop(&mut instances, 0);
+        assert_eq!(instances.due(at(40)), None);
         assert_eq!(instances.wait(at(40), LOOK), Some(at(20)));
         instances.released(1);
-        assert_eq!(instances.due(), Some(2));
+        assert_eq!(instances.due(at(40)), Some(2));
     }
 
     #[test]
@@ -146,23 +434,30 @@ mod tests {
         assert!(Instances::new(0).over());
         assert_eq!(Instances::new(0).wait(at(0), LOOK), None);
         let mut instances = first_started();
-        instances.ended(0);
+        stop(&mut instances, 0);
         assert!(!instances.over());
         instances.started(1, at(30));
         instances.released(1);
         instances.started(2, at(30));
-        instances.ended(2);
+        stop(&mut instances, 2);
         // The second one still runs, and nothing is to do before something happens but the next look.
         assert!(!instances.over());
-        assert_eq!(instances.due(), None);
+        assert_eq!(instances.due(at(5)), None);
         assert_eq!(instances.wait(at(5), LOOK), Some(at(95)));
         // Its end is the last thing: the loop does not wait for its next look.
-        instances.ended(1);
+        stop(&mut instances, 1);
         assert!(instances.over());
         assert_eq!(instances.wait(at(5), LOOK), None);
         // The only start fails.
         let mut instances = Instances::new(1);
-        instances.ended(0);
+        stop(&mut instances, 0);
         assert_eq!(instances.wait(at(0), LOOK), None);
+        // One that waits for its restart is not over.
+        let mut instances = Instances::new(1);
+        instances.ended(0, Restart::OnFailure, &End::StartFailed, at(0));
+        instances.started(0, at(30));
+        instances.ended(0, Restart::OnFailure, &End::StartFailed, at(0));
+        assert!(!instances.over());
+        assert_eq!(instances.wait(at(0), LOOK), Some(at(1)));
     }
 }

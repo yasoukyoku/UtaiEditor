@@ -11,7 +11,7 @@ use std::{
     os::windows::io::OwnedHandle,
     sync::{Mutex, MutexGuard, PoisonError},
 };
-use utai_supervise::{Child, Job};
+use utai_supervise::{Child, Job, Stopped};
 use windows_sys::Win32::Foundation::ERROR_BUSY;
 
 const LONG: Duration = Duration::from_secs(60);
@@ -32,7 +32,7 @@ struct Bench {
 
 impl Bench {
     fn new(
-        write: impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
+        write: impl Fn(&Process, &File, DumpKind, &dyn Fn() -> bool) -> Result<DumpSource, DumpError>
         + Send
         + Sync
         + 'static,
@@ -150,13 +150,49 @@ fn a_dump_shows_the_process_and_gets_its_name_with_the_time_of_the_hang() {
     // It has to stay as long as the process runs.
     assert_eq!(bench.crashes.files.held().values().next(), Some(&pid));
     let mut written = bench.lines("crash.dumpWritten").remove(0);
-    assert!(written["ms"].is_u64());
-    written.as_object_mut().unwrap().remove("ms");
+    let mut measured = Vec::new();
+    for field in ["ms", "privateBytes", "commitHeadroom"] {
+        let value = written.as_object_mut().unwrap().remove(field);
+        measured.push(value.and_then(|value| value.as_u64()).unwrap());
+    }
+    // The kind of the dump and why, by what it was chosen by.
+    let choice = DumpChoice::new(Some(measured[1]), Some(measured[2]));
     let mut expected = bench.record.fields();
     expected["trigger"] = "hangWatchdog".into();
     expected["file"] = file.as_str().into();
     expected["dumpBytes"] = (*bytes).into();
+    expected["dumpKind"] = choice.kind.name().into();
+    expected["dumpReason"] = choice.reason.name().into();
     assert_eq!(written, expected);
+    until_idle(&bench.outside);
+}
+
+#[test]
+fn a_dump_says_which_kind_it_is_and_why_and_the_writer_gets_that_kind() {
+    let kinds = Arc::new(Mutex::new(Vec::new()));
+    let bench = Bench::new({
+        let kinds = kinds.clone();
+        move |process, mut file, kind, _| {
+            kinds.lock().unwrap().push(kind);
+            file.write_all(&whole_dump(process.pid())).unwrap();
+            Ok(match kind {
+                DumpKind::Snapshot => DumpSource::Snapshot,
+                DumpKind::Live => DumpSource::Live,
+            })
+        }
+    });
+    let mut dump = bench.start();
+    let hang = bench.over(&mut dump);
+    assert!(matches!(hang.outcome, Outcome::Written { .. }));
+    let written = bench.lines("crash.dumpWritten").remove(0);
+    let [bytes, headroom] = ["privateBytes", "commitHeadroom"].map(|field| written[field].as_u64());
+    let choice = DumpChoice::new(bytes, headroom);
+    assert_eq!(*kinds.lock().unwrap(), [choice.kind]);
+    assert_eq!(
+        (&written["dumpKind"], &written["dumpReason"]),
+        (&json!(choice.kind.name()), &json!(choice.reason.name()))
+    );
+    assert_eq!(written.get("snapshotFailed"), None);
     until_idle(&bench.outside);
 }
 
@@ -175,11 +211,26 @@ fn stuck() -> (Receiver<PipeReader>, File) {
 
 #[test]
 fn a_dump_that_waits_for_its_file_is_stopped_at_its_limit_and_the_process_runs_on() {
+    // Of a snapshot the process runs on while the dump waits.
+    waits_for_its_file(DumpKind::Snapshot, false);
+}
+
+#[test]
+fn a_live_dump_that_waits_for_its_file_is_marked_as_holding_until_its_limit() {
+    // A dump of the process itself can hold every thread of it while it waits; mostly it did, but not in each run under
+    // load. The hold is marked as that of the dump.
+    waits_for_its_file(DumpKind::Live, true);
+}
+
+/// A dump of this kind into a file that takes nothing. `may_hold`: whether the dump may hold the threads of the process
+/// while it waits.
+fn waits_for_its_file(kind: DumpKind, may_hold: bool) {
     let _one = dbghelp();
     let (begun, pipe) = stuck();
     let pipe = Mutex::new(pipe);
-    let bench = Bench::new(move |process, _, is_stopped| {
-        process.write_dump(&pipe.lock().unwrap(), is_stopped)
+    // Not the kind that the memory of this machine gives.
+    let bench = Bench::new(move |process, _, _, is_stopped| {
+        process.write_dump(&pipe.lock().unwrap(), kind, is_stopped)
     });
     let mut dump = bench.start();
     // Time that the loop did not run itself does not count.
@@ -191,7 +242,10 @@ fn a_dump_that_waits_for_its_file_is_stopped_at_its_limit_and_the_process_runs_o
     // The dump has begun: it fills the pipe and then waits. Its limit counts only the looks below.
     let reader = begun.recv_timeout(LONG).unwrap();
     thread::sleep(Duration::from_millis(100));
-    assert!(bench.child.process.stopped().unwrap().is_none());
+    let stopped = bench.child.process.stopped().unwrap();
+    let held = may_hold && stopped == Some(Stopped::Suspended);
+    assert!(stopped.is_none() || held, "{kind:?} {stopped:?}");
+    assert!(dump.holding().holds());
     let hang = bench.after_its_limit(&mut dump);
     // The cancel ended it, so it was not given up.
     assert_eq!(
@@ -200,6 +254,8 @@ fn a_dump_that_waits_for_its_file_is_stopped_at_its_limit_and_the_process_runs_o
     );
     assert!(dump.waited_for_its_file());
     assert!(!dump.never_began());
+    assert!(!dump.holding().holds());
+    assert_eq!(bench.child.process.stopped().unwrap(), None);
     assert!(bench.child.process.is_running().unwrap());
     assert_eq!(bench.files(), NONE);
     let failed = bench.lines("crash.dumpFailed").remove(0);
@@ -218,7 +274,7 @@ fn a_process_that_asks_ends_a_dump_that_waits_for_its_file_before_its_limit() {
     let pipe = Mutex::new(pipe);
     // More than the pipe holds in one write, so the write waits from its first byte on until it is cancelled. A real dump
     // can still be computing when the request comes, and then it stops by itself.
-    let bench = Bench::new(move |_, _, _| {
+    let bench = Bench::new(move |_, _, _, _| {
         let waited = (&*pipe.lock().unwrap()).write_all(&vec![0; 1 << 20]);
         let error = waited.expect_err("nobody reads the pipe");
         Err(utai_supervise::Error {
@@ -261,7 +317,7 @@ fn a_dump_that_never_comes_back_is_left_to_itself_and_leaves_nothing() {
     let (release, released) = mpsc::channel::<()>();
     let (begins, begun) = mpsc::channel();
     let (released, begins) = (Mutex::new(released), Mutex::new(begins));
-    let bench = Bench::new(move |_, _, _| {
+    let bench = Bench::new(move |_, _, _, _| {
         begins.lock().unwrap().send(()).unwrap();
         let _ = released.lock().unwrap().recv_timeout(LONG);
         Ok(DumpSource::Snapshot)
@@ -307,7 +363,7 @@ fn a_dump_that_never_comes_back_is_left_to_itself_and_leaves_nothing() {
 
 #[test]
 fn a_dump_that_waits_behind_another_one_until_its_limit_says_so_and_never_began() {
-    let bench = Bench::new(|_, _, _| panic!("it had its turn"));
+    let bench = Bench::new(|_, _, _, _| panic!("it had its turn"));
     // The server writes a dump all the time.
     let turn = bench.crashes.turns.urgent(Duration::ZERO).unwrap();
     let mut dump = bench.start();
@@ -328,7 +384,7 @@ fn a_dump_that_waits_behind_another_one_until_its_limit_says_so_and_never_began(
 
 #[test]
 fn a_dump_ends_with_its_process_or_by_a_failure_of_its_own() {
-    let bench = Bench::new(|process, _, _| {
+    let bench = Bench::new(|process, _, _, _| {
         process.terminate(5)?;
         process.wait_until(Instant::now() + LONG)?;
         Err(utai_supervise::Error {
@@ -342,7 +398,7 @@ fn a_dump_ends_with_its_process_or_by_a_failure_of_its_own() {
     let detail = "the process ended meanwhile, os error 0x8007012B";
     assert_eq!(interrupted(&hang), (299, detail));
 
-    let bench = Bench::new(|_, _, _| Ok(DumpSource::Snapshot));
+    let bench = Bench::new(|_, _, _, _| Ok(DumpSource::Snapshot));
     let hang = bench.over(&mut bench.start());
     let Outcome::Failed(failure) = &hang.outcome else {
         panic!("{:?}", hang.outcome);
@@ -350,7 +406,7 @@ fn a_dump_ends_with_its_process_or_by_a_failure_of_its_own() {
     assert_eq!(failure.call, "read_dump");
     assert_eq!(bench.files(), NONE);
 
-    let bench = Bench::new(|_, _, _| panic!("the test panicked"));
+    let bench = Bench::new(|_, _, _, _| panic!("the test panicked"));
     let hang = bench.over(&mut bench.start());
     let Outcome::Failed(failure) = &hang.outcome else {
         panic!("{:?}", hang.outcome);
@@ -372,7 +428,7 @@ fn no_snapshot() -> utai_supervise::Error {
 
 #[test]
 fn a_dump_of_the_process_itself_says_why_there_was_no_snapshot() {
-    let bench = Bench::new(|process, mut file, _| {
+    let bench = Bench::new(|process, mut file, _, _| {
         file.write_all(&whole_dump(process.pid())).unwrap();
         Ok(DumpSource::Process(no_snapshot()))
     });
@@ -388,7 +444,7 @@ fn a_dump_of_the_process_itself_says_why_there_was_no_snapshot() {
 fn a_dump_of_the_process_itself_that_fails_or_is_stopped_says_why_there_was_no_snapshot() {
     let why = "PssCaptureSnapshot dump: Win32 5";
     // It fails by itself.
-    let bench = Bench::new(|_, _, _| {
+    let bench = Bench::new(|_, _, _, _| {
         Err(DumpError {
             error: utai_supervise::Error {
                 call: "MiniDumpWriteDump",
@@ -441,9 +497,9 @@ fn cancelled() -> DumpError {
 fn computes(
     called: mpsc::Sender<()>,
     stopped: fn(&File) -> Result<DumpSource, DumpError>,
-) -> impl Fn(&Process, &File, &dyn Fn() -> bool) -> Result<DumpSource, DumpError> {
+) -> impl Fn(&Process, &File, DumpKind, &dyn Fn() -> bool) -> Result<DumpSource, DumpError> {
     let called = Mutex::new(called);
-    move |_: &Process, file: &File, is_stopped: &dyn Fn() -> bool| {
+    move |_: &Process, file: &File, _: DumpKind, is_stopped: &dyn Fn() -> bool| {
         called.lock().unwrap().send(()).unwrap();
         let deadline = Instant::now() + LONG;
         while !is_stopped() && Instant::now() < deadline {

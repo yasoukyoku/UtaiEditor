@@ -18,7 +18,7 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0010](0010-gpu-lanes-and-device-registry.md) | GPU lanes and device registry | Accepted |
 | [0011](0011-python-runtime.md) | Python runtime | Accepted; item 13 superseded by ADR-0027 |
 | [0012](0012-safe-model-import.md) | Safe model import | Accepted |
-| [0013](0013-crashes-errors-and-logging.md) | Crashes, errors and logging | Accepted; items 5 and 7 superseded by ADR-0027; items 9 and 12 superseded by ADR-0028 |
+| [0013](0013-crashes-errors-and-logging.md) | Crashes, errors and logging | Accepted; items 5 and 7 superseded by ADR-0027; items 9, 12 and 26 superseded by ADR-0028 |
 | [0014](0014-storage-and-portability.md) | Storage and portability | Accepted; item 18 superseded by ADR-0027 |
 | [0015](0015-ui-shell-and-windowing.md) | UI shell and windowing | Accepted |
 | [0016](0016-design-system-i18n-and-fonts.md) | Design system, i18n and fonts | Accepted; items 4, 6 and 18 superseded by ADR-0022; item 14 superseded by ADR-0023 |

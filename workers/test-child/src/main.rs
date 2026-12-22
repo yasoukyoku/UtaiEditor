@@ -28,11 +28,17 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N], exitCode <n>, idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
 
 enum Mode {
     Connect(connect::Options),
     Exit(u32),
+    /// Ends with `code` in the first `count` starts in the same data folder, and does `then` in each later one.
+    FailFirst {
+        count: u32,
+        code: u32,
+        then: Box<Mode>,
+    },
     Idle(Option<Duration>),
     Crash(crash::Crash),
     RequestDump(request::Options),
@@ -76,6 +82,20 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             return connect::parse(Some(Hang::LongNativeCall(time)), args).map(Mode::Connect);
         }
         "exitCode" => Mode::Exit(number(&args.next().ok_or("exitCode needs a number")?)?),
+        "failFirst" => {
+            let count = args.next().ok_or("failFirst needs a count")?;
+            let count = count.parse().map_err(|_| "invalid count of failFirst")?;
+            let code = number(&args.next().ok_or("failFirst needs an exit code")?)?;
+            let then = parse(args)?;
+            if matches!(then, Mode::FailFirst { .. }) {
+                return Err("failFirst cannot repeat".into());
+            }
+            return Ok(Mode::FailFirst {
+                count,
+                code,
+                then: Box::new(then),
+            });
+        }
         "idle" => Mode::Idle(match args.next().as_deref() {
             Some("--exit-after-ms") => {
                 Some(connect::timer(&args.next().ok_or("missing exit time")?)?)
@@ -126,14 +146,44 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     }
     Ok(parsed)
 }
+/// Counts this start by creating `starts.<k>` in the folder for temporary files of the data folder, which only one start
+/// can create. The result is `k`, from 1 on.
+fn count_start() -> io::Result<u32> {
+    let data = std::env::var_os("UTAI_DATA_ROOT")
+        .ok_or_else(|| io::Error::other("failFirst needs UTAI_DATA_ROOT"))?;
+    let folder = std::path::Path::new(&data).join("temp");
+    for start in 1..=1000 {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.join(format!("starts.{start}")));
+        match file {
+            Ok(_) => return Ok(start),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("failFirst counts 1000 starts at most"))
+}
 fn main() {
-    let mode = match parse(std::env::args().skip(1)) {
+    let mut mode = match parse(std::env::args().skip(1)) {
         Ok(mode) => mode,
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(MISSING_MODE_EXIT);
         }
     };
+    if let Mode::FailFirst { count, code, then } = mode {
+        let start = count_start().unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(MISSING_MODE_EXIT);
+        });
+        println!("start {start}");
+        if start <= count {
+            std::process::exit(code as i32);
+        }
+        mode = *then;
+    }
     // Only the command line can say that a test wants no client, so reading it comes first.
     if matches!(mode, Mode::Crash(crash::Crash { client: false, .. })) {
         // SAFETY: The call has no conditions.
@@ -157,6 +207,7 @@ fn main() {
         Mode::Exit(code) => {
             std::process::exit(code as i32);
         }
+        Mode::FailFirst { .. } => unreachable!("taken before the start of the crash client"),
         Mode::Idle(exit) => {
             console();
             eprintln!("idle ready");

@@ -35,6 +35,11 @@ corrupt (`STORAGE_CORRUPT`); unreadable plans use `STORAGE_CANNOT_READ`.
 `heartbeatTimeoutMs` gives a child another limit for its silence than its role
 has, for tests and diagnosis. It must be at least 3000 ms: silence is counted in
 looks about half a second apart, and a healthy child beats once a second.
+`restart` is `never` (the default) or `onFailure`; see "Starting again" below.
+`onFailure` needs `connects: true`: a child without a link cannot say goodbye,
+so each of its ends would count as a failure.
+The plans of the assembled application keep `never` (a test of `plan.rs` reads
+them).
 
 With `stdout` set to `jsonLines`, a child that has no access to files hands over
 its log: each line of its stdout that is whole, valid UTF-8 and a JSON object
@@ -156,7 +161,7 @@ then follows its `proc.started`. If a waiter fails or panics, `proc.ended` has a
 `error`, and the process is ended if it still runs.
 
 A child with a link to the guardian (`connects`) has to send `session.heartbeat`
-(ADR-0013 item 26). Core sends it from its dispatch loop and the audio process
+(ADR-0028 item 3). Core sends it from its dispatch loop and the audio process
 from its dispatcher, so a beat shows that the thread that does the work still
 comes round. The session thread keeps the newest one in the record of the child,
 and the next look takes it (`src/hang.rs`). A heartbeat that cannot be read does
@@ -188,8 +193,10 @@ clock:
 dump that waited for its file or its turn or was stopped for a request, as far as
 dumps are left (see below). It has the level error because
 no healthy child does. `silentMs` is its silence, `cpuMs` its processor time in
-it, which is missing if it is not known, and `action` is always `report`: the
-guardian ends no child because it hangs. `proc.recovered` has the whole
+it, which is missing if it is not known, and `action` is `end` if the guardian
+ends the child when it is still silent after its dump (its plan entry says
+`onFailure`, or it is stuck in its own crash), else `report` (ADR-0013 item 27,
+"A child that hangs" below). `proc.recovered` has the whole
 `silentMs` when such a child beats again or finishes its handshake; from the
 handshake on, a new silence can be judged again. `proc.unwatched` says once per
 silence why a child is not judged, with the `reason` `debugger` or `suspended`. The watch
@@ -203,13 +210,85 @@ After `proc.hang` the guardian writes a dump of the child from outside, at most
 `PANIC_DUMPS_MAX` for each child, on a thread of its own and for at most
 `DUMP_WAIT_MS` and one second, counted in looks
 ([crash-capture.md](crash-capture.md#the-dump-of-a-process-that-hangs) tells how,
-and what follows a dump). The child runs on meanwhile, and its beats count as
-before. A child whose crash request was accepted has no beat any more: one of its
-threads can hold it in its crash while another one goes on beating, so it stays
-reported and gets no dump of a hang. The end of a child waits for a dump that is
+and what follows a dump). During a dump of a snapshot the child runs on, and its
+beats count as before. A dump of the process itself (`live`, and the dump of a
+snapshot that could not be taken) can hold every thread of the child until the call
+that writes it returns; in the tests it mostly did while it waited for its file. If
+that call does not return within the limit, its thread is left to itself and can
+still hold the child: such a hold is no suspension for the
+watch, which judges the child again, nor for its end, which also lets that dump
+return. A child whose crash request was accepted has no beat any more: one of its
+threads can hold it in its crash while another one goes on beating, so it gets no
+dump of a hang and is ended (below). The end of a child waits for a dump that is
 being written, at most until that limit, so that its record has the end.
 `guardian.exiting` stays the last line also when a dump thread never comes back,
 because that thread writes nothing into the log.
+
+A child that hangs (ADR-0013 item 27). The guardian ends it with
+`hangTerminatedExit` (0x20550010) when its dump is over and it is still silent,
+if its plan entry says `onFailure`; under `never` it stays reported until it beats.
+A child whose crash request the dump server has accepted is ended in every role
+and under either value, once the watch finds it silent (its beats no longer count),
+also when it was found to hang before it crashed, and once the server writes no
+dump of it any more and was done with the last one 2 s ago (`AFTER_ITS_DUMP`): the
+server would lose the dump of the crash otherwise, or the process the code with
+which it ends after its answer, and the server ends a process whose crash dump
+takes too long itself. A request that is still open after 68 s (`OPEN_AT_MOST`)
+was forgotten by a dump server that ended, and holds off nothing.
+The guardian ends a child only in a look, under the lock under which the session
+notes `session.done`, and only if no goodbye came and the process still runs. One
+that beats again before that look is not ended. One to which a native debugger is
+attached, or whose threads are all suspended by somebody else than a dump of its
+own, is not ended while that lasts; then it has half its limit to beat, as the
+watch gives it, and it is ended if it is still silent then. A
+dump that waited for its file or its turn first gives the child another limit, as
+before, and a child under `onFailure` that has had all its dumps is ended without
+one. The record of
+the dump of such a child is written with its end, so it has the exit code and the
+class; if the child beats before its end, the record is written at the next look.
+An end that fails because the process has just ended by itself is not logged. The end has the class `hang` if the guardian ended it and the code is
+0x20550010; a child that was stuck in its own crash keeps `nativeCrash`.
+`docs/dev/crash-capture.md` has the table of what follows a dump, and the notes of
+the race with a crash of the same process.
+
+If the process has not gone 10 s after the guardian tried to end it, counted in
+looks, `proc.notEnding` (error, `PROC_NOT_ENDING`) has its fields and the `error`.
+A call that hangs in a driver, or a debugger that does not answer, can cause this,
+and so can an end that failed. The
+guardian then stops waiting for it: its waiter reports an end without a code, and
+`proc.ended` (error, `PROC_NOT_ENDING`) has no `exitCode` and no `endClass`. If the
+earlier end failed, the guardian tries it once more before that line. Such a
+child is never started again in this run, because the old process may still run.
+The guardian does not wait for it at its exit; closing the job is the last thing
+that can end it. This sets no failure of the guardian.
+
+Starting again (ADR-0013 item 28). An entry with `restart: onFailure` is started
+again after a failed start and after every end except a clean exit (code 0 with
+`session.done`, and no crash): an error exit, a silent exit, a crash and a hang all
+count. At most `restartMax` (3) times in any `restartWindowSec` (300 s): a restart
+counts while less than the window has passed since it was decided, as in the
+budget of the Tauri shell, and only time resets the count. The first restart in a
+window comes at once, the second after 1 s and the third after 5 s. An end without
+a code (a waiter that failed, or a process that was given up) is not started again.
+Each instance has its own budget. A restart waits for no other start, and no first
+start waits for it; it has no `proc.readyTimeout`. Each start is a process of its own,
+with its own pid, start time and stdio file. Under `never` (the default) no
+instance is started again, and no line says so.
+
+- `proc.restarting` (info): `role`, `instance`, `attempt` (the restarts in the
+  window, this one included), `budgetRemaining` and `backoffMs`.
+- `proc.notRestarted`: `role`, `instance` and `reason`, only under `onFailure`.
+  `clean` is info; `unknown` is error; `spent` is error with the code
+  `PROC_RESTART_BUDGET_SPENT` and an `error` whose parameters are `component` (the
+  role), `restarts` and `minutes`.
+
+The loop ends when no child runs, none waits for its restart and none is left to
+start.
+
+Every start, the first one and each restart, waits while a dump is written, because
+the child would inherit an error mode without the flag against error reports for
+those milliseconds. The loop goes on meanwhile; `proc.startWaited` says how long a
+start waited ([crash-capture.md](crash-capture.md#limits)).
 
 When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
@@ -295,7 +374,8 @@ clients are refused. RPC application errors include the English detail and an
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
-`proc.recovered`, `proc.ended`, `proc.errorModeRepaired`,
+`proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
+`proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.heartbeatInvalid`, `job.memberSkipped`,
 `shell.runtimeAccess` and those of the dump server. The two events of the error
@@ -303,7 +383,9 @@ mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
-instance, call and OS error. End events add `exitCode`, `exitCodeName`,
+instance, call and OS error, and `proc.restarting`, `proc.notRestarted` and
+`proc.startWaited`, which are about an instance and not one of its processes,
+role, instance and their own fields. End events add `exitCode`, `exitCodeName`,
 `stdioLogPath` and `lastLogLines`, optional `endClass`, `dumpPath` and
 `noDumpReason` ([crash-capture.md](crash-capture.md#the-record)), and
 `longestSilenceMs` for a child that was watched.
@@ -338,10 +420,11 @@ Exit text is eight uppercase hex digits after `0x`. Known NTSTATUS values,
 `MSVC_CPP_EXCEPTION`, `CHROMIUM_OUT_OF_MEMORY`, `CRASHPAD_CRASH_NO_DUMP`, `CRASHPAD_SNAPSHOT_FAILED`,
 `RUST_PANIC_EXIT` (101) and the three reserved protocol exits have
 symbolic names; others have name `unknown`. The classes are those of ADR-0028
-item 1. Code zero is `cleanExit` with `session.done` and `silentExit` without
-it. `nativeCrash` is one of these codes, and any end with a code after the crash
-callback asked for a dump, unless the server refused the request as that of
-another process:
+item 1, and the first one that fits counts. `hang` is an end with 0x20550010 of a
+child that the guardian ended because it hung (above). Code zero is `cleanExit`
+with `session.done` and `silentExit` without it. `nativeCrash` is one of these
+codes, and any end with a code after the crash callback asked for a dump, unless
+the server refused the request as that of another process:
 
 - an error code of Windows itself (0xC0000000 to 0xC000FFFF), except Ctrl+C
   (0xC000013A), a debugger that ended (0xC0000354, `STATUS_DEBUGGER_INACTIVE`)
@@ -362,14 +445,13 @@ Every other code is `errorExit`:
 | 1 | `diag.kill` without a code, and the Task Manager |
 | Any other small number | A program that gave up |
 | 0x20550001, 0x20550002 | A shell that could not start (`shellPinRefusedExit`, `shellRuntimeMissingExit`) |
-| 0x20550010 | A process that the guardian ended because the dump of its panic took too long (`hangTerminatedExit`) |
+| 0x20550010 | A process that the guardian ended because the dump of its panic took too long (`hangTerminatedExit`); the same code after a hang is `hang` |
 | 0xC000013A, 0xC0000354, 0xC000010A | A program that Ctrl+C ended, whose debugger ended, or that was ended while it was being started |
 | Any other large number | A program that ends with a number or an exception of its own, such as -1 |
 
-An end without a code, because the guardian could not read it, has no class,
-also that of a process that crashed.
-There is no end with `hang`, because the guardian ends no child for that reason,
-and `pythonError` is not inferred.
+An end without a code, because the guardian could not read it or no longer waits
+for the process, has no class, also that of a process that crashed. `pythonError`
+is not inferred.
 
 `test-child <mode> [options]` supports these contract mode names:
 
@@ -396,8 +478,10 @@ These additional modes are test-only and are not added to the contract:
 | `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
 | `connect --exit-after-ms <n>` | Exit zero without done. Options combine. Without timers, wait for pipe closure. |
+| `connect --exit-code <n>` | Exit with this decimal or `0x` hexadecimal code instead of zero after done or the exit timer. |
 | `connect --commands <file>` | Do what the lines of this file say, below. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
+| `failFirst <count> <code> <mode> [options]` | Count this start by creating `starts.<k>` exclusively in `temp` of `UTAI_DATA_ROOT`, from 1 on, and print `start <k>`. In the first `count` starts exit with the code at once, without a crash client; in every later one do what the mode says. Without `UTAI_DATA_ROOT` exit 2. |
 | `idle` | Report console presence on stdout and `idle ready` on stderr, then remain alive. |
 | `idle --exit-after-ms <n>` | The same, but exit zero after that time. Unlike `connect` it does not notice the end of the guardian. |
 | `spawnNestedGrandchild` | Like `spawnGrandchild`, but assign the grandchild to the parent's own non-inheritable kill-on-close job, nested inside the guardian job. Check membership before printing the same identity line. A job-call failure prints its call and error number on stderr and exits 1. |
@@ -484,7 +568,8 @@ All the following are candidates, not settled policy:
 | Refused hello uses warn `session.refused` with role, instance, PID and `GUARDIAN_PEER_REFUSED` | Session diagnostics and log consumer review; later. |
 | Two seconds shared by stream EOF and session Ended consumption | Delayed final-message and inherited-pipe measurements. |
 | Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
-| Clean, silent, native and error classification from the code only; no `hang` and no `pythonError` yet | Crash drills, hang handling and the first Python worker. |
+| Clean, silent, native and error classification from the code, `hang` from the end by the guardian; no `pythonError` yet | Crash drills and the first Python worker. |
+| `proc.notRestarted` only under `onFailure`, `clean` at info; a restart has no `proc.readyTimeout` | What core and the pages need of these lines. |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
@@ -502,5 +587,6 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown, restart, the end of a child that hangs, retention of the logs and the packaged default plan remain outside
-this implementation.
+Shutdown, retention of the logs and the packaged default plan remain outside this implementation. Starting again and
+the end of a child that hangs are there, but no plan of the assembled application asks for them (`restart: never`); only
+a child stuck in its own crash is ended there too.

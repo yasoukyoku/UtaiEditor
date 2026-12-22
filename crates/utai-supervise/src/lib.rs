@@ -12,10 +12,13 @@ pub use exit::{
 };
 pub use output::{DRAIN_GRACE, LAST_LINES, MAX_EVENT_BYTES, MAX_LINE_BYTES};
 pub use process::{
-    Child, EndFailure, EndReport, ErrorModes, Job, Member, MemberSkip, MemberSnapshot, Process,
-    RepairedErrorMode, Spawn, TargetError,
+    Child, EndFailure, EndReport, ErrorModes, GIVEN_UP, Job, Member, MemberSkip, MemberSnapshot,
+    Process, RepairedErrorMode, Spawn, TargetError,
 };
-pub use snapshot::{DumpError, DumpSource};
+pub use snapshot::{
+    DumpChoice, DumpError, DumpKind, DumpReason, DumpSource, LIVE_DUMP_FROM_BYTES,
+    SNAPSHOT_RESERVE_BYTES,
+};
 use std::{fmt, io};
 pub use watch::{Beat, LATE, Stopped, Verdict, Watch};
 
