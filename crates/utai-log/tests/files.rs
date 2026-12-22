@@ -8,8 +8,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 use utai_log::{
-    Level, Logger,
-    files::{Limits, LogFile, Swept, sweep},
+    LOG_LINE_MAX_BYTES, Level, Logger,
+    files::{Limits, LogFile, ReadError, Swept, read, sources, sweep},
+};
+use utai_protocol::{
+    constants::{LOG_READ_MAX_BYTES, MAX_MESSAGE_BYTES},
+    types::{LogKind, LogRead, LogReadResult},
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -480,5 +484,538 @@ fn a_folder_that_cannot_be_listed_is_an_error() {
     let path = folder("missing").join("logs");
     let error = sweep(&path, &Limits::RUNS, SystemTime::now()).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    let error = sources(&path, "01234567").unwrap_err();
+    assert!(
+        matches!(&error, ReadError::Unreadable(failure) if failure.path == path && failure.os_error == 3),
+        "{error:?}"
+    );
     fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+fn ask(
+    folder: &Path,
+    source: &str,
+    from: Option<u64>,
+    before: Option<u64>,
+    max: u32,
+) -> Result<LogReadResult, ReadError> {
+    read(
+        folder,
+        &LogRead {
+            source: source.into(),
+            from_offset: from,
+            before_offset: before,
+            max_bytes: max,
+        },
+    )
+}
+
+/// The bytes of the lines of an answer as JSON, each with its comma.
+fn json_of_lines(answer: &LogReadResult) -> usize {
+    answer
+        .lines
+        .iter()
+        .map(|line| serde_json::to_string(line).unwrap().len() + 1)
+        .sum()
+}
+
+/// An answer fits a message with its envelope, and more than one line only within `LOG_READ_MAX_BYTES`.
+fn fits(answer: &LogReadResult) {
+    let bytes = serde_json::to_vec(answer).unwrap().len();
+    assert!(bytes + 1024 < MAX_MESSAGE_BYTES as usize, "{bytes} bytes");
+    if answer.lines.len() > 1 {
+        assert!(json_of_lines(answer) as u64 <= LOG_READ_MAX_BYTES);
+    }
+}
+
+/// All lines from `from` on, following `nextOffset`, and the last answer.
+fn forwards(folder: &Path, source: &str, from: u64, max: u32) -> (Vec<String>, LogReadResult) {
+    let (mut lines, mut at) = (Vec::new(), from);
+    loop {
+        let answer = ask(folder, source, Some(at), None, max).unwrap();
+        fits(&answer);
+        assert!(answer.next_offset >= at, "{at}: {answer:?}");
+        lines.extend(answer.lines.iter().cloned());
+        if answer.eof {
+            return (lines, answer);
+        }
+        assert!(answer.next_offset > at, "no progress at {at}");
+        at = answer.next_offset;
+    }
+}
+
+/// All lines that end before `before`, or before the end, following `startOffset`.
+fn backwards(folder: &Path, source: &str, mut before: Option<u64>, max: u32) -> Vec<String> {
+    let mut lines = Vec::new();
+    loop {
+        let answer = ask(folder, source, None, before, max).unwrap();
+        fits(&answer);
+        lines.splice(0..0, answer.lines.iter().cloned());
+        if answer.start_offset == 0 {
+            return lines;
+        }
+        assert!(
+            before.is_none_or(|before| answer.start_offset < before),
+            "no progress before {before:?}"
+        );
+        before = Some(answer.start_offset);
+    }
+}
+
+/// From every offset forwards, and before every offset backwards, each whole line comes exactly once: empty, long and
+/// multibyte lines, broken UTF-8, and an end without a line end, which no read gives as a line.
+#[test]
+fn every_offset_gives_each_whole_line_once_in_both_directions() {
+    let path = folder("offsets");
+    let name = "core.01234567.0.jsonl";
+    let raw: [&[u8]; 6] = [
+        b"",
+        b"a",
+        &[b'x'; 300],
+        "\u{e9}\u{1f3b5} \u{3b1}".as_bytes(),
+        &[0xff, b'b', 0xe2, 0x82],
+        b"",
+    ];
+    let mut content = Vec::new();
+    // Start, end with its line end, and text of each line.
+    let mut lines = Vec::new();
+    for line in raw {
+        let start = content.len() as u64;
+        content.extend_from_slice(line);
+        content.push(b'\n');
+        lines.push((
+            start,
+            content.len() as u64,
+            String::from_utf8_lossy(line).into_owned(),
+        ));
+    }
+    let finished = content.len() as u64;
+    content.extend_from_slice(b"tail without an end");
+    fs::write(path.join(name), &content).unwrap();
+    let size = content.len() as u64;
+    assert_eq!(lines[4].2, "\u{fffd}b\u{fffd}");
+    let texts = |keep: &dyn Fn(u64, u64) -> bool| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|(start, end, _)| keep(*start, *end))
+            .map(|(.., text)| text.clone())
+            .collect()
+    };
+    for max in [0, 1, 400, 65536] {
+        for offset in 0..=size {
+            let (got, last) = forwards(&path, name, offset, max);
+            assert_eq!(
+                got,
+                texts(&|start, _| start >= offset),
+                "from {offset}, {max}"
+            );
+            assert_eq!(
+                last.next_offset,
+                offset.max(finished),
+                "from {offset}, {max}"
+            );
+            assert_eq!(last.unfinished_bytes, size - last.next_offset);
+            let got = backwards(&path, name, Some(offset), max);
+            assert_eq!(
+                got,
+                texts(&|_, end| end <= offset),
+                "before {offset}, {max}"
+            );
+        }
+        assert_eq!(backwards(&path, name, None, max), texts(&|_, _| true));
+    }
+    // One answer from the end of the file has all lines that fit, with what the end has without a line end.
+    let answer = ask(&path, name, None, None, 65536).unwrap();
+    assert_eq!(answer.lines, texts(&|_, _| true));
+    assert_eq!((answer.start_offset, answer.next_offset), (0, finished));
+    assert!(answer.eof);
+    assert_eq!(answer.unfinished_bytes, size - finished);
+    assert_eq!((answer.previous, answer.next), (None, None));
+    // Only the last line fits; it comes all the same, and the next answer has the one before it.
+    let answer = ask(&path, name, None, Some(lines[3].1), 1).unwrap();
+    assert_eq!(answer.lines, [lines[3].2.clone()]);
+    assert_eq!(
+        (answer.start_offset, answer.next_offset),
+        (lines[3].0, lines[3].1)
+    );
+    assert!(!answer.eof);
+    assert_eq!(answer.unfinished_bytes, 0);
+    fs::remove_dir_all(path).unwrap();
+}
+
+/// A stretch without a line end that is longer than a line may be, also at the end of the file, or whose JSON form alone
+/// would be too large for a message, comes as its first 1,024 bytes and ` [cut]`, as after a power loss. The walk
+/// forwards and the walk backwards see the same lines, every answer fits a message, and 512 KiB counts as
+/// `LOG_READ_MAX_BYTES`.
+#[test]
+fn a_damaged_or_long_line_comes_cut_and_both_walks_agree() {
+    let path = folder("damage");
+    let max = LOG_LINE_MAX_BYTES as usize;
+    let cut = |byte: u8| String::from_utf8(vec![byte; 1024]).unwrap() + " [cut]";
+    let mut cases: Vec<(Vec<u8>, Vec<String>, u64)> = Vec::new();
+    for zeros in [200 * 1024, 300 * 1024] {
+        let mut content = b"good 1\n".to_vec();
+        content.resize(content.len() + zeros, 0);
+        content.extend_from_slice(b"good 2\ngood 3\n");
+        cases.push((content, vec!["good 1".into(), cut(0), "good 3".into()], 0));
+    }
+    let mut content = b"a\n".to_vec();
+    for (byte, length) in [(b'\\', max), (1, max), (b'x', max + 1)] {
+        content.resize(content.len() + length, byte);
+        content.push(b'\n');
+    }
+    content.extend_from_slice(b"b\n");
+    let backslashes = "\\".repeat(max);
+    let lines = vec!["a".into(), backslashes, cut(1), cut(b'x'), "b".into()];
+    cases.push((content, lines, 0));
+    // One control character more than the longest line that our writers make, whose JSON form is then 4 bytes too long.
+    let mut content = vec![1];
+    content.resize(max, b'\\');
+    content.push(b'\n');
+    let first = format!("\u{1}{}", "\\".repeat(1023)) + " [cut]";
+    cases.push((content, vec![first], 0));
+    // A text file of escape characters: each line grows six times as JSON.
+    let mut content = Vec::new();
+    for _ in 0..40 {
+        content.resize(content.len() + 8192, 0x1b);
+        content.push(b'\n');
+    }
+    cases.push((content, vec!["\u{1b}".repeat(8192); 40], 0));
+    // A stretch of 2 MiB without a line end ends at each multiple of 512 KiB that lies more than a line behind its start,
+    // and each part comes cut, the last one too.
+    let mut content = b"a\n".to_vec();
+    content.resize(content.len() + 2 * 1024 * 1024, b'x');
+    content.extend_from_slice(b"\nb\n");
+    let mut lines = vec!["a".to_owned()];
+    lines.extend(vec![cut(b'x'); 4]);
+    lines.extend(["xx [cut]".to_owned(), "b".to_owned()]);
+    cases.push((content, lines, 0));
+    // Zero bytes at the end, which no line end follows: more than a line may have are damage and come cut, fewer may
+    // be a line that is being written.
+    let mut content = b"good\n".to_vec();
+    content.resize(content.len() + 300 * 1024, 0);
+    cases.push((content, vec!["good".into(), cut(0)], 0));
+    let mut content = b"good\n".to_vec();
+    content.resize(content.len() + max, 0);
+    cases.push((content, vec!["good".into()], max as u64));
+    cases.push((vec![0; max + 1], vec![cut(0)], 0));
+    for (index, (content, lines, unfinished)) in cases.into_iter().enumerate() {
+        let name = format!("core.01234567.{index}.jsonl");
+        fs::write(path.join(&name), &content).unwrap();
+        for max in [64 * 1024, 512 * 1024] {
+            let (forward, last) = forwards(&path, &name, 0, max);
+            assert!(forward == lines, "case {index}, {max}: forwards");
+            assert_eq!(last.unfinished_bytes, unfinished, "case {index}");
+            let backward = backwards(&path, &name, None, max);
+            assert!(backward == lines, "case {index}, {max}: backwards");
+        }
+    }
+    fs::remove_dir_all(path).unwrap();
+}
+
+/// A file that another program holds without sharing it is read again until it is free, for up to a second, as every
+/// read of a file is (ADR-0014 item 16); after that the read fails with the OS error and the wait.
+#[test]
+fn a_held_file_is_read_again_until_it_is_free() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = folder("held");
+    let name = "core.01234567.0.jsonl";
+    fs::write(path.join(name), b"line\n").unwrap();
+    let hold = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path.join(name))
+            .unwrap()
+    };
+    let held = hold();
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    let answer = ask(&path, name, Some(0), None, 65536).unwrap();
+    assert_eq!(answer.lines, ["line"]);
+    released.join().unwrap();
+    let held = hold();
+    let begun = std::time::Instant::now();
+    let refused = ask(&path, name, Some(0), None, 65536);
+    assert!(begun.elapsed() >= utai_storage::PATIENCE);
+    assert!(
+        matches!(&refused, Err(ReadError::Unreadable(failure))
+            if failure.os_error == 32 && failure.waited.is_some_and(|waited| waited.tries > 1)),
+        "{refused:?}"
+    );
+    drop(held);
+    fs::remove_dir_all(path).unwrap();
+}
+
+/// A request whose source is no name of a log file is refused before the folder is looked at: this folder does not even
+/// exist at first.
+#[test]
+fn a_name_that_is_no_log_file_touches_nothing() {
+    let path = folder("names").join("logs");
+    for name in [
+        "",
+        "..\\core.01234567.0.jsonl",
+        "../core.01234567.0.jsonl",
+        "\\core.01234567.0.jsonl",
+        "\\\\server\\logs\\core.01234567.0.jsonl",
+        "crash\\a.dmp",
+        "crash\\core.01234567.0.jsonl",
+        "core.01234567.0.jsonl:stream",
+        "core.01234567.0.jsonl::$DATA",
+        "core.01234567.00.jsonl",
+        "NUL.01234567.0.jsonl",
+        "COM1.01234567.stdio.0.log",
+        "settings.json",
+    ] {
+        let refused = ask(&path, name, None, None, 1);
+        assert!(
+            matches!(refused, Err(ReadError::Request(_))),
+            "{name}: {refused:?}"
+        );
+    }
+    let both = ask(&path, "core.01234567.0.jsonl", Some(0), Some(0), 1);
+    assert!(matches!(both, Err(ReadError::Request(_))), "{both:?}");
+    // The listing fails, with the folder named.
+    let unlisted = ask(&path, "core.01234567.0.jsonl", None, None, 1);
+    assert!(
+        matches!(&unlisted, Err(ReadError::Unreadable(failure)) if failure.path == path),
+        "{unlisted:?}"
+    );
+    fs::create_dir(&path).unwrap();
+    let gone = ask(&path, "core.01234567.0.jsonl", None, None, 1);
+    let file = path.join("core.01234567.0.jsonl");
+    assert!(
+        matches!(&gone, Err(ReadError::Absent(path)) if *path == file),
+        "{gone:?}"
+    );
+    fs::write(path.join("core.01234567.0.jsonl"), b"line\n").unwrap();
+    for (from, before) in [(Some(6), None), (None, Some(6))] {
+        let behind = ask(&path, "core.01234567.0.jsonl", from, before, 1);
+        assert!(matches!(behind, Err(ReadError::Request(_))), "{behind:?}");
+    }
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Only what the listing calls a regular file is listed or read: a folder, a junction and, where this account may make
+/// one, a link with the name of a log count as no file.
+#[test]
+fn a_link_or_a_folder_with_the_name_of_a_log_is_no_file() {
+    let path = folder("links");
+    let outside = folder("links-outside");
+    fs::write(outside.join("secret.txt"), b"not a log\n").unwrap();
+    fs::write(path.join("core.01234567.0.jsonl"), b"line\n").unwrap();
+    fs::create_dir(path.join("core.01234567.1.jsonl")).unwrap();
+    junction(&path.join("core.01234567.2.jsonl"), &outside);
+    let mut others = vec!["core.01234567.1.jsonl", "core.01234567.2.jsonl"];
+    match std::os::windows::fs::symlink_file(
+        outside.join("secret.txt"),
+        path.join("core.01234567.3.jsonl"),
+    ) {
+        Ok(()) => others.push("core.01234567.3.jsonl"),
+        // ERROR_PRIVILEGE_NOT_HELD: neither an administrator nor developer mode.
+        Err(error) if error.raw_os_error() == Some(1314) => {
+            eprintln!("no right to make a link here; only the folder and the junction are tried");
+        }
+        Err(error) => panic!("{error}"),
+    }
+    let listed = sources(&path, "01234567").unwrap();
+    assert_eq!(listed.sources.len(), 1, "{listed:?}");
+    let chain = &listed.sources[0];
+    assert_eq!(
+        (chain.source.as_str(), chain.files, chain.bytes),
+        ("core.01234567.0.jsonl", 1, 5)
+    );
+    let answer = ask(&path, "core.01234567.0.jsonl", Some(0), None, 1).unwrap();
+    assert_eq!((answer.lines, answer.next), (vec!["line".to_owned()], None));
+    for name in others {
+        let refused = ask(&path, name, None, None, 1);
+        assert!(
+            matches!(&refused, Err(ReadError::Absent(_))),
+            "{name}: {refused:?}"
+        );
+    }
+    fs::remove_dir(path.join("core.01234567.2.jsonl")).unwrap();
+    fs::remove_dir_all(path).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+/// One entry for each chain, named by its newest file: the chains of the run that is going first, however old, then the
+/// newest runs; in a run by instance, events before text. Other names stay out.
+#[test]
+fn sources_give_one_entry_per_chain_with_this_run_first() {
+    let path = folder("sources");
+    let now = SystemTime::now();
+    let ago = |hours: u32| now - Duration::from_secs(60 * 60) * hours;
+    for (name, hours, bytes) in [
+        ("core.aaaaaaaa.0.jsonl", 49, 10),
+        ("core.aaaaaaaa.3.jsonl", 48, 20),
+        ("core.aaaaaaaa.stdio.0.log", 48, 30),
+        ("audio.aaaaaaaa.0.jsonl", 48, 40),
+        ("guardian.bbbbbbbb.0.jsonl", 1, 50),
+        ("core.cccccccc.0.jsonl", 25, 60),
+        ("core.cccccccc.1.jsonl", 24, 70),
+        ("notes.txt", 0, 1),
+        ("core.aaaaaaaa.0.jsonl.part", 0, 1),
+    ] {
+        file(&path, name, ago(hours), ago(hours), bytes);
+    }
+    fs::create_dir(path.join("crash")).unwrap();
+    file(&path.join("crash"), "core.dddddddd.0.jsonl", now, now, 1);
+    let listed = sources(&path, "aaaaaaaa").unwrap();
+    assert_eq!(listed.folder, path.display().to_string());
+    assert_eq!((listed.run.as_str(), listed.omitted), ("aaaaaaaa", 0));
+    let entries: Vec<_> = listed
+        .sources
+        .iter()
+        .map(|s| {
+            (
+                s.source.as_str(),
+                s.instance.as_str(),
+                s.run.as_str(),
+                s.kind.clone(),
+                s.files,
+                s.bytes,
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (
+                "audio.aaaaaaaa.0.jsonl",
+                "audio",
+                "aaaaaaaa",
+                LogKind::Events,
+                1,
+                40
+            ),
+            (
+                "core.aaaaaaaa.3.jsonl",
+                "core",
+                "aaaaaaaa",
+                LogKind::Events,
+                2,
+                30
+            ),
+            (
+                "core.aaaaaaaa.stdio.0.log",
+                "core",
+                "aaaaaaaa",
+                LogKind::Text,
+                1,
+                30
+            ),
+            (
+                "guardian.bbbbbbbb.0.jsonl",
+                "guardian",
+                "bbbbbbbb",
+                LogKind::Events,
+                1,
+                50
+            ),
+            (
+                "core.cccccccc.1.jsonl",
+                "core",
+                "cccccccc",
+                LogKind::Events,
+                2,
+                130
+            ),
+        ]
+    );
+    for source in &listed.sources {
+        let modified = source.modified.as_deref().unwrap();
+        assert!(utai_log::is_timestamp(modified), "{modified}");
+    }
+    // The time of the newest file of the chain.
+    assert_eq!(
+        listed.sources[1].modified,
+        Some(utai_log::timestamp_of(ago(48)).unwrap())
+    );
+    fs::remove_dir_all(path).unwrap();
+}
+
+/// However many chains there are, the answer stays within half a message; the oldest are counted, not sent.
+#[test]
+fn sources_stay_within_half_a_message() {
+    let path = folder("many");
+    let now = SystemTime::now();
+    let count = 2000;
+    for n in 0..count {
+        let name = format!("{n:0150}.abcdef01.0.jsonl");
+        file(&path, &name, now, now, 1);
+    }
+    let listed = sources(&path, "01234567").unwrap();
+    let entries: usize = listed
+        .sources
+        .iter()
+        .map(|s| serde_json::to_vec(s).unwrap().len() + 1)
+        .sum();
+    assert!(entries <= 512 * 1024, "{entries}");
+    assert!(listed.omitted > 0, "{}", listed.sources.len());
+    assert_eq!(listed.sources.len() + listed.omitted as usize, count);
+    assert!(serde_json::to_vec(&listed).unwrap().len() + 1024 < MAX_MESSAGE_BYTES as usize);
+    fs::remove_dir_all(path).unwrap();
+}
+
+/// A chain that rolled and lost its middle files to its bound: each file names the next lower and the lowest later
+/// one that is there, `previous` when the lines reach its start and `next` with its end.
+#[test]
+fn a_file_names_its_neighbours_in_the_chain() {
+    let path = folder("chain");
+    let run = "fedcba98".to_owned() + &"0".repeat(24);
+    let log = Logger::with_limit(&path, "core", "core", &run, 1).unwrap();
+    for _ in 0..6 {
+        log.log(
+            Level::Info,
+            "test.line",
+            "A line.",
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    }
+    let name = |index: u64| format!("core.fedcba98.{index}.jsonl");
+    // The first and the last three stay.
+    let listed = sources(&path, "fedcba98").unwrap();
+    assert_eq!(listed.sources.len(), 1);
+    assert_eq!(
+        (listed.sources[0].source.clone(), listed.sources[0].files),
+        (name(5), 4)
+    );
+    for (index, from, previous, next) in [
+        (0, Some(0), None, Some(3)),
+        (3, Some(0), Some(0), Some(4)),
+        (4, None, Some(3), Some(5)),
+        (5, None, Some(4), None),
+    ] {
+        let answer = ask(&path, &name(index), from, None, 65536).unwrap();
+        assert_eq!(answer.lines.len(), 1, "{index}");
+        assert!(answer.eof);
+        assert_eq!(answer.previous, previous.map(name), "{index}");
+        assert_eq!(answer.next, next.map(name), "{index}");
+    }
+    // Not at the start of the file: no previous.
+    let line = fs::metadata(path.join(name(3))).unwrap().len();
+    let answer = ask(&path, &name(3), Some(line), None, 1).unwrap();
+    assert_eq!((answer.lines.len(), answer.previous.clone()), (0, None));
+    assert_eq!(answer.next, Some(name(4)));
+    // Not at its end: no next. A text chain with three lines of 10 bytes in its first file and one in the second.
+    let text = utai_log::TextLog::new(&path, "core", &run, 30).unwrap();
+    for n in 1..=4 {
+        text.write_line(&format!("line {n:04}")).unwrap();
+    }
+    let first = "core.fedcba98.stdio.0.log";
+    let answer = ask(&path, first, Some(0), None, 1).unwrap();
+    assert_eq!(answer.lines, ["line 0001"]);
+    assert!(!answer.eof);
+    assert_eq!((answer.previous, answer.next), (None, None));
+    let answer = ask(&path, first, Some(10), None, 65536).unwrap();
+    assert_eq!(answer.lines, ["line 0002", "line 0003"]);
+    assert!(answer.eof);
+    assert_eq!(answer.next.as_deref(), Some("core.fedcba98.stdio.1.log"));
+    drop((log, text));
+    fs::remove_dir_all(path).unwrap();
 }

@@ -524,20 +524,50 @@ fn behind_error_number(text: &str) -> bool {
 #[cfg(windows)]
 pub fn timestamp() -> io::Result<String> {
     use windows_sys::Win32::{
-        Foundation::{FILETIME, SYSTEMTIME},
-        System::{
-            SystemInformation::GetSystemTimePreciseAsFileTime,
-            Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx},
-        },
+        Foundation::FILETIME, System::SystemInformation::GetSystemTimePreciseAsFileTime,
     };
     let mut precise = FILETIME::default();
-    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     // SAFETY: The output points to a live FILETIME.
     unsafe {
         GetSystemTimePreciseAsFileTime(&mut precise);
     }
-    // SAFETY: Both the captured FILETIME and the UTC output are live.
-    if unsafe { FileTimeToSystemTime(&precise, &mut utc) } == 0 {
+    local_text(&precise)
+}
+
+/// A time in the form of a [`timestamp`], such as that of a file.
+#[cfg(windows)]
+pub fn timestamp_of(time: std::time::SystemTime) -> io::Result<String> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    /// Units of 100 ns from 1601 to 1970.
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    let ticks = match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => u64::try_from(after.as_nanos() / 100)
+            .ok()
+            .and_then(|ticks| UNIX_EPOCH_TICKS.checked_add(ticks)),
+        Err(before) => u64::try_from(before.duration().as_nanos() / 100)
+            .ok()
+            .and_then(|ticks| UNIX_EPOCH_TICKS.checked_sub(ticks)),
+    }
+    .ok_or_else(|| invalid("a time outside the range of Windows"))?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    local_text(&file)
+}
+
+/// The local time of a time of Windows, with its offset at that instant.
+#[cfg(windows)]
+fn local_text(time: &windows_sys::Win32::Foundation::FILETIME) -> io::Result<String> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+        },
+    };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    // SAFETY: Both the given FILETIME and the UTC output are live.
+    if unsafe { FileTimeToSystemTime(time, &mut utc) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: Null selects current dynamic timezone rules; UTC and output are live.
@@ -682,6 +712,25 @@ mod tests {
                 "A { b: 1, message: \"a\" }, Os { code: 2, kind: NotFound, message: \"b\" }"
             ),
             "A { b: 1, message: \"a\" }, Os { code: 2, kind: NotFound }"
+        );
+    }
+    #[test]
+    fn the_time_of_a_file_has_the_form_of_a_timestamp() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let day = UNIX_EPOCH + Duration::from_secs(2 * 24 * 60 * 60);
+        let text = timestamp_of(day).unwrap();
+        assert!(is_timestamp(&text), "{text}");
+        // 3 January 1970 in UTC is the 2nd, 3rd or 4th in every time zone.
+        assert!(text.starts_with("1970-01-0"), "{text}");
+        // The same second and offset as a timestamp taken next to it.
+        let before = timestamp().unwrap();
+        let now = timestamp_of(SystemTime::now()).unwrap();
+        let after = timestamp().unwrap();
+        assert!(is_timestamp(&now), "{now}");
+        let second = |text: &str| (text[..19].to_owned(), text[23..].to_owned());
+        assert!(
+            second(&now) == second(&before) || second(&now) == second(&after),
+            "{before} {now} {after}"
         );
     }
     #[test]

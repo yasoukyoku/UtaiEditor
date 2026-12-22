@@ -68,7 +68,7 @@ The guardian reports core as a process that hangs when no heartbeat comes for
 `heartbeatTimeoutMs` ([guardian.md](guardian.md)). So a turn of the dispatcher that
 can take more than one second on a machine without load moves to another thread, or
 a heartbeat before it announces it with `busy`.
-Pump, accept and audio-link threads use fallible thread creation. A failed pump
+Pump, accept, audio-link and log threads use fallible thread creation. A failed pump
 closes its connection and returns any admission place, with a failure log;
 failed startup threads exit 1. Shutdown falls back to closing on the calling
 thread if a parallel close thread cannot start.
@@ -138,9 +138,10 @@ with a repeat count.
 | `task.cancel` | Forwards cancellation of a running export while audio is ready; otherwise answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
 | `settings.get`, `settings.set` | Read the settings or change one ("Settings" below). |
+| `log.sources`, `log.read` | List the log folder or read one file on the log thread ("Reading the logs" below). |
 
 Core relays only `transport.command` to audio for now, together with its own
-load-project, export-run and task-cancel requests. Log, hardware,
+load-project, export-run and task-cancel requests. Hardware,
 audition, device, engine-counter and other requests receive
 `envelope::unknown_request` (-32601, `IPC_METHOD_NOT_FOUND`, component `core`).
 All session notifications, `audition.stop`, `preview.start` and `preview.stop`
@@ -395,6 +396,42 @@ including run, instance, pipe names and diagnostic mode. `core.sessionEnded`
 is logged only for admitted connections; refused peers have only their
 `core.sessionRefused` admission line.
 
+### Reading the logs
+
+A window reads the log files of the installation through core, which reads them
+from disk, not from memory, so they outlive a window that crashed (ADR-0013 item
+18). The messages and their rules are in [protocol.md](protocol.md); the reading
+itself is `utai_log::files::sources` and `utai_log::files::read`
+([logs.md](logs.md#reading)). Core reads them on a thread of its own, never on
+the dispatcher, where a slow disk or a virus scanner would hold up Play and Stop.
+The dispatcher hands a request to that thread and goes on; the thread sends its
+answer back as an input of the dispatcher, which alone sends. An answer for a
+session that has ended is dropped. Each file is opened for each request and
+shared for reading, writing and deletion, so a read never blocks a log that
+writes it or a sweep.
+
+A session has at most one log request open. All windows of a shell share its
+one connection and so its session: a log page in one window and a request of
+another window refuse each other while one is open. A second one gets
+`IPC_TIMEOUT` (component core, timeout_ms 0) at once, and a page asks again
+later; so does one that finds the thread's
+queue, which holds one request for each of the 16 sessions, full. So a session
+has one log answer in the making at a time. Its slot is free once the answer is
+queued, so a window may ask again before the answer has left the send queue, and
+a slow shell can have an answer of each of its windows there; each has at most
+`logReadMaxBytes` of lines unless a single line is longer, which leaves room
+for `transport.stateChanged` and `doc.changed`. A source that is not the
+name of a log file, both offsets at once and an offset behind the end of the
+file get -32602 `IPC_FRAME_MALFORMED` (component: the session's role); for a name
+no file is touched. A file or folder that cannot be read gets
+`STORAGE_CANNOT_READ {path, os_error}`, 2 when the file is gone or is no regular
+file, such as a link with the name of a log. Like every read of a file, the log
+thread tries a file or folder that another program holds again for up to one
+second (ADR-0014 items 10 and 16, [logs.md](logs.md#reading)), while the log
+requests of other sessions wait behind it; a request that failed after such a
+wait is logged as `storage.held` with `ok` false. Core logs nothing else for a
+log request.
+
 One process-wide registry covers the guardian link, every session and every
 audio connection attempt. The main thread reports completed closes during
 dispatch. At exit it seals connection creation, closes every retained link and
@@ -464,6 +501,7 @@ not settled by this implementation.
 | Stand-in invalid-configuration exit 2; four export steps of 100 ms; epoch 1 | Later test-tool policy. |
 | Compile-time `diag` plus `UTAI_DIAG=1`; admitting role test only then | ADR-0013 diagnostic-switch and release policy. |
 | Log files named after instance | Later log-consumer integration. |
+| One log request open per session; `log.sources` within 512 KiB; a cut line keeps 1,024 bytes; a line of more than 512 KiB + 2 bytes as JSON is cut; one read looks at less than 4 MiB of the file | The first log page. |
 | Guardian retry every 20 ms for 10 seconds | Startup and supervision measurements. |
 | 16 sessions with atomic admission | Session-load measurements. |
 | clientSeq is logged and has no other effect | Later journal and deduplication design. |
