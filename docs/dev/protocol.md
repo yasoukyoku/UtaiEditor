@@ -1,6 +1,6 @@
-# Protocol contract 0.6
+# Protocol contract 0.7
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 6.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 7.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -482,7 +482,7 @@ The five end classes are clean exit, Python error, native crash, hang and silent
 exit. Structured Rust errors and other nonzero exits need measured policy.
 Reserved customer exit values and the initial three restarts per 300 seconds
 are named constants. Backoff uses named delay steps instead of forbidden numeric
-arrays. Exhaustion reports the application's restart-budget code.
+arrays. Exhaustion reports `PROC_RESTART_BUDGET_SPENT`.
 
 Core owns long tasks with identity, progress, cancellation and a terminal state.
 Worker diagnostics include exit decoding, log tail and optional dump. Updates
@@ -618,6 +618,16 @@ can be there beside a reason. The guardian writes the dumps and the records
 crash is an open question there. A program that gives up and one that the Task
 Manager ends have such a code. The end then carries the code and no class
 ([guardian.md](guardian.md)).
+
+`exitCode` and `exitCodeName` of `ProcEnded` are absent when the guardian could
+not read the exit code, and `stdioLogPath` when it does not know the file that
+holds the output of the process. `error` says why a process stays off until
+UtaiEditor starts again, in a text for the user: `PROC_RESTART_BUDGET_SPENT`
+(`component`, `restarts`, `minutes`) when its restarts within the window are
+used up, and `PROC_NOT_ENDING` (`component`) when it stopped responding and did
+not end after the guardian tried to end it. `component` names the part as the
+IPC codes do, for example `audio`. Without `error` the end alone does not say
+whether the process is started again; `proc.restarting` says that it is.
 
 | `noDumpReason` | Meaning |
 | --- | --- |

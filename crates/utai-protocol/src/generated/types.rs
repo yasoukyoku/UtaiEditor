@@ -265,10 +265,14 @@ pub struct ProcEnded {
     pub instance: String,
     #[serde(rename = "pid")]
     pub pid: u32,
-    #[serde(rename = "exitCode")]
-    pub exit_code: String,
-    #[serde(rename = "exitCodeName")]
-    pub exit_code_name: String,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<String>,
+    #[serde(
+        rename = "exitCodeName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exit_code_name: Option<String>,
     #[serde(rename = "endClass", default, skip_serializing_if = "Option::is_none")]
     pub end_class: Option<EndClass>,
     #[serde(rename = "dumpPath", default, skip_serializing_if = "Option::is_none")]
@@ -279,12 +283,18 @@ pub struct ProcEnded {
         skip_serializing_if = "Option::is_none"
     )]
     pub no_dump_reason: Option<DumpAbsence>,
-    #[serde(rename = "stdioLogPath")]
-    pub stdio_log_path: String,
+    #[serde(
+        rename = "stdioLogPath",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stdio_log_path: Option<String>,
     #[serde(rename = "lastLogLines")]
     pub last_log_lines: Vec<String>,
     #[serde(rename = "taskId", default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorObject>,
 }
 /// Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

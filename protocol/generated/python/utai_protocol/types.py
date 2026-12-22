@@ -107,14 +107,15 @@ class ProcEnded(TypedDict):
     role: Role
     instance: str
     pid: int
-    exitCode: str
-    exitCodeName: str
+    exitCode: NotRequired[str]
+    exitCodeName: NotRequired[str]
     endClass: NotRequired[EndClass]
     dumpPath: NotRequired[str]
     noDumpReason: NotRequired[DumpAbsence]
-    stdioLogPath: str
+    stdioLogPath: NotRequired[str]
     lastLogLines: list[str]
     taskId: NotRequired[str]
+    error: NotRequired[ErrorObject]
 # Candidate: Wire labels for the five established end classes are settled by exit-classification measurements.
 EndClass = Literal['cleanExit', 'pythonError', 'nativeCrash', 'hang', 'silentExit']
 # Candidate: Settled by process supervision and restart measurements.

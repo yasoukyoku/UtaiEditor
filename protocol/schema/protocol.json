@@ -386,10 +386,13 @@
           "type": "u32"
         },
         "exitCode": {
-          "type": "string"
+          "type": "string",
+          "optional": true,
+          "note": "Absent, together with exitCodeName, when the guardian could not read the exit code."
         },
         "exitCodeName": {
-          "type": "string"
+          "type": "string",
+          "optional": true
         },
         "endClass": {
           "type": "EndClass",
@@ -404,7 +407,9 @@
           "optional": true
         },
         "stdioLogPath": {
-          "type": "string"
+          "type": "string",
+          "optional": true,
+          "note": "Absent when the guardian does not know the file that holds the output of the process."
         },
         "lastLogLines": {
           "type": "string[]"
@@ -412,6 +417,11 @@
         "taskId": {
           "type": "string",
           "optional": true
+        },
+        "error": {
+          "type": "ErrorObject",
+          "optional": true,
+          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NOT_ENDING when it stopped responding and could not be ended. Absent: the end alone does not say whether the process is started again; proc.restarting says that it is."
         }
       },
       "candidate": true,
@@ -3902,7 +3912,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 6,
+      "value": 7,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

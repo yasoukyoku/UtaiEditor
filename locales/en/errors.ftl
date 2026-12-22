@@ -62,6 +62,12 @@ error-proc-start-failed = UtaiEditor could not start its { $role } part ({ $call
 error-proc-call-failed = UtaiEditor could not manage its parts ({ $call } failed with system error { $os_error }).
     .action = Save your work and restart UtaiEditor. If it keeps happening, report the problem with the log files.
 
+error-proc-restart-budget-spent = The { $component } part of UtaiEditor was started again { $restarts } times within { $minutes } minutes and stopped each time. It stays off now.
+    .action = If you can still save your work, save it. Then restart UtaiEditor. The details are in the log files.
+
+error-proc-not-ending = The { $component } part of UtaiEditor stopped responding, and Windows could not end it. It stays off now.
+    .action = If you can still save your work, save it. Then restart UtaiEditor. If it happens again, restart Windows.
+
 error-crash-channel-path-too-long = If a part of UtaiEditor crashes, the details cannot be saved, because the path of the data folder is too long: { $path } has { $bytes } bytes, and at most { $limit } are possible.
     .action = You can keep working. To have crash details for a report, close UtaiEditor, move the data folder to a shorter path and start UtaiEditor again. If the data folder is inside the folder of UtaiEditor, move that whole folder.
 

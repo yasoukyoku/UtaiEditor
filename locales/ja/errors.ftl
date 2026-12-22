@@ -62,6 +62,12 @@ error-proc-start-failed = UtaiEditor の構成要素「{ $role }」を起動で�
 error-proc-call-failed = UtaiEditor が構成要素を管理できませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。
     .action = 作業を保存して UtaiEditor を再起動してください。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。
 
+error-proc-restart-budget-spent = UtaiEditor の構成要素「{ $component }」は { $minutes } 分以内に { $restarts } 回再起動されましたが、そのたびに停止しました。現在は停止したままです。
+    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
+
+error-proc-not-ending = UtaiEditor の構成要素「{ $component }」が応答しなくなり、Windows でも終了できませんでした。現在は停止したままです。
+    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。再び起こる場合は、Windows を再起動してください。
+
 error-crash-channel-path-too-long = データフォルダーのパスが長すぎるため、UtaiEditor の構成要素がクラッシュしても、その詳細を保存できません。{ $path } は { $bytes } バイトですが、上限は { $limit } バイトです。
     .action = 作業は続けられます。報告用にクラッシュの詳細を残すには、UtaiEditor を終了し、データフォルダーをより短いパスに移してから、もう一度起動してください。データフォルダーが UtaiEditor のフォルダーの中にある場合は、UtaiEditor のフォルダー全体を移してください。
 
