@@ -3,9 +3,13 @@
 //! what they left. A process is ended only by the guardian on request, or, if it is the guardian, through the handle of
 //! its start.
 use super::{
-    cells::{Act, CHILD, CRASHES, Cell, DEAF, GUARDIAN, LEFT, TIMER},
+    cells::{
+        AUDIO, Act, CHILD, CORE, CRASHES, Cell, DEAF, END_TASK, GUARDIAN, HEARTBEAT_LIMIT_MS, LEFT,
+        TIMER,
+    },
     judge::{
-        Evidence, Exit, Left, NewWindow, NotRun, Process, Record, Seen, forbids_reports, is_of,
+        Evidence, Exit, Left, NewWindow, NotRun, Process, Record, Seen, TOLD, Told,
+        forbids_reports, is_of,
     },
 };
 use crate::{
@@ -17,7 +21,9 @@ use serde_json::Value;
 use std::{
     collections::BTreeSet,
     ffi::OsStr,
-    fs, io, mem,
+    fs,
+    io::{self, Write},
+    mem,
     path::{Path, PathBuf},
     sync::mpsc,
     thread::{self, JoinHandle},
@@ -30,6 +36,7 @@ use utai_harness::{
     logs::{self, Line, run8},
     plan::Program,
     run::{App, PreparedRun, RunFolder},
+    smoke, wav,
 };
 use utai_ipc::{RunId, pipe::PipeSuffix};
 use utai_protocol::{methods::DiagInjectMethod, types::DiagInject};
@@ -55,6 +62,10 @@ const _: () = assert!(WAITS.as_secs() >= START_LIMIT.as_secs() + CLEAN_UP.as_sec
 const MANY: &str = "500";
 /// Makes the path of the root longer than the path of a socket may be, whatever folder it is in.
 const LONG: usize = 82;
+/// The length of the source of the project that core makes in a cell: one second.
+const FRAMES: u64 = wav::RATE as u64;
+/// The restart of a plan entry after every end but a clean exit.
+const ON_FAILURE: &str = "onFailure";
 
 pub struct Place<'a> {
     /// The folder of this command, in which each cell has its root.
@@ -117,6 +128,16 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         child.connects = true;
         child
     };
+    // Neither core nor audio ends by itself. If the kit is gone, the first child ends the guardian and with it both.
+    let product = || -> Result<Vec<Program>> {
+        let mut core = Program::new(copy("utai-core.exe")?, "core", CORE);
+        core.ready_event = Some("core.started".into());
+        let mut audio = Program::new(copy("audio.exe")?, "audio", AUDIO);
+        audio.ready_event = Some("audio.started".into());
+        audio.args = vec!["--output".into(), "null".into()];
+        let timer = connected(&copy("test-child.exe")?, TIMER, "--ask-inject-after-ms");
+        Ok(vec![timer, core, audio])
+    };
     let guardian = place.programs.join("UtaiEditor.exe");
     match &cell.act {
         Act::Trigger(words) | Act::LongRoot(words) => {
@@ -144,20 +165,93 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             }));
         }
         Act::Product => {
-            let mut core = Program::new(copy("utai-core.exe")?, "core", "core");
-            core.ready_event = Some("core.started".into());
-            let mut audio = Program::new(copy("audio.exe")?, "audio", "audio");
-            audio.ready_event = Some("audio.started".into());
-            audio.args = vec!["--output".into(), "null".into()];
-            // Neither of the two ends by itself. If the kit is gone, this one ends the guardian and with it both.
-            let timer = connected(&copy("test-child.exe")?, TIMER, "--ask-inject-after-ms");
-            let run = Run::new(folder, &guardian, vec![timer, core, audio], Begin::Asked);
+            let run = Run::new(folder, &guardian, product()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
-                for log in ["core", "audio"] {
-                    start.capture(log);
+                start.captures();
+                start.end_children(&[AUDIO, CORE, TIMER], None)?;
+                start.finish()
+            }));
+        }
+        Act::AudioEnded => {
+            let run = Run::new(folder, &guardian, product()?, Begin::Asked);
+            seen.push(run.act(|start| {
+                start.ready()?;
+                start.captures();
+                start.linked()?;
+                start.end_children(&[AUDIO], Some(END_TASK))?;
+                // Core lives on, and hears of the end before it is ended itself.
+                start.until(CORE, "proc.ended of audio in core's log", |lines| {
+                    told(lines, "proc.ended", AUDIO) > 0
+                })?;
+                start.end_children(&[CORE, TIMER], None)?;
+                start.finish()
+            }));
+        }
+        Act::AudioRestarted => {
+            let mut programs = product()?;
+            for program in &mut programs {
+                if program.instance == AUDIO {
+                    program.restart = Some(ON_FAILURE.into());
                 }
-                start.end_children(&["audio", "core", TIMER], None)?;
+            }
+            let source = folder.media.join("source.wav");
+            let run = Run::new(folder, &guardian, programs, Begin::Asked);
+            seen.push(run.act(|start| {
+                start.ready()?;
+                start.captures();
+                let revision = start.load(&source)?;
+                start.end_children(&[AUDIO], Some(END_TASK))?;
+                start.follow_instance(AUDIO)?;
+                // Core gives the next process of audio the project, and has heard of its start before.
+                start.until(AUDIO, "audio.loaded of the next process", |lines| {
+                    loaded(lines, revision).len() >= 2
+                })?;
+                start.until(
+                    CORE,
+                    "proc.started of the next audio in core's log",
+                    |lines| told(lines, "proc.started", AUDIO) >= 2,
+                )?;
+                // Audio would be started again after each end.
+                start.end_guardian()
+            }));
+        }
+        Act::CoreEnded => {
+            let run = Run::new(folder, &guardian, product()?, Begin::Asked);
+            seen.push(run.act(|start| {
+                start.ready()?;
+                start.captures();
+                start.linked()?;
+                start.end_children(&[CORE], Some(END_TASK))?;
+                // Audio lives on, and notices that its link to core has ended.
+                start.until(AUDIO, "audio.sessionEnded", |lines| {
+                    has(lines, "audio.sessionEnded")
+                })?;
+                start.end_children(&[AUDIO, TIMER], None)?;
+                start.finish()
+            }));
+        }
+        Act::Hang => {
+            // The commands of each process of the child, which reads them from their start: silence for the first one.
+            let commands = root.join("child.commands");
+            fs::write(&commands, "silent\n")
+                .map_err(|error| wait.os("WriteFile commands", error))?;
+            let path = commands
+                .to_str()
+                .ok_or_else(|| wait.fail("the root is not UTF-8"))?;
+            let waits = WAITS.as_millis().to_string();
+            let args = ["connect", "--commands", path, "--exit-after-ms", &waits];
+            let mut silent = child(&copy("test-child.exe")?, CHILD, &args);
+            silent.connects = true;
+            silent.restart = Some(ON_FAILURE.into());
+            silent.heartbeat_timeout_ms = Some(HEARTBEAT_LIMIT_MS);
+            let run = Run::new(folder, &guardian, vec![silent], Begin::Start);
+            seen.push(run.act(|start| {
+                start.follow_instance(CHILD)?;
+                // The next process ends in order: it finds the end after the silence.
+                let done = fs::OpenOptions::new().append(true).open(&commands);
+                done.and_then(|mut file| file.write_all(b"done\n"))
+                    .map_err(|error| start.wait.os("WriteFile commands", error))?;
                 start.finish()
             }));
         }
@@ -260,6 +354,8 @@ struct Start {
     children: Vec<Process>,
     /// When each child was seen first, or was asked to end.
     from: Vec<Instant>,
+    /// The revision of the project that core made, if the cell made one.
+    revision: Option<u64>,
     notes: Vec<String>,
 }
 
@@ -284,6 +380,7 @@ impl Start {
             guardian,
             children: Vec::new(),
             from: Vec::new(),
+            revision: None,
             notes: Vec::new(),
         })
     }
@@ -333,6 +430,42 @@ impl Start {
             .capped("run cell", "crash.capture", CAPTURE_WITHIN);
         let line = self.app.wait_event(log, "crash.capture", |_| true, &wait);
         line.ok().map(|mut line| line.value["f"].take())
+    }
+    /// Waits for the `crash.capture` of core and of audio, before either is ended.
+    fn captures(&self) {
+        for log in [CORE, AUDIO] {
+            self.capture(log);
+        }
+    }
+
+    /// Waits until core has a link to audio, which it makes some time after both are ready.
+    fn linked(&self) -> Result<()> {
+        self.until(AUDIO, "audio.sessionAccepted", |lines| {
+            has(lines, "audio.sessionAccepted")
+        })
+    }
+
+    /// Waits until the lines of a log are as `done` wants them, or gives up. A process of the log may have ended before.
+    fn until(&self, log: &str, what: &str, done: impl Fn(&[Line]) -> bool) -> Result<()> {
+        let wait = self.wait.capped("run cell", what, GIVE_UP);
+        loop {
+            if done(&self.app.logs(log, &wait)?) {
+                return Ok(());
+            }
+            wait.pause()?;
+        }
+    }
+
+    /// Makes a project through a client of core, waits until audio has loaded it, and returns its revision.
+    fn load(&mut self, source: &Path) -> Result<u64> {
+        let mut client = Client::connect(&self.app.folder.run, PipeSuffix::Core, CORE, &self.wait)?;
+        wav::fixture(source, FRAMES as usize, &self.wait)?;
+        let revision = smoke::new_project(&mut client, source, FRAMES, &self.wait)?;
+        let wait = self.wait.capped("run cell", "audio.loaded", GIVE_UP);
+        smoke::wait_loaded(&self.app, revision, &wait)?;
+        client.close(&self.wait)?;
+        self.revision = Some(revision);
+        Ok(revision)
     }
 
     fn client(&self) -> Result<Client> {
@@ -408,9 +541,21 @@ impl Start {
         Ok(())
     }
 
-    /// Waits until the guardian says that the child has ended, or gives up.
+    /// Waits until the guardian says that this child has ended, or gives up.
+    fn follow_instance(&mut self, instance: &str) -> Result<()> {
+        let index = self
+            .children
+            .iter()
+            .position(|child| child.instance == instance);
+        let index = index.ok_or_else(|| self.wait.fail(format!("{instance} did not start")))?;
+        self.follow(index)
+    }
+    /// Waits until the guardian says that the child has ended, or gives up. A child that was followed to its end keeps it.
     fn follow(&mut self, index: usize) -> Result<()> {
         let child = &mut self.children[index];
+        if !matches!(child.exit, Exit::Unknown) {
+            return Ok(());
+        }
         let mut from = self.from[index];
         loop {
             // In this order: the log of a guardian that has ended is whole, and a trigger that is seen now came before an
@@ -437,6 +582,14 @@ impl Start {
             }
             self.wait.pause()?;
         }
+    }
+
+    /// Ends the guardian through the handle of its start, and its job the children.
+    fn end_guardian(&mut self) -> Result<()> {
+        self.guardian.begun_ms = Some(epoch_ms());
+        let from = Instant::now();
+        let code = self.app.end(&self.wait)?;
+        self.guardian_ended(Some(code), from)
     }
 
     /// Ends the guardian after the first dump: with a fault of its own, or through the handle of its start.
@@ -535,6 +688,16 @@ impl Start {
                 })
                 .collect(),
         });
+        let mut told = told_in(GUARDIAN, &guardian);
+        let mut loads = Vec::new();
+        for program in &self.app.programs {
+            if program.instance == CORE {
+                told.extend(told_in(CORE, &self.app.logs(&program.log_name, wait)?));
+            }
+            if let (AUDIO, Some(revision)) = (program.instance.as_str(), self.revision) {
+                loads = loaded(&self.app.logs(&program.log_name, wait)?, revision);
+            }
+        }
         self.note_ends(&guardian);
         Ok(Evidence {
             run: run8(&self.app.folder.run).into(),
@@ -551,6 +714,8 @@ impl Start {
             other_files,
             captures,
             left,
+            told,
+            loads,
             notes: mem::take(&mut self.notes),
         })
     }
@@ -621,6 +786,42 @@ fn started_child(program: &Program, line: &Line, begin: Begin) -> Process {
         ..Process::default()
     }
 }
+/// The events of `TOLD` in the lines of a log, with the instance that each is about.
+fn told_in(log: &str, lines: &[Line]) -> Vec<Told> {
+    let told = lines.iter().filter_map(|line| {
+        let event = line.value["evt"].as_str()?;
+        let about = line.value["f"]["instance"].as_str()?;
+        TOLD.contains(&event).then(|| Told {
+            log: log.into(),
+            event: event.into(),
+            about: about.into(),
+        })
+    });
+    told.collect()
+}
+/// Whether the lines of a log have an event `event`.
+fn has(lines: &[Line], event: &str) -> bool {
+    lines.iter().any(|line| line.value["evt"] == event)
+}
+/// How many events `event` about `about` the lines of a log have.
+fn told(lines: &[Line], event: &str, about: &str) -> usize {
+    let about = |line: &&Line| line.value["evt"] == event && line.value["f"]["instance"] == about;
+    lines.iter().filter(about).count()
+}
+/// The files of the log of audio with an `audio.loaded` of this revision. Each process of audio has a file of its own.
+fn loaded(lines: &[Line], revision: u64) -> Vec<String> {
+    let mut files: Vec<_> = lines
+        .iter()
+        .filter(|line| {
+            line.value["evt"] == "audio.loaded"
+                && line.value["f"]["revision"].as_u64() == Some(revision)
+        })
+        .map(|line| line.file.clone())
+        .collect();
+    files.dedup();
+    files
+}
+
 /// The fields of the `proc.ended` of this child.
 fn end_of(guardian: &[Line], instance: &str) -> Option<Value> {
     let mut ends = guardian

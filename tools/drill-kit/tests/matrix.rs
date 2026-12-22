@@ -9,7 +9,7 @@ use utai_drill_kit::{
     dump::Dump,
     matrix::{
         cells::{CELLS, Cell, Leaves},
-        judge::{Evidence, Exit, Expected, Left, NewWindow, Process, Record, is_of, judge},
+        judge::{Evidence, Exit, Expected, Left, NewWindow, Process, Record, Told, is_of, judge},
     },
 };
 
@@ -90,6 +90,8 @@ fn good() -> Evidence {
             json!({"errorMode": "0x8003", "leavesDumps": false}),
         )],
         left: None,
+        told: vec![],
+        loads: vec![],
         notes: vec![],
     }
 }
@@ -328,6 +330,241 @@ fn core_and_audio_each_need_their_own_capture_line() {
         other.captures.remove(index);
         let finding = [("CELL_CAPTURE", Status::Finding)];
         assert_eq!(failed(expected, &other), finding, "line {index}");
+    }
+}
+
+fn told(log: &str, event: &str, about: &str) -> Told {
+    Told {
+        log: log.into(),
+        event: event.into(),
+        about: about.into(),
+    }
+}
+/// The evidence of the cell `audioRestarted` when all is well: audio ended, was started again and loaded the project
+/// again, and the kit ended the guardian.
+fn restarted() -> Evidence {
+    let mut evidence = good();
+    evidence.dumps.clear();
+    evidence.records.clear();
+    evidence.guardian.exit = Exit::Code(1);
+    let end = json!({"instance": "audio", "pid": 12, "exitCode": "0x00000001", "exitCodeName": "unknown",
+        "endClass": "errorExit"});
+    let running = |instance: &str, pid| Process {
+        instance: instance.into(),
+        pid,
+        ..Process::default()
+    };
+    evidence.children = vec![
+        running("timer", 10),
+        running("core", 11),
+        process("audio", 12, Exit::Ended(end)),
+    ];
+    let leaves = json!({"errorMode": "0x8003", "leavesDumps": true});
+    for log in ["core", "audio", "audio"] {
+        evidence.captures.push((log.into(), leaves.clone()));
+    }
+    let said = [
+        "proc.started",
+        "proc.ended",
+        "proc.restarting",
+        "proc.started",
+    ];
+    for log in ["guardian", "core"] {
+        evidence.told.push(told(log, "proc.started", "timer"));
+        evidence
+            .told
+            .extend(said.iter().map(|event| told(log, event, "audio")));
+    }
+    evidence.loads = vec![
+        "audio.01234567.1.jsonl".into(),
+        "audio.01234567.2.jsonl".into(),
+    ];
+    evidence
+}
+
+#[test]
+fn what_becomes_of_the_instance_of_a_cell_is_judged_in_its_order() {
+    let expected = &cell("audioRestarted").expected()[0];
+    assert_eq!(failed(expected, &restarted()), []);
+    type Change = fn(&mut Evidence);
+    let one: [(&str, Change); 7] = [
+        // The guardian did not start it again.
+        ("CELL_NEWS", |e| e.told.truncate(4)),
+        ("CELL_NEWS", |e| e.told.swap(2, 3)),
+        // Core missed one.
+        ("CELL_NEWS", |e| {
+            e.told.remove(8);
+        }),
+        ("CELL_NEWS", |e| {
+            e.told.retain(|told| told.log == "guardian")
+        }),
+        // The next process did not get the project.
+        ("CELL_NEWS", |e| {
+            e.loads.pop();
+        }),
+        // The next process did not say how it is prepared for a crash.
+        ("CELL_CAPTURE", |e| {
+            e.captures.pop();
+        }),
+        ("CELL_CAPTURE", |e| {
+            e.captures[3].1["errorMode"] = "0x3".into()
+        }),
+    ];
+    for (index, (code, change)) in one.into_iter().enumerate() {
+        let mut evidence = restarted();
+        change(&mut evidence);
+        assert_eq!(
+            failed(expected, &evidence),
+            [(code, Status::Finding)],
+            "change {index}"
+        );
+    }
+    // Events about another instance do not count.
+    let mut other = restarted();
+    other.told.push(told("core", "proc.ended", "timer"));
+    assert_eq!(failed(expected, &other), []);
+    // Core hears nothing about itself.
+    let expected = &cell("coreEnded").expected()[0];
+    let news = expected.news.as_ref().unwrap();
+    assert_eq!((news.about, news.core.as_deref()), ("core", Some(&[][..])));
+}
+
+/// The evidence of the cells `audioEnded` and `coreEnded` when all is well: the guardian ended `about` with code 1 under
+/// the plan of the product and did not start it again, and then the other two as the kit asked. Core hears of the others,
+/// not of itself.
+fn ended_once(about: &str) -> Evidence {
+    let mut evidence = good();
+    evidence.dumps.clear();
+    evidence.records.clear();
+    let instances = ["timer", "core", "audio"];
+    let child = |(index, instance): (usize, &&str)| {
+        let pid = 10 + index as u32;
+        let end = json!({"instance": instance, "pid": pid, "exitCode": "0x00000001", "exitCodeName": "unknown",
+            "endClass": "errorExit"});
+        process(instance, pid, Exit::Ended(end))
+    };
+    evidence.children = instances.iter().enumerate().map(child).collect();
+    let leaves = json!({"errorMode": "0x8003", "leavesDumps": true});
+    for log in ["core", "audio"] {
+        evidence.captures.push((log.into(), leaves.clone()));
+    }
+    for instance in instances {
+        evidence
+            .told
+            .push(told("guardian", "proc.started", instance));
+        if instance != "core" {
+            evidence.told.push(told("core", "proc.started", instance));
+        }
+    }
+    evidence.told.push(told("guardian", "proc.ended", about));
+    if about != "core" {
+        evidence.told.push(told("core", "proc.ended", about));
+    }
+    for other in instances.into_iter().filter(|instance| *instance != about) {
+        evidence.told.push(told("guardian", "proc.ended", other));
+    }
+    evidence
+}
+
+#[test]
+fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
+    type Change = fn(&mut Evidence);
+    let cells: [(&str, [Change; 3]); 2] = [
+        (
+            "audio",
+            [
+                // The guardian started it again.
+                |e| {
+                    let again = [told("guardian", "proc.restarting", "audio")];
+                    e.told.splice(7..7, again);
+                },
+                // Core missed its end.
+                |e| {
+                    e.told
+                        .retain(|told| told.log != "core" || told.event != "proc.ended")
+                },
+                // A process of audio loaded the project, which nobody made.
+                |e| e.loads.push("audio.01234567.1.jsonl".into()),
+            ],
+        ),
+        (
+            "core",
+            [
+                |e| {
+                    let again = [told("guardian", "proc.restarting", "core")];
+                    e.told.splice(6..6, again);
+                },
+                // Core heard of itself.
+                |e| e.told.push(told("core", "proc.ended", "core")),
+                |e| e.told.insert(0, told("core", "proc.started", "core")),
+            ],
+        ),
+    ];
+    for (about, changes) in cells {
+        let expected = &cell(&format!("{about}Ended")).expected()[0];
+        assert_eq!(failed(expected, &ended_once(about)), [], "{about}");
+        for (index, change) in changes.into_iter().enumerate() {
+            let mut evidence = ended_once(about);
+            change(&mut evidence);
+            assert_eq!(
+                failed(expected, &evidence),
+                [("CELL_NEWS", Status::Finding)],
+                "{about} change {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_dump_of_a_hang_names_no_code_and_proc_ended_does_not_name_it() {
+    let expected = &cell("hang").expected()[0];
+    let fields = json!({"role": "test", "instance": "child", "pid": PID, "processStartTime": "1",
+        "exitCode": "0x20550010", "exitCodeName": "HANG_TERMINATED_EXIT", "endClass": "hang"});
+    let mut evidence = good();
+    evidence.children[0].trigger = None;
+    evidence.children[0].exit = Exit::Ended(fields.clone());
+    let record = json!({"dumpFile": DUMP, "dumpBytes": 5, "trigger": "hangWatchdog"});
+    evidence.records[0].fields = Ok(with(fields, record));
+    (facts(&mut evidence).thread, facts(&mut evidence).code) = (None, None);
+    let said = [
+        "proc.started",
+        "proc.hang",
+        "proc.ended",
+        "proc.restarting",
+        "proc.started",
+        "proc.ended",
+        "proc.notRestarted",
+    ];
+    evidence.told = said
+        .iter()
+        .map(|event| told("guardian", event, "child"))
+        .collect();
+    assert_eq!(failed(expected, &evidence), []);
+    type Change = fn(&mut Evidence);
+    let one: [(&str, Change); 5] = [
+        ("CELL_RECORD", |e| {
+            ended(e)["dumpPath"] = format!("logs/crash/{DUMP}").into()
+        }),
+        ("CELL_RECORD", |e| {
+            recorded(e)["exceptionCode"] = "0x20550010".into()
+        }),
+        ("CELL_RECORD", |e| {
+            recorded(e)["trigger"] = "crashHandler".into()
+        }),
+        ("CELL_DUMP", |e| facts(e).code = Some(0xC000_0005)),
+        // The next process was ended as well.
+        ("CELL_NEWS", |e| {
+            e.told.insert(5, told("guardian", "proc.hang", "child"))
+        }),
+    ];
+    for (index, (code, change)) in one.into_iter().enumerate() {
+        let mut evidence = evidence.clone();
+        change(&mut evidence);
+        assert_eq!(
+            failed(expected, &evidence),
+            [(code, Status::Finding)],
+            "change {index}"
+        );
     }
 }
 

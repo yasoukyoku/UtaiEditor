@@ -33,7 +33,8 @@ the new media folder.
 
 `Program` describes an executable, role, instance, arguments, environment,
 connection participation, readiness timeout, ready event, start event and log
-name. The list order is the guardian's launch order. Executables are absolute
+name, and optionally the entry's `restart` and `heartbeatTimeoutMs`, which are
+written only when set. The list order is the guardian's launch order. Executables are absolute
 or relative to the app root; the harness does not copy them. A shell can use
 `connects: false` while still requiring its own ready event.
 

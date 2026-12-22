@@ -261,6 +261,15 @@ fn start_json(seen: &Seen, checks: &[Check], root: &str) -> Value {
     if let Some(left) = &evidence.left {
         line["left"] = json!({"before": left.before, "after": left.after});
     }
+    if !evidence.told.is_empty() {
+        let told = evidence.told.iter();
+        let told =
+            told.map(|told| json!({"log": told.log, "evt": told.event, "about": told.about}));
+        line["told"] = told.collect();
+    }
+    if !evidence.loads.is_empty() {
+        line["loads"] = evidence.loads.clone().into();
+    }
     if !evidence.notes.is_empty() {
         line["notes"] = evidence.notes.clone().into();
     }

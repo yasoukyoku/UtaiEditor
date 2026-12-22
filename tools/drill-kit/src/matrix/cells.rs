@@ -2,11 +2,13 @@
 //! What each cell does and how it has to end. The codes are those that Windows gives without the crash client, because
 //! the client leaves a crash to Windows (docs/dev/crash-capture.md). They are written down here and are not taken from
 //! the code of the guardian, which the matrix checks.
-use super::judge::{ENDS_WITHIN, Expected};
+use super::judge::{ENDS_WITHIN, Expected, News};
 use utai_protocol::types::Fault;
 
 /// The instance of the child that a cell is about.
 pub const CHILD: &str = "child";
+pub const CORE: &str = "core";
+pub const AUDIO: &str = "audio";
 /// The instance of the child that asks for dumps until the guardian ends.
 pub const LEFT: &str = "left";
 /// The instance of the child that notices nothing when the guardian ends, so that only the guardian's job ends it.
@@ -15,10 +17,18 @@ pub const DEAF: &str = "deaf";
 pub const TIMER: &str = "timer";
 pub const GUARDIAN: &str = "guardian";
 
+/// The code with which "End task" of the Task Manager ends a process. The guardian ends a child of the product with it on
+/// request, and the kit a guardian through the handle of its start.
+pub const END_TASK: u32 = 1;
+/// The shortest limit for heartbeats that a plan entry may set.
+pub const HEARTBEAT_LIMIT_MS: u64 = 3000;
+
 const HANDLER: &str = "crashHandler";
 const PANIC: &str = "panicHook";
 /// The exception code with which the panic hook asks for a dump.
 const PANIC_DUMP: u32 = 0x2055_0020;
+/// The code with which the guardian ends a child that hangs.
+const HANG_TERMINATED: u32 = 0x2055_0010;
 
 #[derive(Clone, Debug)]
 pub struct Cell {
@@ -46,6 +56,16 @@ pub enum Act {
     EndGuardian,
     /// Core and the audio engine start, are ready and are ended by the guardian on request.
     Product,
+    /// The same, but the guardian ends audio first with the code of "End task". Core lives on and hears of the end.
+    AudioEnded,
+    /// The same with `restart: onFailure` for audio, after core has made a project: core hears the end, the restart and
+    /// the start, and gives the next process of audio the project. Then the kit ends the guardian through its handle.
+    AudioRestarted,
+    /// The same as `AudioEnded`, but for core. Audio lives on and notices that its link has ended.
+    CoreEnded,
+    /// test-child stops its heartbeats under `restart: onFailure` with the shortest limit. The guardian writes a dump of
+    /// it, ends it and starts it again, and the next process ends in order.
+    Hang,
 }
 
 /// The command line of a test-child that says what it is about to do.
@@ -96,6 +116,9 @@ pub enum Leaves {
     },
     /// A record that says why there is no dump.
     Reason(&'static str),
+    /// One dump that the guardian wrote from outside because the process hung, with its record. It has no exception, so
+    /// neither the dump nor the record names a code, and `proc.ended` does not name it.
+    HangDump,
 }
 
 const fn dump(code: u32) -> Leaves {
@@ -173,6 +196,29 @@ pub const CELLS: &[Cell] = &[
     Cell { name: "guardianEnded", act: Act::EndGuardian, end: plain(1) },
     Cell { name: "longRoot", act: Act::LongRoot(words("accessViolation")), end: access_violation(Leaves::Reason("noChannel")) },
     Cell { name: "product", act: Act::Product, end: plain(1) },
+    Cell { name: "audioEnded", act: Act::AudioEnded, end: plain(END_TASK) },
+    Cell { name: "audioRestarted", act: Act::AudioRestarted, end: plain(END_TASK) },
+    Cell { name: "coreEnded", act: Act::CoreEnded, end: plain(END_TASK) },
+    Cell { name: "hang", act: Act::Hang, end: End {
+        exit: HANG_TERMINATED, name: "HANG_TERMINATED_EXIT", class: "hang", leaves: Leaves::HangDump } },
+];
+
+const STARTED: &str = "proc.started";
+const ENDED: &str = "proc.ended";
+const RESTARTING: &str = "proc.restarting";
+/// One process that started and ended, and was not started again.
+const ONCE: [&str; 2] = [STARTED, ENDED];
+/// One process that ended, was started again, and of which the next process still runs.
+const AGAIN: [&str; 4] = [STARTED, ENDED, RESTARTING, STARTED];
+/// One process that hung and was ended, and the next one, which ended in order.
+const HUNG_ONCE: [&str; 7] = [
+    STARTED,
+    "proc.hang",
+    ENDED,
+    RESTARTING,
+    STARTED,
+    ENDED,
+    "proc.notRestarted",
 ];
 
 impl Cell {
@@ -186,6 +232,15 @@ impl Cell {
             says: None,
             captures: vec![(GUARDIAN, false)],
             finished: None,
+            news: None,
+        };
+        // Each process of core and audio says that a crash of it leaves a dump.
+        let product = vec![(GUARDIAN, false), (CORE, true), (AUDIO, true)];
+        let news = |about, said: &[&'static str], core: Option<&[&'static str]>, loads| News {
+            about,
+            guardian: said.to_vec(),
+            core: core.map(<[_]>::to_vec),
+            loads,
         };
         match self.act {
             Act::Inject(_) | Act::EndGuardian => vec![
@@ -201,12 +256,30 @@ impl Cell {
                 },
             ],
             Act::Product => vec![Expected {
-                captures: vec![(GUARDIAN, false), ("core", true), ("audio", true)],
-                ..start(vec![
-                    ("audio", self.end),
-                    ("core", self.end),
-                    (TIMER, self.end),
-                ])
+                captures: product,
+                ..start(vec![(AUDIO, self.end), (CORE, self.end), (TIMER, self.end)])
+            }],
+            Act::AudioEnded => vec![Expected {
+                captures: product,
+                news: Some(news(AUDIO, &ONCE, Some(&ONCE), 0)),
+                ..start(vec![(AUDIO, self.end), (CORE, self.end), (TIMER, self.end)])
+            }],
+            // Core and the timer do not end before the guardian, and the kit ends the guardian.
+            Act::AudioRestarted => vec![Expected {
+                guardian: END_TASK,
+                captures: [product, vec![(AUDIO, true)]].concat(),
+                news: Some(news(AUDIO, &AGAIN, Some(&AGAIN), 2)),
+                ..start(vec![(AUDIO, self.end)])
+            }],
+            // Core hears nothing about itself.
+            Act::CoreEnded => vec![Expected {
+                captures: product,
+                news: Some(news(CORE, &ONCE, Some(&[]), 0)),
+                ..start(vec![(CORE, self.end), (AUDIO, self.end), (TIMER, self.end)])
+            }],
+            Act::Hang => vec![Expected {
+                news: Some(news(CHILD, &HUNG_ONCE, None, 0)),
+                ..start(vec![(CHILD, self.end)])
             }],
             Act::Trigger(words) | Act::LongRoot(words) => vec![Expected {
                 says: Some(words.says),
