@@ -11,7 +11,7 @@ use children::{MODE, assert_error_mode, child_command, sockets};
 use fixture::{Fixture, core_command, log_lines, log_path, wait_until};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env, fs, io,
     process::{self, Command, Stdio},
     thread,
     time::Duration,
@@ -23,6 +23,14 @@ use utai_crash_format::Trigger;
 use utai_ipc::RunId;
 
 const PANIC_TEXT: &str = "core panics because a test wants it";
+/// What the log and the dump server get of the panic: the error of Windows with its number, without its text.
+const LOGGED_TEXT: &str =
+    "core panics because a test wants it: Os { code: 5, kind: PermissionDenied }";
+
+/// An error of Windows. Its `Debug` form, which a panic takes, has the text of the system in the language of the user.
+fn denied() -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(5))
+}
 
 /// The program that a test starts as core. It does nothing in a run of the tests.
 #[test]
@@ -39,7 +47,7 @@ fn child() {
         while !fs::read_to_string(&log).is_ok_and(|log| log.contains(&event)) {
             thread::sleep(Duration::from_millis(5));
         }
-        panic!("{PANIC_TEXT}");
+        denied().expect(PANIC_TEXT);
     };
     thread::Builder::new()
         .name("test-worker".into())
@@ -128,6 +136,9 @@ fn a_dump_server_that_is_not_there_is_one_error_and_core_runs() {
 
 #[test]
 fn a_panic_is_logged_then_dumped_and_ends_core() {
+    // The child's panic has a text of Windows, which the log and the dump server must not get.
+    let error = format!("{:?}", denied());
+    assert!(error.contains("message: \""), "{error}");
     let folder = children::Folder::new();
     let server = TestServer::start_at(socket_path(sockets()), &folder.0, &[Answer::Dump]);
     let run = RunId::generate().unwrap();
@@ -150,7 +161,7 @@ fn a_panic_is_logged_then_dumped_and_ends_core() {
     );
     let panicked = &lines[2];
     assert_eq!(panicked["lvl"], "error");
-    assert_eq!(panicked["f"]["message"], PANIC_TEXT);
+    assert_eq!(panicked["f"]["message"], LOGGED_TEXT);
     let location = panicked["f"]["location"].as_str().unwrap();
     assert!(location.contains("core_crash.rs"), "{location}");
     assert_eq!(panicked["f"]["thread"], "test-worker");
@@ -164,7 +175,7 @@ fn a_panic_is_logged_then_dumped_and_ends_core() {
     };
     assert_eq!(announcement.trigger, Trigger::PanicHook);
     assert_eq!(announcement.pid, ended.pid);
-    assert!(text.contains(PANIC_TEXT), "{text}");
+    assert_eq!(text, LOGGED_TEXT);
     assert_eq!(seen.dumps.len(), 1, "{:?}", seen.failed);
 }
 

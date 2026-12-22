@@ -11,7 +11,7 @@ use children::{MODE, assert_error_mode, child_command, sockets};
 use fixture::{Fixture, audio_command, log_lines, log_path, wait_until};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env, fs, io,
     process::{self, Command, Stdio},
     thread,
     time::Duration,
@@ -26,6 +26,14 @@ use utai_crash_format::Trigger;
 use utai_ipc::RunId;
 
 const PANIC_TEXT: &str = "audio panics because a test wants it";
+/// What the log and the dump server get of the panic: the error of Windows with its number, without its text.
+const LOGGED_TEXT: &str =
+    "audio panics because a test wants it: Os { code: 5, kind: PermissionDenied }";
+
+/// An error of Windows. Its `Debug` form, which a panic takes, has the text of the system in the language of the user.
+fn denied() -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(5))
+}
 
 /// The program that a test starts as audio. It does nothing in a run of the tests.
 #[test]
@@ -49,7 +57,7 @@ fn child() {
         }
         let work = || {
             assert!(unwind::caught(|| panic!("caught")).is_err());
-            panic!("{PANIC_TEXT}");
+            denied().expect(PANIC_TEXT);
         };
         match place {
             "outer" => unwind::outer(work),
@@ -161,6 +169,9 @@ fn a_dump_server_that_is_not_there_is_one_error_and_audio_runs() {
 
 #[test]
 fn only_the_panic_that_ends_audio_is_dumped() {
+    // The child's panic has a text of Windows, which the log and the dump server must not get.
+    let error = format!("{:?}", denied());
+    assert!(error.contains("message: \""), "{error}");
     let folder = children::Folder::new();
     let server = TestServer::start_at(socket_path(sockets()), &folder.0, &[Answer::Dump]);
     let run = RunId::generate().unwrap();
@@ -188,7 +199,7 @@ fn only_the_panic_that_ends_audio_is_dumped() {
     );
     for (line, message, dump) in [
         (&lines[2], "caught", "recoverable"),
-        (&lines[3], PANIC_TEXT, "asked"),
+        (&lines[3], LOGGED_TEXT, "asked"),
     ] {
         assert_eq!(line["lvl"], "error");
         assert_eq!(line["f"]["message"], message);
@@ -207,7 +218,7 @@ fn only_the_panic_that_ends_audio_is_dumped() {
     };
     assert_eq!(announcement.trigger, Trigger::PanicHook);
     assert_eq!(announcement.pid, ended.pid);
-    assert!(text.contains(PANIC_TEXT), "{text}");
+    assert_eq!(text, LOGGED_TEXT);
     assert_eq!(seen.dumps.len(), 1, "{:?}", seen.failed);
 }
 

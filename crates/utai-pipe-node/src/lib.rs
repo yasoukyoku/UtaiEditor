@@ -25,7 +25,8 @@
 //! - `processStartTime()`: this process's creation time, a FILETIME as a decimal string, or `"0"` when it cannot be
 //!   read.
 //!
-//! No panic crosses into Node: `connect` turns one into an error object and `processStartTime` into `"0"`.
+//! No panic crosses into Node: `connect` turns one into an error object, whose text goes through
+//! `utai_log::without_system_text` as every panic text of ours, and `processStartTime` into `"0"`.
 use serde_json::json;
 use std::{
     any::Any,
@@ -280,6 +281,8 @@ fn panicked(call: &str, payload: &(dyn Any + Send)) -> ErrorObject {
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("no message");
+    // Shell B logs the error object.
+    let message = utai_log::without_system_text(message);
     connection_failed(
         CORE,
         ERROR_OPERATION_ABORTED,

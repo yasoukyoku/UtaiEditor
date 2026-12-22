@@ -343,10 +343,12 @@ fn check_runtime_access(shared: &Shared, folder: &std::path::Path) {
         ));
     }
 }
-/// Logs a panic of any thread before the usual report of it goes to stderr. What happens next does not change.
+/// Logs a panic of any thread before the usual report of it goes to stderr, without the text of Windows. What happens
+/// next does not change.
 fn report_panics(shared: &Arc<Shared>) {
     let shared = shared.clone();
-    utai_crash::report_panics(
+    utai_crash::report_cleaned_panics(
+        utai_log::without_system_text,
         move |event| {
             // The guardian has no dump server, so its hook never asks for a dump and has nothing else to say.
             if let PanicEvent::Panicked { .. } = event {
@@ -1431,13 +1433,18 @@ mod tests {
         let log = Logger::with_limit(&folder, "guardian", "guardian", run.as_str(), limit).unwrap();
         (folder, run, Arc::new(Shared::new(log, false)))
     }
+    /// An error of Windows. Its `Debug` form, which a panic takes, has the text of the system.
+    fn denied() -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(5))
+    }
     #[test]
     fn a_panic_of_any_thread_is_in_the_log() {
         let (folder, _, shared) = shared(LOG_ROTATION_BYTES);
         report_panics(&shared);
         let ended = thread::Builder::new()
             .name("test thread".into())
-            .spawn(|| panic!("the test panicked"))
+            // The message of Windows would come in the language of the user.
+            .spawn(|| denied().expect("the test panicked"))
             .unwrap()
             .join();
         drop(std::panic::take_hook());
@@ -1451,7 +1458,10 @@ mod tests {
             .unwrap();
         assert_eq!(line["evt"], "guardian.panic");
         assert_eq!(line["lvl"], "error");
-        assert_eq!(line["f"]["message"], "the test panicked");
+        assert_eq!(
+            line["f"]["message"],
+            "the test panicked: Os { code: 5, kind: PermissionDenied }"
+        );
         assert_eq!(line["f"]["dump"], "noChannel");
         let location = line["f"]["location"].as_str().unwrap();
         assert!(location.contains("runtime.rs:"), "{location}");

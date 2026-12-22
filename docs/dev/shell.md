@@ -48,7 +48,8 @@ looks at no policy for them, so such a policy, set by somebody on the machine, n
 from starting (ADR-0015 item 8a, which also gives the order in which the loader looks).
 
 The first statement of `main` starts crash capture. A panic of any thread is logged as `shell.panic`, then asks for a
-dump and logs `crash.panicDump`, and then the standard library reports it and unwinds.
+dump and logs `crash.panicDump`, and then the standard library reports it and unwinds. A text of Windows in it is taken
+out first, also from that report ([crash-capture.md](crash-capture.md)).
 
 The shell writes its own log, `<instance>.<run8>.<n>.jsonl`, in the line format of the other processes
 (`crates/utai-log`), with an error's code in `code`. A later start in the same run begins above the highest index of

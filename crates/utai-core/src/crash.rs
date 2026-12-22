@@ -40,7 +40,7 @@ pub fn log_start(log: &Logger, report: &StartReport) {
     }
 }
 
-/// Logs every panic from now on and asks for a dump of it. Then core ends with 101.
+/// Logs every panic from now on and asks for a dump of it, both without the text of Windows. Then core ends with 101.
 pub fn report_panics(log: Arc<Logger>) {
     let report = move |event: PanicEvent<'_>| {
         let (level, name) = match event {
@@ -56,7 +56,8 @@ pub fn report_panics(log: Arc<Logger>) {
         };
         write_log(&log, level, name, event.fields(), None);
     };
-    utai_crash::report_panics(report, AfterPanic::Exit(PANIC_EXIT));
+    let then = AfterPanic::Exit(PANIC_EXIT);
+    utai_crash::report_cleaned_panics(utai_log::without_system_text, report, then);
 }
 
 /// The exit code of core when its work is over. After a panic it does not return: the hook of the thread that panicked

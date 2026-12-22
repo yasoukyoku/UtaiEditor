@@ -375,6 +375,55 @@ pub fn without_time(line: &str) -> &str {
     }
 }
 
+/// A text without the texts of the operating system, which are in the language of Windows: no log and no record gets
+/// them. `windows::core::Error` and `std::io::Error` print such a text as a field `message` right behind the error
+/// number, `code: HRESULT(0x80070005), message: "..."` and `Os { code: 5, kind: PermissionDenied, message: "..." }`, at
+/// whatever depth they lie in another error, as in the message of `unwrap()`. Only these fields go; the number, the kind
+/// and the names of the types stay, and so does a field `message` anywhere else, such as the English sentence of an
+/// `std::io::Error` that the standard library makes itself.
+pub fn without_system_text(text: &str) -> String {
+    const FIELD: &str = ", message: \"";
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(FIELD) {
+        let quoted = &rest[at + FIELD.len()..];
+        if !behind_error_number(&rest[..at]) {
+            kept.push_str(&rest[..at + FIELD.len()]);
+            rest = quoted;
+            continue;
+        }
+        kept.push_str(&rest[..at]);
+        let mut escaped = false;
+        let end = quoted.find(|c| {
+            let closes = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closes
+        });
+        rest = end.map_or("", |end| &quoted[end + 1..]);
+    }
+    kept + rest
+}
+
+/// Whether a text ends with the number of an error of the operating system, as `Os { code: -5, kind: Other` or
+/// `code: HRESULT(0x80070005)`.
+fn behind_error_number(text: &str) -> bool {
+    /// The text without the characters at its end that `take` accepts, if there is at least one.
+    fn strip(text: &str, take: fn(char) -> bool) -> Option<&str> {
+        let rest = text.trim_end_matches(take);
+        (rest.len() < text.len()).then_some(rest)
+    }
+    let os = || {
+        let rest = strip(text, |c| c.is_ascii_alphanumeric())?.strip_suffix(", kind: ")?;
+        let rest = strip(rest, |c| c.is_ascii_digit())?;
+        let rest = rest.strip_suffix('-').unwrap_or(rest);
+        rest.strip_suffix("Os { code: ")
+    };
+    let hresult = || {
+        let rest = strip(text.strip_suffix(')')?, |c| c.is_ascii_hexdigit())?;
+        rest.strip_suffix("code: HRESULT(0x")
+    };
+    os().is_some() || hresult().is_some()
+}
+
 /// Candidate RFC 3339 representation, with the offset at the captured instant.
 #[cfg(windows)]
 pub fn timestamp() -> io::Result<String> {
@@ -492,6 +541,52 @@ mod tests {
     #[test]
     fn json_lines_extension_is_stable() {
         assert_eq!(JSON_EXTENSION, "jsonl");
+    }
+    #[test]
+    fn the_systems_text_is_left_out_and_its_number_stays() {
+        let error = io::Error::from_raw_os_error(5);
+        let unwrapped = format!("called `Result::unwrap()` on an `Err` value: {error:?}");
+        assert!(unwrapped.contains("message: \""), "{unwrapped}");
+        assert_eq!(
+            without_system_text(&unwrapped),
+            "called `Result::unwrap()` on an `Err` value: Os { code: 5, kind: PermissionDenied }"
+        );
+        // Quotes and backslashes inside the text, two texts, a negative number, and one that is cut off.
+        let nested = "Err((Error { code: HRESULT(0x80070005), message: \"a \\\"b\\\\\" }, \
+                      Os { code: -2, kind: Other, message: \"c\" }))";
+        assert_eq!(
+            without_system_text(nested),
+            "Err((Error { code: HRESULT(0x80070005) }, Os { code: -2, kind: Other }))"
+        );
+        assert_eq!(
+            without_system_text("Os { code: 2, kind: NotFound, message: \"abc"),
+            "Os { code: 2, kind: NotFound"
+        );
+        assert_eq!(without_system_text("no system text"), "no system text");
+    }
+    #[test]
+    fn a_message_that_is_no_text_of_the_system_stays() {
+        use std::io::Read;
+        let error = (&b""[..]).read_exact(&mut [0; 1]).unwrap_err();
+        let unwrapped = format!("called `Result::unwrap()` on an `Err` value: {error:?}");
+        assert!(unwrapped.contains("message: \""), "{unwrapped}");
+        assert_eq!(without_system_text(&unwrapped), unwrapped);
+        // A field of another type behind a number, then a text of the system.
+        for kept in [
+            "Item { code: 2, message: \"x\" }",
+            "Os { code: , kind: Other, message: \"x\" }",
+            "Os { code: 2, kind: , message: \"x\" }",
+            "Error { code: HRESULT(0x), message: \"x\" }",
+            "Error { code: 0x80070005, message: \"x\" }",
+        ] {
+            assert_eq!(without_system_text(kept), kept);
+        }
+        assert_eq!(
+            without_system_text(
+                "A { b: 1, message: \"a\" }, Os { code: 2, kind: NotFound, message: \"b\" }"
+            ),
+            "A { b: 1, message: \"a\" }, Os { code: 2, kind: NotFound }"
+        );
     }
     #[test]
     fn a_captured_line_loses_only_a_whole_time() {

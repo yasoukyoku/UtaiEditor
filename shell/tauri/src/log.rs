@@ -151,26 +151,7 @@ const NOT_DESCRIBED: &str = "This event has no description.";
 
 /// The Debug form of an error without the text of the operating system, which is in the language of Windows.
 pub fn english(error: &impl Debug) -> String {
-    without_system_text(&format!("{error:?}"))
-}
-
-/// `windows::core::Error` and `std::io::Error` print the system's text as a field `message` behind the error number, at
-/// whatever depth they lie in another error. The number, the kind and the names of the types stay.
-pub fn without_system_text(text: &str) -> String {
-    const FIELD: &str = ", message: \"";
-    let (mut kept, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find(FIELD) {
-        kept.push_str(&rest[..at]);
-        let quoted = &rest[at + FIELD.len()..];
-        let mut escaped = false;
-        let end = quoted.find(|c| {
-            let closes = c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            closes
-        });
-        rest = end.map_or("", |end| &quoted[end + 1..]);
-    }
-    kept + rest
+    utai_log::without_system_text(&format!("{error:?}"))
 }
 
 #[cfg(test)]
@@ -305,8 +286,6 @@ mod tests {
             english(&nested),
             "Err(Some((Error { code: HRESULT(0x80070005) }, Os { code: 5, kind: PermissionDenied })))"
         );
-        assert_eq!(without_system_text("cut off, message: \"abc"), "cut off");
-        assert_eq!(without_system_text("no system text"), "no system text");
     }
 
     #[test]

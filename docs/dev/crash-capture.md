@@ -169,8 +169,15 @@ when their work ends in that time, wait for the hook. A panic that ends the proc
 (`RUST_PANIC_EXIT`), which is a crash ([guardian.md](guardian.md)). Shell A does not wait: if its main window closes in
 that time, the dump is lost.
 
-`report_cleaned_panics` is `report_panics` for a process that keeps something out of the texts. Shell A takes the text of
-Windows out, which is in the language of the user, so it is neither in the shell's log nor in the announcement.
+`report_cleaned_panics` is `report_panics` for a process that keeps something out of the texts. The guardian, core,
+audio and Shell A take the text of Windows out with `utai_log::without_system_text`: it is in the language of the user,
+so it is neither in their logs nor in the announcement. With `AfterPanic::PreviousHook`, as in the guardian and Shell A,
+a text that the cleaning changed does not go to the hook that was there before, which would print it as it is: the hook
+writes the report of the standard library itself to stderr, with the cleaned text. As the standard hook, it asks
+`RUST_BACKTRACE` alone for a backtrace (`RUST_LIB_BACKTRACE` does not count), and without one it writes the note on how
+to get one with its first report. The frames come from `std::backtrace::Backtrace` and can differ in detail from those
+of the standard hook. The guardian cleans the text of every announcement the same way
+before it logs `crash.dumpRequested` or writes a record, because a process that is not ours sends it as it is.
 
 | `dump` | Meaning |
 | --- | --- |
