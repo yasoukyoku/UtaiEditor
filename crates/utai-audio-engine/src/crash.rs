@@ -42,8 +42,8 @@ pub(crate) fn log_start(log: &Logger, report: &StartReport) {
     }
 }
 
-/// Logs every panic from now on. One outside a recoverable region asks for a dump. Then `unwind::outer` ends audio, and
-/// on a thread without it audio runs on.
+/// Logs every panic from now on, without the text of Windows. One outside a recoverable region asks for a dump. Then
+/// `unwind::outer` ends audio, and on a thread without it audio runs on.
 pub(crate) fn report_panics(log: Arc<Logger>) {
     let report = move |event: PanicEvent<'_>| {
         let (level, name) = match event {
@@ -65,7 +65,7 @@ pub(crate) fn report_panics(log: Arc<Logger>) {
             OPEN.fetch_sub(1, Ordering::AcqRel);
         }
     };
-    utai_crash::report_panics(report, AfterPanic::Return);
+    utai_crash::report_cleaned_panics(utai_log::without_system_text, report, AfterPanic::Return);
 }
 
 /// The exit code of audio when its work is over. It waits for the dump of a panic, which the end of audio would take

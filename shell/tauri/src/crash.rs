@@ -36,7 +36,8 @@ pub fn report_panics() {
             log::event_at("crash.panicDump", level, event.fields());
         }
     };
-    utai_crash::report_cleaned_panics(log::without_system_text, report, AfterPanic::PreviousHook);
+    let clean = utai_log::without_system_text;
+    utai_crash::report_cleaned_panics(clean, report, AfterPanic::PreviousHook);
 }
 
 #[cfg(test)]
@@ -127,8 +128,10 @@ mod tests {
         assert_eq!(dumped["evt"], "crash.panicDump");
         assert_eq!(dumped["lvl"], "info");
         assert_eq!(dumped["f"]["outcome"], "acknowledged");
-        // The report of the standard library.
+        // The report of the standard library, with the text of Windows taken out, as the guardian keeps it.
         assert!(errors.contains("panicked at"), "{errors}");
+        assert!(errors.contains("HRESULT(0x80070005)"), "{errors}");
+        assert!(!errors.contains('\u{62d2}'), "{errors}");
         fs::remove_dir_all(&folder).unwrap();
     }
 }

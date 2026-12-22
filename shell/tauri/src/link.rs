@@ -4,7 +4,6 @@
 //! main thread is the only sender on the connection (docs/dev/protocol.md, "Relays").
 use crate::SHELL;
 use crate::core_relay::{CORE, LinkEvent};
-use crate::log::without_system_text;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -13,6 +12,7 @@ use utai_ipc::{
     Connection, ConnectionEvent, ConnectionOptions, EndReason, Event, PeerHello, RunId, Sender,
     Transport, malformed, peer_gone,
 };
+use utai_log::without_system_text;
 use utai_protocol::constants::*;
 use utai_protocol::types::{ErrorObject, Hello};
 

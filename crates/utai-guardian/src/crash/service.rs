@@ -225,6 +225,9 @@ impl Service {
             self.refused(None, Refusal::Malformed.into());
             return self.expect(None);
         };
+        // The text of a panic goes into the log and the record. A process that is not ours may have left the text of
+        // Windows in it.
+        let text = utai_log::without_system_text(&text);
         let pid = announcement.pid;
         let verdict = self.identify(&announcement).and_then(|asker| {
             let verdict = asker.requests.accept(announcement, text.clone());

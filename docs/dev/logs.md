@@ -20,6 +20,21 @@ its own for its checks. It refuses every other name, also one whose
 instance is a device name of Windows such as `NUL` or `COM1` (ADR-0014 item 14): with an extension such a name may still
 open the device.
 
+## Texts of the operating system
+
+Windows writes its messages in the language of the user. They are neither the program's own text, which is English, nor
+data, so no log or crash record has them: an error is logged with its number and kind. `std::io::Error` and
+`windows::core::Error` put such a text into their `Debug` form as `message: "..."` right behind the error number
+(`Os { code: 5, kind: PermissionDenied, message: "..." }`, `Error { code: HRESULT(0x80070005), message: "..." }`), which
+then lands in the message of `unwrap()` or `expect()`. `utai_log::without_system_text` takes these fields out at any
+depth and leaves every other field `message`, such as the English sentence of an `std::io::Error` that the standard
+library makes itself. The guardian, core, audio and Shell A pass every panic through it, also the report on stderr that
+the guardian and Shell A leave to the standard library, and the guardian also the text of every request for a dump.
+Shell B's Node-API module (`crates/utai-pipe-node`) passes the text of a panic through it before the text goes into the
+error that Shell B logs. The captured lines of a child are data: a text of Windows that a child writes to its stdout or
+stderr is not taken out, so the report of the standard library on the stderr of Shell B, in which a panic of the module
+also lands, keeps it.
+
 ## Captured lines
 
 A line of a stdio file, and of `lastLogLines` in `proc.ended`, has the time at which the guardian read it, the stream and

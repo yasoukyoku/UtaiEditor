@@ -49,7 +49,11 @@ impl Bench {
     }
 
     fn announce(&self, announcement: &Announcement) {
-        let message = announcement_message(announcement, "");
+        self.announce_with(announcement, "");
+    }
+
+    fn announce_with(&self, announcement: &Announcement, text: &str) {
+        let message = announcement_message(announcement, text);
         let without_header = message[8..].to_vec();
         self.handler
             .on_message(ANNOUNCEMENT_MESSAGE_KIND, without_header);
@@ -361,6 +365,23 @@ fn a_process_that_the_guardian_did_not_start_has_the_same_limit_and_a_record_of_
     let records = bench.records();
     assert_eq!(records.len(), 17);
     assert!(records.iter().any(|record| record["dumpFile"] == *file));
+}
+
+#[test]
+fn the_text_of_windows_in_a_panic_reaches_neither_the_log_nor_the_record() {
+    let bench = Bench::new(LONG);
+    let grandchild = idle_child(&bench.job, &bench.folder, "grandchild");
+    // As `expect` says an error of Windows: with its text, in the language of the user. A process that is not ours
+    // sends it as it is.
+    let text = format!("failed: {:?}", io::Error::from_raw_os_error(5));
+    assert!(text.contains("message: \""), "{text}");
+    bench.announce_with(&panic(&grandchild), &text);
+    bench.dump(grandchild.process.pid());
+    let cleaned = "failed: Os { code: 5, kind: PermissionDenied }";
+    assert_eq!(bench.events("crash.dumpRequested")[0]["message"], cleaned);
+    let records = bench.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["panicMessage"], cleaned);
 }
 
 #[test]

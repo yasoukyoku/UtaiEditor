@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use serde_json::Value as Json;
-use std::{os::windows::io::FromRawHandle, time::Duration};
+use std::{io, os::windows::io::FromRawHandle, time::Duration};
 use utai_ipc::{
     pipe::{PipeListener, PipeStream},
     transport::{DeadlineRead, DeadlineWrite},
@@ -163,6 +163,14 @@ fn a_panic_becomes_an_error_object_and_closes_the_handle() {
     assert_eq!(
         parsed(&text)["error"]["englishDetail"],
         "connect panicked: formatted 7"
+    );
+    // The text of Windows in an error goes, as in every log of ours.
+    let denied = || Err::<String, _>(io::Error::from_raw_os_error(5));
+    let text = guarded("connect", || denied().unwrap());
+    assert_eq!(
+        parsed(&text)["error"]["englishDetail"],
+        "connect panicked: called `Result::unwrap()` on an `Err` value: \
+         Os { code: 5, kind: PermissionDenied }"
     );
 }
 

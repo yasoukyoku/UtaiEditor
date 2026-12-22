@@ -4058,6 +4058,7 @@ dependencies = [
  "serde_json",
  "static_vcruntime",
  "utai-ipc",
+ "utai-log",
  "utai-protocol",
  "windows-sys 0.101.0",
 ]

@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 serde_json.workspace = true
 utai-ipc = { path = "../utai-ipc" }
+utai-log = { path = "../utai-log" }
 utai-protocol = { path = "../utai-protocol" }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 

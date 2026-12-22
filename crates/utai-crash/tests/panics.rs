@@ -43,17 +43,23 @@ fn child() {
     assert_error_mode();
     let then = match mode.as_str() {
         "exit" | "exitAfterRegion" => AfterPanic::Exit(7),
-        "previousHook" => {
+        "previousHook" | "previousHookCleaned" | "previousHookCleanedTwice" => {
             std::panic::set_hook(Box::new(|_| println!("{MARK}\"previous\"")));
             AfterPanic::PreviousHook
         }
         _ => AfterPanic::Return,
     };
     match mode.as_str() {
-        "cleaned" => report_cleaned_panics(|_| "clean".to_owned(), log, then),
+        "cleaned" | "previousHookCleaned" | "previousHookCleanedTwice" => {
+            report_cleaned_panics(|_| "clean".to_owned(), log, then);
+        }
         _ => report_panics(log, then),
     }
     match mode.as_str() {
+        "previousHookCleanedTwice" => {
+            caught("one");
+            caught("two");
+        }
         "exit" => {
             println!("{MARK}{}", thread_id());
             panic!("text {}", 1);
@@ -62,7 +68,7 @@ fn child() {
             assert!(recoverable(|| panic!("inside")).is_err());
             panic!("outside");
         }
-        "previousHook" | "caught" => {
+        "previousHook" | "caught" | "previousHookCleaned" => {
             caught("one");
         }
         "again" => {
@@ -460,4 +466,54 @@ fn the_hook_that_was_there_before_comes_last() {
     assert!(logged.ended.status.success());
     assert_eq!(logged.events.len(), 3);
     assert_eq!(logged.events[2], json!("previous"));
+}
+
+/// The hook before would print the text as it is, so a text that was cleaned goes to stderr in the standard form instead.
+#[test]
+fn a_cleaned_text_is_reported_in_place_of_the_hook_that_was_there_before() {
+    let logged = logged("previousHookCleaned", None);
+    assert!(logged.ended.status.success());
+    assert_eq!(logged.plans(), [("clean", "noChannel")]);
+    // No "previous".
+    assert_eq!(logged.events.len(), 1, "{:?}", logged.events);
+    let errors = &logged.ended.errors;
+    assert!(errors.contains("thread 'child' ("), "{errors}");
+    assert!(errors.contains("panicked at "), "{errors}");
+    assert!(errors.contains(":\nclean\n"), "{errors}");
+    assert!(!errors.contains(":\none\n"), "{errors}");
+}
+
+/// As the standard hook, the report in its place asks `RUST_BACKTRACE` alone for a backtrace, and without one it writes
+/// the note on how to get one once.
+#[test]
+fn the_report_in_place_of_the_hook_before_takes_a_backtrace_as_the_standard_hook_does() {
+    const NOTE: &str =
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+    const STACK: &str = "stack backtrace:\n";
+    const OMITTED: &str = "note: Some details are omitted";
+    // `RUST_BACKTRACE`, `RUST_LIB_BACKTRACE`, how many backtraces, notes and notes of details are on stderr.
+    for (asked, library, expected) in [
+        (None, None, (0, 1, 0)),
+        (Some("0"), Some("1"), (0, 1, 0)),
+        (Some("1"), Some("0"), (2, 0, 2)),
+        (Some("full"), None, (2, 0, 0)),
+    ] {
+        let mut command = child_command("previousHookCleanedTwice");
+        for (name, value) in [("RUST_BACKTRACE", asked), ("RUST_LIB_BACKTRACE", library)] {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let ended = run(command);
+        assert!(ended.status.success());
+        let errors = &ended.errors;
+        assert_eq!(errors.matches(":\nclean\n").count(), 2, "{errors}");
+        let found = (
+            errors.matches(STACK).count(),
+            errors.matches(NOTE).count(),
+            errors.matches(OMITTED).count(),
+        );
+        assert_eq!(found, expected, "{asked:?} {library:?}: {errors}");
+    }
 }

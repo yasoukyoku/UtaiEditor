@@ -11,10 +11,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    backtrace::Backtrace,
     cell::Cell,
-    panic::{AssertUnwindSafe, catch_unwind, set_hook, take_hook},
+    env,
+    io::{self, Write},
+    panic::{AssertUnwindSafe, PanicHookInfo, catch_unwind, set_hook, take_hook},
     process, ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
     time::Instant,
 };
@@ -44,7 +47,9 @@ pub enum AfterPanic {
     Exit(i32),
     /// Lets the panic unwind.
     Return,
-    /// Calls the hook that was there before, then lets the panic unwind.
+    /// Calls the hook that was there before, then lets the panic unwind. If the `clean` of [`report_cleaned_panics`]
+    /// changed the text, it writes the standard report with the cleaned text to stderr instead: the hook before would
+    /// get the text as it is.
     PreviousHook,
 }
 
@@ -115,8 +120,8 @@ pub fn report_panics(log: impl Fn(PanicEvent<'_>) + Send + Sync + 'static, then:
     report_cleaned_panics(str::to_owned, log, then);
 }
 
-/// [`report_panics`] for a process that keeps something out of the texts: the log and the dump server get what `clean`
-/// makes of them. `clean` must not panic either.
+/// [`report_panics`] for a process that keeps something out of the texts: the log, the dump server and the report on
+/// stderr of [`AfterPanic::PreviousHook`] get what `clean` makes of them. `clean` must not panic either.
 pub fn report_cleaned_panics(
     clean: fn(&str) -> String,
     log: impl Fn(PanicEvent<'_>) + Send + Sync + 'static,
@@ -140,11 +145,54 @@ pub fn report_cleaned_panics(
             log(PanicEvent::DumpEnded { outcome, ms });
         }
         match (&previous, then) {
+            // The hook before gets the text as it is and would print it.
+            (Some(_), _) if message.as_str() != text => standard_report(info, message),
             (Some(previous), _) => previous(info),
             (None, AfterPanic::Exit(code)) if dump != DumpPlan::Recoverable => process::exit(code),
             (None, _) => {}
         }
     }));
+}
+
+/// Writes to stderr what the standard hook writes, with the cleaned text: the thread, the place and the text. Then, as
+/// that hook decides by `RUST_BACKTRACE` alone, a backtrace when it is set and not `0`, in full for `full`; otherwise, on
+/// the first such report of the process, the note on how to get one. The frames are those of [`Backtrace`], which can
+/// differ in detail from the ones the standard hook prints, and a panic in the standard hook does not count for the
+/// note. An error of stderr is left alone, as the standard hook does: `eprint!` would panic inside the hook and end the
+/// process. So a test that captures its output does not get this report.
+fn standard_report(info: &PanicHookInfo<'_>, message: &str) {
+    /// Whether the note has yet to be written.
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    let current = thread::current();
+    let name = current.name().unwrap_or("<unnamed>");
+    // SAFETY: The call has no arguments and cannot fail.
+    let id = unsafe { GetCurrentThreadId() };
+    let mut report = format!("thread '{name}' ({id}) panicked");
+    if let Some(location) = info.location() {
+        report.push_str(&format!(" at {location}"));
+    }
+    report.push_str(&format!(":\n{message}\n"));
+    match env::var_os("RUST_BACKTRACE") {
+        Some(asked) if asked != "0" => {
+            let backtrace = Backtrace::force_capture();
+            if asked == "full" {
+                report.push_str(&format!("stack backtrace:\n{backtrace:#}\n"));
+            } else {
+                report.push_str(&format!(
+                    "stack backtrace:\n{backtrace}\nnote: Some details are omitted, run with \
+                     `RUST_BACKTRACE=full` for a verbose backtrace.\n"
+                ));
+            }
+        }
+        _ => {
+            if FIRST.swap(false, Ordering::Relaxed) {
+                report.push_str(
+                    "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+                );
+            }
+        }
+    }
+    let _ = io::stderr().lock().write_all(report.as_bytes());
 }
 
 /// Runs work whose panics become errors, as [`catch_unwind`] does, and asks for no dump of them. A thread that the work
