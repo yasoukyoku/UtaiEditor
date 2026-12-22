@@ -566,7 +566,8 @@ fn nested_and_plain_grandchildren_are_held_and_end_with_guardian() {
                 .iter()
                 .map(|p| fs::read_to_string(p).unwrap())
                 .collect::<String>();
-            if text.lines().any(|l| l.starts_with("out grandchild ")) {
+            let mut lines = text.lines().map(utai_log::without_time);
+            if lines.any(|l| l.starts_with("out grandchild ")) {
                 break;
             }
             assert!(

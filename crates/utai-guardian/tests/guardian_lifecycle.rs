@@ -187,10 +187,11 @@ fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {
         assert!(fs::metadata(path).unwrap().len() <= LOG_ROTATION_BYTES);
     }
     let text = fs::read_to_string(files.last().unwrap()).unwrap();
-    assert_eq!(text.lines().last(), Some("out floodStdout done 104857600"));
+    let last = text.lines().last().map(utai_log::without_time);
+    assert_eq!(last, Some("out floodStdout done 104857600"));
     let f = ended_fields(&app, "flood");
     assert_eq!(
-        f["lastLogLines"].as_array().unwrap().last().unwrap(),
+        untimed_lines(&f["lastLogLines"]).last().unwrap(),
         "out floodStdout done 104857600"
     );
     assert_eq!(
@@ -649,6 +650,41 @@ fn a_test_can_tell_a_running_child_what_to_do() {
     }
     assert!(app.process.wait(&test, Duration::from_secs(15)).success());
     assert_eq!(ended_fields(&app, "told")["endClass"], "cleanExit");
+    app.cleanup();
+}
+
+/// Each captured line has the time at which the guardian read it, not one time for its stream.
+#[test]
+fn each_captured_line_has_the_time_at_which_it_was_read() {
+    let test = Test::new(60);
+    let app = App::start(&test, vec![commanded("timed")], false);
+    // The child prints the first line before this returns and the second one after the wait.
+    app.command(&test, "timed", "beat");
+    std::thread::sleep(Duration::from_millis(300));
+    app.command(&test, "timed", "done");
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let logs = app.logs();
+    let time = |event: &str| {
+        let line = logs
+            .iter()
+            .find(|v| v["evt"] == event && v["f"]["instance"] == "timed");
+        timestamp_ms(line.unwrap()["t"].as_str().unwrap())
+    };
+    let (started, ended) = (time("proc.started"), time("proc.ended"));
+    let output = app.timed_output("timed");
+    let mut commands = Vec::new();
+    for line in output.lines() {
+        let time = line.get(..utai_log::TIMESTAMP_BYTES);
+        assert!(time.is_some_and(utai_log::is_timestamp), "{output}");
+        let read = timestamp_ms(&line[..utai_log::TIMESTAMP_BYTES]);
+        let within = started <= read && read <= ended;
+        assert!(within, "{started} {ended} {output}");
+        if utai_log::without_time(line).starts_with("out command ") {
+            commands.push(read);
+        }
+    }
+    assert_eq!(commands.len(), 2, "{output}");
+    assert!(commands[1] - commands[0] >= 300, "{output}");
     app.cleanup();
 }
 

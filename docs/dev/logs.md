@@ -20,6 +20,21 @@ its own for its checks. It refuses every other name, also one whose
 instance is a device name of Windows such as `NUL` or `COM1` (ADR-0014 item 14): with an extension such a name may still
 open the device.
 
+## Captured lines
+
+A line of a stdio file, and of `lastLogLines` in `proc.ended`, has the time at which the guardian read it, the stream and
+the text:
+
+```text
+2026-12-21T13:20:09.128+09:00 err Failed to open the device.
+```
+
+The time is that of the guardian reading the line, not of the child writing it: a child that holds its output in a
+buffer writes several lines at once, and they then have the same time or nearly so. The time has the form of `t` in a
+JSON line (`utai_log::timestamp`, 29 characters). If the guardian cannot read the clock, the line is written without a
+time and begins with `out ` or `err `. `utai_log::without_time` gives a line without its time to a reader that wants only
+the stream and the text; a line without a time stays as it is.
+
 ## A chain of files
 
 Each log writes a chain of files and goes on in the next one before a line would cross `LOG_ROTATION_BYTES` (16 MiB). A

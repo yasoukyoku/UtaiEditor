@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use utai_ipc::RunId;
+/// A captured line of a stdio file without the time at which the guardian read it, for the drill kit too.
+pub use utai_log::without_time;
 
 #[derive(Clone, Debug)]
 pub struct Line {

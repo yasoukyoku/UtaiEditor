@@ -81,6 +81,11 @@ impl Output {
         // The lock covers the file and tail together, so both reflect the same
         // arrival order across the two independent drain threads.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // When the line was read, under the lock, so that the times rise with the lines of the file. Without a time the
+        // line is written without one.
+        if let Ok(time) = utai_log::timestamp() {
+            text = format!("{time} {text}");
+        }
         if let Err(error) = self.file.write_line(&text) {
             state
                 .error
@@ -342,7 +347,14 @@ mod tests {
         (folder, run)
     }
 
-    /// Lets an output read a stream and returns the child's own log and the text log.
+    /// A line of the text log without its time, which it must have.
+    fn untimed(line: &str) -> &str {
+        let time = line.get(..utai_log::TIMESTAMP_BYTES);
+        assert!(time.is_some_and(utai_log::is_timestamp), "{line:?}");
+        utai_log::without_time(line)
+    }
+
+    /// Lets an output read a stream and returns the child's own log and the text log, the latter two without times.
     fn written(input: &[u8], stream: usize, events: bool) -> (String, String, Vec<String>) {
         let (folder, run) = folder();
         let text = TextLog::new(&folder, "child", &run, u64::MAX).unwrap();
@@ -354,9 +366,46 @@ mod tests {
         let stem = format!("child.{}.0.jsonl", &run[..8]);
         let own = std::fs::read_to_string(folder.join(stem)).unwrap_or_default();
         let other = std::fs::read_to_string(path).unwrap();
+        // The tail has the last lines of the file, with the same times.
+        let lines: Vec<_> = other.lines().collect();
+        assert_eq!(tail, lines[lines.len().saturating_sub(LAST_LINES)..]);
         drop(output);
         std::fs::remove_dir_all(folder).unwrap();
+        let other = other.split_inclusive('\n').map(untimed).collect();
+        let tail = tail.iter().map(|line| untimed(line).to_owned()).collect();
         (own, other, tail)
+    }
+
+    /// Gives a line, then waits before it gives the next one.
+    struct Slow(Vec<&'static [u8]>);
+    impl Read for Slow {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            if self.0.len() == 1 {
+                thread::sleep(Duration::from_millis(300));
+            }
+            let chunk = self.0.remove(0);
+            output[..chunk.len()].copy_from_slice(chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    /// The guardian's tests measure the time between two lines; this one shows that a stream has more than one.
+    #[test]
+    fn each_line_has_the_time_at_which_it_was_read() {
+        let (folder, run) = folder();
+        let text = TextLog::new(&folder, "child", &run, u64::MAX).unwrap();
+        let output = Output::new(text, None);
+        output.read(Slow(vec![b"first\n", b"second\n"]), 1);
+        let (_, tail, _) = output.snapshot().unwrap();
+        let [first, second] = [0, 1].map(|index| tail[index].split_at(utai_log::TIMESTAMP_BYTES));
+        assert_eq!([first.1, second.1], [" err first", " err second"]);
+        // Both have the same offset, so the later time is the greater text.
+        assert!(first.0 < second.0, "{tail:?}");
+        drop(output);
+        std::fs::remove_dir_all(folder).unwrap();
     }
     fn event(size: usize) -> String {
         let head = r#"{"t":"now","lvl":"info","evt":"a.b","msg":""#;
@@ -427,11 +476,10 @@ mod tests {
         output.read(Chunks(format!("{first}\n{second}\n").as_bytes(), 4096), 0);
         let (path, tail, error) = output.snapshot().unwrap();
         assert_eq!(error.map(|error| error.call), Some("write child event"));
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            format!("out {second}\n")
-        );
-        assert_eq!(tail, [format!("out {second}")]);
+        let written = std::fs::read_to_string(path).unwrap();
+        assert_eq!(untimed(&written), format!("out {second}\n"));
+        assert_eq!(tail.len(), 1);
+        assert_eq!(untimed(&tail[0]), format!("out {second}"));
         let own = folder.join(format!("child.{}.0.jsonl", &run[..8]));
         assert_eq!(std::fs::read_to_string(own).unwrap(), format!("{first}\n"));
         drop(output);

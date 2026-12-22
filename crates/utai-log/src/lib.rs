@@ -350,6 +350,31 @@ fn thread_id() -> u32 {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
 }
 
+/// The length of a [`timestamp`], such as `2026-12-21T13:20:09.128+09:00`.
+pub const TIMESTAMP_BYTES: usize = 29;
+
+/// Whether a text has the form of a [`timestamp`].
+pub fn is_timestamp(text: &str) -> bool {
+    text.len() == TIMESTAMP_BYTES
+        && text.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            10 => byte == b'T',
+            13 | 16 | 26 => byte == b':',
+            19 => byte == b'.',
+            23 => byte == b'+' || byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// A line of captured text without the time at which the guardian read it, such as `out text` of
+/// `2026-12-21T13:20:09.128+09:00 out text`. A line without a time stays as it is.
+pub fn without_time(line: &str) -> &str {
+    match line.split_at_checked(TIMESTAMP_BYTES) {
+        Some((time, rest)) if is_timestamp(time) => rest.strip_prefix(' ').unwrap_or(line),
+        _ => line,
+    }
+}
+
 /// Candidate RFC 3339 representation, with the offset at the captured instant.
 #[cfg(windows)]
 pub fn timestamp() -> io::Result<String> {
@@ -467,5 +492,29 @@ mod tests {
     #[test]
     fn json_lines_extension_is_stable() {
         assert_eq!(JSON_EXTENSION, "jsonl");
+    }
+    #[test]
+    fn a_captured_line_loses_only_a_whole_time() {
+        let now = timestamp().unwrap();
+        assert!(is_timestamp(&now), "{now}");
+        for (line, rest) in [
+            (format!("{now} out text"), "out text"),
+            (format!("{now} err "), "err "),
+            ("2026-01-31T20:05:01.123-03:30 out x".into(), "out x"),
+        ] {
+            assert_eq!(without_time(&line), rest, "{line}");
+        }
+        // No time, not a time, or no space after it.
+        for line in [
+            "out text".to_owned(),
+            String::new(),
+            "2026-01-31T20:05:01.123+0900 out x".into(),
+            "2026-01-31 20:05:01.123+09:00 out x".into(),
+            format!("{now}out"),
+            format!("{now}\u{e9}"),
+            "\u{e9}".repeat(20),
+        ] {
+            assert_eq!(without_time(&line), line);
+        }
     }
 }

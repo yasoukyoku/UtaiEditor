@@ -184,6 +184,7 @@ dependencies = [
  "serde_json",
  "utai-audio-wav",
  "utai-ipc",
+ "utai-log",
  "utai-protocol",
  "windows-sys",
 ]
@@ -199,12 +200,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "utai-log"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "utai-protocol",
+ "utai-storage",
+ "windows-sys",
+]
+
+[[package]]
 name = "utai-protocol"
 version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "utai-storage"
+version = "0.0.0"
 
 [[package]]
 name = "wasapi"

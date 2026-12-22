@@ -14,6 +14,13 @@ use utai_supervise::{
     Child, EndReport, Job, Process, Spawn, Stopped, TargetError, environment::Environment,
 };
 
+/// Captured text without the time at which each line was read.
+fn untimed(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(utai_log::without_time)
+        .collect()
+}
+
 /// Tests run in parallel threads of one process and can read the same clock value, so folder names also count.
 static NEXT_FOLDER: AtomicU64 = AtomicU64::new(0);
 
@@ -176,7 +183,7 @@ fn suspended_creation_in_the_job_with_a_handle_list_and_resume_run_the_parser() 
         report
             .last_log_lines
             .iter()
-            .any(|line| line == "err a mode is required")
+            .any(|line| utai_log::without_time(line) == "err a mode is required")
     );
     run.cleanup();
 }
@@ -190,7 +197,7 @@ fn first_check_captures_both_streams_and_ends_before_the_grace() {
     let path = run.folder.join("child.01234567.stdio.0.log");
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let output = fs::read_to_string(&path).unwrap();
+        let output = untimed(&fs::read_to_string(&path).unwrap());
         if output.contains("out console-window none\n") && output.contains("err idle ready\n") {
             break;
         }
@@ -208,7 +215,8 @@ fn first_check_captures_both_streams_and_ends_before_the_grace() {
     );
     assert_eq!(report.exit_code, 7);
     for line in ["out console-window none", "err idle ready"] {
-        assert!(report.last_log_lines.iter().any(|kept| kept == line));
+        let mut kept = report.last_log_lines.iter();
+        assert!(kept.any(|kept| utai_log::without_time(kept) == line));
     }
     run.cleanup();
 }
@@ -239,7 +247,7 @@ fn a_member_gets_the_missing_flag_of_its_error_mode_and_nothing_else() {
     let said = |expected: &[&str]| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let output = fs::read_to_string(&path).unwrap();
+            let output = untimed(&fs::read_to_string(&path).unwrap());
             let modes: Vec<_> = output
                 .lines()
                 .filter_map(|line| line.strip_prefix("out error-mode "))
@@ -485,10 +493,12 @@ fn zero_length_write_does_not_end_the_output_drain() {
     assert_eq!(report.exit_code, 0);
     let text = fs::read_to_string(&report.stdio_log_path).unwrap();
     assert!(text.len() > 70000);
-    assert_eq!(text.lines().last(), Some("out zeroWrite done"));
-    assert_eq!(
-        report.last_log_lines.last().map(String::as_str),
-        Some("out zeroWrite done")
-    );
+    // The line has the time at which it was read in front of it.
+    let last = text.lines().last().unwrap();
+    let time = last.get(..utai_log::TIMESTAMP_BYTES);
+    assert!(time.is_some_and(utai_log::is_timestamp), "{last}");
+    assert_eq!(utai_log::without_time(last), "out zeroWrite done");
+    let kept = report.last_log_lines.last().unwrap();
+    assert_eq!(utai_log::without_time(kept), "out zeroWrite done");
     run.cleanup();
 }
