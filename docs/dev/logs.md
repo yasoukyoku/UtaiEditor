@@ -1,6 +1,7 @@
 # Logs
 
-What every program's logs share: names, the bounds of a chain of files and of the folder, and how a window reads them.
+What every program's logs share: names, data values, levels and shared events, the bounds of a chain of files and of the
+folder, and how a window reads them (ADR-0013 items 17a to 18a).
 Each program's page lists its own events ([guardian.md](guardian.md), [core.md](core.md), [audio.md](audio.md),
 [shell.md](shell.md), [shell-electron.md](shell-electron.md)). Crash records and dumps lie in `logs/crash` and have their own rules
 ([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)); nothing here touches them.
@@ -36,6 +37,24 @@ error that Shell B logs. The captured lines of a child are data: a text of Windo
 stderr is not taken out, so the report of the standard library on the stderr of Shell B, in which a panic of the module
 also lands, keeps it.
 
+## Data values
+
+The text that a program writes itself, its messages, event names and codes, is English. Data values, such as the name
+of a device, a path or the name of a file, stand in a line as they are, in UTF-8: `serde_json` and `JSON.stringify`
+do not escape characters beyond ASCII, and nothing else does (ADR-0013 item 17c). The guardian changes a captured line
+in three ways (`crates/utai-supervise/src/output.rs`): a line of more than 8 KiB keeps the whole characters of its
+first 8 KiB and ` [cut]`, a carriage return in it is written as `\r`, and bytes that are no UTF-8 become U+FFFD and the
+line ends in ` [invalid utf-8]`, so a program that writes in the code page of the system, such as 932, loses its
+characters beyond ASCII there. PowerShell 5.1 reads a file in the code page of the system unless it is told otherwise,
+which turns such a name into other characters; read logs there with `Get-Content -Encoding UTF8` or
+`Select-String -Encoding UTF8`.
+
+Shell B changes values before it writes them (`shell/electron/src/plain/log.ts`): the path of a pipe becomes `[pipe]` and
+a run id `[run id]`, a text of more than 2,048 characters keeps the first 2,048 and ` [cut]`, and half of a surrogate pair
+becomes U+FFFD. In the text of an error a path of the machine and the rest of its line become `[path]`, and an error with a
+code is written as its name, its code and the failed call. A name that it could not open therefore does not stand in its
+log as the user knows it.
+
 ## Captured lines
 
 A line of a stdio file, and of `lastLogLines` in `proc.ended`, has the time at which the guardian read it, the stream and
@@ -50,6 +69,9 @@ buffer writes several lines at once, and they then have the same time or nearly 
 JSON line (`utai_log::timestamp`, 29 characters). If the guardian cannot read the clock, the line is written without a
 time and begins with `out ` or `err `. `utai_log::without_time` gives a line without its time to a reader that wants only
 the stream and the text; a line without a time stays as it is.
+
+faulthandler of a Python worker writes to stderr, so what it writes when the worker dies stands in the worker's stdio
+file (ADR-0013 items 3 and 17b). The guardian reads the pipe, so the text is kept also when the worker is gone.
 
 ## A line
 
@@ -70,6 +92,35 @@ in their stdio log. Shell A writes a line that its file does not take to stderr 
 
 The harness's log audit refuses a line with another level, an event that does not have two parts, and a line over the
 limit, as serde_json writes it again.
+
+## Levels and shared events
+
+| Level | Meaning |
+| --- | --- |
+| `error` | Something that was asked for did not happen, or the process ends because of it |
+| `warn` | Something went wrong, and the program went on |
+| `info` | A fact that a report needs |
+| `debug` | One line for each edit or message |
+
+An event name is `area.pastEvent` in ASCII and is not renamed without this page and the page of its program. The first
+part is the area, not the writer: the shell writes `core.connected`. `role` names the writer.
+
+Events that more than one program writes:
+
+| Event | Level | Writers |
+| --- | --- | --- |
+| `link.stats` | `info` | Each end of a link, when the link has ended |
+| `listener.acceptFailed` | `warn` | The guardian, core and audio |
+| `<program>.started`, `.exiting`, `.failed`, `.panic` | On the program's page | Each program that has them |
+| `proc.started`, `proc.ended`, `proc.restarting` | `info`; in core an end with an `error` is `warn` | The guardian, and core for each one that the guardian sends it |
+
+The guardian's line of a `proc.*` event is the record; core's line of the same name is its receipt of the guardian's
+notification, logged under the method's name with the notification's fields ([core.md](core.md)). So a start or an end
+of another child stands twice in a run, with different fields; of what came before core was ready, the guardian sends
+only the last event of each instance.
+
+A cause that repeats is logged at once, then at most once a minute with the count in `repeats`. Never logged: a text of
+Windows (see above), audio, and the content of a project.
 
 ## A chain of files
 

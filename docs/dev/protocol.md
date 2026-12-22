@@ -597,9 +597,11 @@ Each process writes English rolling logs from startup. The keys and levels of a
 line are listed in [logs.md](logs.md) alone; the contract has no type for a
 line, only its limit `logLineMaxBytes` (256 KiB without the line end). Timestamps
 carry local UTC offset and milliseconds. Candidate rotation is 16 MiB; chains and
-retention are in [logs.md](logs.md). Stdio placement, run sentinels and shell
-logging route need measurements. Raw
-device/path values versus escaped non-ASCII values remain a logging choice.
+retention are in [logs.md](logs.md). Captured stdio has files of its own, and
+data values are written in UTF-8 without escapes (ADR-0013 items 17b and 17c).
+ADR-0013 item 17 decides the route of each shell's log: the Electron shell
+writes to stdout for the guardian, the Tauri shell its own file. Run sentinels
+need measurements.
 
 A window reads the log files through core (candidates, contract 0.8).
 `log.sources` gives the folder, the first 8 digits of this run and one

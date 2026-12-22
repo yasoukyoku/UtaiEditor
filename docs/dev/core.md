@@ -391,7 +391,7 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `storage.held`, `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
 `crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus
 received process lifecycle event names. Program-owned text and field names are
-ASCII English. Values in `f` remain UTF-8. The first event is `core.started`,
+ASCII English. Values in `f` remain UTF-8 (ADR-0013 item 17c). The first event is `core.started`,
 including run, instance, pipe names and diagnostic mode. `core.sessionEnded`
 is logged only for admitted connections; refused peers have only their
 `core.sessionRefused` admission line.
@@ -500,7 +500,6 @@ not settled by this implementation.
 | 256 retained terminal tasks; task updates at the contract's current 10 Hz | Task-service measurements and later retention policy. |
 | Stand-in invalid-configuration exit 2; four export steps of 100 ms; epoch 1 | Later test-tool policy. |
 | Compile-time `diag` plus `UTAI_DIAG=1`; admitting role test only then | ADR-0013 diagnostic-switch and release policy. |
-| Log files named after instance | Later log-consumer integration. |
 | One log request open per session; `log.sources` within 512 KiB; a cut line keeps 1,024 bytes; a line of more than 512 KiB + 2 bytes as JSON is cut; one read looks at less than 4 MiB of the file | A run of the log test page in both shells. |
 | Guardian retry every 20 ms for 10 seconds | Startup and supervision measurements. |
 | 16 sessions with atomic admission | Session-load measurements. |
@@ -512,7 +511,6 @@ not settled by this implementation.
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
-| Event names above, ASCII program text with unchanged UTF-8 data values | ADR-0013 log-format and English-only scope decisions. |
 
 Known gaps: `committed: true` means in-memory application, without a durable
 journal flush. The contract snapshot exposes only track ids and names, not

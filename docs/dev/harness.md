@@ -138,12 +138,12 @@ starts of one instance that write at the same time are not told apart, so a file
 that its own process rotated may then end in half a line without an error.
 Each declared process must have a nonempty log starting with its named event.
 
-The candidate interpretation of ADR-0013 item 17 checks program-owned text:
-`evt`, `msg`, `code`, `role`, and top-level keys of `f`. It uses precisely the
-Han/kana ranges in `tools/ci/_policy.py`. Values in `f`, including nested keys,
-are data. Findings identify the key and `U+XXXX`, without printing rejected
-text. This range check does not establish that every possible sentence is
-English; the eventual scope of the English requirement remains open.
+ADR-0013 item 17c makes the text that a program writes itself English and leaves
+data values as they are. The audit checks what that item calls the program's
+own text: `evt`, `msg`, `code`, `role`, and top-level keys of `f`. It uses
+precisely the Han/kana ranges in `tools/ci/_policy.py`. Values in `f`, including
+nested keys, are data. Findings identify the key and `U+XXXX`, without printing
+rejected text. A range check does not prove that a sentence is English.
 
 The audit also checks the form of each line ([logs.md](logs.md#a-line)): a
 `lvl` other than `error`, `warn`, `info` and `debug` is `LOG_LEVEL`, an `evt`
