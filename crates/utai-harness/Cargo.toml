@@ -23,6 +23,7 @@ diag-programs = []
 serde_json.workspace = true
 utai-audio-wav = { path = "../utai-audio-wav" }
 utai-ipc = { path = "../utai-ipc" }
+utai-log = { path = "../utai-log" }
 utai-protocol = { path = "../utai-protocol" }
 
 [target.'cfg(windows)'.dependencies]

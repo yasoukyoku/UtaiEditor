@@ -147,7 +147,8 @@ English; the eventual scope of the English requirement remains open.
 
 Guardian's captured stdout and stderr, and core/audio stdio files, must exist
 and be empty. For a shell, captured `out ` or `err ` lines containing a JSON
-object with `evt`, or an object-looking line cut by guardian, fail. Other
+object with `evt`, or an object-looking line cut by guardian, fail, with or
+without the time at which the guardian read them in front. Other
 browser-engine lines are data. A line rejected by the core or audio logger
 leaves no trace at all; stream inspection cannot recover it.
 
@@ -198,11 +199,12 @@ processes ([guardian.md](guardian.md), "What core hears"); that to audio does
 not. Their ceilings come from the source and are not measured. `proc.started` and
 `proc.restarting` have about twice their largest body with instance names of five
 characters and the largest numbers. `proc.ended` has 2048 bytes for its fields,
-the 20 lines of `lastLogLines` with at most 8 KiB each and 23 bytes for their
-marks, prefix, quotes and comma, and the allowance of two paths for `dumpPath`
-and `stdioLogPath`. Those two are absolute paths under the app root, not under
-the media folder of the allowance, and a line that JSON escapes can be longer, so
-an ordinary run should measure them.
+the 20 lines of `lastLogLines` with at most 8 KiB each, 30 bytes for the time
+and the space in front of each ([logs.md](logs.md#captured-lines)) and 29 for
+its prefix, both marks, quotes and comma, and the allowance of two paths for
+`dumpPath` and `stdioLogPath`. Those two are absolute paths under the app root,
+not under the media folder of the allowance, and a line that is no UTF-8 or that
+JSON escapes can be longer, so an ordinary run should measure them.
 
 | Method | Largest measured body | Base ceiling | Path count |
 | --- | ---: | ---: | ---: |
@@ -225,7 +227,7 @@ an ordinary run should measure them.
 | settings.get | not measured | 1024 | 0 |
 | proc.started | not measured | 304 | 0 |
 | proc.restarting | not measured | 288 | 0 |
-| proc.ended | not measured | 166348 | 2 |
+| proc.ended | not measured | 167068 | 2 |
 
 The exact allowed and required method sets are in `verdict::table`, with sender
 comments beside entries. To change a ceiling, establish the source of the new

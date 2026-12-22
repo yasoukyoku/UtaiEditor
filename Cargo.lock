@@ -4013,6 +4013,7 @@ dependencies = [
  "serde_json",
  "utai-audio-wav",
  "utai-ipc",
+ "utai-log",
  "utai-protocol",
  "windows-sys 0.101.0",
 ]

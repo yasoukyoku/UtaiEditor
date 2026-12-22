@@ -18,8 +18,9 @@ fn heard(output: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// The notifications in a stdio file, whose lines begin with the time at which the guardian read them.
 fn heard_in(file: &Path) -> Vec<(String, Value)> {
-    heard(&fs::read_to_string(file).unwrap())
+    heard(&untimed(&fs::read_to_string(file).unwrap()))
 }
 
 /// The fields of the lines of the guardian of this kind about this child.

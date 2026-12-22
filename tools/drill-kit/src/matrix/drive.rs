@@ -864,7 +864,7 @@ fn trigger(app: &App, instance: &str, wait: &Deadline) -> Result<Option<(u32, St
             .split_inclusive('\n')
             .filter(|line| line.ends_with('\n'));
         for line in whole {
-            if let Some((thread, words)) = line
+            if let Some((thread, words)) = logs::without_time(line)
                 .strip_prefix("out trigger ")
                 .and_then(|rest| rest.trim_end().split_once(' '))
                 && let Ok(thread) = thread.parse()

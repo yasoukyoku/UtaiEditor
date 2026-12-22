@@ -52,7 +52,9 @@ written to its file, which is then reported once the child has ended.
 The guardian creates `logs/` and `data/temp/` under the app root. Each child runs
 with the app root as its current directory. JSON logs are
 `logs/guardian.<run8>.<n>.jsonl`; captured child streams are
-`logs/<instance>.<run8>.stdio.<n>.log`, starting at zero. Files rotate before a
+`logs/<instance>.<run8>.stdio.<n>.log`, starting at zero; each of their lines,
+like each of `lastLogLines`, starts with the time at which the guardian read it
+([logs.md](logs.md#captured-lines)). Files rotate before a
 line would cross `LOG_ROTATION_BYTES` (currently 16 MiB). Oversized lines occupy
 a file alone. Files are created exclusively and never overwritten. A log begins
 above the highest index of its chain in the folder, so a later start of an
@@ -604,7 +606,7 @@ All the following are candidates, not settled policy:
 | Rotation at `LOG_ROTATION_BYTES`, currently 16 MiB; a chain of the first file and the last three; ended runs kept for 30 days and 256 MiB besides the newest | Logging measurements and the owner's answer on retention. |
 | Direct `CreateProcessW` with an explicit handle list | Stable std support for handle lists and concurrent-start measurements. |
 | Child current directory is the app root | Packaged component startup measurements; later. |
-| Combined last 20 output lines, `out ` / `err ` prefixes | Diagnostic readability and stream-drain measurements. |
+| Combined last 20 output lines, the time of reading and `out ` / `err ` in front of each | Diagnostic readability and stream-drain measurements. |
 | 8 KiB retained bytes plus ` [cut]`; invalid UTF-8 replaced and marked ` [invalid utf-8]` | Output stress and diagnostic readability measurements. |
 | Listener accept failures log their code, wait 50 ms and retry without ending sessions or the plan; guardian log failures report once on stderr and continue | Failure-injection and operational logging review; later. |
 | Refused hello uses warn `session.refused` with role, instance, PID and `GUARDIAN_PEER_REFUSED` | Session diagnostics and log consumer review; later. |

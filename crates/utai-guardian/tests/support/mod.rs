@@ -217,6 +217,19 @@ pub fn test_program(name: &str) -> PathBuf {
 pub fn entry(instance: &str, args: &[&str], connects: bool) -> Value {
     json!({"role":"test","instance":instance,"exe":test_child(),"args":args,"connects":connects})
 }
+/// Captured text without the time at which the guardian read each line.
+pub fn untimed(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(utai_log::without_time)
+        .collect()
+}
+/// The lines of `lastLogLines` or `logTail` without their times.
+pub fn untimed_lines(lines: &Value) -> Vec<String> {
+    let lines = lines.as_array().unwrap().iter();
+    lines
+        .map(|line| utai_log::without_time(line.as_str().unwrap()).into())
+        .collect()
+}
 /// A connected child that does what [`App::command`] tells it.
 pub fn commanded(instance: &str) -> Value {
     let commands = format!("{instance}.commands");
@@ -345,11 +358,16 @@ impl App {
     pub fn output_files(&self, instance: &str) -> Vec<PathBuf> {
         numbered(&self.root.join("logs"), &format!("{instance}."), "log")
     }
-    pub fn output(&self, instance: &str) -> String {
+    /// The captured text of a child as the guardian wrote it, each line with the time at which it was read.
+    pub fn timed_output(&self, instance: &str) -> String {
         self.output_files(instance)
             .into_iter()
             .map(|p| fs::read_to_string(p).unwrap())
             .collect()
+    }
+    /// The captured text of a child without the times, such as `out text`.
+    pub fn output(&self, instance: &str) -> String {
+        untimed(&self.timed_output(instance))
     }
     /// Gives a child of [`commanded`] one command and returns when the child has taken it. docs/dev/guardian.md lists them.
     pub fn command(&self, test: &Test, instance: &str, command: &str) {

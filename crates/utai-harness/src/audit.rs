@@ -112,6 +112,8 @@ pub fn check(processes: &[ProcessLog], streams: &[Streams]) -> Vec<Finding> {
         for file in &group.files {
             for (index, bytes) in file.bytes.split_inclusive(|b| *b == b'\n').enumerate() {
                 let text = String::from_utf8_lossy(bytes);
+                // The guardian writes the time at which it read the line in front of it.
+                let text = utai_log::without_time(&text);
                 let refused = match group.policy {
                     StreamPolicy::Empty => !bytes.is_empty(),
                     StreamPolicy::Shell => {
@@ -291,21 +293,42 @@ mod tests {
     }
     #[test]
     fn refused_stream_lines_are_found_and_plain_browser_text_passes() {
+        // The policy, the stream, and the code point of the first character of the line without its time, if refused.
         for (policy, bytes, expected) in [
             (
                 StreamPolicy::Empty,
                 b"A guardian log write failed.\n".as_slice(),
-                1,
+                Some("U+0041"),
             ),
-            (StreamPolicy::Empty, b"out core text\n", 1),
-            (StreamPolicy::Shell, b"out {\"evt\":\"shell.started\"}\n", 1),
+            (StreamPolicy::Empty, b"out core text\n", Some("U+006F")),
+            (
+                StreamPolicy::Shell,
+                b"out {\"evt\":\"shell.started\"}\n",
+                Some("U+006F"),
+            ),
             (
                 StreamPolicy::Shell,
                 b"err {\"evt\":\"shell.started [cut]\n",
-                1,
+                Some("U+0065"),
             ),
-            (StreamPolicy::Shell, b"out Browser engine text\n", 0),
-            (StreamPolicy::Empty, b"", 0),
+            (StreamPolicy::Shell, b"out Browser engine text\n", None),
+            // With the time at which the guardian read the line.
+            (
+                StreamPolicy::Shell,
+                b"2026-12-21T13:20:09.128+09:00 out {\"evt\":\"shell.started\"}\n",
+                Some("U+006F"),
+            ),
+            (
+                StreamPolicy::Shell,
+                b"2026-12-21T13:20:09.128-03:30 err Browser engine text\n",
+                None,
+            ),
+            (
+                StreamPolicy::Empty,
+                b"2026-12-21T13:20:09.128+09:00 err \xe3\x81\x82\n",
+                Some("U+0065"),
+            ),
+            (StreamPolicy::Empty, b"", None),
         ] {
             let streams = [Streams {
                 name: "stream".into(),
@@ -316,9 +339,14 @@ mod tests {
                 }],
             }];
             let findings = check(&[good()], &streams);
-            assert_eq!(findings.len(), expected, "{findings:?}");
-            if expected != 0 {
+            assert_eq!(
+                findings.len(),
+                usize::from(expected.is_some()),
+                "{findings:?}"
+            );
+            if let Some(code_point) = expected {
                 assert_eq!(findings[0].code, "LOG_STREAM_TEXT");
+                assert_eq!(findings[0].code_point.as_deref(), Some(code_point));
             }
         }
         let missing = [Streams {

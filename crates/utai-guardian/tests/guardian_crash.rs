@@ -953,8 +953,8 @@ fn a_panic_in_a_process_that_lives_on_has_its_record_before_the_end() {
             "logTail": record["logTail"], "dumpFile": written["file"], "dumpBytes": written["dumpBytes"],
         })
     );
-    let tail = record["logTail"].as_array().unwrap();
-    assert!(tail.contains(&json!("err idle ready")), "{tail:?}");
+    let tail = untimed_lines(&record["logTail"]);
+    assert!(tail.iter().any(|line| line == "err idle ready"), "{tail:?}");
     // The end that comes later is no part of it, and is no crash either.
     end(child, 7);
     ends_well(&app, &test);
