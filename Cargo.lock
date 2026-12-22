@@ -4042,6 +4042,7 @@ dependencies = [
  "serde",
  "serde_json",
  "utai-protocol",
+ "utai-storage",
  "windows-sys 0.101.0",
 ]
 

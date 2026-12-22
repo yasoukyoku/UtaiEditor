@@ -1,0 +1,137 @@
+# Logs
+
+What every program's logs share: names, the bounds of a chain of files and of the folder. Each program's page lists its
+own events ([guardian.md](guardian.md), [core.md](core.md), [audio.md](audio.md), [shell.md](shell.md),
+[shell-electron.md](shell-electron.md)). Crash records and dumps lie in `logs/crash` and have their own rules
+([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)); nothing here touches them.
+
+## Files
+
+All logs of an installation lie in `logs` below the app root:
+
+| Name | Content | Writer |
+| --- | --- | --- |
+| `<instance>.<run8>.<n>.jsonl` | One JSON event per line | The process itself; for a child that hands over its log on stdout, the guardian |
+| `<instance>.<run8>.stdio.<n>.log` | What a child wrote to stdout and stderr, one line per line | The guardian |
+
+`run8` is the first 8 digits of the run id, `n` the index of the file in its chain, from 0, without leading zeros.
+`utai_log::files::LogFile` is the only code of the programs that builds or reads these names; the harness has a reader of
+its own for its checks. It refuses every other name, also one whose
+instance is a device name of Windows such as `NUL` or `COM1` (ADR-0014 item 14): with an extension such a name may still
+open the device.
+
+## A chain of files
+
+Each log writes a chain of files and goes on in the next one before a line would cross `LOG_ROTATION_BYTES` (16 MiB). A
+chain keeps its first file, which holds the versions, the devices and the start, and its last three
+(`LAST_FILES_KEPT`): at most 64 MiB. When it rolls, a log deletes its oldest file after the first, and only files that it
+created itself. A file that another program holds then stays until the sweep deletes its run ([Old runs](#old-runs)).
+
+A later start of an instance in the same run, as after a restart, lists the folder and begins above the highest index
+that the chain of its name has there, also where the bound of an earlier start freed lower numbers. So the indexes of a
+chain are in the order of time, and each start keeps its own first file and last three. A name that is taken all the
+same belongs to a log of the same name that writes at the same time, and the log takes the next free index. A name that
+a log is deleting counts as taken until it is gone: Windows refuses to create it with OS error 5. A log passes over at
+most four such names (`LAST_FILES_KEPT` and one), because a folder that refuses to create any file gives the same error.
+
+A log file is opened so that other programs may read it, but not write, rename or delete it while it is open. A viewer
+that shares everything, as most do, can open it; one that shares reading only cannot, because the log writes. The first
+file stays open until the log ends.
+
+## Old runs
+
+The guardian deletes the logs of old runs once, when it starts: after `guardian.started` and `crash.capture`, before it
+reads its plan and starts any child. It starts first, makes the folder, and is there also when core ends at each start. It
+is `utai_log::files::sweep` with `Limits::RUNS`.
+
+The unit is a run, never a file, so that a run that stays is whole. From the newest run at or before now to the oldest,
+then the runs whose time lies ahead of now, the nearest first:
+
+1. A run that is still going stays and does not count.
+2. The newest run that has ended stays, however old and large it is, and does not count either. It is the one a user
+   is asked for. If its time lies ahead of now, the newest run that has ended at or before now stays in the same way.
+3. Any other run stays while its newest file is at most **30 days** old and all runs that count fit into **256 MiB**. A
+   run that does not fit goes, and the walk goes on with the next one, which may fit.
+
+The time of a file is its last write, as the listing gives it. After a power loss no handle was closed, and Windows may
+not have written the time of the last write ("The only guarantee about a file time stamp is that the file time is
+correctly reflected when the handle that makes the change is closed", Microsoft, "File Times"): it can then be as old as
+the last flush of the file. The time of creation would not help: in a file that is written in place it is never the
+later one, and a copy of the app root sets it to the time of the copy and keeps the last write.
+
+A time ahead of now counts as no age: the clock was wrong when the file was written or is wrong now. Such a time says
+nothing about which run came last, so the newest run at or before now keeps its place in rule 2 beside the newest by
+time, which may lie only seconds ahead after a step of the clock. The runs ahead come last in the walk, so that one that
+lies far ahead does not take the size from the runs of the last days.
+
+The numbers are decided by the project and may be changed by the owner. 30 days cost a heavy user about 100 MB; the size
+matters only after a flood.
+
+### What shows that a run is still going
+
+Every log holds its first file and the one that it writes, and does not share their deletion. So the sweep opens every
+file of a run for deletion before it deletes one:
+
+| Answer | Meaning | What the sweep does |
+| --- | --- | --- |
+| Opened | Nobody holds it without sharing its deletion | Looks at the next file |
+| OS error 2 | The file is gone: another guardian was faster | Looks at the next file |
+| OS error 32 | A program holds it: a log that is still written, or a viewer that holds an old file | Keeps the run; counts it as `inUse` |
+| Any other error | The file cannot be judged | Keeps the run; reports the file in `skipped` |
+
+The first file matters when the chain of a running log rolls between the listing of the folder and this look: the listing
+does not know the new file, and the one that was written at the listing is closed now. Run ids are random and never come
+again, so a run that has ended cannot come back to life. This works between two guardians on one app root, whichever way
+ADR-0002 decides about a second one, and needs no lock file and no clean exit.
+
+A file that cannot be deleted stays and is reported in `skipped`; a file that is gone at its deletion is no failure.
+
+A file whose deletion has begun gives OS error 5 for as long as a program still holds it. On NTFS that is a moment;
+on a file system without POSIX deletion, such as FAT32 or exFAT, it lasts while a viewer that shares deletion holds the
+file. The sweep then keeps the run and reports the file in `skipped`, at its own deletion too, although the file goes: it
+errs on the side of keeping.
+
+### What is not touched
+
+Only regular files in `logs` itself whose whole name `LogFile` accepts. A folder or a link with such a name is neither
+entered nor deleted, and nothing is deleted recursively: `logs/crash` and every other name stay. Of the reparse points
+only those that stand for another name, links and junctions (`IsReparseTagNameSurrogate`), are refused. Another one,
+such as the placeholder of a file that a cloud service like OneDrive syncs, leaves a file a file: the look opens it
+itself (`FILE_FLAG_OPEN_REPARSE_POINT`) and reads nothing, so it does not fetch the content, and the file goes with its
+run. This was tried with a reparse point of a third party, not with a cloud service.
+
+It is decided that the sweep refuses a `logs` folder that is itself a link or a junction, as the crash folder does
+([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)): nothing in it is looked at or deleted, and
+`logs.swept` says so at `warn`. The files then lie in a place that other app roots or programs may share and whose limits
+no start of one app root knows. The chains still roll there, so each stays within its bound, but the runs of the past
+stay until someone deletes them. If two app roots lead to one folder all the same, as through a link above `logs`, their
+runs are swept as one set: the limits hold for both together, and the newest runs that have ended keep the places of
+rule 2 for both.
+
+### `logs.swept`
+
+One line at each start, also when nothing was deleted, so that the sizes in users' logs check the numbers above:
+`deletedRuns`, `deletedFiles`, `deletedBytes`, `keptRuns`, `keptBytes` (all runs that stay, those that do not count
+included), `inUse`, `skipped` (how many files), `firstSkipped` (`name` and `osError`, or null) and `elapsedMs`. It is
+`warn` if a file was skipped, and also if the folder could not be listed; then only `osError` and `elapsedMs` are there and
+nothing was deleted. If the folder is a link, it is `warn` with only `folderIsLink` (true) and `elapsedMs`. The start goes
+on in every case.
+
+The sweep opens every file in the folder once to look at it, also those of the runs that stay, and that is most of its
+cost. A debug build of the tests on one machine took about 80 ms for 2,100 files that all stay (thirty days of light use),
+about 0.4 s for 10,500, and about 1.4 s to look at and delete 10,500. A normal start deletes one or two runs.
+
+### The worst case
+
+A run of today's programs has seven chains: the events of the guardian, and the events and the text of core, the audio
+process and the shell. A chain has at most 64 MiB, so a run in which every program floods its logs has 448 MiB. On disk
+there can then be:
+
+- 256 MiB of older runs that count;
+- the newest run that has ended, which never counts: after a fault that floods the logs, up to 448 MiB, and as much
+  again for the newest at or before now if a run lies ahead of the clock;
+- the run that is going, up to 448 MiB, and the same for each other guardian that runs on the same app root;
+- for each second start of an instance in a run, one more chain;
+- files that another program held when their log or the sweep wanted to delete them.
+
+About 1.1 GiB with one guardian and a clock that was right. Without a flood a heavy day is about 3 MB.

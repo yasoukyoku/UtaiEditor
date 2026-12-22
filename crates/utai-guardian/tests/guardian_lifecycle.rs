@@ -205,6 +205,61 @@ fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {
     test.check();
     app.cleanup();
 }
+/// The logs of old runs go when the guardian starts, before its first child. The newest run that has ended stays, however
+/// old it is, and so does every name that is not that of a log.
+#[test]
+fn old_logs_are_deleted_before_the_first_child_starts() {
+    use std::{os::windows::fs::FileTimesExt, time::SystemTime};
+    let test = Test::new(60);
+    let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
+    let logs = root.join("logs");
+    fs::create_dir(&logs).unwrap();
+    let day = Duration::from_secs(24 * 60 * 60);
+    for (name, days) in [
+        ("guardian.0000000a.0.jsonl", 60),
+        ("seven.0000000a.stdio.0.log", 61),
+        ("guardian.0000000b.0.jsonl", 50),
+        ("notes.jsonl", 70),
+    ] {
+        let file = fs::File::create(logs.join(name)).unwrap();
+        file.set_len(3).unwrap();
+        let time = SystemTime::now() - day * days;
+        let times = fs::FileTimes::new().set_modified(time).set_created(time);
+        file.set_times(times).unwrap();
+    }
+    let run = utai_ipc::RunId::generate().unwrap();
+    let children = vec![entry("seven", &["exitCode", "7"], false)];
+    let app = App::start_in(root, run, &test, children, false, &[]);
+    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    let lines = app.logs();
+    let at = |evt: &str| lines.iter().position(|line| line["evt"] == evt).unwrap();
+    assert!(at("guardian.started") < at("logs.swept"));
+    assert!(at("logs.swept") < at("proc.started"));
+    let swept = &lines[at("logs.swept")];
+    assert_eq!(swept["lvl"], "info", "{swept}");
+    let f = &swept["f"];
+    let numbers = [
+        "deletedRuns",
+        "deletedFiles",
+        "deletedBytes",
+        "inUse",
+        "skipped",
+    ]
+    .map(|key| &f[key]);
+    assert_eq!(numbers, [1, 2, 6, 1, 0], "{swept}");
+    // This run and the newest that had ended.
+    assert_eq!(f["keptRuns"], 2, "{swept}");
+    assert!(f["firstSkipped"].is_null(), "{swept}");
+    assert!(f["elapsedMs"].is_u64(), "{swept}");
+    for name in ["guardian.0000000a.0.jsonl", "seven.0000000a.stdio.0.log"] {
+        assert!(!logs.join(name).exists(), "{name}");
+    }
+    for name in ["guardian.0000000b.0.jsonl", "notes.jsonl"] {
+        assert!(logs.join(name).is_file(), "{name}");
+    }
+    test.check();
+    app.cleanup();
+}
 #[test]
 fn no_breakaway_is_enforced_by_the_guardians_job() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
