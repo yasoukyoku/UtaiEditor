@@ -8,11 +8,21 @@ use crate::crash::{
 use serde_json::Value;
 use std::{
     io::{PipeReader, Read, Write},
-    os::windows::io::OwnedHandle,
+    os::windows::io::{FromRawHandle, OwnedHandle},
+    ptr,
     sync::{Mutex, PoisonError},
 };
 use utai_supervise::{Child, Job, Stopped};
-use windows_sys::Win32::Foundation::ERROR_BUSY;
+use windows_sys::Win32::{
+    Foundation::{ERROR_BUSY, ERROR_IO_PENDING, GENERIC_READ, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    Storage::FileSystem::{
+        FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
+    },
+    System::{
+        IO::{DeviceIoControl, OVERLAPPED},
+        Threading::{CreateEventW, WaitForSingleObject},
+    },
+};
 
 const LONG: Duration = Duration::from_secs(60);
 const LIMIT: Duration = Duration::from_secs(5);
@@ -366,6 +376,96 @@ fn waits_for_its_file(kind: DumpKind, may_hold: bool) {
     // Its thread has ended while nobody reads the pipe.
     until_idle(&bench.outside);
     drop(reader);
+}
+
+#[test]
+fn a_dump_stopped_at_its_limit_removes_its_part_also_when_the_removal_waits() {
+    // After its limit the loop cancels what the thread of the dump waits for, at each look. Under load the removal of the
+    // part waited now and then, a cancel ended it, and the part stayed. Here an oplock on the part makes the removal wait.
+    let (called, calls) = mpsc::channel();
+    let (broke, breaks) = mpsc::channel();
+    let broke = Mutex::new(broke);
+    let compute = computes(called, |_| Err(cancelled()));
+    let bench = Bench::new(move |process, file, kind, is_stopped| {
+        // Before the limit, while nothing cancels what the thread does.
+        hold_oplock(file, broke.lock().unwrap().clone());
+        compute(process, file, kind, is_stopped)
+    });
+    let mut dump = bench.start();
+    calls.recv_timeout(LONG).unwrap();
+    let hang = bench.after_its_limit(&mut dump);
+    assert_eq!(
+        interrupted(&hang),
+        (ERROR_TIMEOUT, "the dump took more than 5000 ms")
+    );
+    // The removal came while the oplock was held, and waited for it.
+    breaks.try_recv().unwrap();
+    assert_eq!(bench.files(), NONE);
+    until_idle(&bench.outside);
+}
+
+/// How long the oplock of `hold_oplock` stays once it broke. The removal waits that long, and the loop looks meanwhile.
+const HELD: Duration = Duration::from_millis(200);
+/// FSCTL_REQUEST_OPLOCK of winioctl.h, and what its request says.
+const FSCTL_REQUEST_OPLOCK: u32 = 0x0009_0240;
+const OPLOCK_LEVEL_CACHE_READ: u32 = 1;
+const OPLOCK_LEVEL_CACHE_HANDLE: u32 = 2;
+const REQUEST_OPLOCK_INPUT_FLAG_REQUEST: u32 = 1;
+
+/// Takes a read-handle oplock on the file. A removal of the file breaks it and waits until it is given back, as a removal can
+/// wait for a scanner of new files. It is given back `HELD` after it broke, which `broke` hears.
+fn hold_oplock(file: &File, broke: mpsc::Sender<()>) {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let (original, flags) = (file.as_raw_handle(), FILE_FLAG_OVERLAPPED);
+    // SAFETY: The handle is that of the open file.
+    let raw = unsafe { ReOpenFile(original, GENERIC_READ, share, flags) };
+    assert_ne!(raw, INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+    // SAFETY: A new handle that nothing else owns.
+    let oplock = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: Without attributes and name, reset by hand, not set.
+    let raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+    assert!(!raw.is_null(), "{}", io::Error::last_os_error());
+    // SAFETY: The same.
+    let broken = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // The request is pending until the oplock breaks or its handle is closed, so its buffers stay until the program ends.
+    let overlapped = Box::leak(Box::new(OVERLAPPED {
+        hEvent: broken.as_raw_handle(),
+        ..OVERLAPPED::default()
+    }));
+    // REQUEST_OPLOCK_OUTPUT_BUFFER, 24 bytes, which nobody reads.
+    let answer: &mut [u32; 6] = Box::leak(Box::default());
+    // REQUEST_OPLOCK_INPUT_BUFFER: version 1 and the length of 12 bytes in the first word, the level, the flags.
+    let request: [u32; 3] = [
+        1 | (12 << 16),
+        OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE,
+        REQUEST_OPLOCK_INPUT_FLAG_REQUEST,
+    ];
+    // SAFETY: Each buffer has its size, and the overlapped one and the answer outlive the request.
+    let done = unsafe {
+        DeviceIoControl(
+            oplock.as_raw_handle(),
+            FSCTL_REQUEST_OPLOCK,
+            request.as_ptr().cast(),
+            12,
+            answer.as_mut_ptr().cast(),
+            24,
+            ptr::null_mut(),
+            overlapped,
+        )
+    };
+    let error = io::Error::last_os_error();
+    // Granted: the request waits for the break.
+    let granted = done == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING.cast_signed());
+    assert!(granted, "no oplock: {error}");
+    thread::spawn(move || {
+        let wait = LONG.as_millis() as u32;
+        // SAFETY: The event is open.
+        if unsafe { WaitForSingleObject(broken.as_raw_handle(), wait) } == WAIT_OBJECT_0 {
+            let _ = broke.send(());
+            thread::sleep(HELD);
+        }
+        drop(oplock);
+    });
 }
 
 #[test]
