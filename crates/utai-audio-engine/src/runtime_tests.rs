@@ -144,6 +144,7 @@ fn job(
         serial: 1,
         request: ExportRun {
             task_id: "late".into(),
+            revision: 1,
             output_path: "out.wav".into(),
             temp_path: "out.wav.partial".into(),
             format: ExportFormat::Wav,

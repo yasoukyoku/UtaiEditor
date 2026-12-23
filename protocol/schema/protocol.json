@@ -1913,6 +1913,10 @@
         "taskId": {
           "type": "string"
         },
+        "revision": {
+          "type": "u64",
+          "note": "The revision of the document that the export renders. Audio renders no other one: if it has not loaded this one, the export fails."
+        },
         "outputPath": {
           "type": "string"
         },
@@ -3909,7 +3913,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 8,
+      "value": 9,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

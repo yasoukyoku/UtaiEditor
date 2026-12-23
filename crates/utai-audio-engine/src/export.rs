@@ -91,11 +91,11 @@ pub fn render_caught<T>(
 ) -> Result<T, Box<ErrorObject>> {
     unwind::caught(work).unwrap_or_else(|_| Err(Box::new(failed_panic())))
 }
-pub fn no_project() -> ErrorObject {
+pub fn no_project(revision: u64) -> ErrorObject {
     app_error(
         ErrorCode::AudioNoProject,
         json!({}),
-        "No project has loaded successfully.",
+        &format!("Audio has not loaded revision {revision} of the project."),
     )
 }
 fn write_error(path: &str, e: io::Error) -> Box<ErrorObject> {
@@ -107,7 +107,7 @@ fn write_error(path: &str, e: io::Error) -> Box<ErrorObject> {
 }
 pub fn spawn(
     job: &Job,
-    project: Option<Arc<Project>>,
+    project: Result<Arc<Project>, Box<ErrorObject>>,
     send: mpsc::SyncSender<Input>,
     log: Arc<Logger>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
@@ -119,8 +119,7 @@ pub fn spawn(
         .name("audio export".into())
         .spawn(move || {
             unwind::outer(|| {
-                let result =
-                    render_caught(|| work(&run, project.as_deref(), &status, &send, serial, &log));
+                let result = render_caught(|| work(&run, &*project?, &status, &send, serial, &log));
                 let cancelled = status.swap(ENDED, Ordering::AcqRel) == CANCELLED;
                 let (outcome, error) = if cancelled {
                     (Outcome::Cancelled, None)
@@ -145,7 +144,7 @@ pub fn spawn(
 }
 fn work(
     run: &ExportRun,
-    project: Option<&Project>,
+    project: &Project,
     status: &AtomicU8,
     send: &mpsc::SyncSender<Input>,
     serial: u64,
@@ -154,7 +153,6 @@ fn work(
     if status.load(Ordering::Acquire) == CANCELLED {
         return Ok(());
     }
-    let project = project.ok_or_else(|| Box::new(no_project()))?;
     let total = (run.range_frames.end_frame - run.range_frames.start_frame) as u64;
     let spec = wav::Spec {
         sample_rate: project.sample_rate,

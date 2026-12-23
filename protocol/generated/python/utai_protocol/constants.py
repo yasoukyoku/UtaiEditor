@@ -17,7 +17,7 @@ INTERNAL_ERROR = -32603
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 PROTOCOL_MAJOR = 0
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-PROTOCOL_MINOR = 8
+PROTOCOL_MINOR = 9
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HANDSHAKE_TIMEOUT_MS = 5000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

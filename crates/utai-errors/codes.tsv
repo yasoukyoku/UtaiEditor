@@ -40,7 +40,7 @@ EXPORT_FORMAT_UNSUPPORTED	candidate	format,bit_depth,sample_format	An export ask
 EXPORT_TOO_LARGE	candidate	limit_bytes	An export would be larger than its file format allows.
 AUDIO_PEER_REFUSED	candidate	role,pid	The audio process refused a connection from a process that may not connect to it.
 AUDIO_OUTPUT_UNAVAILABLE	candidate	-	Playback was refused because no output with a running real-time thread is available, for a reason other than a failed device open (for example a null output that is not open, or a real-time thread that could not be restarted for the diagnostic tap).
-AUDIO_NO_PROJECT	candidate	-	An export was requested before the audio process had a project loaded.
+AUDIO_NO_PROJECT	candidate	-	An export named a revision of the project that the audio process has not loaded, and its last load did not fail.
 AUDIO_CLIP_BEYOND_SOURCE	candidate	path,source_frames	A clip reaches past the end of its source file.
 DECODE_CORRUPT	candidate	path	A source audio file is damaged or not valid for its format.
 DECODE_UNSUPPORTED_FORMAT	candidate	path	A source audio file uses an encoding, sample format or channel count that this build does not read.

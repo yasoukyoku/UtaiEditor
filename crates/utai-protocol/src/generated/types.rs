@@ -1350,6 +1350,8 @@ pub struct TaskId {
 pub struct ExportRun {
     #[serde(rename = "taskId")]
     pub task_id: String,
+    #[serde(rename = "revision", with = "safe_u64")]
+    pub revision: u64,
     #[serde(rename = "outputPath")]
     pub output_path: String,
     #[serde(rename = "tempPath")]

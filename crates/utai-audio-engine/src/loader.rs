@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Ordered loader queue and project-local decoded-file cache.
 use crate::{
+    export,
     project::{self, Clip, Project, Track},
     runtime::{Input, app_error, log_held, write_log},
     unwind,
@@ -38,11 +39,12 @@ pub enum Work {
     Export {
         task: String,
         serial: u64,
+        revision: u64,
     },
     Stop,
 }
 pub enum LoadFailure {
-    InvalidRate,
+    InvalidRate(Box<ErrorObject>),
     Application(Box<ErrorObject>),
 }
 pub struct Loaded {
@@ -60,21 +62,29 @@ pub fn spawn(
             unwind::outer(|| {
                 let mut cache = Cache::new();
                 let mut waited_in_vain = None;
-                let mut current = None;
+                // What the last load gave; none before the first.
+                let mut last: Option<Result<Arc<Project>, Box<ErrorObject>>> = None;
                 while let Ok(work) = receive.recv() {
                     match work {
                         Work::Load { session, id, load } => {
                             let result = if !(8000..=384000).contains(&load.sample_rate_hz) {
-                                Err(LoadFailure::InvalidRate)
+                                Err(LoadFailure::InvalidRate(Box::new(utai_ipc::malformed(
+                                    "audio",
+                                    "sampleRateHz must be 8000 through 384000",
+                                ))))
                             } else {
                                 load_caught(|| {
                                     prepare(&load, &mut cache, &mut waited_in_vain, &log)
                                 })
                                 .map_err(LoadFailure::Application)
                             };
-                            if let Ok(loaded) = &result {
-                                current = Some(loaded.project.clone());
-                            }
+                            last = Some(match &result {
+                                Ok(loaded) => Ok(loaded.project.clone()),
+                                Err(
+                                    LoadFailure::InvalidRate(error)
+                                    | LoadFailure::Application(error),
+                                ) => Err(error.clone()),
+                            });
                             if send
                                 .send(Input::Loaded {
                                     session,
@@ -86,12 +96,24 @@ pub fn spawn(
                                 break;
                             }
                         }
-                        Work::Export { task, serial } => {
+                        Work::Export {
+                            task,
+                            serial,
+                            revision,
+                        } => {
+                            // Never another project: its file would lack the last edits without a word.
+                            let project = match &last {
+                                Some(Err(error)) => Err(error.clone()),
+                                Some(Ok(project)) if project.revision == revision => {
+                                    Ok(project.clone())
+                                }
+                                _ => Err(Box::new(export::no_project(revision))),
+                            };
                             if send
                                 .send(Input::Snapshot {
                                     task,
                                     serial,
-                                    project: current.clone(),
+                                    project,
                                 })
                                 .is_err()
                             {

@@ -154,7 +154,7 @@ no `session.done`, and exits 1; an explicit shutdown exits 0.
 | --- | --- |
 | `engine.loadProject` | Prepare off the dispatcher, then atomically commit a successful project before replying with its epoch. |
 | `transport.command` | Apply commands serially; answer then notify for accepted operations. |
-| `export.run` | Validate and accept immediately; render on a worker after earlier loads. |
+| `export.run` | Validate and accept immediately; render the named revision on a worker after earlier loads. |
 | `task.cancel` | Accept only before an export's commit arbitration point. |
 | `engine.describe` | Current epoch, revision, transport position, running exports and counters. |
 | `engine.counters` | Engine underruns and suspected device starvation; other contract counters are zero or empty. |
@@ -172,7 +172,7 @@ session and is not logged; a message refused by a link that can still send logs
 ## Loading and decoding
 
 Before preparation, a project rate outside 8000-384000 Hz gets -32602 without
-changing anything. Tracks and clips are checked in graph order. For each clip,
+changing the project; for exports it is a load that failed. Tracks and clips are checked in graph order. For each clip,
 open/read errors precede damage or unsupported-format errors, then a differing
 sample rate is refused, then source bounds are checked. English load error
 details identify the clip and path. Source start and length must be nonnegative;
@@ -499,14 +499,17 @@ A create failure leaves playback running. A rate
 change finishes an active recording at its old rate, without resuming it.
 
 Exports accept WAV integer 16, 24 and 32 bits or float32. An existing task id or
-four running exports returns `accepted: false`. No successful or pending load
-uses `AUDIO_NO_PROJECT`; unsupported combinations, empty ranges and oversized
-RIFF requests are application errors. Validation precedes opening any file.
+four running exports returns `accepted: false`. Unsupported combinations, empty
+ranges and oversized RIFF requests are application errors. Validation precedes
+opening any file.
 
 An accepted export inserts a barrier into the loader queue. It snapshots the
-project resulting from all earlier loads; later loads cannot change it. If all
-those loads fail without a previous project, the task finishes failed with
-`AUDIO_NO_PROJECT`. Each barrier carries a process-unique job serial; stale or
+project of the last load before it; later loads cannot change it. If that load
+failed, the task finishes failed with the error of the load; if the project is
+not the revision that `export.run` names, it finishes failed with
+`AUDIO_NO_PROJECT`. Neither writes a file. The project from before a failed load
+may still play, but no export renders it, whatever revision it names.
+Each barrier carries a process-unique job serial; stale or
 repeated snapshots cannot start a later job reusing the task id. Cancelling a
 job still waiting for its snapshot removes it immediately and sends cancelled
 right after the answer; its eventual snapshot is ignored. Each worker renders the requested half-open frame range,
@@ -559,7 +562,7 @@ device or resampler.
 | `AUDIO_OUTPUT_UNAVAILABLE` | Other refused Play cases, including a closed null output or failed tap relaunch; no parameters. |
 | `AUDIO_OUTPUT_OPEN_FAILED` | Device opening or Start failed, or control timed out; `step`, `hresult`. |
 | `AUDIO_OUTPUT_LOST` | An open stream failed; a playing transport holds; `hresult`. |
-| `AUDIO_NO_PROJECT` | Export without successful/pending load, or its failed snapshot; no parameters. |
+| `AUDIO_NO_PROJECT` | An export names a revision that is not loaded, and the last load did not fail; no parameters. |
 | `EXPORT_FORMAT_UNSUPPORTED` | Unsupported container or integer/float width; `format`, `bit_depth`, `sample_format`. |
 | `EXPORT_RANGE_EMPTY` | Negative start or start at/past end; no parameters. |
 | `EXPORT_TOO_LARGE` | RIFF chunk size overflow; `limit_bytes`. |
@@ -570,7 +573,6 @@ Protocol framing, negotiation and validation use the existing IPC codes.
 Application errors use `RpcError::application`; an invalid project rate uses
 -32602, and unimplemented requests use -32601. Protocol choices also refuse an
 export bit depth of 8 before dispatch, and permit only the declared containers.
-No contract fields or methods were added.
 
 Log files are `<instance>.<run8>.<n>.jsonl`, numbered as [guardian.md](guardian.md)
 says. The first line of a start is `audio.started`;
@@ -580,7 +582,8 @@ normal termination ends with `audio.exiting {exitCode}`. Events include `link.st
 `render.converter`, `render.ecoQos`, `audio.loaded` (debug,
 revision, clip count and decodedFiles), `audio.loadRefused` with its code,
 `audio.sessionAccepted`, `audio.sessionRefused`, `audio.sessionEnded`,
-`export.started`, `export.ended`, `audio.shutdown`, `audio.guardianEnded`,
+`export.started` (task id and revision), `export.ended`, `audio.shutdown`,
+`audio.guardianEnded`,
 `rt.counters`, `tap.overflow`, `tap.failed`, `listener.acceptFailed`,
 `audio.forwardFailed` (guardian heartbeat failure, a session pump that cannot
 start, or a message refused by a link that can still send), `audio.sendDropped`

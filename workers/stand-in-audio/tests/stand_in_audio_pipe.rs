@@ -118,9 +118,35 @@ impl Test {
             }
         }
     }
+    /// Sends an empty project of this revision and returns the answer.
+    fn load(&self, revision: u64) -> Envelope {
+        let project = serde_json::from_value(serde_json::json!({
+            "revision":revision,"sampleRateHz":48000,"tempoMap":[],"meterMap":[],
+            "graph":{"tracks":[],"buses":[],"sends":[],"inserts":[]},
+            "metronome":{"enabled":false,"includeInExport":false}
+        }))
+        .unwrap();
+        let sender = self.connection.sender();
+        let id = sender.allocate_request_id().unwrap();
+        sender
+            .send_request::<EngineLoadProjectMethod>(id, &project, SendWait::NoWait)
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.connection.next_event(Some(until)) {
+                Some(ConnectionEvent::Ready(_)) => {}
+                Some(ConnectionEvent::Event(Event::Message(
+                    answer @ (Envelope::Response { .. } | Envelope::Error { .. }),
+                ))) => return answer,
+                other => panic!("unexpected event while waiting for a load: {other:?}"),
+            }
+        }
+    }
+    /// Names revision 1.
     fn export(&self, id: &str) -> ExportRun {
         ExportRun {
             task_id: id.into(),
+            revision: 1,
             output_path: self
                 .folder
                 .join(format!("{id}.wav"))
@@ -258,6 +284,7 @@ fn completed_export_renames_and_replaces_the_placeholder() {
         export_interval: Duration::from_millis(5),
         ..Default::default()
     });
+    test.load(1);
     let run = test.export("completed");
     fs::write(&run.output_path, b"previous").unwrap();
     assert!(test.call::<ExportRunMethod>(&run).accepted);
@@ -287,11 +314,46 @@ fn completed_export_renames_and_replaces_the_placeholder() {
 }
 
 #[test]
+fn an_export_fails_without_a_file_unless_the_last_load_was_of_its_revision() {
+    let mut test = Test::new(Options::default());
+    let run = test.export("refused");
+    let export = |test: &mut Test| {
+        assert!(test.call::<ExportRunMethod>(&run).accepted);
+        let finished = test.notice::<ExportFinishedMethod>();
+        assert_eq!(
+            PathBuf::from(&run.output_path).exists(),
+            finished.outcome == Outcome::Completed
+        );
+        assert!(!PathBuf::from(&run.temp_path).exists());
+        finished.error
+    };
+    assert_eq!(export(&mut test).unwrap().code, "AUDIO_NO_PROJECT");
+    test.load(2);
+    assert_eq!(export(&mut test).unwrap().code, "AUDIO_NO_PROJECT");
+    test.load(1);
+    test.server
+        .set_options(|options| options.fail_load_project = true)
+        .unwrap();
+    let Envelope::Error { error: refusal, .. } = test.load(1) else {
+        panic!("the load was not refused");
+    };
+    for _ in 0..2 {
+        assert_eq!(export(&mut test).as_ref(), Some(&refusal.data));
+    }
+    test.server
+        .set_options(|options| options.fail_load_project = false)
+        .unwrap();
+    test.load(1);
+    assert_eq!(export(&mut test), None);
+}
+
+#[test]
 fn cancelled_export_removes_the_temporary_file() {
     let mut test = Test::new(Options {
         export_steps: 50,
         ..Default::default()
     });
+    test.load(1);
     let run = test.export("cancelled");
     assert!(test.call::<ExportRunMethod>(&run).accepted);
     let _ = test.notice::<ExportProgressMethod>();
@@ -357,6 +419,7 @@ fn connection_loss_removes_a_slow_exports_temporary_file() {
         export_steps: 50,
         ..Default::default()
     });
+    test.load(1);
     let run = test.export("lost");
     assert!(test.call::<ExportRunMethod>(&run).accepted);
     let _ = test.notice::<ExportProgressMethod>();

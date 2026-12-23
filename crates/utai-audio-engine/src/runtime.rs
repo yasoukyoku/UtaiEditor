@@ -52,7 +52,7 @@ pub(crate) enum Input {
     Snapshot {
         task: String,
         serial: u64,
-        project: Option<Arc<Project>>,
+        project: Result<Arc<Project>, Box<ErrorObject>>,
     },
     Progress {
         serial: u64,
@@ -162,7 +162,6 @@ struct Audio {
     closer: PipeCloser,
     epoch: u32,
     project: Option<Arc<Project>>,
-    pending_loads: usize,
     state: TransportState,
     seq: u64,
     position: i64,
@@ -324,7 +323,6 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         closer,
         epoch,
         project: None,
-        pending_loads: 0,
         state: TransportState::Stopped,
         seq: 0,
         position: 0,
@@ -601,7 +599,6 @@ impl Audio {
                     id,
                     result,
                 }) => {
-                    self.pending_loads = self.pending_loads.saturating_sub(1);
                     match result {
                         Ok(loaded) => {
                             let project = loaded.project;
@@ -644,11 +641,7 @@ impl Audio {
                                 &Epoch { epoch: self.epoch },
                             );
                         }
-                        Err(loader::LoadFailure::InvalidRate) => {
-                            let error = utai_ipc::malformed(
-                                "audio",
-                                "sampleRateHz must be 8000 through 384000",
-                            );
+                        Err(loader::LoadFailure::InvalidRate(error)) => {
                             self.log(
                                 Level::Warn,
                                 "audio.loadRefused",
@@ -660,7 +653,7 @@ impl Audio {
                                     Link::Session(s),
                                     s.connection.sender().send_error(
                                         id,
-                                        RpcError::protocol(INVALID_PARAMS, error),
+                                        RpcError::protocol(INVALID_PARAMS, *error),
                                         SendWait::NoWait,
                                     ),
                                 );
@@ -846,7 +839,6 @@ impl Audio {
         match method.as_str() {
             ENGINE_LOAD_PROJECT => {
                 let load: LoadProject = decode(params);
-                self.pending_loads += 1;
                 let _ = self.loader.send(loader::Work::Load { session, id, load });
             }
             TRANSPORT_COMMAND => self.transport(session, id, decode(params)),
@@ -1034,9 +1026,6 @@ impl Audio {
             return;
         }
         let refusal = (|| -> Result<(), Box<ErrorObject>> {
-            if self.project.is_none() && self.pending_loads == 0 {
-                return Err(Box::new(export::no_project()));
-            }
             let format = export::format(&run)?;
             let range = &run.range_frames;
             if range.start_frame < 0 || range.start_frame >= range.end_frame {
@@ -1074,10 +1063,11 @@ impl Audio {
         self.log(
             Level::Info,
             "export.started",
-            json!({"taskId":run.task_id}),
+            json!({"taskId":run.task_id,"revision":run.revision}),
             None,
         );
         let task = run.task_id.clone();
+        let revision = run.revision;
         self.next_export += 1;
         let serial = self.next_export;
         self.exports.insert(
@@ -1091,7 +1081,11 @@ impl Audio {
                 thread: None,
             },
         );
-        let _ = self.loader.send(loader::Work::Export { task, serial });
+        let _ = self.loader.send(loader::Work::Export {
+            task,
+            serial,
+            revision,
+        });
     }
     fn counters(&self) -> Counters {
         Counters {

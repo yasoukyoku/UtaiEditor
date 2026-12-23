@@ -122,8 +122,8 @@ error-audio-peer-refused = 音频进程拒绝了来自 { $role } 进程（{ $pid
 error-audio-output-unavailable = 无法开始播放：没有已打开的音频输出。
     .action = 请确认输出设备已连接并在 Windows 中启用，然后再按一次播放。详细信息在日志文件中。
 
-error-audio-no-project = 音频引擎尚未载入工程，无法导出。
-    .action = 请等待工程载入完成，或先解决工程报告的问题，然后再导出。
+error-audio-no-project = 音频引擎尚未载入工程的最新状态，无法导出。
+    .action = 请再导出一次。如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
 
 error-audio-clip-beyond-source = 有片段超出了 { $path } 的末尾（该文件共 { $source_frames } 个采样帧）。
     .action = 请缩短该片段，或把它的起点移到文件范围之内，然后再试一次。

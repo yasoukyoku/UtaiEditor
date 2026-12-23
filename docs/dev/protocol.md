@@ -1,6 +1,6 @@
-# Protocol contract 0.8
+# Protocol contract 0.9
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 8.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 9.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -520,13 +520,15 @@ until it ends (docs/dev/core.md, "Settings"). A setting cannot be
 removed, because the wire takes no null for a required field; a key that needs
 "as if it were not set" gets a value for it. Logs are read from disk by offset
 (see the log messages below).
-Exports are core tasks. Transport and audition have identical types whether core
-relays them or audio.direct is negotiated. The initial integration routes them
-through core; the minimal core relays only `transport.command` so far (see "What
-the minimal core and the guardian do not do yet"). Popup creation requests the
-shell main process to create a top-level window; renderer window.open
-is refused. Shell-specific adapters stay outside the shared UI. Audition
-keep-alive belongs to the main process and stops when its renderer dies.
+Exports are core tasks. `export.run` names the revision of the document to
+render, and audio renders that one or fails. Transport and audition have
+identical types whether core relays them or audio.direct is negotiated. The
+initial integration routes them through core; the minimal core relays only
+`transport.command` so far (see "What the minimal core and the guardian do not
+do yet"). Popup creation requests the shell main process to create a top-level
+window; renderer window.open is refused. Shell-specific adapters stay outside
+the shared UI. Audition keep-alive belongs to the main process and stops when
+its renderer dies.
 
 QPC synchronization is a normal shell request and counts as traffic. Estimate
 offset using the shortest round trip and resynchronize at startup, after window

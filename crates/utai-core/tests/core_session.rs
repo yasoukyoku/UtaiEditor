@@ -647,6 +647,7 @@ fn export_completes_with_throttled_progress_and_a_retained_task() {
             }
         })
         .unwrap();
+    assert_eq!(run.revision, 3, "the project has three commands");
     assert!(!std::path::Path::new(&run.temp_path).exists());
     let list = client.call::<TaskListMethod>(&Empty {}).unwrap();
     assert_eq!(list.tasks.len(), 1);
@@ -789,6 +790,104 @@ fn export_refusal_failure_and_validation_use_the_assigned_codes() {
     let failed = client.terminal(&task.task_id);
     assert_eq!(failed.state, TaskState::Failed);
     assert_eq!(failed.error.unwrap().code, "EXPORT_FAILED");
+    test.shutdown();
+}
+
+/// The loads and exports that core sent, with their revisions, in order.
+fn sent_to_audio(test: &Fixture) -> Vec<(&'static str, u64)> {
+    let received = test.audio.as_ref().unwrap().received();
+    received
+        .iter()
+        .filter_map(|request| match request {
+            Received::LoadProject(project) => Some(("load", project.revision)),
+            Received::Export(run) => Some(("export", run.revision)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_export_after_a_failed_load_says_why_and_the_next_one_loads_the_project_again() {
+    let test = Fixture::new(
+        false,
+        Some(Options {
+            fail_load_project: true,
+            ..Default::default()
+        }),
+    );
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    test.project(&mut client);
+    let export = |client: &mut Client| {
+        let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+        client.terminal(&task.task_id)
+    };
+    let failed = export(&mut client);
+    assert_eq!(failed.state, TaskState::Failed);
+    let error = failed.error.unwrap();
+    assert_eq!(error.english_detail, "injected load-project error");
+    // Audio answered every load before that export ended.
+    let before = sent_to_audio(&test).len();
+    test.audio
+        .as_ref()
+        .unwrap()
+        .set_options(|options| options.fail_load_project = false)
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(export(&mut client).state, TaskState::Completed);
+    }
+    // Audio keeps the project, so the last export loads nothing.
+    assert_eq!(
+        sent_to_audio(&test)[before..],
+        [("load", 3), ("export", 3), ("export", 3)]
+    );
+    test.shutdown();
+}
+
+#[test]
+fn an_export_of_a_project_that_cannot_be_sent_fails_with_that_error() {
+    let test = Fixture::new(false, Some(Options::default()));
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    let (track, _) = test.project(&mut client);
+    // Two of these clips together are too large for one message to audio.
+    let source = test.folder.0.join("a".repeat(600_000));
+    let add = |client: &Client, client_seq| {
+        client.send::<DocApplyMethod>(&DocApply {
+            client_seq,
+            command: command(
+                "clip.add",
+                None,
+                json!({"trackId":track,"sourcePath":source,"sourceStartFrame":0,"timelineStartTick":0,"lengthFrames":4}),
+            ),
+        })
+    };
+    let (first, second) = (add(&client, 4), add(&client, 5));
+    client.answer(&first, 5);
+    client.answer(&second, 5);
+    let clip = loop {
+        let changed = client.notice::<DocChangedMethod>(5);
+        if changed.revision == 5 {
+            break changed.changes.unwrap()[0].target_id.clone().unwrap();
+        }
+    };
+    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+    let failed = client.terminal(&task.task_id);
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.error.unwrap().code, IPC_MESSAGE_TOO_LARGE);
+    let applied = client
+        .call::<DocApplyMethod>(&DocApply {
+            client_seq: 6,
+            command: command("clip.remove", Some(&clip), json!({})),
+        })
+        .unwrap();
+    assert_eq!(applied.revision, 6);
+    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+    assert_eq!(client.terminal(&task.task_id).state, TaskState::Completed);
+    assert_eq!(
+        sent_to_audio(&test)[3..],
+        [("load", 4), ("load", 6), ("export", 6)]
+    );
     test.shutdown();
 }
 
