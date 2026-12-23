@@ -10,6 +10,7 @@ import contextlib
 import ctypes
 import ctypes.wintypes as w
 import json
+import random
 import re
 import socket
 import subprocess
@@ -277,20 +278,24 @@ class Run:
 class Listener:
     """Hears every connection and every datagram on one port of this machine."""
     def __init__(self):
-        # The system finds a free port for TCP only. Windows holds other ranges back for UDP than for TCP, so a port
-        # that TCP got may be refused to UDP; then another one is tried.
-        for _ in range(100):
-            tcp = socket.create_server(('127.0.0.1', 0))
+        # The system finds a free port for TCP only, and gives one port after the other. Windows holds other ranges back
+        # for UDP than for TCP, and one of them can have more ports than are tried here. So the ports are drawn from the
+        # whole dynamic range. A port that another program has on any address of this machine is refused.
+        for port in random.sample(range(49152, 65536), 100):
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
-                udp.bind(('127.0.0.1', tcp.getsockname()[1]))
+                for listener in (tcp, udp):
+                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    listener.bind(('127.0.0.1', port))
+                tcp.listen()
                 break
             except OSError:
                 tcp.close()
                 udp.close()
         else:
             raise OSError('no port of this machine was free for both TCP and UDP')
-        self.tcp, self.udp, self.port = tcp, udp, tcp.getsockname()[1]
+        self.tcp, self.udp, self.port = tcp, udp, port
         self.heard = []
         for hear in (self.connections, self.datagrams):
             threading.Thread(target=hear, daemon=True).start()

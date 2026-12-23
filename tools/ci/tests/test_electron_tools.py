@@ -124,6 +124,42 @@ class VariablesTests(unittest.TestCase):
             self.assertTrue(name in names or name.startswith(tuple(prefixes)), name)
 
 
+# The ports that the system would give next are taken for UDP, as in a range that Windows holds back.
+LISTEN_BESIDE_TAKEN_PORTS = '''
+import socket, sys, time
+sys.path.insert(0, sys.argv[1])
+from electron_windows import Listener
+with socket.create_server(("127.0.0.1", 0)) as last:
+    port = last.getsockname()[1]
+taken = []
+for number in range(port, min(port + 300, 65536)):
+    other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        other.bind(("127.0.0.1", number))
+    except OSError:
+        pass
+    taken.append(other)
+listener = Listener()
+with socket.create_connection(("127.0.0.1", listener.port)) as client:
+    client.sendall(b"over tcp")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.sendto(b"over udp", ("127.0.0.1", listener.port))
+until = time.monotonic() + 20
+while len(listener.heard) < 2 and time.monotonic() < until:
+    time.sleep(0.01)
+print(sorted(listener.heard))
+'''
+
+
+@unittest.skipUnless(os.name == 'nt', 'electron_windows.py runs on Windows only')
+class ListenerTests(CheckTest):
+    def test_it_hears_both_ways_when_udp_refuses_the_next_ports_of_the_system(self):
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', LISTEN_BESIDE_TAKEN_PORTS, str(DEV)],
+                                capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "[('tcp', b'over tcp'), ('udp', b'over udp')]")
+
+
 @unittest.skipUnless(os.name == 'nt', 'a job object is a part of Windows')
 class JobTests(CheckTest):
     """The job of electron_checks.py and electron_windows.py."""
