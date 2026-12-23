@@ -150,10 +150,19 @@ fn a_start_again_writes_above_the_files_of_the_earlier_start() {
 #[test]
 fn a_child_that_hangs_under_on_failure_is_dumped_ended_and_started_again() {
     let test = Test::new(120);
-    let modes = [("lock", "holdLock"), ("loop", "busyLoop")];
+    // The shell has a job of its own inside that of the guardian, and it never says that it is ready.
+    let modes = [
+        ("lock", "holdLock"),
+        ("loop", "busyLoop"),
+        ("shell", "holdLock"),
+    ];
     let children = modes.map(|(instance, mode)| {
         let mut entry = on_failure(entry(instance, &[mode], true));
         entry["heartbeatTimeoutMs"] = 3000.into();
+        if instance == "shell" {
+            entry["role"] = "shell".into();
+            entry["readyTimeoutMs"] = 3000.into();
+        }
         entry
     });
     let app = App::start(&test, children.into(), false);

@@ -290,12 +290,25 @@ impl Drop for ChildGuard {
     }
 }
 fn command() -> io::Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
+    Ok(command_of(&std::env::current_exe()?))
+}
+fn command_of(program: &std::path::Path) -> Command {
+    let mut command = Command::new(program);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    Ok(command)
+    command
+}
+/// Starts the program that stands in for one that is not ours, and lets go of it.
+fn start_another(args: &[String]) -> io::Result<()> {
+    let program = std::env::current_exe()?.with_file_name("test-third-party.exe");
+    let started = command_of(&program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    println!("started {}", started.id());
+    Ok(())
 }
 fn job_error(call: &str) -> io::Error {
     let error = io::Error::last_os_error();

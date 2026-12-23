@@ -338,6 +338,9 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
                     return send_failure(&connection, &sender, error);
                 }
             }
+            Some(Command::Start(args)) => {
+                crate::start_another(&args).map_err(|error| runtime(&error.to_string()))?
+            }
             Some(Command::Done) => done = true,
             None => {}
         }

@@ -13,6 +13,7 @@ mod restart;
 mod runtime;
 mod runtime_access;
 mod server;
+mod tree;
 use report::NotStarted;
 use runtime::Failure;
 use std::{ffi::OsString, io::Write, path::PathBuf};

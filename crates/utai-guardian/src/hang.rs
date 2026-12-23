@@ -292,6 +292,11 @@ impl Watched {
         self.dump.is_some()
     }
 
+    /// Whether a clone of it for a dump can be there: also one that was left to its thread can still have it.
+    pub fn may_be_cloned(&self) -> bool {
+        self.is_being_dumped() || self.is_held_by_its_dump()
+    }
+
     /// One look at its dump, `elapsed` after the one before. Once the dump is over this gives what became of it.
     pub fn dumped(
         &mut self,
