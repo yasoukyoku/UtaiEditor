@@ -211,6 +211,13 @@ impl Thread {
         assert!(refused.instead.is_none());
         editor.0 = before;
     }
+    /// What the job at the end of core gives.
+    fn last(&self) -> Result<(), Fault> {
+        match self.ask(Job::End).outcome {
+            Outcome::Ended(ended) => ended,
+            other => panic!("{other:?}"),
+        }
+    }
     /// Returns when the thread has given back all its files.
     fn end(self) {
         drop(self.jobs);
@@ -221,15 +228,19 @@ impl Thread {
 
 /// What another core does with the journal when the lock is given back the next time.
 type Meanwhile = Box<dyn FnOnce(&Path) + Send>;
+/// No cut works until the test or [`Script::meanwhile`] ends that.
+pub(crate) const STUCK: u32 = u32::MAX;
 
 /// What goes wrong with the files, and when.
 #[derive(Default)]
 pub(crate) struct Script {
     /// The next append writes so many bytes of the record and fails.
     pub append_fails_after: Option<usize>,
-    /// So many cuts fail and leave the file as it is, and so many flushes without anything to write.
+    /// So many cuts fail and leave the file as it is, and so many flushes without anything to write. A refused group is cut
+    /// again and again, so a test that needs it in the file says [`STUCK`].
     pub cuts_fail: u32,
     flushes_fail: u32,
+    /// From then on the cuts do not fail any more.
     pub meanwhile: Option<Meanwhile>,
     /// The next append says that it begins and waits until the test drops its end.
     pub append_waits: Option<Gate>,
@@ -281,6 +292,9 @@ impl Store for Disk {
         let meanwhile = {
             let mut script = self.script();
             script.claims += 1;
+            if script.meanwhile.is_some() {
+                script.cuts_fail = 0;
+            }
             script.meanwhile.take()
         };
         if let Some(meanwhile) = meanwhile {
@@ -501,7 +515,7 @@ fn the_growth_of_a_journal_counts_from_its_base_for_the_next_core_too() {
 fn a_group_that_cannot_be_recorded_is_refused_and_the_next_one_goes_on() {
     // A part of the record was written; nothing of it; all of it, but the flush failed.
     for written in [20, 0, usize::MAX] {
-        for cuts_fail in 0..=2 {
+        for cuts_fail in [0, 1, STUCK] {
             let root = Root::new();
             let (disk, script) = Disk::new(&root);
             let mut editor = Editor::default();
@@ -517,14 +531,15 @@ fn a_group_that_cannot_be_recorded_is_refused_and_the_next_one_goes_on() {
                 assert_eq!(root.read(), good);
             }
             // The file is read again, but the rest cannot be cut off now either.
-            if cuts_fail == 2 && written > 0 {
+            if cuts_fail == STUCK && written > 0 {
                 thread.refused(&mut editor, &[gain(-3.0)], &[MAPPED as u32]);
             }
+            script.lock().unwrap().cuts_fail = 0;
             thread.recorded(&mut editor, &[gain(-4.0)]);
             thread.recorded(&mut editor, &[gain(-5.0)]);
             let claims = match (cuts_fail, written) {
                 (0, _) => 1,
-                (2, 1..) => 3,
+                (STUCK, 1..) => 3,
                 _ => 2,
             };
             assert_eq!(script.lock().unwrap().claims, claims);
@@ -560,13 +575,101 @@ fn after_a_failed_append(
     {
         let mut script = script.lock().unwrap();
         script.append_fails_after = Some(usize::MAX);
-        script.cuts_fail = 1;
+        script.cuts_fail = STUCK;
         script.meanwhile = Some(Box::new(meanwhile));
     }
     let refused = thread.change(editor.append(&[gain(-1.0)])).unwrap_err();
     assert!(refused.instead.is_none());
     let failed = std::mem::replace(&mut editor.0, before);
     (root, thread, editor, failed)
+}
+
+#[test]
+fn a_group_that_was_refused_is_cut_off_also_if_no_job_comes_any_more() {
+    let root = Root::new();
+    let (disk, script) = Disk::new(&root);
+    let mut editor = Editor::default();
+    let thread = root.start_with(RUN, disk);
+    thread.open().unwrap();
+    thread.recorded(&mut editor, &[set_format(), add_track()]);
+    let good = root.read();
+    script.lock().unwrap().append_fails_after = Some(usize::MAX);
+    script.lock().unwrap().cuts_fail = STUCK;
+    thread.refused(&mut editor, &[gain(-1.0)], &[DISK_FULL as u32]);
+    assert!(root.read().len() > good.len());
+    script.lock().unwrap().cuts_fail = 1;
+    until(|| root.read() == good);
+    assert_eq!(script.lock().unwrap().cuts_fail, 0);
+    // The file was never given back for that.
+    assert_eq!(script.lock().unwrap().claims, 1);
+    // Core ends without a word, as it does when a user closes UtaiEditor today.
+    thread.end();
+    assert_eq!(root.document(), editor.0);
+}
+
+#[test]
+fn a_group_that_was_refused_is_cut_off_before_core_ends() {
+    // All of it is in the file, or a part, which the next core cuts off.
+    for (written, stays) in [(usize::MAX, 0), (20, 20)] {
+        let root = Root::new();
+        let (disk, script) = Disk::new(&root);
+        let mut editor = Editor::default();
+        let thread = root.start_with(RUN, disk);
+        thread.open().unwrap();
+        thread.recorded(&mut editor, &[set_format(), add_track()]);
+        let good = root.read();
+        script.lock().unwrap().append_fails_after = Some(written);
+        script.lock().unwrap().cuts_fail = STUCK;
+        thread.refused(&mut editor, &[gain(-1.0)], &[DISK_FULL as u32]);
+        assert!(root.read().len() > good.len());
+        {
+            // If core gives the file back for a moment, another core does not find the group in it any more.
+            let there = good.len() + stays;
+            let mut script = script.lock().unwrap();
+            script.cuts_fail = 0;
+            script.meanwhile = Some(Box::new(move |path| {
+                assert_eq!(fs::read(path).unwrap().len(), there);
+            }));
+        }
+        assert_eq!(thread.last(), Ok(()));
+        thread.end();
+        assert_eq!(root.read().len(), good.len() + stays);
+        assert!(root.read().starts_with(&good));
+        assert_eq!(root.document(), editor.0);
+    }
+
+    // It cannot be cut off now either, and core says so.
+    let (root, thread, _, failed) = after_a_failed_append(|_| {});
+    root.read_only("document.utai-journal", true);
+    let Err(Fault::CannotWrite { path, os_error: 5 }) = thread.last() else {
+        panic!("it was cut off");
+    };
+    assert_eq!(path, root.journal());
+    thread.end();
+    assert_eq!(root.document(), failed);
+    root.read_only("document.utai-journal", false);
+
+    // Another core has gone on behind it, so it stays, as the rest of the file does.
+    let (root, thread, _, _) = after_a_failed_append(another_core_goes_on);
+    let there = root.read();
+    assert_eq!(thread.last(), Ok(()));
+    thread.end();
+    assert!(root.read().starts_with(&there));
+    assert_eq!(root.document().revision(), 4);
+
+    // Without such a group the end does nothing.
+    let root = Root::new();
+    let (disk, script) = Disk::new(&root);
+    let mut editor = Editor::default();
+    let thread = root.start_with(RUN, disk);
+    thread.open().unwrap();
+    assert_eq!(thread.last(), Ok(()));
+    thread.recorded(&mut editor, &[set_format(), add_track()]);
+    let good = root.read();
+    assert_eq!(thread.last(), Ok(()));
+    assert_eq!(script.lock().unwrap().claims, 1);
+    thread.end();
+    assert_eq!(root.read(), good);
 }
 
 #[test]

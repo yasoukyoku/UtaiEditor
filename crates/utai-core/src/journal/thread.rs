@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -27,6 +30,9 @@ use windows_sys::Win32::Foundation::{
 pub(crate) const GROWTH: u64 = 4 << 20;
 /// A group that takes longer than this is logged.
 const SLOW: Duration = Duration::from_secs(1);
+/// How often the thread tries by itself to cut off a refused group. The next change can be hours away, and UtaiEditor can
+/// be closed before that without a word to core.
+const CUT_AGAIN: Duration = Duration::from_secs(1);
 
 pub(crate) enum Job {
     /// Opens the journal, at the start and again as long as there is no document.
@@ -39,6 +45,8 @@ pub(crate) enum Job {
     Begin(Arc<Document>),
     /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none.
     New,
+    /// The last job of a core that was asked to end: takes out of the journal what must not be there for the next one.
+    End,
 }
 
 /// Each job gets one, in the order of the jobs.
@@ -58,6 +66,8 @@ pub(crate) enum Outcome {
     New(Result<Arc<Document>, Fault>),
     /// For `Append` and `Begin`: the change is on the disk, or it was refused.
     Recorded(Result<(), Refused>),
+    /// For `End`: a failure means that a group that was refused can still be in the journal.
+    Ended(Result<(), Fault>),
 }
 
 #[derive(Debug)]
@@ -127,12 +137,23 @@ pub(crate) fn start(
                 failed: None,
                 was_there: false,
             };
-            for job in receive {
-                if !answer(journal.run(job)) {
-                    break;
+            loop {
+                let job = if journal.can_cut_refused() {
+                    receive.recv_timeout(CUT_AGAIN)
+                } else {
+                    receive.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+                match job {
+                    Ok(job) => {
+                        if !answer(journal.run(job)) {
+                            break;
+                        }
+                        // Only now, because nobody waits for it.
+                        journal.shorten();
+                    }
+                    Err(RecvTimeoutError::Timeout) => journal.cut_again(),
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
-                // Only now, because nobody waits for it.
-                journal.shorten();
             }
         })
         .map_err(links::thread_error)?;
@@ -217,6 +238,7 @@ impl<S: Store> Journal<S> {
             Job::Append(group, document) => Outcome::Recorded(self.append(&group, document)),
             #[cfg(any(test, feature = "diag"))]
             Job::Begin(document) => Outcome::Recorded(self.begin(document)),
+            Job::End => Outcome::Ended(self.end()),
         };
         Answer {
             outcome,
@@ -289,8 +311,13 @@ impl<S: Store> Journal<S> {
             return Ok(None);
         }
         let mut content = self.read()?;
-        if self.cut_refused(&content.header.document)? {
-            content = self.read()?;
+        if let Some(state) = &mut self.state {
+            if state.header.document != content.header.document {
+                // Nothing in it is ours to cut off, whatever it ends with.
+                state.refused = None;
+            } else if self.cut_refused()? {
+                content = self.read()?;
+            }
         }
         Ok(Some(Found { content, read_only }))
     }
@@ -301,11 +328,22 @@ impl<S: Store> Journal<S> {
         self.held(self.store.path(), waited, ok);
         read.map_err(|why| self.unusable(why))
     }
-    /// Cuts off a group that was refused if the journal of this document ends with it, and says if it did. The sender
-    /// was told that it is not recorded. If something stands behind it, another core took it for a good one.
-    fn cut_refused(&mut self, document: &str) -> Result<bool, Fault> {
+    /// Whether a group that was refused can be in the file, and the file is open.
+    fn can_cut_refused(&self) -> bool {
+        let state = self.state.as_ref();
+        state.is_some_and(|state| state.refused.is_some()) && self.store.end().is_some()
+    }
+    /// Tries the cut once more that failed. It takes the file as it is open, so no other core can have it meanwhile. The
+    /// doubt stays: the next change reads the file all the same.
+    fn cut_again(&mut self) {
+        if self.can_cut_refused() && self.cut_refused().is_ok() {
+            self.state().refused = None;
+        }
+    }
+    /// Cuts off a group that was refused if the open file ends with it, and says if it did. The sender was told that it is
+    /// not recorded. If something stands behind it, another core took it for a good one.
+    fn cut_refused(&mut self) -> Result<bool, Fault> {
         let Some(State {
-            header,
             refused: Some((end, line)),
             ..
         }) = &self.state
@@ -318,7 +356,7 @@ impl<S: Store> Journal<S> {
             .seek(SeekFrom::Start(*end))
             .and_then(|_| content.take(line.len() as u64 + 1).read_to_end(&mut rest));
         read.map_err(|error| self.unusable(error.into()))?;
-        if header.document != document || rest != *line {
+        if rest != *line {
             return Ok(false);
         }
         let cut = self.store.cut(*end);
@@ -537,6 +575,20 @@ impl<S: Store> Journal<S> {
         if self.trust().is_err_and(|refused| refused.instead.is_some()) {
             self.state = state;
         }
+    }
+
+    /// Whoever sent a group that was refused was told that it is not recorded, and the next core would take it for a good
+    /// one. Nothing else that is wrong with the file is touched: the next core has the time for it.
+    fn end(&mut self) -> Result<(), Fault> {
+        // Before the file is given back for a moment, in which another core could take the refused group for a good one.
+        self.cut_again();
+        let state = self.state.as_ref();
+        if state.is_some_and(|state| state.refused.is_some()) {
+            let until = Instant::now() + PATIENCE;
+            self.claim(until)?;
+            self.look(until)?;
+        }
+        Ok(())
     }
 
     /// Puts a journal that begins with this document in the place of the file. When the new one is there but could not
