@@ -163,31 +163,56 @@ child of the role `shell` that connects is Ready only when it sends
 `shell.ready`, which means that its main window is on the screen: a handshake
 says nothing about the web engine, which takes most of the time of such a start.
 The next child starts after Ready, actual process exit, or the readiness timeout
-measured immediately after the `proc.started` write. A timeout does not terminate
-the child. Start failures count as ended and the next entry is attempted.
+measured from the moment when the process runs, immediately after the `proc.started`
+write. A timeout does not terminate the child. Start failures count as ended and the
+next entry is attempted.
 
 One loop on the main thread supervises (`Supervision` in `src/runtime.rs`). The
-other threads tell it over one channel that a child is ready, that its process
-has exited, and what belongs to its end. One turn takes everything that happened,
-looks after the children, the processes below a shell and the error modes of the
-job if 500 ms have passed since the last look (`LOOK_EVERY`), and starts one child
-at most. Then the loop waits for the next event or the next thing that is due.
+other threads tell it over one channel that a process has been created, that a child
+is ready, that its process has exited, and what belongs to its end. One turn takes
+everything that happened, looks after the children, the processes below a shell and
+the error modes of the job if 500 ms have passed since the last look (`LOOK_EVERY`),
+and starts one child at most. Then the loop waits for the next event or the next
+thing that is due.
 `src/restart.rs` holds what does not need a process or a clock: which instance runs
 and which one starts next. The loop ends as soon as nothing runs and nothing is left
-to start, without waiting for its next look. The waiter thread of each child waits
-for its process and its output. The loop itself writes the crash records of an end and then
-`proc.ended`; after that the guardian lets go of the process. It also names the
-dump of a child that hangs and writes its record, trims the crash folder, ends a
-start that failed (up to five seconds) and checks the folder of the web engine
-before a shell starts. Every other start, look and end waits meanwhile, so a disk
-that does not answer holds up the whole supervision. An end also waits while the
+to start, without waiting for its next look. The loop itself writes the crash records
+of an end and then `proc.ended`; after that the guardian lets go of the process. It
+also names the dump of a child that hangs and writes its record, and trims the crash
+folder. Every other start, look and end waits meanwhile, so a disk that does not
+answer there holds up the whole supervision. An end also waits while the
 dump server trims the folder after the dump of a process that the guardian did
 not start. The server names the dump of a crash without holding up the loop.
 
-No failure of one child ends the loop. If the waiter thread cannot be started,
-the child is ended through its handle and the start has failed: `proc.startFailed`
-then follows its `proc.started`. If a waiter fails or panics, `proc.ended` has an
-`error`, and the process is ended if it still runs.
+Each start has a thread of its own, the waiter (`Start::run`). It checks the folder of
+the web engine before the start of a shell, opens the output files of the child,
+creates its process, hands that to the loop, and then waits for its end and its
+output. Windows can read much of a program before `CreateProcessW` returns: from a
+drive with 4 MB/s that alone took over two minutes (measured on Windows 11). So the
+loop never waits for a creation:
+
+- Only the loop lets a process run. The order of a start is `shell.runtimeAccess`,
+  the creation, `proc.started`, the first instruction of the process, and then its
+  first word on the pipe.
+- After 10 s of a creation `proc.creationDelayed` (warn) names the instance once, with its
+  `role` and `instance` and `elapsedMs`. Until then nothing in the log says what the
+  guardian waits for.
+- An instance whose process is being created counts as one that runs. It has no limit
+  and is not started again before its creation is over, so there are never two of it,
+  and at most as many creations are under way as the plan has entries. The next first
+  start waits for it; the restarts of other instances do not.
+- A dump holds up no creation, and no creation holds up a dump
+  ([crash-capture.md](crash-capture.md#limits)).
+- When the program is told to end (`Event::Quit`, which only tests send so far), the
+  loop returns at once and starts nothing more. A process whose creation ends after
+  that ends without having run, and nothing is written about it.
+- If the creation fails or its thread panics or cannot be started, there is no
+  `proc.started`, only `proc.startFailed`. That line follows a `proc.started` if
+  Windows does not let the created process run; it is ended then.
+
+No failure of one child ends the loop. If a waiter fails or panics while it waits for
+the end of its process, `proc.ended` has an `error`, and the process is ended if it
+still runs.
 
 A child with a link to the guardian (`connects`) has to send `session.heartbeat`
 (ADR-0028 item 3). Core sends it from its dispatch loop and the audio process
@@ -306,7 +331,7 @@ guardian then stops waiting for it: its waiter reports an end without a code, an
 `proc.ended` (error, `PROC_NOT_ENDING`) has no `exitCode` and no `endClass`. If the
 earlier end failed, the guardian tries it once more before that line. Such a
 child is never started again in this run, because the old process may still run.
-The guardian does not wait for it at its exit; closing the job is the last thing
+The guardian does not wait for it at its exit; the end of the job is the last thing
 that can end it. This sets no failure of the guardian.
 
 Starting again (ADR-0029 item 1). An entry with `restart: onFailure` is started
@@ -419,13 +444,20 @@ about), and `reason` (`noRoom` or `closed`), or `error` and its code. Such a mes
 is not sent again: a core that missed the `proc.ended` with an `error` of audio
 hears it only when it becomes ready once more.
 
-When all planned children have ended, the guardian closes the dump server, the pipe
-server and then the job, which ends their descendants; it does not wait for their
-end. It then writes `guardian.exiting` as the last line of its log and exits 0,
+When all planned children have ended, or the program is told to end, the guardian closes
+the dump server and the pipe server and then ends everything in the job, with the code
+1; it does not wait for that. Closing the job alone would not do: a thread that still
+creates a process holds it open until Windows returns. The guardian does not wait for
+such a thread either. It then writes `guardian.exiting` as the last line of its log and exits 0,
 or 1 if a child waiter failed. A guardian that fails before its first child writes
 `guardian.failed` if its log is open, says so in a window where somebody can see
 it ([report-window.md](report-window.md#a-guardian-that-could-not-start)), and
 exits 1 without that line.
+
+After `guardian.exiting` the process of the guardian is gone at once, unless Windows still
+creates a process for it. Then it stays until that call returns, which can take minutes
+with a slow drive. Nothing else of the program runs meanwhile, and UtaiEditor can be
+started again.
 
 The pipe exists before spawning. Hello admission requires the pipe client PID
 to match the hello PID, a still-running held child process with that PID and
@@ -504,7 +536,7 @@ clients are refused. RPC application errors include the English detail and an
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
-`proc.readyTimeout`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
+`proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
 `proc.notRestarted`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
@@ -517,8 +549,8 @@ mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events (`proc.*`) contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
-instance, call and OS error, and `proc.restarting` and `proc.notRestarted`,
-which are about an instance and not one of its processes,
+instance, call and OS error, and `proc.creationDelayed`, `proc.restarting` and
+`proc.notRestarted`, which are about an instance and not one of its processes,
 role, instance and their own fields. End events add `exitCode`, `exitCodeName`,
 `stdioLogPath` and `lastLogLines`, optional `endClass`, `dumpPath` and
 `noDumpReason` ([crash-capture.md](crash-capture.md#the-record)), and

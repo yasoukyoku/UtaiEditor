@@ -36,7 +36,7 @@ use utai_protocol::{
     types::{EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, Role},
 };
 use utai_supervise::{
-    Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped,
+    Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped, Suspended,
     environment::Environment, exit_code_name, exit_code_text,
 };
 
@@ -44,6 +44,8 @@ use utai_supervise::{
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How long a process that the guardian has ended may take to go, counted in looks. Then the guardian no longer waits for it.
 const NOT_ENDING: Duration = Duration::from_secs(10);
+/// How long the creation of a process lasts before the log names it.
+const SLOW_CREATION: Duration = Duration::from_secs(10);
 /// How long the next start of a shell waits for the processes that the last one left running to go.
 const LEFT_WAIT: Duration = Duration::from_secs(5);
 /// How often it looks whether they have gone.
@@ -79,9 +81,13 @@ fn os_error(call: &'static str, e: &io::Error) -> utai_supervise::Error {
 pub fn io_error(call: &'static str, e: io::Error) -> ErrorObject {
     call_error(os_error(call, &e))
 }
-/// What the other threads tell the supervision loop. Each event carries the record of its process, so a late one cannot be
+/// What the other threads tell the supervision loop. An event of a process carries its record, so a late one cannot be
 /// taken for one of another process.
 pub enum Event {
+    /// Before the start of a shell.
+    AccessChecked(CheckedAccess),
+    /// The process of the instance at this place in the plan has been created, or could not be.
+    Created(usize, utai_supervise::Result<Box<Created>>),
     /// The child is ready.
     Ready(Arc<Record>),
     /// The process has ended. What it left can still be on its way.
@@ -90,6 +96,9 @@ pub enum Event {
     Ended(Arc<Record>, Box<Ended>),
     /// The dump of the process, which hung, is over.
     Dumped(Arc<Record>),
+    /// The program ends. The loop returns at once, and what still runs ends with the job.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only a test says it so far"))]
+    Quit,
 }
 #[derive(Default)]
 pub struct State {
@@ -325,16 +334,38 @@ fn child_environment(
         .extend(entry.env.iter().map(|(n, v)| (n.into(), v.into())));
     env
 }
-/// Windows lets the sandboxed processes of the web engine read its folder only with a grant (ADR-0015 item 10). Without one
-/// the engine may still run, depending on its version and on Windows, so the shell is started in any case.
-fn check_runtime_access(shared: &Shared, folder: &std::path::Path) {
+/// The access to the folder of the web engine, which a shell needs. Windows lets the sandboxed processes of the engine read
+/// it only with a grant (ADR-0015 item 10). Without one the engine may still run, depending on its version and on Windows,
+/// so the shell is started in any case.
+pub struct CheckedAccess {
+    folder: PathBuf,
+    access: runtime_access::Access,
+    elapsed: Duration,
+}
+/// Reads every entry of the folder beside this shell and grants what is missing. `None`: there is no such folder.
+fn check_runtime_access(shell: &Path) -> Option<CheckedAccess> {
+    let folder = shell.parent()?.join("webview2");
+    if !folder.is_dir() {
+        return None;
+    }
     let begun = Instant::now();
-    let access = runtime_access::ensure(folder);
+    Some(CheckedAccess {
+        access: runtime_access::ensure(&folder),
+        elapsed: begun.elapsed(),
+        folder,
+    })
+}
+fn log_runtime_access(shared: &Shared, checked: &CheckedAccess) {
+    let CheckedAccess {
+        folder,
+        access,
+        elapsed,
+    } = checked;
     shared.log(
         Level::Info,
         "shell.runtimeAccess",
         "The access to the folder of the web engine was checked.",
-        json!({"folder":folder,"entries":access.entries,"granted":access.granted,"failed":access.failures.len(),"elapsedMs":begun.elapsed().as_millis() as u64}),
+        json!({"folder":folder,"entries":access.entries,"granted":access.granted,"failed":access.failures.len(),"elapsedMs":elapsed.as_millis() as u64}),
         None,
     );
     if let Some(first) = access.failures.first() {
@@ -527,7 +558,11 @@ type EndLeft = fn(&Job) -> utai_supervise::Result<()>;
 
 /// What a test can replace.
 struct Hooks {
-    start_waiter: StartWaiter,
+    start_thread: StartThread,
+    create: Create,
+    slow_creation: Duration,
+    let_run: LetRun,
+    wait: Wait,
     write_dump: WriteDump,
     /// How long the dump of a process that hangs may take.
     dump_limit: Duration,
@@ -547,7 +582,11 @@ struct Hooks {
 impl Default for Hooks {
     fn default() -> Self {
         Self {
-            start_waiter,
+            start_thread: Start::on_a_thread,
+            create: Arc::new(Job::create),
+            slow_creation: SLOW_CREATION,
+            let_run: Suspended::run,
+            wait: wait_for_end,
             #[cfg(not(test))]
             write_dump: Arc::new(Process::write_dump),
             // In a test it waits for the turn of DbgHelp in the test program.
@@ -570,9 +609,9 @@ impl Default for Hooks {
     }
 }
 
-/// Starts the planned children and waits until each has ended. The pipe server and the job live only in here. When this
-/// returns, every link is closed and counted, and the job is closed, which ends what the children left running. An error
-/// means that no child was started.
+/// Starts the planned children and waits until each has ended, or until the program ends. The pipe server lives only in
+/// here. When this returns, every link is closed and counted, and everything in the job has been ended. An error means that
+/// no child was started.
 fn supervise(
     options: &Options,
     shared: &Arc<Shared>,
@@ -587,7 +626,7 @@ fn supervise(
         .set(sender)
         .expect("a guardian has one supervision loop");
     let job = Arc::new(Job::new().map_err(call_error)?);
-    let _server = Server::start(&options.run, shared.clone(), job.clone())?;
+    let server = Server::start(&options.run, shared.clone(), job.clone())?;
     let temp = options.app_root.join("data").join("temp");
     let live = clear_sockets(&temp, shared);
     let folder = options.app_root.join("logs").join("crash");
@@ -612,22 +651,42 @@ fn supervise(
         instances,
         news,
         plan,
+        creations: Vec::new(),
         children: Vec::new(),
         left: Vec::new(),
         let_go: Vec::new(),
         error_modes: Keeper::default(),
-        start_waiter: hooks.start_waiter,
+        start_thread: hooks.start_thread,
+        create: hooks.create,
+        slow_creation: hooks.slow_creation,
+        let_run: hooks.let_run,
+        wait: hooks.wait,
         end_hung: hooks.end_hung,
         is_stopped: hooks.is_stopped,
         not_ending: hooks.not_ending,
         end_left: hooks.end_left,
         left_wait: hooks.left_wait,
         looks: hooks.looks,
+        quits: false,
         begun: Instant::now(),
         looked: Duration::ZERO,
     };
     supervision.run(&events);
+    drop(channel);
+    drop(server);
+    // Not only closed: a thread that still creates a process holds the job open, as long as Windows takes for that.
+    if let Err(error) = job.terminate(1) {
+        shared.failed_call(call_error(error));
+    }
     Ok(())
+}
+
+/// The process of an instance that is being created.
+struct Creation {
+    place: usize,
+    since: Duration,
+    /// The log has named it.
+    named: bool,
 }
 
 /// A child whose end is not finished yet.
@@ -665,15 +724,15 @@ struct Left {
     until: Duration,
 }
 
-/// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. The waiter
-/// of each child waits for its process and its output and tells the loop what it found. What the loop does itself holds up
-/// everything else meanwhile: it names the dumps of hangs, writes the crash records and trims their folder, ends a start
-/// that failed (up to five seconds), and checks the folder of the web engine before a shell starts. An end also waits while
-/// the dump server trims the folder after the dump of a process that the guardian did not start.
+/// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. Each start
+/// has a thread of its own, the waiter, which creates the process, waits for it and for its output, and tells the loop what
+/// it found. What the loop does itself holds up everything else meanwhile: it names the dumps of hangs, and writes the crash
+/// records and trims their folder. An end also waits while the dump server trims the folder after the dump of a process that
+/// the guardian did not start.
 struct Supervision<'a> {
     options: &'a Options,
     shared: &'a Arc<Shared>,
-    job: &'a Job,
+    job: &'a Arc<Job>,
     channel: Option<&'a Channel>,
     crashes: &'a Crashes,
     outside: Outside,
@@ -681,19 +740,26 @@ struct Supervision<'a> {
     instances: Instances,
     /// What core hears.
     news: News,
+    creations: Vec<Creation>,
     children: Vec<Running>,
     left: Vec<Left>,
     /// The jobs of the shells that exited cleanly. What still runs in one ends when it is closed, so they are kept until the
     /// loop ends.
     let_go: Vec<Job>,
     error_modes: Keeper,
-    start_waiter: StartWaiter,
+    start_thread: StartThread,
+    create: Create,
+    slow_creation: Duration,
+    let_run: LetRun,
+    wait: Wait,
     end_hung: EndHung,
     is_stopped: IsStopped,
     not_ending: Duration,
     end_left: EndLeft,
     left_wait: Duration,
     looks: Arc<AtomicUsize>,
+    /// The program ends, so no process may begin to run any more.
+    quits: bool,
     /// The times that `instances` gets count from here.
     begun: Instant,
     /// When the last look began.
@@ -701,13 +767,16 @@ struct Supervision<'a> {
 }
 
 impl Supervision<'_> {
-    /// No failure of one child ends this: it returns when nothing runs and nothing is left to start.
+    /// No failure of one child ends this: it returns when nothing runs and nothing is left to start, or when the program ends.
     fn run(mut self, events: &Receiver<Event>) {
         let mut next_look = LOOK_EVERY;
         loop {
             // One turn: everything that happened, then a look, then one start at most.
             while let Ok(event) = events.try_recv() {
                 self.take(event);
+            }
+            if self.quits {
+                return;
             }
             if self.begun.elapsed() >= next_look {
                 self.look();
@@ -720,7 +789,6 @@ impl Supervision<'_> {
             let now = self.begun.elapsed();
             self.wait_for_what_is_left(now);
             if let Some(place) = self.instances.due(now) {
-                self.before_start(place);
                 self.start(place);
             }
             // Also right after the last end or a failed last start of this turn.
@@ -734,24 +802,21 @@ impl Supervision<'_> {
     }
 
     fn take(&mut self, event: Event) {
-        let (Event::Ready(record)
-        | Event::Exited(record)
-        | Event::Ended(record, _)
-        | Event::Dumped(record)) = &event;
-        // A session can become ready while the end of its process is being finished.
-        let Some(at) = self
-            .children
-            .iter()
-            .position(|child| Arc::ptr_eq(&child.record, record))
-        else {
-            return;
-        };
         match event {
-            Event::Ready(_) => {
+            Event::AccessChecked(checked) => log_runtime_access(self.shared, &checked),
+            Event::Created(place, created) => self.created(place, created),
+            Event::Quit => self.quits = true,
+            Event::Ready(record) => {
+                let Some(at) = self.child_of(&record) else {
+                    return;
+                };
                 self.instances.released(self.children[at].place);
                 self.tell_state(at);
             }
-            Event::Exited(_) => {
+            Event::Exited(record) => {
+                let Some(at) = self.child_of(&record) else {
+                    return;
+                };
                 let child = &mut self.children[at];
                 child.exited = true;
                 self.instances.released(child.place);
@@ -767,7 +832,10 @@ impl Supervision<'_> {
                     self.take_what_is_left(place, &record, tree, true);
                 }
             }
-            Event::Ended(_, end) => {
+            Event::Ended(record, end) => {
+                let Some(at) = self.child_of(&record) else {
+                    return;
+                };
                 let child = &mut self.children[at];
                 if child.watched.as_ref().is_some_and(Watched::is_being_dumped) {
                     child.ended = Some(*end);
@@ -776,8 +844,20 @@ impl Supervision<'_> {
                 let child = self.children.remove(at);
                 self.end(child, *end);
             }
-            Event::Dumped(_) => self.dumped(at, Duration::ZERO),
+            Event::Dumped(record) => {
+                if let Some(at) = self.child_of(&record) {
+                    self.dumped(at, Duration::ZERO);
+                }
+            }
         }
+    }
+
+    /// `None` if the end of this process is finished, or its start failed. Its threads can still tell something then: a
+    /// session can become ready while the end of its process is being finished.
+    fn child_of(&self, record: &Arc<Record>) -> Option<usize> {
+        self.children
+            .iter()
+            .position(|child| Arc::ptr_eq(&child.record, record))
     }
 
     /// Looks after the heartbeats of the children, their dumps and the error modes of all processes in the job, and writes
@@ -836,6 +916,24 @@ impl Supervision<'_> {
         }
         for at in 0..self.children.len() {
             self.end_hung(at, elapsed);
+        }
+        self.name_creations(self.slow_creation);
+    }
+
+    /// Names each process once whose creation has lasted that long. Until it is created nothing else in the log tells of it.
+    fn name_creations(&mut self, lasted: Duration) {
+        let now = self.begun.elapsed();
+        for creation in &mut self.creations {
+            let elapsed = now.saturating_sub(creation.since);
+            if creation.named || elapsed < lasted {
+                continue;
+            }
+            creation.named = true;
+            let entry = &self.plan[creation.place].0;
+            let msg = "The process of the child has not been created yet.";
+            let fields = json!({"role": entry.role, "instance": entry.instance, "elapsedMs": elapsed.as_millis() as u64});
+            self.shared
+                .log(Level::Warn, "proc.creationDelayed", msg, fields, None);
         }
     }
 
@@ -1020,16 +1118,7 @@ impl Supervision<'_> {
         tell(self.shared, &self.children, place, messages);
     }
 
-    /// Grants a shell the access to the folder of its web engine, a walk of a whole folder.
-    fn before_start(&self, place: usize) {
-        let (entry, exe) = &self.plan[place];
-        let parent = exe.parent().expect("checked before the first start");
-        let folder = parent.join("webview2");
-        if entry.role.0 == "shell" && folder.is_dir() {
-            check_runtime_access(self.shared, &folder);
-        }
-    }
-
+    /// Begins a start. The rest of it happens on its thread, which hands the process to [`Self::created`].
     fn start(&mut self, place: usize) {
         let (entry, exe) = self.plan[place].clone();
         let (options, shared) = (self.options, self.shared);
@@ -1039,11 +1128,6 @@ impl Supervision<'_> {
             .and_then(|channel| Some((channel.socket()?, channel.uptime())));
         let (socket, uptime) = channel.unzip();
         let environment = child_environment(options, &entry, parent, shared.diag, socket);
-        let is_shell = entry.role.0 == Role::SHELL;
-        let tree = match is_shell.then(Tree::new).transpose() {
-            Ok(tree) => tree,
-            Err(error) => return self.not_started(place, &entry, None, &error),
-        };
         let spec = Spawn {
             args: entry.args.iter().map(Into::into).collect(),
             current_dir: options.app_root.clone(),
@@ -1055,12 +1139,44 @@ impl Supervision<'_> {
             run: options.run.to_string(),
             exe,
         };
-        let inner = tree.as_ref().map(|tree| &tree.job);
-        let (child, suspended) = match self.job.create(&spec, inner) {
-            Ok((child, suspended)) => (Arc::new(child), suspended),
-            Err(error) => return self.not_started(place, &entry, None, &error),
+        self.instances.creating(place);
+        let started = (self.start_thread)(Start {
+            place,
+            entry,
+            spec,
+            server: uptime,
+            job: self.job.clone(),
+            shared: shared.clone(),
+            create: self.create.clone(),
+            wait: self.wait,
+        });
+        match started {
+            Ok(()) => self.creations.push(Creation {
+                place,
+                since: self.begun.elapsed(),
+                named: false,
+            }),
+            Err(error) => self.not_started(place, &os_error("start waiter thread", &error)),
+        }
+    }
+
+    /// Lets the process of a start run, which only this does, or finishes a start that failed.
+    fn created(&mut self, place: usize, created: utai_supervise::Result<Box<Created>>) {
+        self.creations.retain(|creation| creation.place != place);
+        if self.quits {
+            // The process ends here, and never runs.
+            return;
+        }
+        let Created {
+            record,
+            child,
+            suspended,
+            tree,
+        } = match created {
+            Ok(created) => *created,
+            Err(error) => return self.not_started(place, &error),
         };
-        let record = Arc::new(Record::new(entry.clone(), child.process.clone(), uptime));
+        let shared = self.shared;
         let mut fields = record.fields();
         fields["crashChannel"] = record.server.is_some().into();
         // Before the process runs, so that its first word on the pipe finds its identity held.
@@ -1072,24 +1188,18 @@ impl Supervision<'_> {
         let msg = "The child process started.";
         shared.log(Level::Info, "proc.started", msg, fields, None);
         drop(records);
-        let started = self.begun.elapsed();
-        if let Err(error) = suspended.run() {
-            return self.not_started(place, &entry, Some(record), &error);
+        if let Err(error) = (self.let_run)(suspended) {
+            record.set_ended();
+            shared.forget(&record);
+            return self.not_started(place, &error);
         }
-        if let Err(error) = (self.start_waiter)(&child, &record, shared) {
-            // Nobody would see its end.
-            let error = record
-                .process
-                .undo_start(os_error("start waiter thread", &error));
-            return self.not_started(place, &entry, Some(record), &error);
-        }
-        self.instances.started(
-            place,
-            started + Duration::from_millis(entry.ready_timeout_ms),
-        );
+        let entry = &record.entry;
+        let limit = Duration::from_millis(entry.ready_timeout_ms);
+        self.instances.started(place, self.begun.elapsed() + limit);
         if !entry.connects {
             record.ready(shared);
         }
+        let watched = entry.connects.then(|| Watched::new(entry));
         let started = self.news.started(place, record.started());
         self.children.push(Running {
             place,
@@ -1097,7 +1207,7 @@ impl Supervision<'_> {
             child,
             tree,
             exited: false,
-            watched: entry.connects.then(|| Watched::new(&entry)),
+            watched,
             hangs: Vec::new(),
             ended: None,
             ended_by_watch: false,
@@ -1108,20 +1218,11 @@ impl Supervision<'_> {
         self.tell(place, &started);
     }
 
-    fn not_started(
-        &mut self,
-        place: usize,
-        entry: &Entry,
-        registered: Option<Arc<Record>>,
-        error: &utai_supervise::Error,
-    ) {
-        if let Some(record) = registered {
-            record.set_ended();
-            self.shared.forget(&record);
-        }
+    fn not_started(&mut self, place: usize, error: &utai_supervise::Error) {
+        let entry = self.plan[place].0.clone();
         self.shared.log(Level::Error,"proc.startFailed","The child could not be started.",json!({"role":entry.role,"instance":entry.instance,"call":error.call,"os_error":error.os_error,"detail":error.to_string()}),Some(ErrorCode::ProcStartFailed.as_str()));
-        let own = start_error(entry, error);
-        let next = self.decide(place, entry, &restart::End::StartFailed, false, Some(own));
+        let own = start_error(&entry, error);
+        let next = self.decide(place, &entry, &restart::End::StartFailed, false, Some(own));
         let said = self.news.ended(place, None, next);
         self.tell(place, &said);
     }
@@ -1424,39 +1525,100 @@ pub struct Ended {
     requests: Vec<Request>,
 }
 
-/// Starts the thread that waits for one child. A test can take another one.
-type StartWaiter = fn(&Arc<Child>, &Arc<Record>, &Arc<Shared>) -> io::Result<()>;
-
-fn start_waiter(child: &Arc<Child>, record: &Arc<Record>, shared: &Arc<Shared>) -> io::Result<()> {
-    start_waiter_with(wait_for_end, child, record, shared)
+/// A process that has been created and has not run yet. If this is dropped, it ends and never runs.
+pub struct Created {
+    record: Arc<Record>,
+    child: Arc<Child>,
+    suspended: Suspended,
+    /// The job of a shell.
+    tree: Option<Tree>,
 }
 
-/// The loop hears of the end in any case, also when the waiter panics. Telling it is the last thing that the waiter does, so
-/// nobody needs to wait for its thread.
-fn start_waiter_with(
-    wait: fn(&Child, &Arc<Record>, &Shared) -> Ended,
-    child: &Arc<Child>,
-    record: &Arc<Record>,
-    shared: &Arc<Shared>,
-) -> io::Result<()> {
-    let (child, record, shared) = (child.clone(), record.clone(), shared.clone());
-    let waiter = thread::Builder::new()
-        .name("child waiter".into())
-        .spawn(move || {
-            let waited = catch_unwind(AssertUnwindSafe(|| wait(&child, &record, &shared)));
-            let ended = waited.unwrap_or_else(|_| {
-                let error = os_error("child waiter", &io::Error::other("it panicked"));
-                Ended {
-                    report: child.report(Err(error), |_| false),
-                    served: false,
-                    // What the server has already taken gets its record. Only a dump that is being named is still
-                    // waited for, so that its name and the record agree; the naming does not need the loop.
-                    requests: record.requests.take(Instant::now()),
+/// One start of a child, as its thread, the waiter, gets it.
+struct Start {
+    place: usize,
+    entry: Entry,
+    spec: Spawn,
+    /// The dump server of which the child is told.
+    server: Option<Arc<Uptime>>,
+    job: Arc<Job>,
+    shared: Arc<Shared>,
+    create: Create,
+    wait: Wait,
+}
+
+/// Starts the thread of a start. A test can take another one, and so for the next three.
+type StartThread = fn(Start) -> io::Result<()>;
+/// Creates the process of a child.
+type Create = Arc<
+    dyn Fn(&Job, &Spawn, Option<&Job>) -> utai_supervise::Result<(Child, Suspended)> + Send + Sync,
+>;
+/// Lets the process of a child run. If it does not, the process ends and never runs.
+type LetRun = fn(Suspended) -> utai_supervise::Result<()>;
+/// Waits for the end of a child.
+type Wait = fn(&Child, &Arc<Record>, &Shared) -> Ended;
+
+impl Start {
+    /// Windows can read the whole program before it has created the process, which takes minutes from a slow drive, and the
+    /// folder of the web engine is a walk over many files. The loop waits for neither.
+    fn on_a_thread(self) -> io::Result<()> {
+        let waiter = thread::Builder::new().name("child waiter".into());
+        waiter.spawn(move || self.run()).map(drop)
+    }
+
+    /// The loop hears of the process and of its end in any case, also when this panics. Telling it is the last thing that
+    /// this does, so nobody needs to wait for its thread. It writes nothing into the log, so that no line can follow the last
+    /// one of the guardian.
+    fn run(self) {
+        let Self {
+            place,
+            entry,
+            spec,
+            server,
+            job,
+            shared,
+            create,
+            wait,
+        } = self;
+        let created = catch_unwind(AssertUnwindSafe(|| {
+            let mut tree = None;
+            if entry.role.0 == Role::SHELL {
+                if let Some(checked) = check_runtime_access(&spec.exe) {
+                    shared.tell(Event::AccessChecked(checked));
                 }
-            });
-            shared.tell(Event::Ended(record, Box::new(ended)));
+                tree = Some(Tree::new()?);
+            }
+            let (child, suspended) = create(&job, &spec, tree.as_ref().map(|tree| &tree.job))?;
+            let child = Arc::new(child);
+            Ok(Box::new(Created {
+                record: Arc::new(Record::new(entry, child.process.clone(), server)),
+                child,
+                suspended,
+                tree,
+            }))
+        }));
+        let panicked = |_| Err(os_error("create child", &io::Error::other("it panicked")));
+        let created = created.unwrap_or_else(panicked);
+        let waits = created.as_ref().ok();
+        let waits = waits.map(|created| (created.child.clone(), created.record.clone()));
+        // Once the loop has ended, nobody takes the process, and it ends in here.
+        shared.tell(Event::Created(place, created));
+        let Some((child, record)) = waits else {
+            return;
+        };
+        let waited = catch_unwind(AssertUnwindSafe(|| wait(&child, &record, &shared)));
+        let ended = waited.unwrap_or_else(|_| {
+            let error = os_error("child waiter", &io::Error::other("it panicked"));
+            Ended {
+                report: child.report(Err(error), |_| false),
+                served: false,
+                // What the server has already taken gets its record. Only a dump that is being named is still
+                // waited for, so that its name and the record agree; the naming does not need the loop.
+                requests: record.requests.take(Instant::now()),
+            }
         });
-    waiter.map(drop)
+        shared.tell(Event::Ended(record, Box::new(ended)));
+    }
 }
 
 /// Waits for the end of one child and for what comes after it. It writes nothing into the log, so that the lines of an
@@ -1614,27 +1776,21 @@ mod tests {
     #[test]
     fn a_child_without_a_waiter_is_ended_and_the_others_live_on() {
         static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
-        let without_two: StartWaiter = |child, record, shared| {
-            STARTED.lock().unwrap().push(record.clone());
-            match record.entry.instance.as_str() {
+        let hooks = Hooks {
+            start_thread: |start| match start.entry.instance.as_str() {
                 "refused" => Err(io::Error::from_raw_os_error(8)),
-                "broken" => {
+                _ => start.on_a_thread(),
+            },
+            wait: |child, record, shared| {
+                STARTED.lock().unwrap().push(record.clone());
+                if record.entry.instance == "broken" {
                     // The dump server has accepted a request of it, whose dump never came.
-                    let process = &record.process;
-                    let asked = Announcement {
-                        trigger: Trigger::CrashHandler,
-                        pid: process.pid(),
-                        thread_id: 1,
-                        process_start_time: process.process_start_time().parse().unwrap(),
-                        request_time: filetime(std::time::SystemTime::now()),
-                        exception_code: 0xC000_0005,
-                    };
-                    record.requests.accept(asked, String::new()).unwrap();
-                    let wait = |_: &Child, _: &Arc<Record>, _: &Shared| panic!("the test panicked");
-                    start_waiter_with(wait, child, record, shared)
+                    crashed(record);
+                    panic!("the test panicked");
                 }
-                _ => start_waiter(child, record, shared),
-            }
+                wait_for_end(child, record, shared)
+            },
+            ..Hooks::default()
         };
         let (folder, run, shared) = shared(LOG_ROTATION_BYTES);
         fs::create_dir(folder.join("logs")).unwrap();
@@ -1667,10 +1823,6 @@ mod tests {
         };
         let supervising = thread::spawn({
             let shared = shared.clone();
-            let hooks = Hooks {
-                start_waiter: without_two,
-                ..Hooks::default()
-            };
             move || supervise(&options, &shared, plan, hooks)
         });
         let about = |event: &str, instance: &str| {
@@ -1686,7 +1838,10 @@ mod tests {
         let refused = about("proc.startFailed", "refused").unwrap();
         assert_eq!(refused["f"]["call"], "start waiter thread");
         assert_eq!(refused["f"]["os_error"], 8);
-        assert_eq!(about("proc.ended", "refused"), None);
+        // It has no process at all.
+        for event in ["proc.started", "proc.ended"] {
+            assert_eq!(about(event, "refused"), None, "{event}");
+        }
         let broken = until("no end of the broken child", || {
             about("proc.ended", "broken")
         });
@@ -1704,15 +1859,12 @@ mod tests {
         assert_eq!(stays["f"]["reason"], "unknown");
         assert_eq!(stays["f"]["error"]["params"], json!({"component": "test"}));
         let started = std::mem::take(&mut *STARTED.lock().unwrap());
-        assert_eq!(started.len(), 4);
-        let unwatched = ["refused", "broken"];
+        assert_eq!(started.len(), 3);
         let unwatched = started
             .iter()
-            .filter(|record| unwatched.contains(&record.entry.instance.as_str()));
-        for record in unwatched {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            assert!(record.process.wait_until(deadline).unwrap());
-        }
+            .find(|record| record.entry.instance == "broken");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(unwatched.unwrap().process.wait_until(deadline).unwrap());
         // Its waiter panicked, and still the request that it had is in a record.
         let crash = folder.join("logs").join("crash");
         let records: Vec<_> = fs::read_dir(crash)
@@ -1743,16 +1895,14 @@ mod tests {
         // A waiter failed, and a start that failed alone is none of these.
         assert!(shared.failed.load(Ordering::Acquire));
         assert!(shared.records.lock().unwrap().is_empty());
-        // What a late session says changes nothing once the start failed or the end is written: neither the one that never
-        // started nor the broken one was ready, and the others were.
+        // What a late session says changes nothing once the end is written: the broken one was never ready, and the others
+        // were.
         for record in &started {
             record.ready(&shared);
             record.not_ready_in_time(&shared);
         }
-        for instance in ["refused", "broken"] {
-            assert_eq!(about("proc.ready", instance), None, "{instance}");
-        }
-        for instance in ["first", "refused", "broken", "last"] {
+        assert_eq!(about("proc.ready", "broken"), None);
+        for instance in ["first", "broken", "last"] {
             assert_eq!(about("proc.readyTimeout", instance), None, "{instance}");
         }
         drop((started, shared));
@@ -2007,6 +2157,16 @@ mod tests {
             let lines = self.lines().into_iter();
             lines.filter(|line| line["evt"] == event).collect()
         }
+        /// Waits until this instance runs and is ready.
+        fn record_of(&self, instance: &str) -> Arc<Record> {
+            until(&format!("{instance} is not ready"), || {
+                let records = self.shared.records.lock().unwrap().clone();
+                let mut records = records.into_iter();
+                let record = records.find(|one| one.entry.instance == instance)?;
+                let ready = record.state.lock().unwrap().ready;
+                ready.then_some(record)
+            })
+        }
     }
 
     #[test]
@@ -2101,8 +2261,8 @@ mod tests {
                 // No restart counts against the budget, as if every start had taken long.
                 restart_window: Duration::ZERO,
                 // The first six run. From then on every start fails.
-                start_waiter: |child, record, shared| match STARTS.fetch_add(1, Ordering::Relaxed) {
-                    0..6 => start_waiter(child, record, shared),
+                start_thread: |start| match STARTS.fetch_add(1, Ordering::Relaxed) {
+                    0..6 => start.on_a_thread(),
                     _ => Err(io::Error::from_raw_os_error(8)),
                 },
                 ..Hooks::default()
@@ -2151,9 +2311,9 @@ mod tests {
             // As if a debugger held it, which never answers.
             end_hung: |_| Ok(()),
             not_ending: Duration::from_secs(1),
-            start_waiter: |child, record, shared| {
+            wait: |child, record, shared| {
                 STARTED.lock().unwrap().push(record.clone());
-                start_waiter(child, record, shared)
+                wait_for_end(child, record, shared)
             },
             ..Hooks::default()
         };
@@ -2176,22 +2336,15 @@ mod tests {
         });
         assert!(!child.shared.failed.load(Ordering::Acquire));
         assert_eq!(child.all("proc.started").len(), 1);
-        let started = std::mem::take(&mut *STARTED.lock().unwrap());
-        let process = &started[0].process;
-        assert!(process.wait_until(Instant::now() + LONG).unwrap());
+        let started = STARTED.lock().unwrap().remove(0);
+        let deadline = Instant::now() + LONG;
+        assert!(started.process.wait_until(deadline).unwrap());
         drop(started);
         child.end();
     }
 
     #[test]
     fn a_child_whose_end_failed_is_ended_once_more_when_it_is_given_up() {
-        use windows_sys::Win32::{
-            Foundation::{CloseHandle, WAIT_OBJECT_0},
-            System::Threading::{
-                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-                PROCESS_SYNCHRONIZE, WaitForSingleObject,
-            },
-        };
         static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
         let hooks = Hooks {
             write_dump: whole_dumps(),
@@ -2204,44 +2357,287 @@ mod tests {
                 })
             },
             not_ending: Duration::from_secs(1),
-            start_waiter: |child, record, shared| {
+            wait: |child, record, shared| {
                 STARTED.lock().unwrap().push(record.clone());
-                start_waiter(child, record, shared)
+                wait_for_end(child, record, shared)
             },
             ..Hooks::default()
         };
-        let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
+        // The other one keeps the loop going, whose end would end the child as well.
+        let more = json!({"restart": "onFailure"});
+        let child = Supervised::before(hooks, "silent\n", more, &["other"]);
+        let other = child.record_of("other");
         child.until("proc.notEnding");
-        let started = std::mem::take(&mut *STARTED.lock().unwrap());
-        // A handle of its own, which keeps the exit code after the job is closed. The record holds the process, so the pid is
-        // still its own.
-        // SAFETY: Plain flags and a pid.
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                started[0].process.pid(),
-            )
-        };
-        assert!(!handle.is_null(), "OpenProcess");
         child.until("proc.ended");
-        // Once the loop is over, the job is closed, which would end it as well.
+        let started = STARTED.lock().unwrap().remove(0);
+        let deadline = Instant::now() + LONG;
+        assert!(started.process.wait_until(deadline).unwrap());
+        assert_eq!(started.process.exit_code().unwrap(), Some(1));
+        assert!(!child.supervising.is_finished());
+        other.process.terminate(7).unwrap();
+        drop((started, other));
+        child.end();
+    }
+
+    /// The creation of the process of one instance, which waits for the test as it would for a slow drive.
+    struct Held {
+        /// One word for each creation that has begun.
+        begun: Receiver<()>,
+        /// Without this no creation waits any more.
+        release: mpsc::Sender<()>,
+        /// The processes that then came of it.
+        created: Receiver<Result<Arc<Process>, String>>,
+    }
+    fn held(instance: &'static str) -> (Create, Held) {
+        let (begins, begun) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (tells, created) = mpsc::channel();
+        let ends = Mutex::new((begins, released, tells));
+        let create = move |job: &Job, spec: &Spawn, inner: Option<&Job>| {
+            if spec.instance != instance {
+                return job.create(spec, inner);
+            }
+            let (begins, released, tells) = &*ends.lock().unwrap();
+            let _ = begins.send(());
+            let _ = released.recv_timeout(LONG);
+            let created = job.create(spec, inner);
+            let process = created.as_ref().map(|(child, _)| child.process.clone());
+            let _ = tells.send(process.map_err(ToString::to_string));
+            created
+        };
+        let held = Held {
+            begun,
+            release,
+            created,
+        };
+        (Arc::new(create), held)
+    }
+
+    #[test]
+    fn a_child_is_found_to_hang_and_to_beat_again_while_the_process_of_another_one_is_created() {
+        assert_eq!(Hooks::default().slow_creation, Duration::from_secs(10));
+        let (create, held) = held("other");
+        let hooks = Hooks {
+            create,
+            // Shorter than the silence that is a hang.
+            slow_creation: Duration::from_secs(1),
+            write_dump: whole_dumps(),
+            ..Hooks::default()
+        };
+        let child = Supervised::before(hooks, "", json!({}), &["other"]);
+        held.begun.recv_timeout(LONG).unwrap();
+        child.command("silent");
+        assert_eq!(child.until("proc.hang")["action"], "report");
+        child.until("crash.dumpWritten");
+        child.command("beat");
+        child.until("proc.recovered");
+        // All those turns of the loop have begun no second process for the same place, and the log has named the first once.
+        assert!(held.begun.try_recv().is_err());
+        assert_eq!(child.all("proc.started").len(), 1);
+        let mut named = child.all("proc.creationDelayed");
+        named.retain(|line| line["f"]["instance"] == "other");
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(
+            (&named[0]["lvl"], &named[0]["f"]["role"]),
+            (&json!("warn"), &json!("test"))
+        );
+        let lasted = named[0]["f"]["elapsedMs"].as_u64().unwrap();
+        assert!(lasted >= 1000, "{lasted}");
+        drop(held.release);
+        child.record_of("other").process.terminate(7).unwrap();
+        child.command("done");
         until("the loop goes on", || {
             child.supervising.is_finished().then_some(())
         });
-        // SAFETY: The handle is open and has the right to wait.
-        assert_eq!(
-            unsafe { WaitForSingleObject(handle, 20_000) },
-            WAIT_OBJECT_0
-        );
-        let mut code = 0;
-        // SAFETY: As above, with the right to query; the output is live.
-        assert_ne!(unsafe { GetExitCodeProcess(handle, &mut code) }, 0);
-        // SAFETY: Its own handle, closed once.
-        unsafe { CloseHandle(handle) };
-        // The end of the guardian, before its line, and not that of the job.
-        assert_eq!(code, 1);
-        drop(started);
+        assert_eq!(child.all("proc.started").len(), 2);
+        assert_eq!(child.all("proc.ended").len(), 2);
+        child.end();
+    }
+
+    #[test]
+    fn a_child_is_started_again_while_the_process_of_another_one_is_created() {
+        let (create, held) = held("other");
+        let hooks = Hooks {
+            create,
+            ..Hooks::default()
+        };
+        let more = json!({"restart": "onFailure"});
+        let child = Supervised::before(hooks, "", more, &["other"]);
+        held.begun.recv_timeout(LONG).unwrap();
+        child.record().process.terminate(7).unwrap();
+        let second = until("it is not started again", || {
+            child.all("proc.ready").get(1).cloned()
+        });
+        assert_eq!(second["f"]["instance"], "child");
+        drop(held.release);
+        child.record_of("other").process.terminate(7).unwrap();
+        child.command("done");
+        child.end();
+    }
+
+    #[test]
+    fn a_process_that_is_created_after_the_loop_has_ended_never_runs_and_holds_nothing_up() {
+        let (create, held) = held("late");
+        let hooks = Hooks {
+            create,
+            ..Hooks::default()
+        };
+        let child = Supervised::before(hooks, "", json!({}), &["other", "late"]);
+        held.begun.recv_timeout(LONG).unwrap();
+        // It has no link to the guardian whose end it could see.
+        let running = child.record_of("other");
+        child.shared.tell(Event::Quit);
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        // The thread of the creation still holds the job open.
+        let deadline = Instant::now() + LONG;
+        assert!(running.process.wait_until(deadline).unwrap());
+        assert_eq!(running.process.exit_code().unwrap(), Some(1));
+        let lines = child.lines().len();
+        drop(held.release);
+        match held.created.recv_timeout(LONG).unwrap() {
+            Ok(late) => {
+                assert!(late.wait_until(Instant::now() + LONG).unwrap());
+                // The code with which a process ends that never ran. One that ends with the last handle of the job has 0.
+                assert_eq!(late.exit_code().unwrap(), Some(1));
+            }
+            // For some 0.1 s after the end of a job Windows creates no process in it.
+            Err(refused) => assert_eq!(refused, "CreateProcessW: Win32 5"),
+        }
+        assert_eq!(child.lines().len(), lines);
+        drop(running);
+        child.end();
+    }
+
+    #[test]
+    fn a_process_that_has_been_created_when_the_program_ends_is_not_started() {
+        static TOLD: AtomicBool = AtomicBool::new(false);
+        let (create, held) = held("other");
+        let hooks = Hooks {
+            create,
+            wait: |child, record, shared| {
+                if record.entry.instance == "other" {
+                    TOLD.store(true, Ordering::Release);
+                }
+                wait_for_end(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::before(hooks, "", json!({}), &["other"]);
+        held.begun.recv_timeout(LONG).unwrap();
+        let first = child.record();
+        // The loop finishes the end of the first child and then waits for this lock, so it finds both events at once.
+        let records = child.shared.records.lock().unwrap();
+        first.process.terminate(7).unwrap();
+        child.until("proc.ended");
+        child.shared.tell(Event::Quit);
+        drop(held.release);
+        until("nothing is created", || {
+            TOLD.load(Ordering::Acquire).then_some(())
+        });
+        drop(records);
+        let late = held.created.recv_timeout(LONG).unwrap().unwrap();
+        assert!(late.wait_until(Instant::now() + LONG).unwrap());
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        assert_eq!(child.all("proc.started").len(), 1);
+        drop((first, late));
+        child.end();
+    }
+
+    #[test]
+    fn a_process_does_not_run_before_the_guardian_knows_it() {
+        let (create, held) = held("other");
+        let hooks = Hooks {
+            create,
+            ..Hooks::default()
+        };
+        let child = Supervised::before(hooks, "", json!({}), &["other"]);
+        held.begun.recv_timeout(LONG).unwrap();
+        // Whoever looks for the process that a first word on the pipe comes from waits for this lock as well.
+        let records = child.shared.records.lock().unwrap();
+        drop(held.release);
+        let process = held.created.recv_timeout(LONG).unwrap().unwrap();
+        for _ in 0..25 {
+            assert_eq!(process.stopped().unwrap(), Some(Stopped::Suspended));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(child.all("proc.started").len(), 1);
+        drop(records);
+        child.record_of("other").process.terminate(7).unwrap();
+        child.command("done");
+        child.end();
+    }
+
+    #[test]
+    fn a_creation_that_fails_or_panics_is_a_failed_start_and_the_others_start() {
+        let hooks = Hooks {
+            create: Arc::new(|job, spec, inner| match spec.instance.as_str() {
+                "failed" => Err(utai_supervise::Error {
+                    call: "CreateProcessW",
+                    os_error: 5,
+                    cleanup: vec![],
+                }),
+                "panicked" => panic!("the test panicked"),
+                _ => job.create(spec, inner),
+            }),
+            ..Hooks::default()
+        };
+        let others = ["failed", "panicked", "last"];
+        let child = Supervised::before(hooks, "", json!({}), &others);
+        child.record_of("last").process.terminate(7).unwrap();
+        let failed = child.all("proc.startFailed").into_iter();
+        let failed: Vec<_> = failed
+            .map(|line| {
+                assert_eq!(line["lvl"], "error");
+                assert_eq!(line["code"], "PROC_START_FAILED");
+                let fields = ["role", "instance", "call"].map(|field| line["f"][field].clone());
+                (fields, line["f"]["os_error"] == 5)
+            })
+            .collect();
+        let expected = [
+            (["test", "failed", "CreateProcessW"].map(Value::from), true),
+            (["test", "panicked", "create child"].map(Value::from), false),
+        ];
+        assert_eq!(failed, expected);
+        assert_eq!(child.all("proc.started").len(), 2);
+        child.command("done");
+        child.end();
+    }
+
+    #[test]
+    fn a_process_that_windows_does_not_let_run_is_a_failed_start_and_the_next_one_starts() {
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        let hooks = Hooks {
+            let_run: |suspended| match STARTS.fetch_add(1, Ordering::Relaxed) {
+                0 => Err(utai_supervise::Error {
+                    call: "ResumeThread",
+                    os_error: 5,
+                    cleanup: vec![],
+                }),
+                _ => suspended.run(),
+            },
+            ..Hooks::default()
+        };
+        let child = Supervised::before(hooks, "", json!({}), &["other"]);
+        let other = child.record_of("other");
+        // Nothing is left of the first one, which never ran.
+        assert_eq!(child.shared.records.lock().unwrap().len(), 1);
+        other.process.terminate(7).unwrap();
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        let lines = child.lines().into_iter();
+        let lines = lines.filter(|line| line["f"]["instance"] == "child");
+        let lines: Vec<_> = lines
+            .map(|line| (line["evt"].clone(), line["f"]["call"].clone()))
+            .collect();
+        let started = (json!("proc.started"), json!(null));
+        let failed = (json!("proc.startFailed"), json!("ResumeThread"));
+        assert_eq!(lines, [started, failed]);
+        drop(other);
         child.end();
     }
 
@@ -2283,9 +2679,9 @@ mod tests {
         let hooks = Hooks {
             write_dump: no_hang_dumps(),
             // The dump server has given up the dump of its crash, and the process does not end.
-            start_waiter: |child, record, shared| {
+            wait: |child, record, shared| {
                 no_dump(record, &crashed(record));
-                start_waiter(child, record, shared)
+                wait_for_end(child, record, shared)
             },
             ..Hooks::default()
         };
@@ -2330,10 +2726,10 @@ mod tests {
         let hooks = Hooks {
             write_dump: no_hang_dumps(),
             // The server has accepted its request and writes the dump.
-            start_waiter: |child, record, shared| {
+            wait: |child, record, shared| {
                 let asked = crashed(record);
                 CRASHED.lock().unwrap().push((record.clone(), asked));
-                start_waiter(child, record, shared)
+                wait_for_end(child, record, shared)
             },
             ..Hooks::default()
         };
@@ -2359,9 +2755,9 @@ mod tests {
         static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
         let hooks = Hooks {
             write_dump: whole_dumps(),
-            start_waiter: |child, record, shared| {
+            wait: |child, record, shared| {
                 STARTED.lock().unwrap().push(record.clone());
-                start_waiter(child, record, shared)
+                wait_for_end(child, record, shared)
             },
             ..Hooks::default()
         };
@@ -2724,16 +3120,13 @@ mod tests {
     fn what_a_shell_that_failed_left_running_ends_before_the_end_of_the_shell_is_finished() {
         static RELEASED: AtomicBool = AtomicBool::new(false);
         let hooks = Hooks {
-            start_waiter: |child, record, shared| {
-                // As if its output did not come to an end, which one of those processes can hold open.
-                let wait = |child: &Child, record: &Arc<Record>, shared: &Shared| {
-                    let ended = wait_for_end(child, record, shared);
-                    until("nothing releases the waiter", || {
-                        RELEASED.load(Ordering::Acquire).then_some(())
-                    });
-                    ended
-                };
-                start_waiter_with(wait, child, record, shared)
+            // As if its output did not come to an end, which one of those processes can hold open.
+            wait: |child, record, shared| {
+                let ended = wait_for_end(child, record, shared);
+                until("nothing releases the waiter", || {
+                    RELEASED.load(Ordering::Acquire).then_some(())
+                });
+                ended
             },
             ..Hooks::default()
         };
@@ -2754,11 +3147,7 @@ mod tests {
         let more = json!({"role": "shell", "restart": "onFailure"});
         let child = Supervised::before(hooks, "ready\nstart idle\n", more, &["other"]);
         let below = child.below(1);
-        let other = until("the other one does not start", || {
-            let records = child.shared.records.lock().unwrap();
-            let other = records.iter().find(|one| one.entry.instance == "other");
-            other.cloned()
-        });
+        let other = child.record_of("other");
         child.command("done");
         assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
         assert_eq!(child.until("proc.notRestarted")["reason"], "clean");
@@ -3041,19 +3430,15 @@ mod tests {
             // Audio is stuck in its crash, and does not go when it is ended.
             end_hung: |_| Ok(()),
             not_ending: Duration::from_secs(1),
-            start_waiter: |child, record, shared| {
+            wait: |child, record, shared| {
                 STARTED.lock().unwrap().push(record.clone());
                 match record.entry.instance.as_str() {
                     "audio" => no_dump(record, &crashed(record)),
                     // Its waiter fails, so nobody sees its end.
-                    "unseen" => {
-                        let wait =
-                            |_: &Child, _: &Arc<Record>, _: &Shared| panic!("the test panicked");
-                        return start_waiter_with(wait, child, record, shared);
-                    }
+                    "unseen" => panic!("the test panicked"),
                     _ => {}
                 }
-                start_waiter(child, record, shared)
+                wait_for_end(child, record, shared)
             },
             ..Hooks::default()
         };

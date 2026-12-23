@@ -133,11 +133,10 @@ pub fn decide(
 enum Slot {
     /// Its first turn has not come yet.
     Queued,
+    /// Its process is being created, or runs.
     Running,
     /// It ended and starts again at this time.
-    Waiting {
-        due: Duration,
-    },
+    Waiting { due: Duration },
     /// It has ended or could not start, and stays off.
     Stopped,
 }
@@ -149,7 +148,8 @@ pub struct Instances {
     restarts: Vec<Vec<Duration>>,
     /// How many of its last starts in a row failed or ended before it was ready.
     never_ready: Vec<u64>,
-    /// The instance that started first last, while the next first start waits for it, and until when it does.
+    /// The instance that started first last, while the next first start waits for it, and until when it does. That has no
+    /// limit while the process is being created.
     awaited: Option<(usize, Duration)>,
     /// How long a restart is kept: [`WINDOW`], which a test can replace.
     pub window: Duration,
@@ -187,12 +187,20 @@ impl Instances {
             .map(|(place, _)| place)
     }
 
-    /// The process of this instance runs. After its first start the next one waits for it until this time at most.
-    pub fn started(&mut self, place: usize, until: Duration) {
+    /// The process of this instance is being created, however long that takes. The instance is not due again before this start
+    /// has ended, so there are never two of it. After its first start the next one waits for it.
+    pub fn creating(&mut self, place: usize) {
         if self.slots[place] == Slot::Queued {
-            self.awaited = Some((place, until));
+            self.awaited = Some((place, Duration::MAX));
         }
         self.slots[place] = Slot::Running;
+    }
+
+    /// The process that was created runs. If the next start waits for it, then until this time at most.
+    pub fn started(&mut self, place: usize, until: Duration) {
+        if self.awaited.is_some_and(|(awaited, _)| awaited == place) {
+            self.awaited = Some((place, until));
+        }
     }
 
     /// The instance is ready, or its process has exited.
@@ -285,12 +293,18 @@ mod tests {
         }
     }
 
+    /// Its process is created at once.
+    fn begin(instances: &mut Instances, place: usize, until: Duration) {
+        instances.creating(place);
+        instances.started(place, until);
+    }
+
     /// Three instances, of which the first one has started and gets 30 s.
     fn first_started() -> Instances {
         let mut instances = Instances::new(3);
         assert_eq!(instances.wait(at(1), LOOK), Some(Duration::ZERO));
         assert_eq!(instances.due(at(1)), Some(0));
-        instances.started(0, at(30));
+        begin(&mut instances, 0, at(30));
         assert_eq!(instances.due(at(1)), None);
         assert_eq!(instances.wait(at(1), LOOK), Some(at(29)));
         assert_eq!(instances.wait(at(1), at(2)), Some(at(1)));
@@ -311,7 +325,7 @@ mod tests {
         let mut now = at(0);
         for start in 1..=100 {
             assert_eq!(instances.due(now), Some(0), "{start}");
-            instances.started(0, now + at(30));
+            begin(&mut instances, 0, now + at(30));
             now += at(seconds);
             match instances.ended(0, Restart::OnFailure, &FAILED, ready(start), now) {
                 Decision::Again { wait, .. } => now += wait,
@@ -445,7 +459,7 @@ mod tests {
         let mut decisions = Vec::new();
         for now in [0, 0, 1, 6] {
             let place = instances.due(at(now)).expect("nothing is due");
-            instances.started(place, at(now + 30));
+            begin(&mut instances, place, at(now + 30));
             decisions.push(instances.ended(place, Restart::OnFailure, &FAILED, false, at(now)));
             if let Some(Decision::Again { wait, .. }) = decisions.last() {
                 let due = at(now) + *wait;
@@ -474,7 +488,7 @@ mod tests {
         // Failures 101 s apart: each one finds fewer restarts within the window than the budget allows.
         for cycle in 0..10 {
             let now = at(101 * cycle);
-            instances.started(0, now + at(30));
+            begin(&mut instances, 0, now + at(30));
             let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, now);
             assert!(
                 matches!(decision, Decision::Again { .. }),
@@ -492,14 +506,14 @@ mod tests {
             let mut instances = Instances::new(2);
             for place in [0, 1] {
                 assert_eq!(instances.due(at(0)), Some(place));
-                instances.started(place, at(30));
+                begin(&mut instances, place, at(30));
                 instances.released(place);
             }
             // The first one has used up two restarts already.
             for _ in 0..2 {
                 let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, at(0));
                 assert!(matches!(decision, Decision::Again { .. }), "{decision:?}");
-                instances.started(0, at(30));
+                begin(&mut instances, 0, at(30));
             }
             let mut decisions = [None, None];
             for place in [first, 1 - first] {
@@ -536,15 +550,44 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_is_being_created_is_awaited_without_a_limit_and_never_created_twice() {
+        let late = at(1_000_000);
+        let mut instances = Instances::new(3);
+        instances.creating(0);
+        assert_eq!(instances.due(late), None);
+        assert_eq!(instances.overdue(late), None);
+        assert_eq!(instances.wait(late, late + at(1)), Some(at(1)));
+        assert!(!instances.over());
+        // Its time begins when it runs.
+        instances.started(0, late + at(30));
+        assert_eq!(instances.overdue(late + at(29)), None);
+        assert_eq!(instances.overdue(late + at(30)), Some(0));
+        assert_eq!(instances.due(late), Some(1));
+        instances.creating(1);
+        // A restart goes ahead meanwhile, and does not come twice either. It does not end the wait for the other one.
+        let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, late);
+        assert_eq!(decision, again(1, 2, 0));
+        assert_eq!(instances.due(late), Some(0));
+        instances.creating(0);
+        assert_eq!(instances.due(late), None);
+        instances.started(0, late);
+        assert_eq!(instances.overdue(late), None);
+        assert_eq!(instances.due(late), None);
+        // The creation failed.
+        stop(&mut instances, 1);
+        assert_eq!(instances.due(late), Some(2));
+    }
+
+    #[test]
     fn a_restart_holds_up_nobody_and_waits_for_nobody() {
         let mut instances = first_started();
         instances.released(0);
-        instances.started(1, at(60));
+        begin(&mut instances, 1, at(60));
         // The first one fails while the second one is awaited, and starts again at once.
         let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, at(5));
         assert_eq!(decision, again(1, 2, 0));
         assert_eq!(instances.due(at(5)), Some(0));
-        instances.started(0, at(35));
+        begin(&mut instances, 0, at(35));
         // The second one is still awaited, and nothing else.
         assert_eq!(instances.due(at(5)), None);
         assert_eq!(instances.wait(at(5), LOOK), Some(at(55)));
@@ -564,17 +607,17 @@ mod tests {
         instances.postpone(0, at(4));
         // The next first start goes ahead.
         assert_eq!(instances.due(at(3)), Some(1));
-        instances.started(1, at(30));
+        begin(&mut instances, 1, at(30));
         assert_eq!(instances.due(at(3)), None);
         assert_eq!(instances.wait(at(3), LOOK), Some(at(1)));
         assert_eq!(instances.due(at(4)), Some(0));
-        instances.started(0, at(40));
+        begin(&mut instances, 0, at(40));
         // The second restart waits for a second in any case.
         instances.ended(0, Restart::OnFailure, &FAILED, true, at(10));
         instances.postpone(0, at(10));
         instances.released(1);
         assert_eq!(instances.due(at(10)), Some(2));
-        instances.started(2, at(40));
+        begin(&mut instances, 2, at(40));
         assert_eq!(instances.due(at(10)), None);
         assert_eq!(instances.due(at(11)), Some(0));
     }
@@ -583,7 +626,7 @@ mod tests {
     fn what_happens_to_an_earlier_one_does_not_release_the_next_start() {
         let mut instances = first_started();
         assert_eq!(instances.overdue(at(30)), Some(0));
-        instances.started(1, at(60));
+        begin(&mut instances, 1, at(60));
         // It is ready after all, and ends.
         instances.released(0);
         stop(&mut instances, 0);
@@ -600,9 +643,9 @@ mod tests {
         let mut instances = first_started();
         stop(&mut instances, 0);
         assert!(!instances.over());
-        instances.started(1, at(30));
+        begin(&mut instances, 1, at(30));
         instances.released(1);
-        instances.started(2, at(30));
+        begin(&mut instances, 2, at(30));
         stop(&mut instances, 2);
         // The second one still runs, and nothing is to do before something happens but the next look.
         assert!(!instances.over());
@@ -619,7 +662,7 @@ mod tests {
         // One that waits for its restart is not over.
         let mut instances = Instances::new(1);
         instances.ended(0, Restart::OnFailure, &End::StartFailed, false, at(0));
-        instances.started(0, at(30));
+        begin(&mut instances, 0, at(30));
         instances.ended(0, Restart::OnFailure, &End::StartFailed, false, at(0));
         assert!(!instances.over());
         assert_eq!(instances.wait(at(0), LOOK), Some(at(1)));
