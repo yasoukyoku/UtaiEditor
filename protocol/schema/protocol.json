@@ -3323,6 +3323,16 @@
       "note": "The draft omits this shape; this minimal definition is settled by service integration."
     },
     {
+      "name": "shell.ready",
+      "params": "Empty",
+      "result": null,
+      "notification": true,
+      "route": "shell->guardian",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "The main window is on the screen. Settled by process supervision and restart measurements."
+    },
+    {
       "name": "shell.pinCheck",
       "params": "PinCheck",
       "result": null,
@@ -3956,7 +3966,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 15,
+      "value": 16,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

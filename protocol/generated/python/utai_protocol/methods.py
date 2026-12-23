@@ -69,6 +69,8 @@ PRODUCT_READY = "product.ready"
 SHELL_QPC_SYNC = "shell.qpcSync"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 SHELL_OPEN_WINDOW = "shell.openWindow"
+# Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
+SHELL_READY = "shell.ready"
 SHELL_PIN_CHECK = "shell.pinCheck"
 SHELL_REFUSED = "shell.refused"
 SHELL_RENDERER_GONE = "shell.rendererGone"
@@ -163,6 +165,7 @@ RENDER_PHRASE_STATE: (T.PhraseState, None),
 PRODUCT_READY: (T.ProductReady, None),
 SHELL_QPC_SYNC: (T.Empty, T.QpcSync),
 SHELL_OPEN_WINDOW: (T.WindowOpen, T.WindowOpened),
+SHELL_READY: (T.Empty, None),
 SHELL_PIN_CHECK: (T.PinCheck, None),
 SHELL_REFUSED: (T.ErrorParams, None),
 SHELL_RENDERER_GONE: (T.RendererGone, None),

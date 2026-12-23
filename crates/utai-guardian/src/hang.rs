@@ -13,7 +13,7 @@ use utai_crash_format::PANIC_DUMPS_MAX;
 use utai_log::Level;
 use utai_protocol::{
     constants::{HEARTBEAT_TIMEOUT_MS, WORKER_HEARTBEAT_TIMEOUT_MS},
-    types::Heartbeat,
+    types::{Heartbeat, Role},
 };
 use utai_supervise::{Beat, LATE, Stopped, Verdict, Watch};
 
@@ -21,8 +21,8 @@ use utai_supervise::{Beat, LATE, Stopped, Verdict, Watch};
 /// second apart, so with a shorter limit a child that is well could be found to hang.
 pub const SHORTEST_LIMIT_MS: u64 = 3000;
 
-/// How long a child of this entry may be silent before its handshake. A short `readyTimeoutMs` lets the next child start
-/// early, but gives no verdict in the first seconds.
+/// How long a child of this entry may take until it is ready. A short `readyTimeoutMs` lets the next child start early, but
+/// gives no verdict in the first seconds.
 fn limit_of_the_start(entry: &Entry) -> Duration {
     Duration::from_millis(entry.ready_timeout_ms.max(SHORTEST_LIMIT_MS))
 }
@@ -39,12 +39,18 @@ fn limit(entry: &Entry) -> Duration {
 /// What a heartbeat says. Both times of an announcement and the frequency are those of the sender, so the clocks of two
 /// processes are never compared.
 pub fn beat(heartbeat: &Heartbeat, frequency: i64) -> Beat {
-    let busy = heartbeat.busy.as_ref().and_then(|busy| {
-        let ticks = i128::from(busy.until_qpc) - i128::from(heartbeat.sent_qpc);
-        let nanos = (ticks * 1_000_000_000).checked_div(i128::from(frequency))?;
-        Some(Duration::from_nanos(nanos.clamp(0, u64::MAX.into()) as u64))
-    });
+    let busy = heartbeat
+        .busy
+        .as_ref()
+        .and_then(|busy| between(heartbeat.sent_qpc, busy.until_qpc, frequency));
     Beat { busy }
+}
+
+/// The time between two moments of one clock, or `None` if its frequency is 0.
+pub fn between(first: i64, second: i64, frequency: i64) -> Option<Duration> {
+    let ticks = i128::from(second) - i128::from(first);
+    let nanos = (ticks * 1_000_000_000).checked_div(i128::from(frequency))?;
+    Some(Duration::from_nanos(nanos.clamp(0, u64::MAX.into()) as u64))
 }
 
 /// What is known about a child when its dump is over.
@@ -101,7 +107,7 @@ fn after_dump(facts: Facts) -> Next {
 /// The watch of one child that has a link to the guardian.
 pub struct Watched {
     watch: Watch,
-    /// The limit of its silence, that of its start until its handshake.
+    /// The limit of its silence, that of its start until it is ready.
     limit: Duration,
     ready: bool,
     /// The dump that is being written.
@@ -122,8 +128,14 @@ pub struct Watched {
 impl Watched {
     pub fn new(entry: &Entry) -> Self {
         let limit = limit_of_the_start(entry);
+        // The start of a shell waits for the disk and for the processes of its web engine, which its own processor time
+        // does not show. Any other child only has to connect.
+        let watch = match entry.role.0.as_str() {
+            Role::SHELL => Watch::with_fixed_start(limit),
+            _ => Watch::new(limit),
+        };
         Self {
-            watch: Watch::new(limit),
+            watch,
             limit,
             ready: false,
             dump: None,
@@ -199,9 +211,9 @@ impl Watched {
         if ready && !self.ready {
             self.ready = true;
             self.limit = limit(&record.entry);
-            // Its handshake shows that it runs.
+            // Its readiness shows that it runs.
             if let Verdict::Recovered { silent } = self.watch.connected(self.limit) {
-                recovered(record, silent, "The child has finished its handshake.", say);
+                recovered(record, silent, "The child is ready after all.", say);
             }
         }
         // Without an answer the process is judged by its silence alone, and later.
@@ -240,13 +252,12 @@ impl Watched {
                 if let Some(cpu) = cpu {
                     fields["cpuMs"] = millis(cpu);
                 }
-                say(
-                    Level::Error,
-                    "proc.hang",
-                    "The child no longer sends heartbeats.",
-                    fields,
-                    None,
-                );
+                let msg = if self.ready {
+                    "The child no longer sends heartbeats."
+                } else {
+                    "The child did not become ready in time."
+                };
+                say(Level::Error, "proc.hang", msg, fields, None);
                 // The dump of its crash shows more than another one could.
                 let is_due = !has_crashed && self.dump.is_none() && self.dumps < PANIC_DUMPS_MAX;
                 self.dumps += u32::from(is_due);
@@ -411,6 +422,22 @@ mod tests {
             json!({"lvl": level, "evt": evt, "f": with(self.record.fields(), more)})
         }
     }
+    #[test]
+    fn only_the_start_of_a_shell_hangs_at_its_limit_although_it_computed_a_little() {
+        for (role, hangs) in [("shell", true), ("core", false)] {
+            let entry =
+                json!({"role": role, "instance": "x", "exe": "x.exe", "readyTimeoutMs": 3000});
+            let mut watched = Watched::new(&serde_json::from_value(entry).unwrap());
+            // A tenth of the time, up to the limit. The first look only begins to count.
+            let hung = (1..=7).any(|look| {
+                let cpu = Some(look * LOOK / 10);
+                let verdict = watched.watch.step(LOOK, None, cpu, || None);
+                matches!(verdict, Verdict::Hung { .. })
+            });
+            assert_eq!(hung, hangs, "{role}");
+        }
+    }
+
     /// How the looks of [`Bench::run`] go.
     #[derive(Clone, Copy, Default)]
     struct How<'a> {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The files of the UI, served to the windows under one origin. Nothing outside the folder of the UI is served, and no
 //! type that could hold audio (ADR-0003 item 7a).
+use crate::log;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use tauri::Url;
 use tauri::http::{Response, StatusCode, header};
@@ -65,8 +67,13 @@ pub fn serve(folder: &Path, path: &str) -> Response<Vec<u8>> {
     let Some((file, kind)) = locate(folder, path) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    let Ok(bytes) = std::fs::read(file) else {
-        return empty(StatusCode::NOT_FOUND);
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let fields = json!({"path": path, "error": log::english(&error)});
+            log::event("page.fileNotRead", fields);
+            return empty(StatusCode::NOT_FOUND);
+        }
     };
     let mut response = Response::new(bytes);
     let headers = response.headers_mut();

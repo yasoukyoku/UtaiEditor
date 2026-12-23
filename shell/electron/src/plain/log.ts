@@ -16,7 +16,7 @@ import { isObject } from "./envelope.ts";
 const EVENTS = {
   "shell.policies": ["info", "This engine reads no policies of the machine."],
   "shell.panic": ["error", "The shell met an error that nothing caught."],
-  "shell.failed": ["error", "The shell ends because a window or the engine failed."],
+  "shell.failed": ["error", "The shell ends because it cannot go on; the error says why."],
   [SHELL_REFUSED]: ["error", "The shell refused to start."],
   [SHELL_PIN_CHECK]: ["info", "The web engine was compared with the bundled one."],
   "shell.engineFeatures": ["info", "The web engine starts with these features turned off."],

@@ -172,8 +172,8 @@ impl Record {
             shared.tell(Event::Ready(self.clone()));
         }
     }
-    /// Its end is being finished, or its start failed: no line of a late session about this process may follow. Returns
-    /// whether it was ready before.
+    /// Its end is being finished, or its start failed: neither `proc.ready` nor `proc.readyTimeout` of this process may
+    /// follow. The lines of a session of it that is still read can. Returns whether it was ready before.
     fn set_ended(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.ended = true;
@@ -2049,33 +2049,78 @@ mod tests {
     }
 
     #[test]
-    fn a_child_stays_off_after_four_starts_that_were_never_ready_and_none_that_was_ready_counts() {
-        static STARTS: AtomicUsize = AtomicUsize::new(0);
+    fn a_shell_that_beats_but_never_says_that_it_is_ready_is_ended_and_stays_off_after_four_starts()
+    {
         let hooks = Hooks {
+            write_dump: whole_dumps(),
             // No restart counts against the budget, as if every start had taken long.
             restart_window: Duration::ZERO,
-            // The first six run. From then on every start fails.
-            start_waiter: |child, record, shared| match STARTS.fetch_add(1, Ordering::Relaxed) {
-                0..6 => start_waiter(child, record, shared),
-                _ => Err(io::Error::from_raw_os_error(8)),
-            },
             ..Hooks::default()
         };
-        // Each process becomes ready, says goodbye and ends with a failure.
-        let args = ["connect", "--done-after-ms", "0", "--exit-code", "1"];
-        let more = json!({"restart": "onFailure", "args": args});
+        let more = json!({"role": "shell", "restart": "onFailure", "readyTimeoutMs": 3000});
         let child = Supervised::with(hooks, "", more);
-        let stays = until("it goes on", || {
-            child.all("proc.notRestarted").first().cloned()
-        });
-        let counts = ["proc.ended", "proc.startFailed"].map(|event| child.all(event).len());
-        assert_eq!(counts, [6, 4]);
-        assert_eq!(stays["lvl"], "error");
-        assert_eq!(stays["code"], "PROC_NEVER_READY");
-        assert_eq!(stays["f"]["reason"], "neverReady");
-        let params = json!({"component": "test", "starts": 4});
-        assert_eq!(stays["f"]["error"]["params"], params);
+        assert_eq!(child.until("proc.notRestarted")["reason"], "neverReady");
+        assert_eq!(child.all("proc.ready"), [json!(null); 0]);
+        let messages = child.all("proc.hang").into_iter();
+        let messages: Vec<_> = messages.map(|hang| hang["msg"].clone()).collect();
+        assert_eq!(messages, ["The child did not become ready in time."; 4]);
+        let ends = child.all("proc.ended").into_iter();
+        let ends: Vec<_> = ends.map(|ended| ended["f"]["endClass"].clone()).collect();
+        assert_eq!(ends, ["hang"; 4]);
         child.end();
+    }
+
+    #[test]
+    fn the_log_has_the_heartbeats_of_a_shell_that_was_ready_whether_it_says_goodbye_or_not() {
+        for goodbye in [true, false] {
+            let child = Supervised::with(Hooks::default(), "ready\n", json!({"role": "shell"}));
+            child.until("proc.ready");
+            if goodbye {
+                child.command("done");
+            } else {
+                let record = child.shared.records.lock().unwrap()[0].clone();
+                record.process.terminate(7).unwrap();
+            }
+            let beats = child.until("session.beats");
+            assert_eq!(beats["instance"], "child");
+            assert!(beats["count"].is_u64(), "{beats}");
+            assert!(beats["largestGapMs"].is_u64(), "{beats}");
+            child.end();
+        }
+    }
+
+    #[test]
+    fn a_child_stays_off_after_four_starts_that_were_never_ready_and_none_that_was_ready_counts() {
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        // Each process becomes ready, says goodbye and ends with a failure. A shell says itself when it is ready.
+        for (role, commands) in [("test", ""), ("shell", "ready\n")] {
+            STARTS.store(0, Ordering::Relaxed);
+            let hooks = Hooks {
+                // No restart counts against the budget, as if every start had taken long.
+                restart_window: Duration::ZERO,
+                // The first six run. From then on every start fails.
+                start_waiter: |child, record, shared| match STARTS.fetch_add(1, Ordering::Relaxed) {
+                    0..6 => start_waiter(child, record, shared),
+                    _ => Err(io::Error::from_raw_os_error(8)),
+                },
+                ..Hooks::default()
+            };
+            let args = "connect --commands child.commands --done-after-ms 0 --exit-code 1";
+            let args: Vec<_> = args.split(' ').collect();
+            let more = json!({"role": role, "restart": "onFailure", "args": args});
+            let child = Supervised::with(hooks, commands, more);
+            let stays = until("it goes on", || {
+                child.all("proc.notRestarted").first().cloned()
+            });
+            let counts = ["proc.ended", "proc.startFailed"].map(|event| child.all(event).len());
+            assert_eq!(counts, [6, 4], "{role}");
+            assert_eq!(stays["lvl"], "error");
+            assert_eq!(stays["code"], "PROC_NEVER_READY");
+            assert_eq!(stays["f"]["reason"], "neverReady");
+            let params = json!({"component": role, "starts": 4});
+            assert_eq!(stays["f"]["error"]["params"], params);
+            child.end();
+        }
     }
 
     #[test]

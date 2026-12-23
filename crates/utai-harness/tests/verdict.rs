@@ -420,6 +420,38 @@ fn only_the_link_of_the_guardian_to_core_carries_what_core_hears() {
         }
     }
 }
+/// The guardian writes the counts of a shell that has a link to it. A run whose shell has none is complete without them.
+#[test]
+fn the_link_of_a_shell_to_the_guardian_is_judged_when_there_is_one() {
+    let table = verdict::table();
+    let row = MethodStats {
+        msgs_in: 1,
+        bytes_in: 100,
+        msgs_out: 0,
+        bytes_out: 0,
+        max_bytes: 100,
+    };
+    for (method, codes) in [
+        ("session.heartbeat", vec![]),
+        ("session.done", vec![]),
+        ("shell.ready", vec![]),
+        ("shell.pinCheck", vec![]),
+        ("shell.refused", vec![]),
+        ("shell.rendererGone", vec![]),
+        ("proc.started", vec!["LINK_METHOD"]),
+    ] {
+        // Only the link of core is expected.
+        let expected = [ExpectedEnd::new("guardian", "core", "guardian", 1)];
+        let ends =
+            [("core", 1, "session.hello"), ("shell", 2, method)].map(|(peer, pid, method)| {
+                let methods = ["session.hello", method].map(|name| (name.into(), row.clone()));
+                verdict::counted(Pair::new("guardian", peer), "guardian", pid, methods.into())
+            });
+        let verdict = verdict::judge(&ends, &expected, &table, &context(), &wait()).unwrap();
+        let found: Vec<_> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(found, codes, "{method}");
+    }
+}
 /// Core refuses a client while audio stays off, and never sends that answer to audio.
 #[test]
 fn only_the_links_of_clients_have_room_for_a_refusal_which_is_not_measured() {

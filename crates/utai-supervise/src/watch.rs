@@ -40,6 +40,8 @@ pub enum Verdict {
 #[derive(Debug)]
 pub struct Watch {
     limit: Duration,
+    /// The limit alone decides, whatever the process computed. It holds until `connected`.
+    limit_alone: bool,
     silence: Duration,
     /// The processor time of the process at the begin of the silence, once a look has read it.
     base: Option<Option<Duration>>,
@@ -56,6 +58,7 @@ impl Watch {
     pub fn new(limit: Duration) -> Self {
         Self {
             limit,
+            limit_alone: false,
             silence: Duration::ZERO,
             base: None,
             busy: Duration::ZERO,
@@ -65,10 +68,19 @@ impl Watch {
             longest: Duration::ZERO,
         }
     }
-    /// The process has finished its handshake, and from now on it has to beat. What its start took is no silence. Like a
-    /// beat, the handshake ends a hang that was reported before it: then the verdict is `Recovered`.
+    /// As `new`, for a process whose start has a fixed time. Its processor time says nothing about such a start: a slow one
+    /// may use none while the disk reads a library, and one that never gets any further may use a little.
+    pub fn with_fixed_start(limit: Duration) -> Self {
+        Self {
+            limit_alone: true,
+            ..Self::new(limit)
+        }
+    }
+    /// The process is ready, and from now on it has to beat. What its start took is no silence. Like a beat, its readiness
+    /// ends a hang that was reported before it: then the verdict is `Recovered`.
     pub fn connected(&mut self, limit: Duration) -> Verdict {
         self.limit = limit;
+        self.limit_alone = false;
         self.longest = Duration::ZERO;
         self.judged = false;
         self.unwatched = false;
@@ -107,7 +119,13 @@ impl Watch {
                 None => Verdict::Fine,
             };
         }
-        if self.base.is_none() || elapsed > LATE {
+        let is_late = elapsed > LATE;
+        if is_late && self.limit_alone {
+            // Only the time before this look counts for nothing. A silence that began again each time would never reach the
+            // limit of a long start on a machine that often keeps the caller waiting.
+            return Verdict::Fine;
+        }
+        if is_late || self.base.is_none() {
             self.begin(Some(cpu));
             return Verdict::Fine;
         }
@@ -140,7 +158,8 @@ impl Watch {
             .zip(self.base.flatten())
             .map(|(now, before)| now.saturating_sub(before));
         // It waits, or it had its full time and did not come back. In between it may only get too little of the processor.
-        let sure = spent.is_some_and(|spent| spent < IDLE || spent >= self.limit);
+        let sure =
+            self.limit_alone || spent.is_some_and(|spent| spent < IDLE || spent >= self.limit);
         if self.silence < self.limit || !(sure || self.silence >= self.limit * PATIENCE) {
             return Verdict::Fine;
         }
@@ -152,7 +171,7 @@ impl Watch {
     pub fn is_hung(&self) -> bool {
         self.hang.is_some()
     }
-    /// The longest silence since the handshake, or since the start before it. What the process announced does not count, nor
+    /// The longest silence since `connected`, or since the start before it. What the process announced does not count, nor
     /// does the time before a look that came late.
     pub fn longest(&self) -> Duration {
         self.longest
@@ -362,6 +381,37 @@ mod tests {
         looks.time = Duration::ZERO;
         assert_eq!(looks.silent_until(12.0), [hung(10.0, 10.0, Some(0.0))]);
         assert_eq!(looks.watch.longest(), seconds(12.0));
+    }
+
+    #[test]
+    fn a_start_with_a_fixed_time_is_judged_at_its_limit_whatever_the_process_computed() {
+        let limit = seconds(120.0);
+        // Nothing, one second in all, and nobody can tell.
+        for work in [Some(0.0), Some(1.0 / 120.0), None] {
+            let mut looks = Looks::new(Watch::with_fixed_start(limit), work);
+            assert_eq!(looks.silent_until(119.5), [], "{work:?}");
+            assert_eq!(looks.look(seconds(0.4), None, running), Verdict::Fine);
+            let Verdict::Hung { silent, .. } = looks.look(seconds(0.1), None, running) else {
+                panic!("{work:?}: no verdict at the limit");
+            };
+            assert_eq!(silent, limit);
+            assert_eq!(looks.silent_until(400.0), [], "{work:?}");
+        }
+        // A look that comes late takes nothing from the time before it, and the time that it missed does not count.
+        let mut looks = Looks::new(Watch::with_fixed_start(limit), Some(0.0));
+        for minute in [60.0, 119.5] {
+            assert_eq!(looks.silent_until(minute), []);
+            assert_eq!(looks.look(seconds(300.0), None, running), Verdict::Fine);
+            looks.time = seconds(minute);
+        }
+        assert_eq!(looks.silent_until(200.0), [hung(120.0, 120.0, Some(0.0))]);
+        // Ready before that, it is watched as any other process, and has its patience again.
+        let mut looks = Looks::new(Watch::with_fixed_start(limit), Some(0.2));
+        assert_eq!(looks.silent_until(119.5), []);
+        assert_eq!(looks.watch.connected(LIMIT), Verdict::Fine);
+        assert_eq!(looks.look(LOOK, None, running), Verdict::Fine);
+        looks.time = Duration::ZERO;
+        assert_eq!(looks.silent_until(40.0), [hung(30.0, 30.0, Some(6.0))]);
     }
 
     #[test]

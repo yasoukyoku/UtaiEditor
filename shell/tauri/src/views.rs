@@ -2,23 +2,23 @@
 //! The windows of the UI. Everything here runs on the main thread, which owns every WebView2 object. A WebView2 event
 //! handler must not open a window or wait (the engine cannot call back into a handler), so such work is done `later`.
 use crate::hop::Pages;
-use crate::pins::{self, Refusal};
-use crate::{PAGE, engine, log, pages, relay, wire};
+use crate::pins::{self, Engine, Refusal};
+use crate::{PAGE, engine, guardian, log, pages, relay, start, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{
     AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use utai_ipc::{Envelope, malformed};
 use utai_protocol::constants::*;
-use utai_protocol::methods::SHELL_PIN_CHECK;
-use utai_protocol::types::{ErrorObject, Policy, WindowOpened};
+use utai_protocol::methods::{SHELL_PIN_CHECK, ShellPinCheckMethod, ShellReadyMethod};
+use utai_protocol::types::{Empty, ErrorObject, PinCheck, Policy, WindowOpened};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::HSTRING;
 
@@ -143,6 +143,14 @@ fn busy() -> Refusal {
     Refusal::window("window: the shell is busy")
 }
 
+fn make_engine(folders: &Folders) -> Result<ICoreWebView2Environment, Refusal> {
+    start::enter("engine");
+    let environment = engine::create(&folders.runtime, &folders.user_data)
+        .map_err(|e| failed("the web engine", e))?;
+    start::log("shell.engineMade", json!({}), Some("window"));
+    Ok(environment)
+}
+
 /// Makes the engine, opens the main window and checks that the engine is the bundled one before it loads any page.
 pub fn start(app: &AppHandle, folders: Folders, policies: Vec<Policy>) -> Result<(), Refusal> {
     // SAFETY: initialises COM for this thread; the main thread keeps it for its whole life.
@@ -152,8 +160,7 @@ pub fn start(app: &AppHandle, folders: Folders, policies: Vec<Policy>) -> Result
     }
     .map_err(|e| failed("COM", e))?;
     let _deadline = deadline("the start of the web engine", READINESS_TIMEOUT_MS);
-    let environment = engine::create(&folders.runtime, &folders.user_data)
-        .map_err(|e| failed("the web engine", e))?;
+    let environment = make_engine(&folders)?;
     SHELL.set(Some(Shell {
         app: app.clone(),
         folders,
@@ -226,7 +233,7 @@ pub fn open_new(
         params,
     };
     let window_id = spec.id();
-    // After this time the guardian would take the silent main thread for a hung one.
+    // The engine never reports a window whose process ended meanwhile, so the page would wait for ever.
     let _deadline = deadline("a new window", HEARTBEAT_TIMEOUT_MS);
     open(spec, None).map_err(|refusal| refusal.error)?;
     Ok(WindowOpened {
@@ -309,14 +316,6 @@ fn build(
             PermissionResponse::Deny
         })
         .on_download(|_, _| false)
-        .on_page_load(|window, load| {
-            if load.event() == PageLoadEvent::Finished
-                && load.url().scheme() != "about"
-                && let Err(error) = window.show()
-            {
-                log::event("window.notShown", json!({"error": log::english(&error)}));
-            }
-        })
         .build()?;
     let label = label.to_string();
     window.on_window_event(move |event| {
@@ -325,6 +324,36 @@ fn build(
         }
     });
     Ok(window)
+}
+
+/// Whether the start waits for the page of this window: the main one, until it is on the screen.
+pub fn is_awaited(label: &str) -> bool {
+    label.split(':').next() == Some(MAIN) && start::open_step().is_some()
+}
+
+/// The page of a window has loaded, or it has not, and then `result` says why. With the first page of the main window that
+/// window comes on the screen, and the start is over. Without it nobody could use the program, so the shell ends. Any other
+/// window comes on the screen all the same, so that the user can close it.
+pub fn page_loaded(label: &str, result: Result<(), String>) {
+    let ends_the_start = is_awaited(label);
+    if let Err(error) = result {
+        if ends_the_start {
+            Refusal::window(format!("the first page did not load: {error}")).exit();
+        }
+        log::event("page.notLoaded", json!({"view": label, "error": error}));
+    }
+    let Some(window) = with_shell(|shell| shell.app.get_webview_window(label)).flatten() else {
+        return;
+    };
+    if ends_the_start {
+        start::log("page.loaded", json!({}), Some("show"));
+    }
+    if let Err(error) = window.show() {
+        log::event("window.notShown", json!({"error": log::english(&error)}));
+    } else if ends_the_start {
+        start::log("window.shown", json!({}), None);
+        guardian::tell::<ShellReadyMethod>(&Empty {});
+    }
 }
 
 fn connect(
@@ -367,7 +396,7 @@ fn connect(
     // SAFETY: a live webview of this thread and a null-terminated string.
     unsafe { webview.Navigate(&HSTRING::from(address.as_str())) }.map_err(|e| failed("page", e))?;
     let fields = json!({"window": id, "kind": kind, "engine": engine});
-    log::event("window.opened", fields);
+    start::log("window.opened", fields, Some("page"));
     Ok(())
 }
 
@@ -390,11 +419,22 @@ fn check_engine(webview: &ICoreWebView2) -> Result<(), Refusal> {
     .flatten() else {
         return Ok(());
     };
-    let facts = engine::describe(&environment, webview)
-        .map_err(|e| Refusal::pin("engine", format!("unreadable: {}", log::english(&e))))?;
-    let (report, refusal) = pins::judge(&facts, &folders.runtime, &folders.user_data, policies);
+    let facts = engine::describe(&environment, webview);
+    let (report, refusal) = judge(facts, &folders, policies)?;
     log::event(SHELL_PIN_CHECK, json!(report));
+    guardian::tell::<ShellPinCheckMethod>(&report);
     refusal.map_or(Ok(()), Err)
+}
+/// The report about the engine and what is wrong with it. Without the facts there is no report, and nothing is known to be
+/// wrong either, so that is no refusal.
+fn judge(
+    facts: windows::core::Result<Engine>,
+    folders: &Folders,
+    policies: Vec<Policy>,
+) -> Result<(PinCheck, Option<Refusal>), Refusal> {
+    let facts = facts.map_err(|e| failed("the engine cannot be read", e))?;
+    let (runtime, user_data) = (&folders.runtime, &folders.user_data);
+    Ok(pins::judge(&facts, runtime, user_data, policies))
 }
 
 /// Called for every window when the browser process has ended. Returns whether the windows are made again (ADR-0015
@@ -436,8 +476,7 @@ fn recreate() -> Result<(), Refusal> {
         return Ok(());
     }
     old.sort_by_key(|(_, view)| view.spec.number);
-    let environment = engine::create(&folders.runtime, &folders.user_data)
-        .map_err(|e| failed("the web engine", e))?;
+    let environment = make_engine(&folders)?;
     let _former = with_shell(|shell| std::mem::replace(&mut shell.environment, environment));
     for (label, mut view) in old {
         // A page that is still current ends with its window: what it left waiting for core is given up.
@@ -521,6 +560,19 @@ mod tests {
             let now = start + Duration::from_secs(seconds);
             assert_eq!(within_budget(&mut failures, now), allowed, "{seconds} s");
         }
+    }
+
+    #[test]
+    fn an_engine_that_cannot_be_read_is_not_refused() {
+        let folders = Folders {
+            runtime: "webview2".into(),
+            user_data: "webview".into(),
+        };
+        let gone = windows::core::Error::from(windows::Win32::Foundation::E_ACCESSDENIED);
+        let refusal = judge(Err(gone), &folders, vec![]).unwrap_err();
+        let detail = "the engine cannot be read: Error { code: HRESULT(0x80070005) }";
+        assert_eq!(refusal, Refusal::window(detail));
+        assert_eq!(refusal.exit_code, 1);
     }
 
     #[test]

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Judges whether this process runs on the bundled web engine, with our data folder and our arguments (ADR-0015 item 8).
 //! Everything here works on facts that engine.rs and policies.rs have gathered, so the tests need no web engine.
-use crate::coded;
 use crate::engine::{BROWSER_ARGUMENTS, split};
+use crate::{coded, log};
 use serde_json::json;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use utai_protocol::constants::{SHELL_PIN_REFUSED_EXIT, SHELL_RUNTIME_MISSING_EXIT};
 use utai_protocol::types::{ErrorObject, PinCheck, Policy, ShellEngine};
+use windows::Win32::Foundation::{
+    ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
+};
 
 /// The version of the runtime in the program folder (ADR-0019).
 pub const BUNDLED_VERSION: &str = "158.0.4370.61";
@@ -18,7 +22,8 @@ const RUNTIME_FILES: [&str; 2] = [
     "EBWebView/x64/EmbeddedBrowserWebView.dll",
 ];
 
-/// The shell does not start. The guardian reads the exit code; the error goes to the log.
+/// The shell ends. The guardian reads the exit code; the error goes to the log. `pin` and `missing` are for a fact that was
+/// read and is wrong, because another start would find the same. A fact that could not be read is a case for `window`.
 #[derive(Debug, PartialEq)]
 pub struct Refusal {
     pub error: ErrorObject,
@@ -41,7 +46,7 @@ impl Refusal {
             exit_code: SHELL_RUNTIME_MISSING_EXIT as i32,
         }
     }
-    /// A failure after the checks: the engine is the bundled one, but there is no window.
+    /// Any other failure, after which another start may work.
     pub fn window(detail: impl Into<String>) -> Self {
         Self {
             error: coded("SHELL_WINDOW_FAILED", detail),
@@ -53,13 +58,32 @@ impl Refusal {
 pub fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
-/// The path as the file system spells it, without links; an unreadable path stays as it is and then matches nothing.
-fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+/// Whether an error says that nothing is there. Any other one says only that nobody could look.
+fn is_absent(error: &io::Error) -> bool {
+    let absent = [
+        ERROR_FILE_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND,
+        ERROR_INVALID_NAME,
+        ERROR_DIRECTORY,
+    ];
+    absent
+        .map(|code| Some(code.0 as i32))
+        .contains(&error.raw_os_error())
 }
-fn inside(folder: &Path, path: &Path) -> bool {
-    let (folder, path) = (real(folder), real(path));
-    path != folder && path.starts_with(&folder)
+fn unreadable(path: &Path, error: &io::Error) -> Refusal {
+    let error = log::english(error);
+    Refusal::window(format!("{} cannot be read: {error}", text(path)))
+}
+/// The path as the file system spells it, without links. One where nothing is stays as it is and then matches nothing.
+fn real(path: &Path) -> Result<PathBuf, Refusal> {
+    match std::fs::canonicalize(path) {
+        Err(error) if is_absent(&error) => Ok(path.into()),
+        real => real.map_err(|error| unreadable(path, &error)),
+    }
+}
+fn inside(folder: &Path, path: &Path) -> Result<bool, Refusal> {
+    let (folder, path) = (real(folder)?, real(path)?);
+    Ok(path != folder && path.starts_with(&folder))
 }
 
 /// Each runtime major has its own user data folder, so that a rollback starts cleanly.
@@ -69,10 +93,18 @@ pub fn user_data_folder(app_root: &Path) -> PathBuf {
 }
 
 pub fn check_runtime(runtime: &Path) -> Result<(), Refusal> {
-    match RUNTIME_FILES.iter().find(|f| !runtime.join(f).is_file()) {
-        Some(file) => Err(Refusal::missing(&runtime.join(file))),
-        None => Ok(()),
+    check_files(runtime, |path| Ok(std::fs::metadata(path)?.is_file()))
+}
+fn check_files(runtime: &Path, is_file: impl Fn(&Path) -> io::Result<bool>) -> Result<(), Refusal> {
+    for file in RUNTIME_FILES {
+        let path = runtime.join(file);
+        match is_file(&path) {
+            Ok(true) => {}
+            Err(error) if !is_absent(&error) => return Err(unreadable(&path, &error)),
+            _ => return Err(Refusal::missing(&path)),
+        }
     }
+    Ok(())
 }
 
 /// Variables that the loader, the runtime or Edge's code in it reads.
@@ -99,7 +131,7 @@ pub fn check_environment(
             "environment",
             format!("{FOLDER_VARIABLE} is not set"),
         )),
-        Some(folder) if real(&folder) != real(runtime) => Err(Refusal::pin(
+        Some(folder) if real(&folder)? != real(runtime)? => Err(Refusal::pin(
             "environment",
             format!(
                 "{FOLDER_VARIABLE} is {}, not {}",
@@ -127,8 +159,12 @@ pub struct Engine {
 /// The switches of a command line as Chromium reads them, in their order. A switch begins with `--`, `-` or `/`, its
 /// name has no case, and its value is what follows the first `=`. The program is none, nor is anything behind an
 /// argument `--`.
-fn switches(command_line: &str) -> Vec<(String, String)> {
-    split(command_line)
+fn switches(command_line: &str) -> Result<Vec<(String, String)>, Refusal> {
+    let arguments = split(command_line).map_err(|error| {
+        let error = log::english(&error);
+        Refusal::window(format!("a command line cannot be split: {error}"))
+    })?;
+    let switches = arguments
         .iter()
         .skip(1)
         .map(|argument| argument.trim())
@@ -139,15 +175,15 @@ fn switches(command_line: &str) -> Vec<(String, String)> {
                 .find_map(|p| argument.strip_prefix(p))?;
             let (name, value) = switch.split_once('=').unwrap_or((switch, ""));
             Some((name.to_ascii_lowercase(), value.to_string()))
-        })
-        .collect()
+        });
+    Ok(switches.collect())
 }
 
 /// Each switch of ours must be in effect in the browser process. Of equal switches Chromium keeps the last one. A
 /// switch that is not ours is not seen here, because the engine adds many of its own.
 fn check_arguments(command_line: &str) -> Result<(), Refusal> {
-    let found = switches(command_line);
-    for (name, ours) in switches(&format!("program {BROWSER_ARGUMENTS}")) {
+    let found = switches(command_line)?;
+    for (name, ours) in switches(&format!("program {BROWSER_ARGUMENTS}"))? {
         let last = found.iter().rfind(|(other, _)| *other == name);
         let stands_there = match last {
             None => "is missing".into(),
@@ -180,7 +216,7 @@ fn check_engine(engine: &Engine, runtime: &Path, user_data: &Path) -> Result<(),
             ),
         ));
     }
-    if real(&engine.user_data_folder) != real(user_data) {
+    if real(&engine.user_data_folder)? != real(user_data)? {
         return Err(Refusal::pin(
             "userDataFolder",
             format!("the engine uses {}", text(&engine.user_data_folder)),
@@ -189,13 +225,15 @@ fn check_engine(engine: &Engine, runtime: &Path, user_data: &Path) -> Result<(),
     if engine.modules.is_empty() {
         return Err(Refusal::pin("modules", "no module of the engine was found"));
     }
-    if let Some(module) = engine.modules.iter().find(|m| !inside(runtime, m)) {
-        return Err(Refusal::pin(
-            "modules",
-            format!("{} is loaded from elsewhere", text(module)),
-        ));
+    for module in &engine.modules {
+        if !inside(runtime, module)? {
+            return Err(Refusal::pin(
+                "modules",
+                format!("{} is loaded from elsewhere", text(module)),
+            ));
+        }
     }
-    if !inside(runtime, &engine.browser_process) {
+    if !inside(runtime, &engine.browser_process)? {
         return Err(Refusal::pin(
             "browserProcess",
             format!("the browser process is {:?}", text(&engine.browser_process)),
@@ -204,8 +242,8 @@ fn check_engine(engine: &Engine, runtime: &Path, user_data: &Path) -> Result<(),
     check_arguments(&engine.browser_command_line)
 }
 
-/// The report for the guardian, and the refusal when the engine is not the bundled one. The policies are only reported;
-/// policies.rs says why none is refused.
+/// The report for the guardian, and why the shell ends if a fact is wrong or a path cannot be read. The policies are only
+/// reported; policies.rs says why none is refused.
 pub fn judge(
     engine: &Engine,
     runtime: &Path,
@@ -509,6 +547,47 @@ mod tests {
             let (check, text) = run(&variables).unwrap_err();
             assert_eq!(check, "environment");
             assert!(text.contains(detail), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_fact_that_cannot_be_read_is_a_failure_and_no_refusal() {
+        let folders = Folders::new("unreadable");
+        type Change = fn(&mut Engine, PathBuf);
+        let changes: [Change; 3] = [
+            |e, path| e.user_data_folder = path,
+            |e, path| e.modules.push(path),
+            |e, path| e.browser_process = path,
+        ];
+        for change in changes {
+            let mut engine = folders.engine();
+            // It is there, but it has no name in a file system.
+            change(&mut engine, r"\\.\NUL".into());
+            let (runtime, user_data) = (folders.runtime(), folders.user_data());
+            let (report, refusal) = judge(&engine, &runtime, &user_data, Vec::new());
+            let refusal = refusal.unwrap();
+            assert_eq!(refusal.exit_code, 1, "{engine:?}");
+            assert_eq!(refusal.error.code, "SHELL_WINDOW_FAILED");
+            assert_eq!((report.ok, report.error), (false, Some(refusal.error)));
+        }
+        // Access denied, a drive that is not ready and one that fails. Then no file, no folder, a name that Windows does not
+        // allow, a path through a file as if it were a folder, and a folder in the place of the file.
+        for (found, exit_code) in [
+            (Some(5), 1),
+            (Some(21), 1),
+            (Some(1117), 1),
+            (Some(2), 0x2055_0002),
+            (Some(3), 0x2055_0002),
+            (Some(123), 0x2055_0002),
+            (Some(267), 0x2055_0002),
+            (None, 0x2055_0002),
+        ] {
+            let look = |_: &Path| match found {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => Ok(false),
+            };
+            let refusal = check_files(&folders.runtime(), look).unwrap_err();
+            assert_eq!(refusal.exit_code, exit_code, "{found:?}");
         }
     }
 

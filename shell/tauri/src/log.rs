@@ -8,12 +8,15 @@ use std::fmt::Debug;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::Instant;
 use utai_log::{Level, Logger};
 use utai_protocol::methods::{
     SHELL_PIN_CHECK, SHELL_REFUSED, SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED,
 };
 
 static LOG: OnceLock<Logger> = OnceLock::new();
+/// When the first line was written.
+static FIRST_LINE: OnceLock<Instant> = OnceLock::new();
 
 /// Opens the log file that the guardian's variables name. The shell runs without one too, for hand runs and because a
 /// log that cannot be opened must not keep the windows away.
@@ -48,7 +51,12 @@ pub fn event_at(name: &str, level: Level, fields: Value) {
     put(name, Some(level), fields);
 }
 
+pub fn since_first_line_ms() -> u64 {
+    FIRST_LINE.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 fn put(name: &str, level: Option<Level>, fields: Value) {
+    FIRST_LINE.get_or_init(Instant::now);
     if let Some(line) = write(LOG.get(), name, level, fields) {
         // A closed stderr must not stop the shell, so a failed write is ignored; eprintln! would panic.
         let _ = writeln!(std::io::stderr().lock(), "{line}");
@@ -97,8 +105,9 @@ fn describe(name: &str) -> (Level, &'static str) {
         "crash.panicDump" => (Info, "The request for the dump of a panic ended."),
         "shell.failed" => (
             Error,
-            "The shell ends because a window or the engine failed.",
+            "The shell ends because it cannot go on; the error says why.",
         ),
+        "shell.engineMade" => (Info, "The web engine is ready for its windows."),
         "shell.notPosted" => (Error, "Work for the main thread could not be handed over."),
         "shell.reentered" => (
             Error,
@@ -111,12 +120,19 @@ fn describe(name: &str) -> (Level, &'static str) {
         "relay.missing" => (Error, "A message came before the relay was made."),
         "relay.reentered" => (Error, "The relay was asked for while it was in use."),
         "window.opened" => (Info, "A window was opened."),
+        "window.shown" => (Info, "The main window is on the screen for the first time."),
         "window.closed" => (Info, "A window was closed."),
         "window.notShown" => (Warn, "A window could not be shown."),
         "window.notClosed" => (Warn, "A window could not be closed."),
         "window.navigationBlocked" => (Warn, "A page tried to leave the UI."),
         "window.popupBlocked" => (Warn, "A page tried to open a window of its own."),
         "window.permissionDenied" => (Warn, "A page asked for a permission and did not get it."),
+        "page.loaded" => (Info, "The first page of the main window has loaded."),
+        "page.notLoaded" => (Warn, "The page of a window did not load."),
+        "page.fileNotRead" => (
+            Warn,
+            "A file of the UI could not be read, so the page did not get it.",
+        ),
         "page.replaced" => (
             Info,
             "A page ended because its window shows another document.",
@@ -127,6 +143,7 @@ fn describe(name: &str) -> (Level, &'static str) {
         "page.heldDropped" => (Warn, "Messages that waited for the link were given up."),
         "page.answerDropped" => (Info, "The page that asked is gone; its answer was dropped."),
         "page.notReached" => (Warn, "A message could not be handed to a page."),
+        "guardian.notSent" => (Warn, "A message for the guardian could not be sent."),
         "core.disabled" => (Warn, "The shell runs without a link to core."),
         "core.linkNotStarted" => (Error, "The link thread could not be started."),
         "core.linkFailed" => (Error, "The link thread ended by a fault of its own."),
@@ -294,6 +311,7 @@ mod tests {
             include_str!("core_relay.rs"),
             include_str!("crash.rs"),
             include_str!("engine.rs"),
+            include_str!("guardian.rs"),
             include_str!("hop.rs"),
             include_str!("link.rs"),
             include_str!("log.rs"),
@@ -302,6 +320,7 @@ mod tests {
             include_str!("pins.rs"),
             include_str!("policies.rs"),
             include_str!("relay.rs"),
+            include_str!("start.rs"),
             include_str!("views.rs"),
             include_str!("wire.rs"),
         ];

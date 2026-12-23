@@ -295,7 +295,9 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    transport notices and task notices; core-shell requires hello, transport
    commands/notices, export start and task notices. Shell-page requires the
    same without hello and with clock sync. Guardian and core-audio keep the
-   harness's requirements (ADR-0003).
+   harness's requirements (ADR-0003). The final check of an application run with
+   shell A also expects the guardian's end of its link: hello, heartbeats, the pin
+   check, readiness and the goodbye. Shell B has no such link.
 5. A successful leaking control must yield exactly one `LINK_CEILING` for
    `transport.stateChanged` at core's audio, test and shell ends, shell's core
    end, and shell's page end. Budgets on those links may also fail. Missing,

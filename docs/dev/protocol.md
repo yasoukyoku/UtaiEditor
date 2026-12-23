@@ -1,6 +1,6 @@
-# Protocol contract 0.15
+# Protocol contract 0.16
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 15.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 16.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -477,9 +477,10 @@ children are recorded as having no crash channel. Dumps use logs/crash.
 
 Lifecycle is Spawned, InJob, Running, Ready, ShuttingDown, Ended. Readiness means
 core connected with its listener open, audio opened or reported its device, and shell
-pin checks passed with its primary window created. Core is ready before it has read
-its journal, because a disk that is slow or held must not look like a core that does
-not start. Its candidate limit is 30 seconds.
+pin checks passed with its primary window on the screen, which the shell says itself
+with `shell.ready`. Core is ready before it has read its journal, because a disk that is
+slow or held must not look like a core that does not start. Its candidate limit is
+30 seconds.
 Shutdown carries reason and deadlineMs; a clean child sends done and exits 0.
 The six end classes of ADR-0028 are hang, Python error, native crash, clean
 exit, silent exit and error exit; an exit code that is neither 0 nor a crash is
@@ -807,9 +808,11 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   remain in the outer job's answer; outside processes are absent.
 
 - Readiness: the guardian counts a child Ready when the child's guardian
-  handshake completes, or once it runs if the launch plan says it does not
-  connect. The shell has no guardian connection, so its pin checks and primary
-  window play no part. Core reaches Ready after reading its environment,
+  handshake completes, a child of the role shell when it sends `shell.ready`,
+  and any child once it runs if the launch plan says it does not connect. The
+  plans of the application say so of the shell, so its pin checks and primary
+  window play no part there. Shell A sends `shell.ready` and shell B has no
+  guardian connection. Core reaches Ready after reading its environment,
   opening its log and creating its listener; it does not wait for the journal or
   for audio.
 - Restart: the guardian starts core again only under
@@ -852,11 +855,14 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,
-  "A child that hangs"). The shell sends none, and core checks no
-  heartbeat deadline of its sessions. The guardian sends no `session.shutdown`
-  yet. Of the `proc.*` notifications it sends core `proc.started`, `proc.ended`
-  and `proc.restarting`, and the last of them about each other instance when core
-  becomes ready (docs/dev/guardian.md, "What core hears").
+  "A child that hangs"). Shell A sends them too, but the plans of the
+  application say that the shell does not connect, so nobody watches it; shell B
+  sends none. Core checks no heartbeat deadline of its sessions. The guardian
+  sends no `session.shutdown` yet, and it only logs `shell.pinCheck`,
+  `shell.refused` and `shell.rendererGone`. Nobody sends `shell.uiAudioEmitted`.
+  Of the `proc.*` notifications the guardian sends core `proc.started`,
+  `proc.ended` and `proc.restarting`, and the last of them about each other
+  instance when core becomes ready (docs/dev/guardian.md, "What core hears").
 - Elsewhere: the guardian starts a process again only under `restart:
   onFailure`, which no plan of the application sets, the shell included, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and

@@ -93,9 +93,10 @@ fn string(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
 
 /// What the engine behind a window says about itself.
 ///
-/// The shell refuses when any of this cannot be read. That holds for the command line as well: nothing else would show
-/// that a later runtime lets a foreign argument through, so a check that is skipped in silence would be worse than none.
-/// It is not a question of rights, because the same handle has just given the program.
+/// The shell ends when any of this cannot be read, but not as one that is refused: another start may be able to read it.
+/// That holds for the command line as well: nothing else would show that a later runtime lets a foreign argument through,
+/// so a check that is skipped in silence would be worse than none. It is not a question of rights, because the same
+/// handle has just given the program.
 pub fn describe(environment: &ICoreWebView2Environment, webview: &ICoreWebView2) -> Result<Engine> {
     // SAFETY: plain property reads on live objects of this thread.
     unsafe {
@@ -152,20 +153,19 @@ fn program_and_command_line(id: u32) -> Result<(PathBuf, String)> {
 }
 
 /// The program and the arguments of a command line. Chromium splits its own with the same function.
-pub fn split(command_line: &str) -> Vec<String> {
+pub fn split(command_line: &str) -> Result<Vec<String>> {
     let mut count = 0;
     // SAFETY: the text is null-terminated and outlives the call. The answer is an array of `count` null-terminated texts
     // in one block, which is freed after they were copied; it is null if the call failed.
     unsafe {
         let list = CommandLineToArgvW(&HSTRING::from(command_line), &mut count);
         if list.is_null() {
-            return Vec::new();
+            return Err(Error::from_thread());
         }
         let _block = Owned::new(HLOCAL(list.cast()));
         let texts = std::slice::from_raw_parts(list, count as usize).iter();
-        texts
-            .map(|text| String::from_utf16_lossy(text.as_wide()))
-            .collect()
+        let texts = texts.map(|text| String::from_utf16_lossy(text.as_wide()));
+        Ok(texts.collect())
     }
 }
 
@@ -186,17 +186,29 @@ fn loaded_modules() -> Result<Vec<PathBuf>> {
     }
     modules.truncate(bytes as usize / size_of::<HMODULE>());
     let mut found = Vec::new();
+    let mut unread = None;
     for module in modules {
         let mut path = vec![0u16; 32768];
         // SAFETY: the buffer outlives the call; the module handle comes from the list above.
         let length =
             unsafe { GetModuleFileNameExW(Some(GetCurrentProcess()), Some(module), &mut path) };
+        if length == 0 {
+            unread = Some(Error::from_thread());
+        }
         let path = String::from_utf16_lossy(&path[..length as usize]);
         if PARTS.iter().any(|part| path.to_lowercase().ends_with(part)) {
             found.push(path.into());
         }
     }
-    Ok(found)
+    unless_unread(found, unread)
+}
+/// `unread` says why the path of a module could not be read. A library of Windows may go between the two calls, so that
+/// matters only if it could have been the engine.
+fn unless_unread(found: Vec<PathBuf>, unread: Option<Error>) -> Result<Vec<PathBuf>> {
+    match unread {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
 }
 
 #[cfg(test)]
@@ -246,6 +258,15 @@ mod tests {
     }
 
     #[test]
+    fn a_module_that_cannot_be_read_matters_only_if_it_could_be_the_engine() {
+        let engine = vec![PathBuf::from("embeddedbrowserwebview.dll")];
+        let gone = || Some(Error::from(windows::Win32::Foundation::E_HANDLE));
+        assert_eq!(unless_unread(vec![], None), Ok(vec![]));
+        assert_eq!(unless_unread(engine.clone(), gone()), Ok(engine));
+        assert_eq!(unless_unread(vec![], gone()), Err(gone().unwrap()));
+    }
+
+    #[test]
     fn a_command_line_is_split_as_windows_does_it() {
         let line = r#""a b\engine.exe" --one --two="MAP * ^NOTFOUND"  "--three=x \"y\"" "" --four"#;
         let expected = [
@@ -256,7 +277,7 @@ mod tests {
             "",
             "--four",
         ];
-        assert_eq!(split(line), expected);
+        assert_eq!(split(line).unwrap(), expected);
     }
 
     #[test]

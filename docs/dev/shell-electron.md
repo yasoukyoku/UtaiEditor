@@ -35,6 +35,10 @@ The guardian starts `app/<version>/electron/utai-ui.exe`, Electron renamed, whos
 guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not read. The plan sets `stdout` to
 `jsonLines` for this child (`docs/dev/guardian.md`).
 
+Shell B has no link to the guardian and does not read `UTAI_PIPE_GUARDIAN`. So nothing of the section "Guardian" of
+`docs/dev/shell.md` holds for it: it sends no heartbeat, never says that it is ready, reports neither its pin check nor a
+lost process, gives no reason and no goodbye when it ends, and does not notice the end of the guardian.
+
 - **Variables that move the engine** are removed by the guardian for every child and refused in a plan; shell B refuses
   to start if one is still there: `ELECTRON_*`, `NODE_*`, `CHROME_*`, `GOOGLE_*`, `BREAKPAD_DUMP_LOCATION`,
   `SSLKEYLOGFILE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF`, `UV_THREADPOOL_SIZE` and `TZ`, compared without
@@ -96,7 +100,8 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
 | a status code | A missing library, a changed archive (`0x80000003`), a GPU that fails in every mode, a crash | stderr, and a dump after a crash |
 
 `link.stats` stands there only if a connection was up. A missing program is the guardian's `PROC_START_FAILED`, so
-`0x20550002` never occurs. Exit code 1 after an uncaught error is new: shell A's panic hook sets none.
+`0x20550002` never occurs. Exit code 1 after an uncaught error is new: shell A's panic hook sets none. Shell A ends with
+`1` when a check cannot read a fact; here a pipe module that cannot be read is a refusal, `0x20550001`, like a wrong one.
 
 ## The log
 
@@ -112,11 +117,13 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Eleven of shell A's events cannot
-  occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
-  `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, and `crash.capture`, `crash.channelFailed` and
-  `crash.panicDump`. Electron itself closes a window whose page calls `window.close()`. The three `crash.*` events belong
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Seventeen of shell A's events do
+  not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
+  `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, `crash.capture`, `crash.channelFailed`,
+  `crash.panicDump`, `shell.engineMade`, `page.loaded`, `window.shown`, `page.notLoaded`, `page.fileNotRead` and
+  `guardian.notSent`. Electron itself closes a window whose page calls `window.close()`. The three `crash.*` events belong
   to the crash client of our Rust programs, which this shell does not have; Electron has a crash reporter of its own.
+- The start has no steps: no line has `sinceFirstLineMs`, and `shell.failed` has no `step`.
 - `core.linkFailed` (error) says that the link's own code threw: the connection, its frames and messages, and the
   link, run from the stream's events, the callbacks of its writes, its timers, each attempt with the pipe module's open,
   and the calls with which the relay sends to core. Besides `message` it has `location`, the file, line and column
