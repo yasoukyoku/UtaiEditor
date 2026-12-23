@@ -269,8 +269,8 @@ fn one_required_finding_names_every_missing_method() {
     assert_eq!(found.len(), 1);
     assert_eq!(
         found[0].detail,
-        "required methods counted no message: engine.loadProject, export.finished, export.run, \
-         session.hello, transport.command, transport.stateChanged"
+        "required methods counted no message: engine.describe, engine.loadProject, export.finished, \
+         export.run, session.hello, transport.command, transport.stateChanged"
     );
 }
 #[test]

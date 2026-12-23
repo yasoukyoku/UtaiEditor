@@ -895,6 +895,58 @@ fn core_loss_cancels_export_and_preserves_project_and_position() {
     f.shutdown();
 }
 #[test]
+fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let done = f.export("done", 96000, SampleFormat::Float, 32);
+    let mut failing = f.export("failing", 32, SampleFormat::Int, 16);
+    failing.temp_path = f.folder.0.join("absent/x").to_string_lossy().into_owned();
+    let mut ended = vec![];
+    for run in [done, failing] {
+        let finished = run_export(&mut c, &run);
+        let rendered = match finished.outcome {
+            Outcome::Completed => 96000,
+            _ => 0,
+        };
+        ended.push((run, rendered, Some(finished)));
+    }
+    assert_eq!(ended[1].2.as_ref().unwrap().outcome, Outcome::Failed);
+    let states = |c: &mut Client| {
+        let description = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+        let states = description.exports.into_iter();
+        let states = states.map(|state| (state.run, state.rendered_frames, state.finished));
+        states.collect::<Vec<_>>()
+    };
+    assert_eq!(states(&mut c), ended);
+
+    let long = f.export("long", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&long).unwrap().accepted);
+    let progress = c.find(5, |event| {
+        matches!(event, Envelope::Notification { method, params }
+            if method == "export.progress" && params["taskId"] == "long")
+    });
+    let Envelope::Notification { params, .. } = progress else {
+        unreachable!()
+    };
+    let rendered = params["renderedFrames"].as_u64().unwrap();
+    let running = states(&mut c);
+    assert_eq!((&running[0].0, &running[0].2), (&long, &None));
+    assert!(running[0].1 >= rendered && running[0].1 < 300_000_000);
+    assert_eq!(running[1..], ended);
+
+    // It ends when nobody is there to hear of it.
+    drop(c);
+    let mut c = f.reconnect();
+    let last = states(&mut c);
+    assert_eq!(last[..2], ended);
+    assert_eq!((last.len(), &last[2].0), (3, &long));
+    let finished = last[2].2.as_ref().expect("the end of the long export");
+    assert_eq!(finished.outcome, Outcome::Cancelled);
+    c.assert_no_notice("export.finished");
+    f.shutdown();
+}
+#[test]
 fn shutdown_cancels_export_and_guardian_loss_exits() {
     let f = Fixture::new(false, "null", false);
     let mut c = f.client();

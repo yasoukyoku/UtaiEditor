@@ -214,6 +214,9 @@ On the links of the clients of core (test, shell and a page), `transport.command
 refuses a play or an export while audio stays off, for example 437 bytes with a
 `PROC_START_FAILED` whose cleanup failed too. Those rows are not measured. The link
 to audio keeps the measured 208 bytes, since core never sends that answer there.
+Core begins each link to audio with `engine.describe`. Its answer has room for one
+export that audio worked on for another core; the last 16 outcomes that it can also
+carry are more than an ordinary run has.
 
 The link of the guardian to core also carries what core hears of the other
 processes ([guardian.md](guardian.md), "What core hears"); that to audio does
@@ -242,6 +245,7 @@ come from the source and are not measured.
 | session.shutdown | not observed | 128 | 0 |
 | diag.jobMembers | 354 for two members | 128 + 320/member | 0 |
 | diag.kill | 123 | 256 | 0 |
+| engine.describe | 327 without an export; one with an export not measured | 2048 | 2 |
 | engine.loadProject | 728 (560 without path) | 1120 | 1 |
 | transport.command | 100; a coded error answer not measured | 208; 704 for a client | 0 |
 | transport.stateChanged | 123 | 256 | 0 |

@@ -155,6 +155,7 @@ fn job(
                 end_frame: 1,
             },
             include_metronome: false,
+            started_at: "2026-01-01T00:00:00.000+00:00".into(),
         },
         status: Arc::new(AtomicU8::new(export::COMMITTING)),
         progress: 0,

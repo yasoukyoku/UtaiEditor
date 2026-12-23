@@ -17,7 +17,36 @@ use utai_ipc::{
 use utai_protocol::{methods::*, types::*};
 use utai_stand_in_audio::{Handle, Options, Received};
 
+fn connect(run: &RunId) -> Arc<Connection> {
+    let mut hello = utai_stand_in_audio::hello().unwrap();
+    hello.role = Role("core".into());
+    hello.instance = "test-core".into();
+    let stream = pipe::connect(
+        &PipeName::new(run, PipeSuffix::Audio),
+        "core",
+        Some("audio"),
+        Some(Instant::now() + Duration::from_secs(5)),
+    )
+    .unwrap();
+    let connection = Arc::new(
+        Connection::client(
+            stream,
+            hello,
+            [],
+            Some("audio"),
+            Some(run.clone()),
+            ConnectionOptions::default(),
+        )
+        .unwrap(),
+    );
+    connection
+        .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
+        .unwrap();
+    connection
+}
+
 struct Test {
+    run: RunId,
     server: Handle,
     connection: Arc<Connection>,
     notices: Vec<Envelope>,
@@ -33,30 +62,7 @@ impl Test {
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("test.marker"), b"stand-in audio test").unwrap();
         let server = utai_stand_in_audio::start(run.clone(), options).unwrap();
-        let mut hello = utai_stand_in_audio::hello().unwrap();
-        hello.role = Role("core".into());
-        hello.instance = "test-core".into();
-        let stream = pipe::connect(
-            &PipeName::new(&run, PipeSuffix::Audio),
-            "core",
-            Some("audio"),
-            Some(Instant::now() + Duration::from_secs(5)),
-        )
-        .unwrap();
-        let connection = Arc::new(
-            Connection::client(
-                stream,
-                hello,
-                [],
-                Some("audio"),
-                Some(run),
-                ConnectionOptions::default(),
-            )
-            .unwrap(),
-        );
-        connection
-            .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
-            .unwrap();
+        let connection = connect(&run);
         let watched = connection.clone();
         let fired = Arc::new(AtomicBool::new(false));
         let did_fire = fired.clone();
@@ -68,6 +74,7 @@ impl Test {
             }
         });
         Self {
+            run,
             server,
             connection,
             notices: vec![],
@@ -165,6 +172,7 @@ impl Test {
                 end_frame: 1100,
             },
             include_metronome: false,
+            started_at: "2026-01-01T00:00:00.000+00:00".into(),
         }
     }
 }
@@ -411,6 +419,79 @@ fn held_answers_do_not_change_transport_until_released() {
     }
     assert_eq!(test.notice::<TransportStateChangedMethod>().frame, 789);
     assert_eq!(test.server.held_answers_sent(), 1);
+}
+
+#[test]
+fn the_next_core_hears_of_the_state_and_of_the_exports_of_the_one_before() {
+    let mut test = Test::new(Options::default());
+    test.load(1);
+    let seek = serde_json::json!({"seq":5,"op":"seek","frame":77});
+    let seek: TransportCommand = serde_json::from_value(seek).unwrap();
+    test.call::<TransportCommandMethod>(&seek);
+    let done = test.export("done");
+    assert!(test.call::<ExportRunMethod>(&done).accepted);
+    let finished = test.notice::<ExportFinishedMethod>();
+    test.notices.clear();
+    let slow = |options: &mut Options| options.export_steps = 1000;
+    test.server.set_options(slow).unwrap();
+    let cut = test.export("cut");
+    assert!(test.call::<ExportRunMethod>(&cut).accepted);
+    let progress = test.notice::<ExportProgressMethod>();
+    let described = test.call::<EngineDescribeMethod>(&Empty {});
+    assert_eq!(
+        (&described.exports[0].run, &described.exports[0].finished),
+        (&cut, &None)
+    );
+    assert!(described.exports[0].rendered_frames >= progress.rendered_frames);
+
+    test.server.end_connection();
+    test.connection = connect(&test.run);
+    test.notices.clear();
+    let described = test.call::<EngineDescribeMethod>(&Empty {});
+    assert_eq!(
+        (
+            described.loaded_revision,
+            described.transport.seq,
+            described.transport.frame
+        ),
+        (1, 5, 77)
+    );
+    assert_eq!(described.exports.len(), 2);
+    let first = ExportState {
+        run: done,
+        rendered_frames: 1000,
+        finished: Some(finished),
+    };
+    assert_eq!(described.exports[0], first);
+    let cancelled = described.exports[1].finished.as_ref().unwrap();
+    assert_eq!(
+        (&described.exports[1].run, &cancelled.outcome),
+        (&cut, &Outcome::Cancelled)
+    );
+
+    // A test can say something else, and it can keep an answer back.
+    let other = EngineDescription {
+        loaded_revision: 9,
+        ..described
+    };
+    let change = |options: &mut Options| {
+        options.describe = Some(other.clone());
+        options.unanswered = vec![TRANSPORT_COMMAND];
+    };
+    test.server.set_options(change).unwrap();
+    let sender = test.connection.sender();
+    let id = sender.allocate_request_id().unwrap();
+    sender
+        .send_request::<TransportCommandMethod>(id, &seek, SendWait::NoWait)
+        .unwrap();
+    assert_eq!(test.call::<EngineDescribeMethod>(&Empty {}), other);
+    test.server.notify::<ExportProgressMethod>(&progress);
+    assert_eq!(test.notice::<ExportProgressMethod>(), progress);
+    let received = test.server.received();
+    assert_eq!(
+        received[received.len() - 2..],
+        [Received::Transport(seek), Received::Describe]
+    );
 }
 
 #[test]

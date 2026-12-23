@@ -260,6 +260,12 @@ export const errorCodes = {
     "params": [],
     "fluentId": "error-export-failed"
   },
+  "EXPORT_LOST": {
+    "params": [
+      "path"
+    ],
+    "fluentId": "error-export-lost"
+  },
   "STORAGE_CANNOT_WRITE": {
     "params": [
       "path",

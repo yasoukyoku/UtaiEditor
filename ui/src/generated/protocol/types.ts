@@ -581,7 +581,7 @@ export interface EngineDescription {
   epoch: number;
   loadedRevision: number;
   transport: TransportChanged;
-  exports: Array<ExportProgress>;
+  exports: Array<ExportState>;
   counters: Counters;
 }
 export type GlitchKind = "underrun" | "starvation" | "clockDiscontinuity" | "rebuild" | "deviceStall" | "sessionMuted" | "volumeZero" | "ducked" | "redirected" | "btHandsFree" | "hold";
@@ -652,6 +652,7 @@ export interface ExportRun {
   sampleFormat: SampleFormat;
   rangeFrames: FrameRange;
   includeMetronome: boolean;
+  startedAt: string;
 }
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export type Outcome = "completed" | "failed" | "cancelled" | "lost";
@@ -659,6 +660,11 @@ export interface ExportFinished {
   taskId: string;
   outcome: Outcome;
   error?: ErrorObject;
+}
+export interface ExportState {
+  run: ExportRun;
+  renderedFrames: number;
+  finished?: ExportFinished;
 }
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export interface MixFormat {

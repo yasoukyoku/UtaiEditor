@@ -34,8 +34,14 @@ pub struct Options {
     pub fail_exports: bool,
     pub fail_load_project: bool,
     pub hold_transport: bool,
+    /// A load, and every request behind it, waits as long as this is on.
+    pub hold_loads: bool,
     pub export_steps: u64,
     pub export_interval: Duration,
+    /// What `engine.describe` answers instead of the state of the stand-in.
+    pub describe: Option<EngineDescription>,
+    /// Requests of these methods are recorded, but they are not carried out and get no answer.
+    pub unanswered: Vec<&'static str>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -45,14 +51,18 @@ impl Default for Options {
             fail_exports: false,
             fail_load_project: false,
             hold_transport: false,
+            hold_loads: false,
             export_steps: DEFAULT_EXPORT_STEPS,
             export_interval: Duration::from_millis(DEFAULT_EXPORT_STEP_MS),
+            describe: None,
+            unanswered: vec![],
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Received {
+    Describe,
     LoadProject(LoadProject),
     Transport(TransportCommand),
     Export(ExportRun),
@@ -101,6 +111,12 @@ impl Handle {
     pub fn release_held_answers(&self) {
         let mut arrivals = self.shared.arrivals.lock().unwrap();
         arrivals.released = arrivals.received;
+    }
+    /// Sends core a notification that the state of the stand-in gives no reason for. There must be a connection.
+    pub fn notify<M: Method>(&self, params: &M::Params) {
+        let connection = self.shared.current.lock().unwrap().clone();
+        let sender = connection.expect("a connection").sender();
+        sender.send_notification::<M>(params, wait()).unwrap();
     }
     /// Returns only after the current connection's zero-drain close completes.
     pub fn end_connection(&self) {
@@ -197,6 +213,7 @@ pub fn start(run: RunId, options: Options) -> Result<Handle, ErrorObject> {
     let thread = thread::Builder::new()
         .name("stand-in audio".into())
         .spawn(move || {
+            let mut state = State::new(serving.options.lock().unwrap().epoch);
             while !serving.stopped.load(Ordering::Acquire) {
                 let stream = match listener.accept(Some(Instant::now() + Duration::from_millis(50)))
                 {
@@ -236,7 +253,7 @@ pub fn start(run: RunId, options: Options) -> Result<Handle, ErrorObject> {
                     break;
                 }
                 *serving.arrivals.lock().unwrap() = Arrivals::default();
-                serve(connection.clone(), serving.clone());
+                state = serve(connection.clone(), serving.clone(), state);
                 connection.close(Duration::from_secs(1));
                 *serving.current.lock().unwrap() = None;
             }
@@ -255,23 +272,27 @@ pub fn start(run: RunId, options: Options) -> Result<Handle, ErrorObject> {
     })
 }
 
-fn serve(connection: Arc<Connection>, shared: Arc<Shared>) {
+/// Serves one core until its connection ends, and returns the state for the next one.
+fn serve(connection: Arc<Connection>, shared: Arc<Shared>, state: State) -> State {
     let (send, receive) = mpsc::channel();
     let live = Arc::new(AtomicBool::new(true));
     let answering = live.clone();
     let sender = connection.sender();
     let working = shared.clone();
-    let worker = thread::spawn(move || answer_loop(sender, working, answering, receive));
+    let worker = thread::spawn(move || answer_loop(sender, working, answering, receive, state));
     loop {
         match connection.next_event(Some(Instant::now() + Duration::from_millis(50))) {
             Some(ConnectionEvent::Event(Event::Message(request @ Envelope::Request { .. }))) => {
                 let mut arrivals = shared.arrivals.lock().unwrap();
+                // Before the request is recorded, so that a test that sees it there can change the switches at once.
+                let options = shared.options.lock().unwrap().clone();
                 record(&shared, &request);
                 arrivals.received += 1;
                 let stamp = arrivals.received;
-                let hold = shared.options.lock().unwrap().hold_transport;
                 drop(arrivals);
-                if send.send((stamp, request, hold)).is_err() {
+                let unanswered = matches!(&request, Envelope::Request { method, .. }
+                    if options.unanswered.contains(&method.as_str()));
+                if !unanswered && send.send((stamp, request, options.hold_transport)).is_err() {
                     break;
                 }
             }
@@ -284,7 +305,7 @@ fn serve(connection: Arc<Connection>, shared: Arc<Shared>) {
     }
     live.store(false, Ordering::Release);
     drop(send);
-    let _ = worker.join();
+    worker.join().expect("the stand-in answers")
 }
 
 #[derive(Clone)]
@@ -294,8 +315,45 @@ struct State {
     load_error: Option<ErrorObject>,
     transport: TransportChanged,
     loop_range: Option<Loop>,
+    exports: Arc<Mutex<Exports>>,
 }
 impl State {
+    fn new(epoch: u32) -> Self {
+        Self {
+            loaded: None,
+            load_error: None,
+            transport: TransportChanged {
+                seq: 0,
+                state: TransportState::Stopped,
+                frame: 0,
+                epoch,
+                hold: None,
+            },
+            loop_range: None,
+            exports: Arc::default(),
+        }
+    }
+    fn describe(&self) -> EngineDescription {
+        EngineDescription {
+            epoch: self.transport.epoch,
+            loaded_revision: self.loaded.as_ref().map_or(0, |p| p.revision),
+            transport: self.transport.clone(),
+            exports: self.exports.lock().unwrap().list(),
+            counters: Counters {
+                underruns: 0,
+                starvation: 0,
+                clock_discontinuities: 0,
+                rebuilds_by_reason: BTreeMap::new(),
+                pool_bytes: 0,
+                read_ahead_fill_frames: 0,
+                callback_us: CallbackUs {
+                    p50: 0.0,
+                    p99: 0.0,
+                    max: 0.0,
+                },
+            },
+        }
+    }
     fn transport(
         &mut self,
         sender: &Sender,
@@ -369,10 +427,22 @@ impl State {
 fn wait() -> SendWait {
     SendWait::Until(Instant::now() + Duration::from_secs(5))
 }
-type Exports = Arc<Mutex<BTreeMap<String, ExportEntry>>>;
+#[derive(Default)]
+struct Exports {
+    running: BTreeMap<String, ExportEntry>,
+    /// The oldest first.
+    ended: Vec<ExportState>,
+}
+impl Exports {
+    fn list(&self) -> Vec<ExportState> {
+        let running = self.running.values().map(|entry| entry.state.clone());
+        running.chain(self.ended.iter().cloned()).collect()
+    }
+}
 struct ExportEntry {
     cancel: Arc<Cancel>,
     committing: bool,
+    state: ExportState,
 }
 #[derive(Default)]
 struct Cancel {
@@ -407,21 +477,10 @@ fn answer_loop(
     shared: Arc<Shared>,
     live: Arc<AtomicBool>,
     receive: mpsc::Receiver<(u64, Envelope, bool)>,
-) {
-    let epoch = shared.options.lock().unwrap().epoch;
-    let mut state = State {
-        loaded: None,
-        load_error: None,
-        transport: TransportChanged {
-            seq: 0,
-            state: TransportState::Stopped,
-            frame: 0,
-            epoch,
-            hold: None,
-        },
-        loop_range: None,
-    };
-    let exports: Exports = Arc::default();
+    mut state: State,
+) -> State {
+    let epoch = state.transport.epoch;
+    let exports = state.exports.clone();
     let mut workers: Vec<JoinHandle<()>> = vec![];
     let mut held: VecDeque<(u64, Id, TransportCommand, bool)> = VecDeque::new();
     while live.load(Ordering::Acquire) {
@@ -445,7 +504,11 @@ fn answer_loop(
             continue;
         };
         // Switches may have changed while the loop waited for this request.
-        let options = shared.options.lock().unwrap().clone();
+        let mut options = shared.options.lock().unwrap().clone();
+        while method == ENGINE_LOAD_PROJECT && options.hold_loads && live.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(5));
+            options = shared.options.lock().unwrap().clone();
+        }
         // The connection runner validated parameters before delivering this request.
         match method.as_str() {
             ENGINE_LOAD_PROJECT => {
@@ -475,25 +538,7 @@ fn answer_loop(
                 );
             }
             ENGINE_DESCRIBE => {
-                let description = EngineDescription {
-                    epoch,
-                    loaded_revision: state.loaded.as_ref().map_or(0, |p| p.revision),
-                    transport: state.transport.clone(),
-                    exports: vec![],
-                    counters: Counters {
-                        underruns: 0,
-                        starvation: 0,
-                        clock_discontinuities: 0,
-                        rebuilds_by_reason: BTreeMap::new(),
-                        pool_bytes: 0,
-                        read_ahead_fill_frames: 0,
-                        callback_us: CallbackUs {
-                            p50: 0.0,
-                            p99: 0.0,
-                            max: 0.0,
-                        },
-                    },
-                };
+                let description = options.describe.unwrap_or_else(|| state.describe());
                 let _ = sender.send_response::<EngineDescribeMethod>(id, &description, wait());
             }
             TRANSPORT_COMMAND => {
@@ -503,8 +548,8 @@ fn answer_loop(
             }
             EXPORT_RUN => {
                 let run: ExportRun = serde_json::from_value(params).expect("validated export run");
-                let accepted =
-                    !options.refuse_exports && !exports.lock().unwrap().contains_key(&run.task_id);
+                let accepted = !options.refuse_exports
+                    && !exports.lock().unwrap().running.contains_key(&run.task_id);
                 let _ = sender.send_response::<ExportRunMethod>(
                     id,
                     &TaskCancelResult { accepted },
@@ -512,32 +557,40 @@ fn answer_loop(
                 );
                 if accepted && let Some(error) = state.export_error(run.revision) {
                     let finished = ExportFinished {
-                        task_id: run.task_id,
+                        task_id: run.task_id.clone(),
                         outcome: Outcome::Failed,
                         error: Some(error),
                     };
                     let _ = sender.send_notification::<ExportFinishedMethod>(&finished, wait());
+                    exports.lock().unwrap().ended.push(ExportState {
+                        run,
+                        rendered_frames: 0,
+                        finished: Some(finished),
+                    });
                 } else if accepted {
                     let cancel = Arc::new(Cancel::default());
-                    exports.lock().unwrap().insert(
-                        run.task_id.clone(),
-                        ExportEntry {
-                            cancel: cancel.clone(),
-                            committing: false,
+                    let entry = ExportEntry {
+                        cancel: cancel.clone(),
+                        committing: false,
+                        state: ExportState {
+                            run: run.clone(),
+                            rendered_frames: 0,
+                            finished: None,
                         },
-                    );
-                    let (sending, active, running) =
-                        (sender.clone(), live.clone(), exports.clone());
+                    };
+                    let task = run.task_id.clone();
+                    exports.lock().unwrap().running.insert(task, entry);
+                    let (sending, active, known) = (sender.clone(), live.clone(), exports.clone());
                     workers.push(thread::spawn(move || {
-                        export(&sending, &run, &options, &cancel, &active, &running);
-                        running.lock().unwrap().remove(&run.task_id);
+                        export(&sending, &run, &options, &cancel, &active, &known);
                     }));
                 }
             }
             TASK_CANCEL => {
                 let cancel: TaskCancel = serde_json::from_value(params).expect("validated cancel");
-                let running = exports.lock().unwrap();
-                let control = running
+                let exports = exports.lock().unwrap();
+                let control = exports
+                    .running
                     .get(&cancel.task_id)
                     .filter(|entry| !entry.committing)
                     .map(|entry| &entry.cancel);
@@ -569,12 +622,15 @@ fn answer_loop(
             }
         }
     }
-    for control in exports.lock().unwrap().values() {
+    // Without a core the real audio process stops, too.
+    for control in exports.lock().unwrap().running.values() {
         control.cancel.stop();
     }
     for worker in workers {
         let _ = worker.join();
     }
+    state.transport.state = TransportState::Stopped;
+    state
 }
 
 fn export(
@@ -583,7 +639,7 @@ fn export(
     options: &Options,
     cancel: &Cancel,
     live: &AtomicBool,
-    exports: &Exports,
+    exports: &Mutex<Exports>,
 ) {
     let mut outcome = Outcome::Completed;
     let work = (|| -> io::Result<()> {
@@ -604,6 +660,9 @@ fn export(
                     / u128::from(options.export_steps)) as u64,
                 total_frames: total,
             };
+            if let Some(entry) = exports.lock().unwrap().running.get_mut(&run.task_id) {
+                entry.state.rendered_frames = progress.rendered_frames;
+            }
             let _ = sender.send_notification::<ExportProgressMethod>(&progress, wait());
             if options.fail_exports {
                 outcome = Outcome::Failed;
@@ -611,7 +670,7 @@ fn export(
             }
         }
         let mut entries = exports.lock().unwrap();
-        if let Some(entry) = entries.get_mut(&run.task_id) {
+        if let Some(entry) = entries.running.get_mut(&run.task_id) {
             entry.committing = true;
         }
         let cancelled = *cancel.cancelled.lock().unwrap();
@@ -631,7 +690,7 @@ fn export(
     // Terminal failures and early cancellation also stop accepting cancellation before notification.
     let cancelled = {
         let mut entries = exports.lock().unwrap();
-        if let Some(entry) = entries.get_mut(&run.task_id) {
+        if let Some(entry) = entries.running.get_mut(&run.task_id) {
             entry.committing = true;
         }
         *cancel.cancelled.lock().unwrap()
@@ -650,15 +709,20 @@ fn export(
     if outcome != Outcome::Completed {
         let _ = fs::remove_file(&run.temp_path);
     }
+    let finished = ExportFinished {
+        task_id: run.task_id.clone(),
+        outcome,
+        error,
+    };
+    {
+        let mut exports = exports.lock().unwrap();
+        if let Some(mut entry) = exports.running.remove(&run.task_id) {
+            entry.state.finished = Some(finished.clone());
+            exports.ended.push(entry.state);
+        }
+    }
     if live.load(Ordering::Acquire) {
-        let _ = sender.send_notification::<ExportFinishedMethod>(
-            &ExportFinished {
-                task_id: run.task_id.clone(),
-                outcome,
-                error,
-            },
-            wait(),
-        );
+        let _ = sender.send_notification::<ExportFinishedMethod>(&finished, wait());
     }
 }
 
@@ -667,6 +731,7 @@ fn record(shared: &Shared, request: &Envelope) {
         return;
     };
     let received = match method.as_str() {
+        ENGINE_DESCRIBE => Some(Received::Describe),
         ENGINE_LOAD_PROJECT => Some(Received::LoadProject(
             serde_json::from_value(params.clone()).expect("validated load project"),
         )),
