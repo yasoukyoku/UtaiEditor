@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connectShell, readIdentity } from "../../src/bridge/connectShell.ts";
 import { BATCH_HEADER } from "../../src/bridge/webView2Port.ts";
+import { numbered } from "./records.ts";
 
 test("a window reads its id, kind and parameters from its address", () => {
   // As the shell writes it (shell/tauri/src/pages.rs): form encoding, with a plus sign for a space.
@@ -18,18 +19,25 @@ test("there is no shell in a plain browser", () => {
 });
 
 test("in a shell every call gives the one connection of the window, which sends to the shell and hears it", async () => {
-  let deliver: (event: { data: unknown }) => void = () => assert.fail("nobody listens");
-  let listeners = 0;
+  const listeners: [type: string, listener: (event: object) => void][] = [];
+  const emit = (name: string, event: object) => {
+    for (const [type, listener] of listeners) if (type === name) listener(event);
+  };
+  const deliver = (event: { data: unknown }) => emit("message", event);
   const requests: { url: unknown; batch: string | null; body: { id: number; method: string } }[] = [];
+  const frames: (() => void)[] = [];
   const faked = {
     chrome: {
       webview: {
-        addEventListener: (_type: string, listener: typeof deliver) => {
-          listeners++;
-          deliver = listener;
+        addEventListener: (type: string, listener: (event: object) => void) => {
+          // The shell posts the buffer of the clock in answer to the first message, so the page listens before it.
+          assert.equal(requests.length, 0);
+          listeners.push([type, listener]);
         },
       },
     },
+    addEventListener: () => {},
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
     location: { search: "?window=w2&kind=mixer&params=%7B%22n%22%3A1%7D" },
     fetch: async (url: unknown, init: RequestInit) => {
       const body = JSON.parse(String(init.body)) as { id: number; method: string };
@@ -45,7 +53,15 @@ test("in a shell every call gives the one connection of the window, which sends 
     assert.ok(shell !== null);
     assert.deepEqual([shell.bridge.windowId, shell.kind, shell.params], ["w2", "mixer", { n: 1 }]);
     assert.equal(connectShell(), shell);
-    assert.equal(listeners, 1);
+    assert.deepEqual(listeners.map(([type]) => type).sort(), ["message", "sharedbufferreceived"]);
+
+    const { buffer } = numbered(7);
+    emit("sharedbufferreceived", { additionalData: { utai: "clock" }, getBuffer: () => buffer });
+    assert.equal(shell.sharedClock?.buffer(), buffer);
+    const seen: number[] = [];
+    shell.bridge.clock.onChange(({ publisherTick }) => seen.push(publisherTick));
+    frames.shift()?.();
+    assert.deepEqual(seen, [7], "the frames of the page read the shared record");
 
     // The bridge measures the clock at once by itself, one round trip after another; that first message makes the page
     // known to the shell, which passes core's notifications only to a page that has spoken.

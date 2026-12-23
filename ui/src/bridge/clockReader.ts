@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The window's reader of the engine clock (ADR-0003 item 7b). A shell adapter feeds it in one of two ways: attach()
-// gives it the read-only shared buffer that the audio process keeps writing, and accept() hands it one binary message
-// with one record. It never writes to the shared buffer: a write there crashes the renderer.
+// gives it the read-only shared buffer that keeps getting the newest record, and accept() hands it one binary message
+// with one record. It never writes to the shared buffer: a write there crashes the renderer. Whatever it is given, it
+// never goes back to an older record of the same epoch.
 import { RECORD_BYTES } from "../generated/protocol/clock.ts";
 import { CLOCK_READ_ATTEMPTS } from "../generated/protocol/constants.ts";
 import type { ClockReader } from "../generated/protocol/bridge.ts";
 import type { ClockReaderStats } from "../generated/protocol/types.ts";
-import { checkRecord, copyRecord, decodeRecord } from "./clockRecord.ts";
+import { checkRecord, copyRecord, decodeRecord, isRecordMessage } from "./clockRecord.ts";
 import type { ClockRecord, RecordCheck, WordSource } from "./clockRecord.ts";
+
+/** What became of a record: what its check found, or "older" for a good one from before the last good one. */
+export type Taken = RecordCheck | "older";
+
+/** Whether a record comes before another one of the same epoch. The number begins again at 0 after 2^32 - 1. */
+export const isOlder = (record: ClockRecord, than: ClockRecord): boolean =>
+  record.epoch === than.epoch && ((record.seqBegin - than.seqBegin) | 0) < 0;
 
 export class ClockRecordReader implements ClockReader {
   readonly #now: () => number;
@@ -21,7 +29,9 @@ export class ClockRecordReader implements ClockReader {
   readonly #listeners = new Set<(record: ClockRecord) => void>();
   #reads = 0;
   #retries = 0;
+  #badSequence = 0;
   #badChecksum = 0;
+  #kept = 0;
 
   constructor(now: () => number = () => performance.now()) {
     this.#now = now;
@@ -43,11 +53,14 @@ export class ClockRecordReader implements ClockReader {
     this.#source = null;
   }
 
-  /** Takes one record that arrived as a message and announces it. Returns what the check found. */
-  accept(message: ArrayBuffer): RecordCheck {
+  /**
+   * Takes one record that arrived as a message and announces it. Returns what became of it, which is "size" also for a
+   * value that is no ArrayBuffer at all: an error here could keep the message from the receivers after this one.
+   */
+  accept(message: ArrayBuffer): Taken {
     this.#reads++;
-    if (message.byteLength !== RECORD_BYTES) return "size";
-    const result = this.#take(new DataView(message));
+    const result = isRecordMessage(message) ? this.#take(new DataView(message)) : "size";
+    this.#ended(result);
     this.#announce();
     return result;
   }
@@ -71,12 +84,18 @@ export class ClockRecordReader implements ClockReader {
     return () => this.#listeners.delete(listener);
   }
 
-  /** lastGoodAgeMs is the time since a read last ended in a good record; before the first, since the reader exists. */
+  /**
+   * badSequence and badChecksum count the attempts whose copy failed that check. kept counts the reads that brought no
+   * record to show, so that the last good one stayed. lastGoodAgeMs is the time since a read last ended in a good
+   * record; before the first, since the reader exists.
+   */
   stats(): ClockReaderStats {
     return {
       reads: this.#reads,
       retries: this.#retries,
+      badSequence: this.#badSequence,
       badChecksum: this.#badChecksum,
+      kept: this.#kept,
       lastGoodAgeMs: Math.max(0, this.#now() - this.#goodAt),
     };
   }
@@ -85,22 +104,31 @@ export class ClockRecordReader implements ClockReader {
     if (this.#source === null) return;
     this.#reads++;
     for (let attempt = 1; ; attempt++) {
-      if (this.#take(this.#source) === "ok" || attempt === CLOCK_READ_ATTEMPTS) return;
+      const result = this.#take(this.#source);
+      // An older record is whole, so another attempt would find it again.
+      if (result === "ok" || result === "older" || attempt === CLOCK_READ_ATTEMPTS) return this.#ended(result);
       this.#retries++;
     }
   }
 
-  #take(source: WordSource): RecordCheck {
+  #ended(result: Taken): void {
+    if (result !== "ok" && this.#good !== null) this.#kept++;
+  }
+
+  #take(source: WordSource): Taken {
     copyRecord(source, this.#copy);
     const result = checkRecord(this.#copy);
+    if (result === "sequence") this.#badSequence++;
     if (result === "checksum") this.#badChecksum++;
     if (result !== "ok") return result;
-    this.#goodAt = this.#now();
     const bytes = new Uint8Array(this.#copy.buffer);
     if (this.#good === null || bytes.some((byte, index) => byte !== this.#goodBytes[index])) {
+      const record = decodeRecord(this.#copy);
+      if (this.#good !== null && isOlder(record, this.#good)) return "older";
       this.#goodBytes = bytes.slice();
-      this.#good = decodeRecord(this.#copy);
+      this.#good = record;
     }
+    this.#goodAt = this.#now();
     return result;
   }
 

@@ -2073,8 +2073,12 @@ pub struct ClockReaderStats {
     pub reads: u64,
     #[serde(rename = "retries", with = "safe_u64")]
     pub retries: u64,
+    #[serde(rename = "badSequence", with = "safe_u64")]
+    pub bad_sequence: u64,
     #[serde(rename = "badChecksum", with = "safe_u64")]
     pub bad_checksum: u64,
+    #[serde(rename = "kept", with = "safe_u64")]
+    pub kept: u64,
     #[serde(rename = "lastGoodAgeMs")]
     pub last_good_age_ms: f64,
 }
