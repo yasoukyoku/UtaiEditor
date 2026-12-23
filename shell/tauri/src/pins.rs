@@ -81,7 +81,7 @@ fn real(path: &Path) -> Result<PathBuf, Refusal> {
         real => real.map_err(|error| unreadable(path, &error)),
     }
 }
-fn inside(folder: &Path, path: &Path) -> Result<bool, Refusal> {
+pub fn inside(folder: &Path, path: &Path) -> Result<bool, Refusal> {
     let (folder, path) = (real(folder)?, real(path)?);
     Ok(path != folder && path.starts_with(&folder))
 }

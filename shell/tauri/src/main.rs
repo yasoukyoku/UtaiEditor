@@ -14,6 +14,7 @@ mod pages;
 mod pins;
 mod policies;
 mod relay;
+mod retry;
 mod start;
 mod views;
 mod wire;

@@ -107,6 +107,14 @@ fn describe(name: &str) -> (Level, &'static str) {
             Error,
             "The shell ends because it cannot go on; the error says why.",
         ),
+        "shell.engineSlow" => (
+            Warn,
+            "The web engine gave up its start, and the shell starts it again.",
+        ),
+        "shell.engineNotEnded" => (
+            Warn,
+            "A process of a web engine that was given up could not be ended.",
+        ),
         "shell.engineMade" => (Info, "The web engine is ready for its windows."),
         "shell.notPosted" => (Error, "Work for the main thread could not be handed over."),
         "shell.reentered" => (
@@ -320,6 +328,7 @@ mod tests {
             include_str!("pins.rs"),
             include_str!("policies.rs"),
             include_str!("relay.rs"),
+            include_str!("retry.rs"),
             include_str!("start.rs"),
             include_str!("views.rs"),
             include_str!("wire.rs"),
