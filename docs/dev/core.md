@@ -102,9 +102,9 @@ of audio.
 What a page can show of this today: the product page (`ui/src/App.tsx`) shows
 nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
 English detail of a refused play, stop or export as its last failure, and so the
-error of an end after which audio stays off. Of an export that core accepted and
-that then failed it shows the state, not the error. No page shows `engine.status`; the
-pages read it only to ask for their language again. The shells pass core's
+error of an end after which audio stays off, and the same of an export that core
+accepted and that then failed. No page shows `engine.status`; the pages read it only
+to ask for their language again. The shells pass core's
 answers and notifications to the pages unchanged.
 
 ## Admission and methods
