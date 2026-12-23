@@ -186,24 +186,27 @@ fn a_deadline_that_has_passed_still_gives_one_try() {
     });
 }
 
+/// On a busy machine a short hold can end before the write has come to the file, so it is made longer until one is met.
 #[test]
 fn a_write_waits_for_a_short_hold() {
     bounded(|| {
         let work = Work::new();
         for share in [0, NO_DELETE] {
-            fs::write(work.path("a.json"), "old").unwrap();
-            let free = slot(&work, "a.json");
-            let held = hold(&work.path("a.json"), share);
-            let writer = thread::spawn(move || free.write(b"new", patiently()));
-            thread::sleep(Duration::from_millis(100));
-            drop(held);
-            let waited = writer
-                .join()
-                .unwrap()
-                .unwrap()
-                .expect("the write had to wait");
+            let waited = [100, 200, 400, 800, 1600, 3200]
+                .into_iter()
+                .find_map(|time| {
+                    fs::write(work.path("a.json"), "old").unwrap();
+                    let free = slot(&work, "a.json");
+                    let held = hold(&work.path("a.json"), share);
+                    let writer = thread::spawn(move || free.write(b"new", patiently()));
+                    thread::sleep(Duration::from_millis(time));
+                    drop(held);
+                    let waited = writer.join().unwrap().unwrap();
+                    assert_eq!(fs::read(work.path("a.json")).unwrap(), b"new");
+                    waited
+                });
+            let waited = waited.expect("no write had to wait");
             assert!(waited.tries > 1, "{waited:?}");
-            assert_eq!(fs::read(work.path("a.json")).unwrap(), b"new");
         }
         assert_eq!(work.names(), ["a.json"]);
     });
@@ -287,12 +290,18 @@ fn a_link_is_replaced_and_what_it_names_keeps_its_content() {
 fn a_reader_never_sees_a_part_of_a_file_or_no_file() {
     bounded(|| {
         const SIZE: usize = 100_000;
+        static WRITES: AtomicU32 = AtomicU32::new(0);
+        // Where a target that is open cannot be replaced, the reader keeps most writes waiting.
+        let enough = |reads| reads > 10 && (WRITES.load(Ordering::Relaxed) > 3 || on_fat());
         let work = Work::new();
         let path = work.path("a.json");
         fs::write(&path, [0; SIZE]).unwrap();
         let reader = thread::spawn(move || {
             let (mut reads, begun) = (0, Instant::now());
-            while begun.elapsed() < Duration::from_millis(500) {
+            // The last limit is for a writer that has failed.
+            while begun.elapsed() < Duration::from_millis(500)
+                || !enough(reads) && begun.elapsed() < Duration::from_secs(20)
+            {
                 match fs::read(&path) {
                     Ok(bytes) => {
                         assert_eq!(bytes.len(), SIZE);
@@ -307,17 +316,17 @@ fn a_reader_never_sees_a_part_of_a_file_or_no_file() {
             }
             reads
         });
-        let mut writes = 0;
         while !reader.is_finished() {
-            writes += 1;
+            let next = WRITES.load(Ordering::Relaxed) + 1;
             slot(&work, "a.json")
-                .write(&[(writes % 200) as u8; SIZE], patiently())
+                .write(&[(next % 200) as u8; SIZE], patiently())
                 .unwrap();
+            WRITES.store(next, Ordering::Relaxed);
         }
         let reads = reader.join().unwrap();
+        let writes = WRITES.load(Ordering::Relaxed);
         println!("{reads} reads, {writes} writes");
-        // Where a target that is open cannot be replaced, the reader keeps most writes waiting.
-        assert!(reads > 10 && (writes > 3 || on_fat()));
+        assert!(enough(reads), "{reads} reads, {writes} writes");
     });
 }
 
