@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The WebView2 environment of every window, made from the bundled runtime only. The loader starts no other runtime
 //! when it gets an explicit folder: without one in that folder it fails with "file not found" (measured on 158).
-use crate::pins::Engine;
+use crate::pins::{Engine, inside};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -11,10 +11,11 @@ use webview2_com::{
 };
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::CommandLineToArgvW;
-use windows::core::{Error, HSTRING, Interface, Owned, PWSTR, Result};
+use windows::core::{Error, HRESULT, HSTRING, Interface, Owned, PWSTR, Result};
 
 /// The browser arguments of every window. Passing any replaces the default ones of wry, so its two features that draw
 /// Edge's own interface over the page stay switched off here.
@@ -116,22 +117,79 @@ pub fn describe(environment: &ICoreWebView2Environment, webview: &ICoreWebView2)
     }
 }
 
-/// Both through one handle, so that they belong to one process even if it ends and its id is used again meanwhile.
-fn program_and_command_line(id: u32) -> Result<(PathBuf, String)> {
+/// Ends the browser processes of this runtime that the process `parent` has started. The other processes of the engine
+/// are their children and end with them.
+///
+/// WebView2 leaves its browser processes behind when it gives up. If one of them comes up after all, it and the engine of
+/// the next try end each other, and WebView2 then reports 0x80080005, or nothing for as long as one looked (both measured
+/// on 158).
+///
+/// `limit_ms` is how long each of them may take to end.
+pub fn end_processes(parent: u32, runtime: &Path, limit_ms: u32) -> Result<()> {
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut result = Ok(());
+    // SAFETY: the entry outlives the calls and has its size; the snapshot and the handles are owned here.
+    unsafe {
+        let all = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        let mut found = Process32FirstW(*all, &mut entry);
+        while found.is_ok() {
+            // One that cannot be opened has ended by itself.
+            if entry.th32ParentProcessID == parent
+                && let Ok(process) = OpenProcess(rights, false, entry.th32ProcessID)
+            {
+                let process = Owned::new(process);
+                result = result.and(end_process(*process, runtime, limit_ms));
+            }
+            found = Process32NextW(*all, &mut entry);
+        }
+    }
+    result
+}
+/// The handle that ends the process is the one that has told its program, since an id can be used again meanwhile.
+fn end_process(process: HANDLE, runtime: &Path, limit_ms: u32) -> Result<()> {
+    let result = match program(process) {
+        Ok(program) if !inside(runtime, &program).unwrap_or(false) => return Ok(()),
+        // SAFETY: the caller owns the handle. The call fails too when the process has just ended by itself.
+        Ok(_) => unsafe { TerminateProcess(process, 1) },
+        // Windows does not tell the program of a process that is ending, or that has ended and is still listed because
+        // somebody has a handle to it.
+        Err(error) => Err(error),
+    };
+    // SAFETY: as above.
+    if unsafe { WaitForSingleObject(process, limit_ms) } == WAIT_OBJECT_0 {
+        return Ok(());
+    }
+    result.and(Err(HRESULT::from_win32(WAIT_TIMEOUT.0).into()))
+}
+
+fn program(process: HANDLE) -> Result<PathBuf> {
     let mut path = vec![0u16; 32768];
     let mut length = path.len() as u32;
-    // The answer is one UNICODE_STRING with its text behind it, which has at most 65534 bytes.
-    let mut answer = vec![UNICODE_STRING::default(); 1 + 65536 / size_of::<UNICODE_STRING>()];
-    // SAFETY: both buffers outlive the calls and their lengths are passed with them. After a success the text of the
-    // answer lies in its buffer, unless it is empty. The handle is owned here and closed on every path.
-    let command_line = unsafe {
-        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)?);
+    // SAFETY: the buffer outlives the call and its length is passed with it.
+    unsafe {
         QueryFullProcessImageNameW(
-            *process,
+            process,
             PROCESS_NAME_WIN32,
             PWSTR(path.as_mut_ptr()),
             &mut length,
         )?;
+    }
+    Ok(String::from_utf16_lossy(&path[..length as usize]).into())
+}
+
+/// Both through one handle, so that they belong to one process even if it ends and its id is used again meanwhile.
+fn program_and_command_line(id: u32) -> Result<(PathBuf, String)> {
+    // The answer is one UNICODE_STRING with its text behind it, which has at most 65534 bytes.
+    let mut answer = vec![UNICODE_STRING::default(); 1 + 65536 / size_of::<UNICODE_STRING>()];
+    // SAFETY: the buffer outlives the call and its length is passed with it. After a success the text of the answer lies
+    // in it, unless the text is empty. The handle is owned here and closed on every path.
+    unsafe {
+        let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id)?);
+        let program = program(*process)?;
         NtQueryInformationProcess(
             *process,
             ProcessCommandLineInformation,
@@ -141,15 +199,14 @@ fn program_and_command_line(id: u32) -> Result<(PathBuf, String)> {
         )
         .ok()?;
         let text = answer[0];
-        if text.Length == 0 {
+        let command_line = if text.Length == 0 {
             String::new()
         } else {
             let units = std::slice::from_raw_parts(text.Buffer.0, usize::from(text.Length) / 2);
             String::from_utf16_lossy(units)
-        }
-    };
-    let program = String::from_utf16_lossy(&path[..length as usize]);
-    Ok((program.into(), command_line))
+        };
+        Ok((program, command_line))
+    }
 }
 
 /// The program and the arguments of a command line. Chromium splits its own with the same function.
@@ -217,11 +274,14 @@ mod tests {
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
 
+    /// How long a process may take to end here, on a machine of any speed. Processes of other tests end meanwhile.
+    const ENOUGH_MS: u32 = 60_000;
+
     /// A process of this program that never runs an instruction of it. Its command line is there from the start.
     struct Suspended(Child);
     impl Suspended {
-        fn start(arguments: &str) -> Self {
-            let mut command = Command::new(std::env::current_exe().unwrap());
+        fn start(program: &Path, arguments: &str) -> Self {
+            let mut command = Command::new(program);
             command
                 .raw_arg(arguments)
                 .creation_flags(CREATE_SUSPENDED.0)
@@ -245,16 +305,69 @@ mod tests {
     fn the_program_and_the_command_line_of_another_process_are_read() {
         // The blanks and the quotes must come back as they were given, and so must a letter that is not ASCII.
         let arguments = format!("{BROWSER_ARGUMENTS}  --name=\"\u{e9} \\\"x\"");
-        let mut process = Suspended::start(&arguments);
+        let this = std::env::current_exe().unwrap();
+        let mut process = Suspended::start(&this, &arguments);
         let id = process.0.id();
         let (program, command_line) = program_and_command_line(id).unwrap();
         let real = |path: &Path| std::fs::canonicalize(path).unwrap();
-        assert_eq!(real(&program), real(&std::env::current_exe().unwrap()));
+        assert_eq!(real(&program), real(&this));
         assert!(command_line.ends_with(&arguments), "{command_line}");
 
         // The id is not used again while the handle of the process is open.
         process.end();
         assert!(program_and_command_line(id).is_err());
+    }
+
+    /// A folder that goes with the test.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_try_that_was_given_up_leaves_none_of_its_engines_behind() {
+        let this = std::env::current_exe().unwrap();
+        let name = format!("utai-engine-end-{}", std::process::id());
+        let folder = Folder(std::env::temp_dir().join(name));
+        let runtime = folder.0.join("webview2");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let engine = runtime.join("engine.exe");
+        std::fs::copy(&this, &engine).unwrap();
+
+        let mut engines = [(); 2].map(|()| Suspended::start(&engine, ""));
+        let mut other = Suspended::start(&this, "");
+        let running = |process: &mut Suspended| process.0.try_wait().unwrap().is_none();
+        // Another shell may run from the same folder.
+        end_processes(other.0.id(), &runtime, ENOUGH_MS).unwrap();
+        assert!(engines.iter_mut().all(running));
+        end_processes(std::process::id(), &runtime, ENOUGH_MS).unwrap();
+        assert!(!engines.iter_mut().any(running));
+        assert!(running(&mut other));
+        // There is nothing left to end.
+        end_processes(std::process::id(), &runtime, ENOUGH_MS).unwrap();
+    }
+
+    #[test]
+    fn a_process_that_ends_by_itself_and_does_not_tell_its_program_is_waited_for() {
+        let this = std::env::current_exe().unwrap();
+        let mut process = Suspended::start(&this, "");
+        // Windows refuses the program of a process that is ending with the same error as a handle without this right.
+        // SAFETY: the handle is owned here.
+        let handle =
+            unsafe { Owned::new(OpenProcess(PROCESS_SYNCHRONIZE, false, process.0.id()).unwrap()) };
+        let runtime = this.parent().unwrap();
+        let refused = end_process(*handle, runtime, 0).unwrap_err();
+        assert_eq!(refused.code(), E_ACCESSDENIED);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Mostly the other thread waits by then.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                process.end();
+            });
+            end_process(*handle, runtime, ENOUGH_MS).unwrap();
+        });
     }
 
     #[test]

@@ -134,12 +134,13 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.engineMade`, `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Thirteen of shell A's events do
-  not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
-  `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, `crash.capture`, `crash.channelFailed`,
-  `crash.panicDump`, `page.notLoaded` and `page.fileNotRead`. Electron itself closes a window whose page calls
-  `window.close()`. The three `crash.*` events belong to the crash client of our Rust programs, which this shell does not
-  have; Electron has a crash reporter of its own.
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Fifteen of shell A's events do
+  not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `shell.engineSlow`,
+  `shell.engineNotEnded`, `page.batchesLost`, `relay.missing`, `relay.reentered`, `core.linkNotStarted`,
+  `window.notClosed`, `crash.capture`, `crash.channelFailed`, `crash.panicDump`, `page.notLoaded` and
+  `page.fileNotRead`. Electron itself closes a window whose page calls `window.close()`. It also sets no limit to the
+  start of its engine, so there is nothing to try again. The three `crash.*` events belong to the crash client of our
+  Rust programs, which this shell does not have; Electron has a crash reporter of its own.
 - The steps of the start are those of shell A. `shell.engineMade` comes when Electron says that it is ready, which is
   after `shell.pinCheck`, because the pin needs no running engine. The step `window` therefore holds the check of the pipe
   module, the connection to the guardian and the look for the pages.

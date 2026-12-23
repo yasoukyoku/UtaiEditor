@@ -3,6 +3,7 @@
 //! handler must not open a window or wait (the engine cannot call back into a handler), so such work is done `later`.
 use crate::hop::Pages;
 use crate::pins::{self, Engine, Refusal};
+use crate::retry::{self, Failure};
 use crate::{PAGE, engine, guardian, log, pages, relay, start, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -143,10 +144,10 @@ fn busy() -> Refusal {
     Refusal::window("window: the shell is busy")
 }
 
-fn make_engine(folders: &Folders) -> Result<ICoreWebView2Environment, Refusal> {
+fn make_engine(folders: &Folders) -> Result<ICoreWebView2Environment, Failure> {
     start::enter("engine");
     let environment = engine::create(&folders.runtime, &folders.user_data)
-        .map_err(|e| failed("the web engine", e))?;
+        .map_err(|e| Failure::engine(&e, failed("the web engine", &e)))?;
     start::log("shell.engineMade", json!({}), Some("window"));
     Ok(environment)
 }
@@ -159,30 +160,58 @@ pub fn start(app: &AppHandle, folders: Folders, policies: Vec<Policy>) -> Result
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()
     }
     .map_err(|e| failed("COM", e))?;
-    let _deadline = deadline("the start of the web engine", READINESS_TIMEOUT_MS);
-    let environment = make_engine(&folders)?;
-    SHELL.set(Some(Shell {
-        app: app.clone(),
+    retry::until_open(&mut First {
+        app,
         folders,
         policies,
-        environment,
-        views: HashMap::new(),
-        opened: 1,
-        engines: 1,
-        checked: false,
-        opening: false,
-        recreating: false,
-        losses: VecDeque::new(),
-    }));
-    let spec = Spec {
-        number: 1,
-        kind: MAIN.into(),
-        params: "{}".into(),
-    };
-    open(spec, None)?;
+    })?;
     // Only a shell whose engine passed its check says hello to core.
     relay::start_link(app);
     Ok(())
+}
+
+struct First<'a> {
+    app: &'a AppHandle,
+    folders: Folders,
+    policies: Vec<Policy>,
+}
+impl retry::FirstStart for First<'_> {
+    fn open(&mut self, number: u32) -> Result<(), Failure> {
+        SHELL.set(Some(Shell {
+            app: self.app.clone(),
+            folders: self.folders.clone(),
+            policies: self.policies.clone(),
+            environment: make_engine(&self.folders)?,
+            views: HashMap::new(),
+            opened: 1,
+            engines: number,
+            checked: false,
+            opening: false,
+            recreating: false,
+            losses: VecDeque::new(),
+        }));
+        let spec = Spec {
+            number: 1,
+            kind: MAIN.into(),
+            params: "{}".into(),
+        };
+        open(spec, None)
+    }
+    fn clean_up(&mut self) {
+        /// Longer than the end of a process takes, and short enough for the heartbeats.
+        const LIMIT_MS: u32 = 1000;
+        SHELL.take();
+        let ended = engine::end_processes(std::process::id(), &self.folders.runtime, LIMIT_MS);
+        if let Err(error) = ended {
+            log::event(
+                "shell.engineNotEnded",
+                json!({"error": log::english(&error)}),
+            );
+        }
+    }
+    fn log(&mut self, event: &str, fields: Value) {
+        start::log(event, fields, Some("engine"));
+    }
 }
 
 /// Gives a notification of core to the current page of every window; a window without one counts it as missed.
@@ -235,7 +264,7 @@ pub fn open_new(
     let window_id = spec.id();
     // The engine never reports a window whose process ended meanwhile, so the page would wait for ever.
     let _deadline = deadline("a new window", HEARTBEAT_TIMEOUT_MS);
-    open(spec, None).map_err(|refusal| refusal.error)?;
+    open(spec, None).map_err(|failure| failure.refusal.error)?;
     Ok(WindowOpened {
         window_id,
         owner_token: format!("{token:?}"),
@@ -265,7 +294,7 @@ impl Place {
     }
 }
 
-fn open(spec: Spec, place: Option<Place>) -> Result<(), Refusal> {
+fn open(spec: Spec, place: Option<Place>) -> Result<(), Failure> {
     let (app, environment, user_data, label) = with_shell(|shell| {
         shell.opening = true;
         (
@@ -276,14 +305,15 @@ fn open(spec: Spec, place: Option<Place>) -> Result<(), Refusal> {
         )
     })
     .ok_or_else(busy)?;
-    let window = build(&app, environment, user_data, &label).map_err(|e| failed("window", e));
+    let window = build(&app, environment, user_data, &label)
+        .map_err(|e| Failure::window(&e, failed("window", &e)));
     let result = window.and_then(|window| {
         let connected = connect(&window, &label, spec, place);
         if connected.is_err() {
             with_shell(|shell| shell.views.remove(&label));
             let _ = window.destroy();
         }
-        connected
+        Ok(connected?)
     });
     with_shell(|shell| shell.opening = false);
     result

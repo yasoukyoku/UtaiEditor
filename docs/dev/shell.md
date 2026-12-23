@@ -15,6 +15,7 @@ document state. It is a client of core's pipe (see "Core" below) and of the guar
 | `pages.rs` | Serves the UI's files under `http://utai-ui.localhost`; decides which addresses a window may show |
 | `hop.rs` | Takes the numbered batches of a page, answers malformed messages, holds the lists of methods that go to core and come from it, and sends a page's message to core as its generated type |
 | `views.rs` | Opens, closes and remakes the windows, and holds the shell's state |
+| `retry.rs` | Tries the first start of the web engine again when WebView2 gave it up |
 | `wire.rs` | Sets up the engine for one window and handles its events: navigation, sound, failed processes |
 | `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
@@ -90,6 +91,19 @@ the first line of the log, `sinceFirstLineMs`:
 again, and then the steps from `engine` on come again. `page.loaded` and `window.shown` come only in the start;
 `shell.engineMade` and `window.opened` come later too, without the time.
 
+The shell sets no time limit to its start. WebView2 has one: when its browser process does not answer for about a minute,
+it mostly starts a second one, and then it gives up with `0x800705B4` (`ERROR_TIMEOUT`), after 65 or 130 s in all, when it
+makes the environment or the view of the window. On a slow disk that is no fault, and the next try finds more of the files
+in memory. So the shell tries again, with a new environment each time, until the window opens or the shell is ended from
+outside; the heartbeats go on meanwhile. Each try that WebView2 gave up is a `shell.engineSlow` with its number
+(`attempt`), its time (`tookMs`) and the `error`, and has the time since the first line as well. The `engine` of
+`window.opened` is the number of the try that opened it. Any other error ends the shell at once.
+
+Nothing of a failed try stays. Its window is hidden and goes with it, and an answer that WebView2 gives after that opens
+nothing. The shell also ends the browser processes that it has started, because WebView2 leaves them behind: one that
+came up during the next try took that one's engine down, and WebView2 then reported `0x80080005` or nothing at all
+(measured on 158). `shell.engineNotEnded` says that one of them could not be ended.
+
 If the first page of the main window does not load, the shell exits with `1`, and the `error` has the HTTP status and the
 error status of WebView2. A file of the UI that is there but cannot be read is 404 for the page, and `page.fileNotRead`
 has the reason. A page of any other window, or a later one of the main window, that does not load is `page.notLoaded`;
@@ -112,7 +126,7 @@ and the exit code is `1`: another start may work.
 | --- | --- |
 | Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`; after that it stays empty. If the main window is not on the screen yet, the shell exits with `1` instead |
 | Browser process | The shell makes a new engine, checks it, and opens every window again at its old place; within the same limits, after that it exits with `1` |
-| Any of them while a window is being opened | The engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the start, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the shell exits with `1` too |
+| Any of them while a window is being opened | In the first start WebView2 starts another browser process itself. Later the engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the windows on a new engine, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the shell exits with `1` too |
 | Another helper process | Nothing; the engine restarts it |
 
 Each case is logged as `shell.rendererGone`. A page that is loaded again keeps the id, the kind and the parameters of its

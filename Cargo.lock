@@ -4086,6 +4086,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tauri-runtime",
  "utai-crash",
  "utai-crash-format",
  "utai-ipc",
@@ -4095,6 +4096,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-sys 0.101.0",
+ "wry",
 ]
 
 [[package]]
