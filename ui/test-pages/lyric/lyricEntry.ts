@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the lyric test page counts, and what it sends to core. No React here, so that the tests run it without a browser.
+//
+// A person or a tool types a lyric with an input method, attempt after attempt. A commit is a track.set of the name, which
+// holds the attempt's number and the text, so core's own log line (core.docCommitted, with op and clientSeq) shows each
+// commit without its text: clientSeq is the attempt x 100 + the number of the commit within its attempt, from 1.
+import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
+import type { DocCommand } from "../../src/generated/protocol/types.ts";
+import { ShellError } from "../../src/bridge/rpcClient.ts";
+
+export interface KeyDown {
+  /** Which key down this is since the page was loaded, wherever the focus was. */
+  readonly count: number;
+  readonly code: string;
+  readonly key: string;
+  readonly keyCode: number;
+  readonly isComposing: boolean;
+  readonly altKey: boolean;
+}
+
+export interface LyricView {
+  /** From 1. The four counts below are those of this attempt. */
+  readonly attempt: number;
+  readonly compositionsStarted: number;
+  readonly compositionsEnded: number;
+  readonly commits: number;
+  /** Key downs with the code 229, which an input method has taken. */
+  readonly processKeys: number;
+  readonly lastKey: KeyDown | null;
+  /** Why the last request that failed did. */
+  readonly failure: string;
+}
+
+const NEW_ATTEMPT = { compositionsStarted: 0, compositionsEnded: 0, commits: 0, processKeys: 0 };
+export const START: LyricView = { attempt: 1, ...NEW_ATTEMPT, lastKey: null, failure: "none" };
+
+export class LyricEntry {
+  readonly #bridge: Pick<ShellBridge, "request">;
+  readonly #commits: (event: KeyboardEvent) => boolean;
+  readonly #show: (view: LyricView) => void;
+  /** The page's own track, whose name the commits set; core starts with a document without tracks. */
+  readonly #track: Promise<string>;
+  #view = START;
+
+  /** `commits` decides on the browser's own event whether a key down in the field commits the lyric. */
+  constructor(
+    bridge: Pick<ShellBridge, "request">,
+    commits: (event: KeyboardEvent) => boolean,
+    show: (view: LyricView) => void,
+  ) {
+    this.#bridge = bridge;
+    this.#commits = commits;
+    this.#show = show;
+    const targetId = crypto.randomUUID();
+    this.#track = this.#apply(0, { op: "track.add", targetId, fields: { name: "Lyric", kind: "vocal" } }).then(
+      () => targetId,
+    );
+    this.#track.catch(this.#failed);
+  }
+
+  /** `field` is the lyric field if it has the focus. */
+  keyDown(event: KeyboardEvent, field: { value: string } | null): void {
+    const { code, key, keyCode, isComposing, altKey } = event;
+    const taken = keyCode === 229;
+    this.#change({
+      processKeys: this.#view.processKeys + (taken ? 1 : 0),
+      lastKey: { count: (this.#view.lastKey?.count ?? 0) + 1, code, key, keyCode, isComposing, altKey },
+    });
+    if (field === null) return;
+    if (this.#commits(event)) {
+      this.#commit(field.value);
+    } else if (key === "Escape" && !(isComposing || taken)) {
+      // During a composition the key belongs to the input method.
+      field.value = "";
+      this.#change({ attempt: this.#view.attempt + 1, ...NEW_ATTEMPT });
+    }
+  }
+
+  compositionStarted(): void {
+    this.#change({ compositionsStarted: this.#view.compositionsStarted + 1 });
+  }
+
+  compositionEnded(): void {
+    this.#change({ compositionsEnded: this.#view.compositionsEnded + 1 });
+  }
+
+  #commit(text: string): void {
+    const { attempt } = this.#view;
+    const commits = this.#view.commits + 1;
+    this.#change({ commits });
+    this.#track
+      .then((targetId) =>
+        this.#apply(attempt * 100 + commits, { op: "track.set", targetId, fields: { name: `${attempt}:${text}` } }),
+      )
+      .catch(this.#failed);
+  }
+
+  #apply(clientSeq: number, command: DocCommand) {
+    return this.#bridge.request("doc.apply", { clientSeq, command });
+  }
+
+  readonly #failed = (error: unknown) =>
+    this.#change({ failure: error instanceof ShellError ? error.message : String(error) });
+
+  #change(changes: Partial<LyricView>): void {
+    this.#view = { ...this.#view, ...changes };
+    this.#show(this.#view);
+  }
+}
