@@ -25,6 +25,7 @@ use utai_harness::{
     logs::Line,
     plan::Program,
     run::{App, PreparedRun, RunFolder},
+    smoke, wav,
 };
 use utai_ipc::pipe::PipeSuffix;
 
@@ -225,6 +226,10 @@ fn run_inner(
             "core",
             &overall,
         )?);
+        // The page changes the document. The next start removes the journal only if a test project is in it.
+        let source = media.join("source.wav");
+        wav::fixture(&source, smoke::DEFAULT_FRAMES as usize, &overall)?;
+        smoke::new_project(core, &source, smoke::DEFAULT_FRAMES, &overall)?;
         let shell: Identity = application::identity(&app, "shell", &overall)?;
         // Nobody may hear the tone. Both shells mute a window before they load its page and log it as opened after
         // that, so without this line there is no press. It does not say that the mute holds, which the watch sees.
