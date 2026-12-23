@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Which instance of the launch plan starts next, and whether one that ended starts again (ADR-0013 item 28). This part knows
+//! Which instance of the launch plan starts next, and whether one that ended starts again (ADR-0029 item 1). This part knows
 //! no process and reads no clock: the loop in `runtime.rs` says what happened, and every time is the one since that loop began.
 use serde::Deserialize;
 use std::time::Duration;
-use utai_protocol::constants::{RESTART_MAX, RESTART_WINDOW_SEC};
+use utai_protocol::constants::{NEVER_READY_STARTS, RESTART_MAX, RESTART_WINDOW_SEC};
 
 /// What the launch plan says about an instance whose process ended or could not start.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,8 +12,8 @@ pub enum Restart {
     /// It stays off, whatever its end was.
     #[default]
     Never,
-    /// It is started again after a failed start and after every end but a clean exit, as often as the budget allows, and not
-    /// after an end without a code.
+    /// It is started again after a failed start and after every end but a clean exit, as often as the budget allows and until
+    /// too many starts in a row were never ready, and not after an end without a code.
     OnFailure,
 }
 
@@ -53,6 +53,8 @@ pub enum Why {
     Unknown,
     /// It was started again as often as the budget allows within the window.
     Spent,
+    /// Its last starts all failed or ended before it was ready, however long they took.
+    NeverReady,
 }
 
 impl Why {
@@ -63,6 +65,7 @@ impl Why {
             Self::Clean => "clean",
             Self::Unknown => "unknown",
             Self::Spent => "spent",
+            Self::NeverReady => "neverReady",
         }
     }
 }
@@ -76,11 +79,18 @@ const WAITS: [Duration; 3] = [
 ];
 
 /// A restart counts against the budget for this long.
-const WINDOW: Duration = Duration::from_secs(RESTART_WINDOW_SEC);
+pub const WINDOW: Duration = Duration::from_secs(RESTART_WINDOW_SEC);
 
-/// Whether an instance that ended is started again. `earlier`: when it was decided before to start it again. `now`: the
-/// time since the loop began. The first answer that fits counts: the policy, a clean exit, an unknown end, the budget.
-pub fn decide(restart: Restart, end: &End, earlier: &[Duration], now: Duration) -> Decision {
+/// Whether an instance that ended is started again. `earlier`: when it was decided before to start it again. `never_ready`:
+/// how many starts in a row, this one included, failed or ended before it was ready. `now`: the time since the loop began.
+/// The first answer that fits counts: the policy, a clean exit, an unknown end, the budget, the starts that were never ready.
+pub fn decide(
+    restart: Restart,
+    end: &End,
+    earlier: &[Duration],
+    never_ready: u64,
+    now: Duration,
+) -> Decision {
     if restart == Restart::Never {
         return Decision::Stay(Why::Policy);
     }
@@ -100,6 +110,10 @@ pub fn decide(restart: Restart, end: &End, earlier: &[Duration], now: Duration) 
     let budget = RESTART_MAX as usize;
     if within >= budget {
         return Decision::Stay(Why::Spent);
+    }
+    // Starts that are slow to fail never use up the budget, and would go on without end.
+    if never_ready >= NEVER_READY_STARTS {
+        return Decision::Stay(Why::NeverReady);
     }
     Decision::Again {
         attempt: within as u32 + 1,
@@ -126,8 +140,12 @@ pub struct Instances {
     slots: Vec<Slot>,
     /// When it was decided to start each one again.
     restarts: Vec<Vec<Duration>>,
+    /// How many of its last starts in a row failed or ended before it was ready.
+    never_ready: Vec<u64>,
     /// The instance that started first last, while the next first start waits for it, and until when it does.
     awaited: Option<(usize, Duration)>,
+    /// How long a restart is kept: [`WINDOW`], which a test can replace.
+    pub window: Duration,
 }
 
 impl Instances {
@@ -135,7 +153,9 @@ impl Instances {
         Self {
             slots: vec![Slot::Queued; count],
             restarts: vec![Vec::new(); count],
+            never_ready: vec![0; count],
             awaited: None,
+            window: WINDOW,
         }
     }
 
@@ -173,12 +193,26 @@ impl Instances {
         self.awaited.take_if(|(awaited, _)| *awaited == place);
     }
 
-    /// Nothing more comes of this start, or the instance could not start at all. This decides whether it starts again.
-    pub fn ended(&mut self, place: usize, restart: Restart, end: &End, now: Duration) -> Decision {
+    /// Nothing more comes of this start, or the instance could not start at all. `ready`: whether it was ready before that.
+    /// This decides whether it starts again.
+    pub fn ended(
+        &mut self,
+        place: usize,
+        restart: Restart,
+        end: &End,
+        ready: bool,
+        now: Duration,
+    ) -> Decision {
         self.released(place);
+        let never_ready = if ready {
+            0
+        } else {
+            self.never_ready[place] + 1
+        };
+        self.never_ready[place] = never_ready;
         // Only the restarts within the window count, so only those are kept: never more than the budget.
-        self.restarts[place].retain(|at| now.saturating_sub(*at) < WINDOW);
-        let decision = decide(restart, end, &self.restarts[place], now);
+        self.restarts[place].retain(|at| now.saturating_sub(*at) < self.window);
+        let decision = decide(restart, end, &self.restarts[place], never_ready, now);
         self.slots[place] = match decision {
             Decision::Again { wait, .. } => {
                 self.restarts[place].push(now);
@@ -251,8 +285,26 @@ mod tests {
 
     /// Its end under `never`.
     fn stop(instances: &mut Instances, place: usize) {
-        let decision = instances.ended(place, Restart::Never, &FAILED, at(0));
+        let decision = instances.ended(place, Restart::Never, &FAILED, false, at(0));
         assert_eq!(decision, Decision::Stay(Why::Policy));
+    }
+
+    /// What becomes of one instance whose starts last this many seconds each and then fail. `ready` says of each start, from 1
+    /// on, whether it is ready before that. How many starts there were, when the last one ended and why the instance stays
+    /// off, or `None` if it goes on after a hundred.
+    fn starts_of(seconds: u64, ready: fn(u64) -> bool) -> Option<(u64, Duration, Why)> {
+        let mut instances = Instances::new(1);
+        let mut now = at(0);
+        for start in 1..=100 {
+            assert_eq!(instances.due(now), Some(0), "{start}");
+            instances.started(0, now + at(30));
+            now += at(seconds);
+            match instances.ended(0, Restart::OnFailure, &FAILED, ready(start), now) {
+                Decision::Again { wait, .. } => now += wait,
+                Decision::Stay(why) => return Some((start, now, why)),
+            }
+        }
+        None
     }
 
     #[test]
@@ -297,9 +349,80 @@ mod tests {
             (on, FAILED, three, at(3600), again(1, 2, 0)),
         ];
         for (restart, end, earlier, now, decision) in rows {
-            let decided = decide(restart, &end, earlier, now);
+            let decided = decide(restart, &end, earlier, 0, now);
             assert_eq!(decided, decision, "{restart:?} {end:?} {earlier:?} {now:?}");
         }
+    }
+
+    #[test]
+    fn four_starts_in_a_row_that_were_never_ready_are_the_last_reason_to_stay_off() {
+        let (never, on) = (Restart::Never, Restart::OnFailure);
+        let clean = End::Exited {
+            code: 0,
+            done: true,
+        };
+        let one: &[Duration] = &[at(0)];
+        let three: &[Duration] = &[at(0), at(10), at(20)];
+        let rows = [
+            (never, FAILED, one, 4, Decision::Stay(Why::Policy)),
+            (on, clean, one, 4, Decision::Stay(Why::Clean)),
+            (on, End::Unknown, one, 4, Decision::Stay(Why::Unknown)),
+            (on, FAILED, three, 4, Decision::Stay(Why::Spent)),
+            (on, FAILED, one, 4, Decision::Stay(Why::NeverReady)),
+            // A start that failed was not ready either.
+            (
+                on,
+                End::StartFailed,
+                one,
+                4,
+                Decision::Stay(Why::NeverReady),
+            ),
+            (on, FAILED, &[], 4, Decision::Stay(Why::NeverReady)),
+            (on, FAILED, one, 3, again(2, 1, 1)),
+        ];
+        for (restart, end, earlier, never_ready, decision) in rows {
+            let decided = decide(restart, &end, earlier, never_ready, at(30));
+            assert_eq!(decided, decision, "{end:?} {earlier:?} {never_ready}");
+        }
+    }
+
+    #[test]
+    fn starts_that_are_never_ready_end_after_the_fourth_however_long_they_take() {
+        let off = |starts, seconds, why| Some((starts, at(seconds), why));
+        // Too slow to use up the budget: four starts, and waits of 0 s, 1 s and at most 5 s between them.
+        for (seconds, over) in [(98, 398), (101, 410), (280, 1122)] {
+            let became = starts_of(seconds, |_| false);
+            assert_eq!(became, off(4, over, Why::NeverReady), "{seconds} s");
+        }
+        // Quick ones use up the budget with the same start, and that is the reason.
+        for (seconds, over) in [(0, 6), (1, 10), (90, 366)] {
+            let became = starts_of(seconds, |_| false);
+            assert_eq!(became, off(4, over, Why::Spent), "{seconds} s");
+        }
+    }
+
+    #[test]
+    fn only_readiness_sets_the_count_of_starts_that_were_never_ready_back() {
+        // The first start is ready, and then every fourth one or every fifth one.
+        assert_eq!(starts_of(101, |start| start % 4 == 1), None);
+        let fifth = starts_of(101, |start| start % 5 == 1);
+        assert_eq!(fifth, Some((5, at(516), Why::NeverReady)));
+        // Ready each time: it goes on as before.
+        assert_eq!(starts_of(101, |_| true), None);
+        // The count of one instance says nothing about another one.
+        let mut instances = Instances::new(2);
+        let mut decisions = Vec::new();
+        for cycle in 1..=4 {
+            for place in [0, 1] {
+                let now = at(1000 * cycle);
+                let on = Restart::OnFailure;
+                decisions.push(instances.ended(place, on, &FAILED, place == 1, now));
+            }
+        }
+        let first = again(1, 2, 0);
+        let off = Decision::Stay(Why::NeverReady);
+        let expected = [first, first, first, first, first, first, off, first];
+        assert_eq!(decisions, expected);
     }
 
     #[test]
@@ -309,7 +432,7 @@ mod tests {
         for now in [0, 0, 1, 6] {
             let place = instances.due(at(now)).expect("nothing is due");
             instances.started(place, at(now + 30));
-            decisions.push(instances.ended(place, Restart::OnFailure, &FAILED, at(now)));
+            decisions.push(instances.ended(place, Restart::OnFailure, &FAILED, false, at(now)));
             if let Some(Decision::Again { wait, .. }) = decisions.last() {
                 let due = at(now) + *wait;
                 if !wait.is_zero() {
@@ -338,7 +461,7 @@ mod tests {
         for cycle in 0..10 {
             let now = at(101 * cycle);
             instances.started(0, now + at(30));
-            let decision = instances.ended(0, Restart::OnFailure, &FAILED, now);
+            let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, now);
             assert!(
                 matches!(decision, Decision::Again { .. }),
                 "{cycle} {decision:?}"
@@ -360,13 +483,14 @@ mod tests {
             }
             // The first one has used up two restarts already.
             for _ in 0..2 {
-                let decision = instances.ended(0, Restart::OnFailure, &FAILED, at(0));
+                let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, at(0));
                 assert!(matches!(decision, Decision::Again { .. }), "{decision:?}");
                 instances.started(0, at(30));
             }
             let mut decisions = [None, None];
             for place in [first, 1 - first] {
-                decisions[place] = Some(instances.ended(place, Restart::OnFailure, &FAILED, at(9)));
+                let decision = instances.ended(place, Restart::OnFailure, &FAILED, true, at(9));
+                decisions[place] = Some(decision);
             }
             let expected = [Some(again(3, 0, 5)), Some(again(1, 2, 0))];
             assert_eq!(decisions, expected, "{first}");
@@ -403,7 +527,7 @@ mod tests {
         instances.released(0);
         instances.started(1, at(60));
         // The first one fails while the second one is awaited, and starts again at once.
-        let decision = instances.ended(0, Restart::OnFailure, &FAILED, at(5));
+        let decision = instances.ended(0, Restart::OnFailure, &FAILED, true, at(5));
         assert_eq!(decision, again(1, 2, 0));
         assert_eq!(instances.due(at(5)), Some(0));
         instances.started(0, at(35));
@@ -454,9 +578,9 @@ mod tests {
         assert_eq!(instances.wait(at(0), LOOK), None);
         // One that waits for its restart is not over.
         let mut instances = Instances::new(1);
-        instances.ended(0, Restart::OnFailure, &End::StartFailed, at(0));
+        instances.ended(0, Restart::OnFailure, &End::StartFailed, false, at(0));
         instances.started(0, at(30));
-        instances.ended(0, Restart::OnFailure, &End::StartFailed, at(0));
+        instances.ended(0, Restart::OnFailure, &End::StartFailed, false, at(0));
         assert!(!instances.over());
         assert_eq!(instances.wait(at(0), LOOK), Some(at(1)));
     }

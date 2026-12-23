@@ -29,8 +29,8 @@ pub struct Entry {
     pub heartbeat_timeout_ms: Option<u64>,
     #[serde(default)]
     pub stdout: Stdout,
-    /// Whether a process of it is started again after it failed (ADR-0013 item 28); a hang also ends it (item 27). Only a
-    /// child that connects can have `onFailure`. The plans of the product keep `never`.
+    /// Whether a process of it is started again after it failed (ADR-0029 item 1); a hang also ends it (ADR-0013 item 27).
+    /// Only a child that connects can have `onFailure`. The plans of the product keep `never`.
     #[serde(default)]
     pub restart: Restart,
 }

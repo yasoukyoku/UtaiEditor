@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Children whose plan entries say `restart: onFailure`: they are started again after a failure (ADR-0013 item 28), and one
-//! that hangs is ended after its dump (item 27).
+//! Children whose plan entries say `restart: onFailure`: they are started again after a failure (ADR-0029 item 1), and one
+//! that hangs is ended after its dump (ADR-0013 item 27).
 mod support;
 use serde_json::{Value, json};
 use std::{

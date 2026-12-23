@@ -171,10 +171,12 @@ impl Record {
             shared.tell(Event::Ready(self.clone()));
         }
     }
-    /// Its end is being finished, or its start failed: no line of a late session about this process may follow.
-    fn set_ended(&self) {
+    /// Its end is being finished, or its start failed: no line of a late session about this process may follow. Returns
+    /// whether it was ready before.
+    fn set_ended(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.ended = true;
+        state.ready
     }
     /// Says that its time to become ready is over. Under the same lock as [`Self::ready`], so no such line follows that
     /// of its readiness or of its end.
@@ -487,6 +489,8 @@ struct Hooks {
     is_stopped: IsStopped,
     /// How long a process that was ended may take to go.
     not_ending: Duration,
+    /// How long a restart counts against the budget of its instance.
+    restart_window: Duration,
     /// The turns of the dumps, which a test can hold.
     turns: Arc<Turns>,
     /// How long a start waits for a dump to be over.
@@ -513,6 +517,7 @@ impl Default for Hooks {
             end_hung: |process| process.terminate(HANG_TERMINATED_EXIT as u32),
             is_stopped: |process| process.stopped().ok().flatten(),
             not_ending: NOT_ENDING,
+            restart_window: restart::WINDOW,
             turns: Arc::default(),
             start_wait: START_WAIT,
             looks: Arc::default(),
@@ -549,6 +554,8 @@ fn supervise(
     let channel = Channel::start(&temp, &live, &crashes, &options.run, shared, &job);
     let outside = Outside::new(crashes.clone(), hooks.write_dump, hooks.dump_limit);
     let plan_len = plan.len();
+    let mut instances = Instances::new(plan_len);
+    instances.window = hooks.restart_window;
     let supervision = Supervision {
         options,
         shared,
@@ -556,8 +563,8 @@ fn supervise(
         channel: channel.as_ref(),
         crashes: &crashes,
         outside,
-        instances: Instances::new(plan.len()),
-        news: News::new(plan.len()),
+        instances,
+        news: News::new(plan_len),
         plan,
         children: Vec::new(),
         error_modes: Keeper::default(),
@@ -1078,17 +1085,17 @@ impl Supervision<'_> {
             self.shared.forget(&record);
         }
         self.shared.log(Level::Error,"proc.startFailed","The child could not be started.",json!({"role":entry.role,"instance":entry.instance,"call":error.call,"os_error":error.os_error,"detail":error.to_string()}),Some(ErrorCode::ProcStartFailed.as_str()));
-        let next = self.decide(place, entry, &restart::End::StartFailed);
+        let next = self.decide(place, entry, &restart::End::StartFailed, false);
         let said = self.news.ended(place, None, next);
         self.tell(place, &said);
     }
 
-    /// Decides whether an instance that ended or could not start is started again, and says so. Returns what core hears of
-    /// it.
-    fn decide(&mut self, place: usize, entry: &Entry, end: &restart::End) -> Next {
+    /// Decides whether an instance that ended or could not start is started again, and says so. `ready`: whether it was
+    /// ready before that. Returns what core hears of it.
+    fn decide(&mut self, place: usize, entry: &Entry, end: &restart::End, ready: bool) -> Next {
         let decision = self
             .instances
-            .ended(place, entry.restart, end, self.begun.elapsed());
+            .ended(place, entry.restart, end, ready, self.begun.elapsed());
         let mut fields = json!({"role": entry.role, "instance": entry.instance});
         match decision {
             Decision::Again {
@@ -1116,6 +1123,7 @@ impl Supervision<'_> {
                     // Under `never` no line says that it stays off.
                     Why::Policy => return Next::Stay(None),
                     Why::Spent => (Level::Error, Some(spent_error(entry))),
+                    Why::NeverReady => (Level::Error, Some(never_ready_error(entry))),
                     Why::Unknown => (Level::Error, None),
                     Why::Clean => (Level::Info, None),
                 };
@@ -1150,7 +1158,7 @@ impl Supervision<'_> {
             served,
             requests,
         } = end;
-        record.set_ended();
+        let ready = record.set_ended();
         let (exit_code, class, log_tail) = match &report {
             Ok(report) => (
                 Some(report.exit_code),
@@ -1261,7 +1269,7 @@ impl Supervision<'_> {
             Some(code) => restart::End::Exited { code, done },
             None => restart::End::Unknown,
         };
-        let next = match self.decide(place, &record.entry, &end) {
+        let next = match self.decide(place, &record.entry, &end, ready) {
             // It stays off because it did not go, whatever its plan entry says.
             Next::Stay(None) if given_up => Next::Stay(Some(not_ending_error(&record))),
             next => next,
@@ -1286,6 +1294,13 @@ fn spent_error(entry: &Entry) -> ErrorObject {
     let detail =
         "The child ended again after it had been started again as often as the budget allows.";
     error(ErrorCode::ProcRestartBudgetSpent, params, detail)
+}
+
+/// What an instance that never became ready is to the user.
+fn never_ready_error(entry: &Entry) -> ErrorObject {
+    let params = json!({"component": entry.role, "starts": NEVER_READY_STARTS});
+    let detail = "Every one of its last starts failed or ended before the child was ready.";
+    error(ErrorCode::ProcNeverReady, params, detail)
 }
 
 /// Tells every core that has heard the state what became of the instance at this place. A core that is linked but has not
@@ -1949,6 +1964,54 @@ mod tests {
         let stays = child.until("proc.notRestarted");
         assert_eq!(stays["reason"], "clean");
         assert_eq!(stays.get("error"), None);
+        child.end();
+    }
+
+    #[test]
+    fn a_child_stays_off_after_four_starts_that_were_never_ready_and_none_that_was_ready_counts() {
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        let hooks = Hooks {
+            // No restart counts against the budget, as if every start had taken long.
+            restart_window: Duration::ZERO,
+            // The first six run. From then on every start fails.
+            start_waiter: |child, record, shared| match STARTS.fetch_add(1, Ordering::Relaxed) {
+                0..6 => start_waiter(child, record, shared),
+                _ => Err(io::Error::from_raw_os_error(8)),
+            },
+            ..Hooks::default()
+        };
+        // Each process becomes ready, says goodbye and ends with a failure.
+        let args = ["connect", "--done-after-ms", "0", "--exit-code", "1"];
+        let more = json!({"restart": "onFailure", "args": args});
+        let child = Supervised::with(hooks, "", more);
+        let stays = until("it goes on", || {
+            child.all("proc.notRestarted").first().cloned()
+        });
+        let counts = ["proc.ended", "proc.startFailed"].map(|event| child.all(event).len());
+        assert_eq!(counts, [6, 4]);
+        assert_eq!(stays["lvl"], "error");
+        assert_eq!(stays["code"], "PROC_NEVER_READY");
+        assert_eq!(stays["f"]["reason"], "neverReady");
+        let params = json!({"component": "test", "starts": 4});
+        assert_eq!(stays["f"]["error"]["params"], params);
+        child.end();
+    }
+
+    #[test]
+    fn a_process_that_runs_and_ends_before_it_is_ready_counts_as_a_start_that_was_never_ready() {
+        let hooks = Hooks {
+            // No restart counts against the budget, as if every start had taken long.
+            restart_window: Duration::ZERO,
+            ..Hooks::default()
+        };
+        // Each process runs and ends without a word to the guardian.
+        let more = json!({"restart": "onFailure", "args": ["exitCode", "1"]});
+        let child = Supervised::with(hooks, "", more);
+        let stays = until("it goes on", || {
+            child.all("proc.notRestarted").first().cloned()
+        });
+        assert_eq!(child.all("proc.ended").len(), 4);
+        assert_eq!(stays["f"]["reason"], "neverReady");
         child.end();
     }
 

@@ -65,6 +65,9 @@ error-proc-call-failed = UtaiEditor が構成要素を管理できませんで�
 error-proc-restart-budget-spent = UtaiEditor の構成要素「{ $component }」は { $minutes } 分以内に { $restarts } 回再起動されましたが、そのたびに停止しました。現在は停止したままです。
     .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
 
+error-proc-never-ready = UtaiEditor の構成要素「{ $component }」は { $starts } 回続けて起動に失敗しました。現在は停止したままです。
+    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
+
 error-proc-not-ending = UtaiEditor の構成要素「{ $component }」が応答しなくなり、Windows でも終了できませんでした。現在は停止したままです。
     .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。再び起こる場合は、Windows を再起動してください。
 

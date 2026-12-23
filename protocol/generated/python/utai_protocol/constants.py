@@ -17,7 +17,7 @@ INTERNAL_ERROR = -32603
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 PROTOCOL_MAJOR = 0
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-PROTOCOL_MINOR = 9
+PROTOCOL_MINOR = 10
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HANDSHAKE_TIMEOUT_MS = 5000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -28,6 +28,8 @@ READINESS_TIMEOUT_MS = 30000
 RESTART_MAX = 3
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 RESTART_WINDOW_SEC = 300
+# Candidate: An instance stays off after this many starts in a row that failed or ended before it was ready, however long they took. Settled by supervision and recovery experiments.
+NEVER_READY_STARTS = 4
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HEARTBEAT_INTERVAL_MS = 1000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.

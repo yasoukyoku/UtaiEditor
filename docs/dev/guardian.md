@@ -279,7 +279,7 @@ child is never started again in this run, because the old process may still run.
 The guardian does not wait for it at its exit; closing the job is the last thing
 that can end it. This sets no failure of the guardian.
 
-Starting again (ADR-0013 item 28). An entry with `restart: onFailure` is started
+Starting again (ADR-0029 item 1). An entry with `restart: onFailure` is started
 again after a failed start and after every end except a clean exit (code 0 with
 `session.done`, and no crash): an error exit, a silent exit, a crash and a hang all
 count. At most `restartMax` (3) times in any `restartWindowSec` (300 s): a restart
@@ -287,17 +287,24 @@ counts while less than the window has passed since it was decided, as in the
 budget of the Tauri shell, and only time resets the count. The first restart in a
 window comes at once, the second after 1 s and the third after 5 s. An end without
 a code (a waiter that failed, or a process that was given up) is not started again.
-Each instance has its own budget. A restart waits for no other start, and no first
-start waits for it; it has no `proc.readyTimeout`. Each start is a process of its own,
-with its own pid, start time and stdio file. Under `never` (the default) no
-instance is started again, and no line says so.
+An instance also stays off after `neverReadyStarts` (4) starts in a row that failed
+or ended before it was ready. How long they took does not matter: failures about
+100 s apart never use up the restarts of a window. Only readiness (`proc.ready`)
+sets this count back.
+Each instance has a budget and a count of its own. A restart waits for no other
+start, and no first start waits for it; it has no `proc.readyTimeout`. Each start is
+a process of its own, with its own pid, start time and stdio file. Under `never`
+(the default) no instance is started again, and no line says so.
 
 - `proc.restarting` (info): `role`, `instance`, `attempt` (the restarts in the
-  window, this one included), `budgetRemaining` and `backoffMs`.
+  window, this one included), `budgetRemaining` (those that are left in it; an
+  instance that is never ready can stay off before they are used up) and `backoffMs`.
 - `proc.notRestarted`: `role`, `instance` and `reason`, only under `onFailure`.
   `clean` is info; `unknown` is error; `spent` is error with the code
   `PROC_RESTART_BUDGET_SPENT` and an `error` whose parameters are `component` (the
-  role), `restarts` and `minutes`.
+  role), `restarts` and `minutes`; `neverReady` is error with the code
+  `PROC_NEVER_READY` and an `error` with `component` and `starts`. The first reason
+  that fits counts, in this order, so four quick failures are `spent`.
 
 The loop ends when no child runs, none waits for its restart and none is left to
 start.
@@ -318,12 +325,12 @@ its restart, the last `proc.ended` of one that stays off, and nothing of one who
 first start has not come yet. It hears nothing about itself, and children of other
 roles hear nothing; the guardian keeps no link to them for it. `proc.ended` has the fields of its line except
 `processStartTime` and `longestSilenceMs`, and its `error` is there only when the
-instance stays off until UtaiEditor starts again: `PROC_RESTART_BUDGET_SPENT`, as
-in `proc.notRestarted`, when its restarts are used up, and `PROC_NOT_ENDING` when
+instance stays off until UtaiEditor starts again: that of `proc.notRestarted`
+(`PROC_RESTART_BUDGET_SPENT` or `PROC_NEVER_READY`), and `PROC_NOT_ENDING` when
 the guardian gave the process up, under either value of `restart`. Any other end
 under `never`, a clean exit and the end of a waiter that failed carry none to
 core, although the line of the waiter has `PROC_CALL_FAILED`. A start that failed creates no process, so core hears only the
-`proc.restarting` that follows it; if the restarts are used up by failed starts,
+`proc.restarting` that follows it; if the instance stays off after failed starts,
 core hears the last end of the instance again with the error, and of an instance
 whose process never ran it hears nothing more. Each message is sent without
 waiting. One that cannot be sent is one warning `session.notifyFailed`, with the

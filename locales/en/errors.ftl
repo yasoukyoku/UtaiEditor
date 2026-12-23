@@ -65,6 +65,9 @@ error-proc-call-failed = UtaiEditor could not manage its parts ({ $call } failed
 error-proc-restart-budget-spent = The { $component } part of UtaiEditor was started again { $restarts } times within { $minutes } minutes and stopped each time. It stays off now.
     .action = If you can still save your work, save it. Then restart UtaiEditor. The details are in the log files.
 
+error-proc-never-ready = The { $component } part of UtaiEditor failed to start { $starts } times in a row and stays off.
+    .action = If you can still save your work, save it. Then restart UtaiEditor.
+
 error-proc-not-ending = The { $component } part of UtaiEditor stopped responding, and Windows could not end it. It stays off now.
     .action = If you can still save your work, save it. Then restart UtaiEditor. If it happens again, restart Windows.
 
