@@ -730,6 +730,50 @@ fn outside_child_is_the_only_reported_survivor_and_ends_through_own_handle() {
     cleanup(app);
 }
 
+/// A debugger that reads no events holds the end of a process: it runs nothing any more, and it is still there.
+#[test]
+fn a_member_that_windows_has_yet_to_clear_up_is_no_survivor() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        DebugActiveProcess, DebugActiveProcessStop,
+    };
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = prepared(real_programs()).start().unwrap();
+    let outside = external_idle(&app);
+    let member = outside_member(&outside);
+    let wait = deadline("the held outside child", 5);
+    let Opened::Held(held_outside) = HeldMember::open(&member, open_process, &wait).unwrap() else {
+        panic!("the outside child was not held");
+    };
+    let mut client = Client::connect(
+        &app.folder.run,
+        PipeSuffix::Guardian,
+        "guardian",
+        &app.overall,
+    )
+    .unwrap();
+    let mut held = HeldMembers::capture(&mut client, &real_expected(), &wait).unwrap();
+    held.members = vec![held_outside];
+    let soon = || Deadline::after("programs", "one look", Duration::from_millis(100));
+    assert_eq!(held.wait_ended(&soon()).unwrap().len(), 1);
+    // SAFETY: The child is ours, and this thread stays until it lets the child go.
+    assert_ne!(unsafe { DebugActiveProcess(member.pid) }, 0);
+    let ending = end::through_handle(outside.process(), 7, &soon());
+    let gone = held.members[0].ended(&wait).unwrap();
+    let left = held.wait_ended(&soon()).unwrap().len();
+    // SAFETY: As above.
+    assert_ne!(unsafe { DebugActiveProcessStop(member.pid) }, 0);
+    assert!(
+        ending.is_err() && !gone,
+        "the debugger did not hold the child"
+    );
+    assert_eq!(left, 0);
+    assert_eq!(outside.process().wait(&wait).unwrap(), 7);
+    drop(outside);
+    drop(client);
+    app.end(&wait).unwrap();
+    cleanup(app);
+}
+
 #[test]
 fn expected_child_ended_before_capture_is_named_and_rejected() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -316,8 +316,11 @@ identify basenames and line numbers. `STEP_FAILED` names the operation, expected
 answer/event and deadline; later findings may be consequences of that failure.
 `JOB_UNEXPECTED_MEMBER` names the image and pid of a job member other than core,
 audio or a console host. `JOB_SURVIVOR` names the image, pid and start time of
-a held member still running after the guardian ended, whether the run ended in
-order or was given up; each survivor is reported once.
+a held member still running 10 s after the guardian ended, whether the run ended in
+order or was given up; each survivor is reported once. A member that has its exit
+code by then is none, even if Windows has yet to clear it up. The last thread of a
+process does that at its own priority; in a web engine that is often a background
+thread, and on a busy machine it took up to 13 s.
 OS errors retain numeric call evidence. Logs remain available for local review.
 
 ```sh
