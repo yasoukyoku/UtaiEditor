@@ -543,6 +543,30 @@ pub struct DocSnapshot {
     pub revision: u64,
     #[serde(rename = "tracks")]
     pub tracks: Vec<TrackSummary>,
+    #[serde(rename = "setAside", default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<DocSetAside>,
+}
+/// Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. new: the user chose a new document. Settled by the first page of the product that opens a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocSetAsideReason {
+    #[serde(rename = "damaged")]
+    Damaged,
+    #[serde(rename = "altered")]
+    Altered,
+    #[serde(rename = "new")]
+    New,
+}
+/// Candidate: A file whose content is not the document, the name under which it was kept, and the reason in English. Settled by the first page of the product that opens a document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocSetAside {
+    #[serde(rename = "reason")]
+    pub reason: DocSetAsideReason,
+    #[serde(rename = "path")]
+    pub path: String,
+    #[serde(rename = "keptAs", default, skip_serializing_if = "Option::is_none")]
+    pub kept_as: Option<String>,
+    #[serde(rename = "detail")]
+    pub detail: String,
 }
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -634,6 +658,20 @@ pub struct DocChanged {
     pub changes: Option<Vec<DocCommand>>,
     #[serde(rename = "refetch", default, skip_serializing_if = "Option::is_none")]
     pub refetch: Option<bool>,
+}
+/// Candidate: again: core opens the file once more. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocRecoverChoice {
+    #[serde(rename = "again")]
+    Again,
+    #[serde(rename = "new")]
+    New,
+}
+/// Candidate: The choice of the user while there is no document. Settled by the first page of the product that opens a document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocRecover {
+    #[serde(rename = "choice")]
+    pub choice: DocRecoverChoice,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestTemplate {

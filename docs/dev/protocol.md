@@ -1,6 +1,6 @@
-# Protocol contract 0.13
+# Protocol contract 0.14
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 13.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 14.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -510,8 +510,10 @@ and exports. Whether exports continue under new ownership remains open. The answ
 made and gets `JOURNAL_WRITE_FAILED`. How the journal looks, and what happens to an
 unfinished, damaged or unreadable one, are in
 [core.md](core.md#the-command-journal). `doc.changed` with `refetch` says that another
-document is there: a window fetches everything again and compares no revisions, because
-the new one can be lower or the same. No journal reader is part of this IPC crate.
+document is there, or none, or that `setAside` in the snapshot is another one: a window
+fetches everything again and compares no revisions, because the new one can be lower or
+the same. While there is no document, `doc.recover` has the choice of the user
+([core.md](core.md#the-document-at-work)). No journal reader is part of this IPC crate.
 
 The UI reaches core through a ShellBridge and the shell's pipe relay. A rebuilt
 window refetches state. Snapshot/range queries page large document data; edits
@@ -814,8 +816,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   `restart: onFailure`, which the plans of the application do not set. The next
   core has the document of the journal, but it does not describe audio and
   reconcile transport and exports yet. `clientSeq` is only logged.
-- Snapshots: `doc.getSnapshot` carries the revision and the tracks' ids and
-  names only, which is all the candidate `DocSnapshot` type holds, so a rebuilt
+- Snapshots: of the document, `doc.getSnapshot` carries the revision and the tracks'
+  ids and names only, which is all the candidate `DocSnapshot` type holds, so a rebuilt
   window cannot refetch track kinds, clips, mix settings, the format, the tempo
   or the meter until that type grows; `doc.getRange` checks the tick order, the
   track id and that the track exists, and returns no items.

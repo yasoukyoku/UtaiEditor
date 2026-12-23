@@ -248,7 +248,7 @@ fn a_torn_end_that_cannot_be_cut_off_yet_refuses_the_changes_until_it_can() {
 }
 
 #[test]
-fn a_second_core_gets_no_document_while_the_first_one_starts_its_journal_anew() {
+fn a_second_core_gets_no_document_while_the_first_one_starts_its_journal_anew_and_then_has_it() {
     let home = Fixture::new(false, None);
     let mut client = home.client("shell");
     begin(&mut client);
@@ -277,61 +277,127 @@ fn a_second_core_gets_no_document_while_the_first_one_starts_its_journal_anew() 
     assert_eq!(apply(&mut other, gain(-9.0)).unwrap_err(), held);
     stop.store(true, Ordering::Release);
     let revision = growing.join().unwrap();
-    second.shutdown();
+    other.saved.clear();
     home.shutdown();
-    let third = next(&home);
-    let seen = snapshot(&mut third.client("shell")).unwrap();
+    // It opens the journal by itself, and only that is news.
+    let changed = other.notice::<DocChangedMethod>(15);
+    assert_eq!((changed.revision, changed.refetch), (revision, Some(true)));
+    let seen = snapshot(&mut other).unwrap();
     assert_eq!((seen.revision, seen.tracks.len()), (revision, 1));
-    third.shutdown();
+    assert_eq!(apply(&mut other, gain(-1.0)), Ok(revision + 1));
+    second.shutdown();
     assert_eq!(files(&home), ["document.utai-journal", "lock"]);
 }
 
-#[test]
-fn damage_at_the_beginning_gives_no_document_and_damage_behind_it_costs_what_stands_there() {
-    let home = Fixture::new(false, None);
+/// The bytes of a journal whose base is one record, with two records behind it, and the revision before the last one.
+fn with_base(home: &Fixture) -> (Vec<u8>, u64) {
     let mut client = home.client("shell");
     begin(&mut client);
     while {
-        let before = length(&home);
+        let before = length(home);
         grow(&mut client);
-        length(&home) > before
+        length(home) > before
     } {}
     let revision = apply(&mut client, gain(-1.0)).unwrap();
     apply(&mut client, gain(-2.0)).unwrap();
     home.shutdown();
-    let good = fs::read(journal(&home)).unwrap();
-    let header = good.iter().position(|byte| *byte == b'\n').unwrap() + 1;
-    let fields: Value = serde_json::from_slice(&good[9..header]).unwrap();
-    assert_eq!(fields["base"], 1);
-    // In the header, in the one record of the base, and in the last record.
-    for (place, restored) in [
-        (header / 2, None),
-        (header + 20, None),
-        (good.len() - 5, Some(revision)),
-    ] {
-        let mut damaged = good.clone();
-        damaged[place] ^= 1;
-        fs::write(journal(&home), &damaged).unwrap();
-        let core = next(&home);
-        let mut client = core.client("shell");
-        if let Some(revision) = restored {
-            assert_eq!(snapshot(&mut client).unwrap().revision, revision);
-            assert_eq!(apply(&mut client, gain(-3.0)), Ok(revision + 1));
-            core.shutdown();
-            let kept = recovery(&home).join("document.utai-journal.kept-1");
-            assert_eq!(fs::read(kept).unwrap(), damaged);
-            continue;
-        }
-        let corrupt = ("STORAGE_CORRUPT".to_owned(), json!({"path":journal(&home)}));
-        assert_eq!(snapshot(&mut client).unwrap_err(), corrupt);
-        assert_eq!(apply(&mut client, gain(-3.0)).unwrap_err(), corrupt);
+    let bytes = fs::read(journal(home)).unwrap();
+    let header: Value = serde_json::from_slice(&bytes[9..header_end(&bytes)]).unwrap();
+    assert_eq!(header["base"], 1);
+    (bytes, revision)
+}
+fn header_end(journal: &[u8]) -> usize {
+    journal.iter().position(|byte| *byte == b'\n').unwrap() + 1
+}
+fn flipped(journal: &[u8], place: usize) -> Vec<u8> {
+    let mut damaged = journal.to_vec();
+    damaged[place] ^= 1;
+    damaged
+}
+fn recover(client: &mut Client, choice: DocRecoverChoice) -> Result<u64, (String, Value)> {
+    let done = client.call::<DocRecoverMethod>(&DocRecover { choice });
+    let done = done.map_err(|error| (error.data.code, json!(error.data.params)))?;
+    Ok(done.revision)
+}
+
+#[test]
+fn a_journal_without_a_document_is_not_touched_until_the_user_begins_a_new_one() {
+    let mut home = Fixture::new(false, None);
+    let (good, _) = with_base(&home);
+    let header = header_end(&good);
+    let newer = String::from_utf8(good[9..header - 1].to_vec()).unwrap();
+    let newer = newer.replace(r#""utaiJournal":1"#, r#""utaiJournal":2"#);
+    let newer = format!("{:08x} {newer}\n", crc32fast::hash(newer.as_bytes()));
+    let path = journal(&home);
+    let corrupt = ("STORAGE_CORRUPT".to_owned(), json!({"path":path}));
+    let params = json!({"path":path,"format":2});
+    let later = ("STORAGE_FORMAT_NEWER".to_owned(), params);
+    for (n, (bytes, why)) in [
+        (flipped(&good, header / 2), &corrupt),
+        (flipped(&good, header + 20), &corrupt),
+        // It ends in the base.
+        (good[..header + 20].to_vec(), &corrupt),
+        ([newer.as_bytes(), &good[header..]].concat(), &later),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&path, &bytes).unwrap();
+        home.restart();
+        let mut client = home.client("shell");
+        assert_eq!(snapshot(&mut client).as_ref(), Err(why));
+        assert_eq!(apply(&mut client, gain(-3.0)).as_ref(), Err(why));
+        let again = recover(&mut client, DocRecoverChoice::Again);
+        assert_eq!(again.as_ref(), Err(why));
         // The rest of core is there.
         let all = SettingsGet { key: None };
         client.call::<SettingsGetMethod>(&all).unwrap();
-        core.shutdown();
-        assert_eq!(fs::read(journal(&home)).unwrap(), damaged);
-        assert_eq!(files(&home), ["document.utai-journal", "lock"]);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(files(&home).len(), n + 2);
+
+        assert_eq!(recover(&mut client, DocRecoverChoice::New), Ok(0));
+        let kept = format!("{}.kept-{}", path.display(), n + 1);
+        assert_eq!(fs::read(&kept).unwrap(), bytes);
+        let told = snapshot(&mut client).unwrap().set_aside;
+        let told = told.expect("the user is told");
+        assert_eq!(told.reason, DocSetAsideReason::New);
+        assert_eq!(told.kept_as, Some(kept));
+        begin(&mut client);
+        home.restart();
+        let seen = snapshot(&mut home.client("shell")).unwrap();
+        assert_eq!((seen.revision, seen.set_aside), (2, Some(told)));
+        home.shutdown();
     }
+}
+
+#[test]
+fn damage_behind_the_base_costs_what_stands_there_and_every_core_of_the_run_tells_it() {
+    let mut home = Fixture::new(false, None);
+    let (good, revision) = with_base(&home);
+    let damaged = flipped(&good, good.len() - 5);
+    fs::write(journal(&home), &damaged).unwrap();
+    home.restart();
+    let seen = snapshot(&mut home.client("shell")).unwrap();
+    assert_eq!(seen.revision, revision);
+    let told = seen.set_aside.expect("the user is told");
+    let kept = format!("{}.kept-1", journal(&home).display());
+    assert_eq!(told.reason, DocSetAsideReason::Damaged);
+    assert_eq!(told.path, journal(&home).to_string_lossy());
+    assert_eq!(told.kept_as.as_ref(), Some(&kept));
+    assert_eq!(fs::read(&kept).unwrap(), damaged);
+
+    home.restart();
+    let mut client = home.client("shell");
+    let seen = snapshot(&mut client).unwrap();
+    assert_eq!((seen.revision, seen.set_aside), (revision, Some(told)));
+    assert_eq!(apply(&mut client, gain(-3.0)), Ok(revision + 1));
+    home.shutdown();
+    // The next run has nothing to do with it.
+    let core = next(&home);
+    let seen = snapshot(&mut core.client("shell")).unwrap();
+    assert_eq!((seen.revision, seen.set_aside), (revision + 1, None));
+    core.shutdown();
+    assert_eq!(fs::read(&kept).unwrap(), damaged);
 }
 
 #[test]

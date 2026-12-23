@@ -160,6 +160,8 @@ impl Document {
                     name: t.name.clone(),
                 })
                 .collect(),
+            // Who keeps the document in a file fills it in.
+            set_aside: None,
         }
     }
 

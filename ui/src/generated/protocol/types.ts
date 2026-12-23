@@ -235,6 +235,16 @@ export interface ClockDescription {
 export interface DocSnapshot {
   revision: number;
   tracks: Array<TrackSummary>;
+  setAside?: DocSetAside;
+}
+// Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. new: the user chose a new document. Settled by the first page of the product that opens a document.
+export type DocSetAsideReason = "damaged" | "altered" | "new";
+// Candidate: A file whose content is not the document, the name under which it was kept, and the reason in English. Settled by the first page of the product that opens a document.
+export interface DocSetAside {
+  reason: DocSetAsideReason;
+  path: string;
+  keptAs?: string;
+  detail: string;
 }
 // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 export interface TrackSummary {
@@ -280,6 +290,12 @@ export interface DocChanged {
   revision: number;
   changes?: Array<DocCommand>;
   refetch?: boolean;
+}
+// Candidate: again: core opens the file once more. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document.
+export type DocRecoverChoice = "again" | "new";
+// Candidate: The choice of the user while there is no document. Settled by the first page of the product that opens a document.
+export interface DocRecover {
+  choice: DocRecoverChoice;
 }
 export type TestTemplate = "notes5000" | "clickTrack" | "wavPlayback" | "stems32" | "stems1GB";
 export interface TestProject {

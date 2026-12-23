@@ -220,6 +220,12 @@ impl Client {
             }
         }
     }
+    /// Waits until core has opened the journal, and forgets what the client got before that. One that was there early
+    /// hears of the opening, and another one does not.
+    pub fn settle(&mut self) {
+        self.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
+        self.saved.clear();
+    }
     pub fn terminal(&mut self, task: &str) -> Task {
         let until = Instant::now() + Duration::from_secs(10);
         loop {

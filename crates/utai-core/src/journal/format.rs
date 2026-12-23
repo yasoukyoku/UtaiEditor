@@ -2,11 +2,15 @@
 //! The bytes of the journal: a header, the commands that make the document as it was when the journal was started (the
 //! base), and one record for each group after that, each a line of JSON with a checksum. What is read is untrusted, and
 //! no number in it is used to allocate anything.
-use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, value::RawValue};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use utai_doc::{Document, MAX_SAFE_INTEGER, Replay, valid_uuid};
-use utai_protocol::{constants::MAX_MESSAGE_BYTES, runtime, types::DocCommand};
+use utai_protocol::{
+    constants::MAX_MESSAGE_BYTES,
+    runtime,
+    types::{DocCommand, DocSetAsideReason},
+};
 
 /// Rises when an older build would misread the file, so with each new command and each new field of a command too.
 pub(crate) const FORMAT: u32 = 1;
@@ -43,7 +47,25 @@ pub(crate) struct SetAside {
     pub run: String,
     pub path: String,
     pub kept_as: String,
+    /// The header names it only if it is not damage. One that this build does not know, from a later version, must not
+    /// make the journal unreadable.
+    #[serde(
+        default = "damaged",
+        deserialize_with = "reason",
+        skip_serializing_if = "is_damaged"
+    )]
+    pub reason: DocSetAsideReason,
     pub detail: String,
+}
+fn damaged() -> DocSetAsideReason {
+    DocSetAsideReason::Damaged
+}
+fn is_damaged(reason: &DocSetAsideReason) -> bool {
+    *reason == DocSetAsideReason::Damaged
+}
+fn reason<'de, D: Deserializer<'de>>(from: D) -> Result<DocSetAsideReason, D::Error> {
+    let value = Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or(DocSetAsideReason::Damaged))
 }
 
 impl Header {

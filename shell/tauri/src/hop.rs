@@ -50,6 +50,7 @@ to_core! {
     DocGetSnapshotMethod,
     DocGetRangeMethod,
     DocApplyMethod,
+    DocRecoverMethod,
     #[cfg(feature = "diag")]
     DocNewTestProjectMethod,
     SettingsGetMethod,

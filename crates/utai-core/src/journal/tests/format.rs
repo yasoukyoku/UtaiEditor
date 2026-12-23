@@ -8,6 +8,7 @@ use std::{
     io::{self, Cursor, Read, Seek, SeekFrom},
 };
 use utai_doc::OPERATIONS;
+use utai_protocol::types::DocSetAsideReason;
 
 /// The journal of a release stays readable for ever, so this file is never changed. A build with a newer format gets a
 /// sample of its own beside it. It was not written by the code that is tested here.
@@ -330,6 +331,16 @@ fn a_header_or_base_that_does_not_fit_gives_no_document() {
     assert_eq!(content.document.tracks().len(), 1);
     let content = read_text(header(json!({"later":[1]}))).unwrap();
     assert_eq!(content.document, Document::default());
+    // A reason of a later version counts as damage.
+    for (reason, known) in [
+        (json!("later"), DocSetAsideReason::Damaged),
+        (json!(7), DocSetAsideReason::Damaged),
+        (json!("altered"), DocSetAsideReason::Altered),
+    ] {
+        let aside = json!({"run":"1","path":"a","keptAs":"b","reason":reason,"detail":"c"});
+        let content = read_text(header(json!({"setAside":aside}))).unwrap();
+        assert_eq!(content.header.set_aside.unwrap().reason, known);
+    }
 
     for text in [
         String::new(),

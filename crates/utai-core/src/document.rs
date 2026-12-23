@@ -14,7 +14,7 @@ use std::{
 use utai_doc::Document;
 use utai_errors::ErrorCode;
 use utai_ipc::Id;
-use utai_protocol::types::*;
+use utai_protocol::{methods::DOC_RECOVER, types::*};
 
 /// So many changes and exports can be without an answer, and so many requests can wait for the opening, or so many bytes
 /// of them. What comes on top is refused at once.
@@ -22,13 +22,43 @@ const WAITING: usize = 1024;
 const WAITING_BYTES: usize = 4 << 20;
 /// How long a request waits for the opening, and an export for the changes before it.
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(10);
+/// How long core leaves a journal alone that it could not read, before it tries again by itself.
+const AGAIN: Duration = Duration::from_secs(5);
 
 pub(crate) enum State {
-    /// The journal thread is reading the journal.
-    Opening(Early),
+    /// The journal thread is reading the journal, or puts a new one in its place.
+    Opening(Opening),
     Open(Open),
-    /// There is no document, for this reason.
-    Closed(ErrorObject),
+    Closed(Closed),
+}
+
+#[derive(Default)]
+pub(crate) struct Opening {
+    /// Why there was no document before. Nothing at the start of core.
+    pub before: Option<ErrorObject>,
+    /// Whether the journal thread begins a new document.
+    pub new: bool,
+    pub early: Early,
+}
+
+/// There is no document.
+pub(crate) struct Closed {
+    pub error: ErrorObject,
+    again: Option<Instant>,
+}
+impl Closed {
+    pub fn new(error: ErrorObject, now: Instant) -> Self {
+        // Whatever keeps core from reading the file can go away. A damaged or a newer file stays what it is.
+        let held = error.code == ErrorCode::StorageCannotRead.as_str();
+        Self {
+            error,
+            again: held.then(|| now + AGAIN),
+        }
+    }
+    /// Whether core has to try again by itself now.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.again.is_some_and(|again| now >= again)
+    }
 }
 
 /// Who gets the answer.
@@ -40,35 +70,55 @@ pub(crate) struct Asker {
 
 pub(crate) struct Request {
     pub asker: Asker,
+    /// When it came. A request can wait for more than one opening, and for all of them together no longer than for one.
+    pub at: Instant,
     pub method: String,
     pub params: Value,
+}
+impl Request {
+    /// One that comes now.
+    pub fn new(session: u64, id: Id, method: String, params: Value) -> Self {
+        Self {
+            asker: Asker { session, id },
+            at: Instant::now(),
+            method,
+            params,
+        }
+    }
+    /// Whether it waits for the end of the opening itself, which is its answer.
+    pub fn is_again(&self) -> bool {
+        self.method == DOC_RECOVER && self.params["choice"] == json!(DocRecoverChoice::Again)
+    }
 }
 
 /// The requests that need the document and came before it was there, in their order.
 #[derive(Default)]
-pub(crate) struct Early(VecDeque<(Instant, usize, Request)>);
+pub(crate) struct Early(VecDeque<(usize, Request)>);
 impl Early {
-    pub fn add(&mut self, now: Instant, request: Request) -> Result<(), ErrorObject> {
+    pub fn add(&mut self, request: Request) -> Result<(), ErrorObject> {
         let bytes = request.params.to_string().len();
-        let waiting: usize = self.0.iter().map(|(_, bytes, _)| bytes).sum();
+        let waiting: usize = self.0.iter().map(|(bytes, _)| bytes).sum();
         room(self.0.len(), waiting + bytes)?;
-        self.0.push_back((now, bytes, request));
+        self.0.push_back((bytes, request));
         Ok(())
     }
-    /// Takes the requests that have waited too long.
-    pub fn expired(&mut self, now: Instant) -> Vec<Asker> {
+    /// Takes the requests that wait no longer.
+    pub fn take(&mut self, ends: impl Fn(&Request) -> bool) -> Vec<Asker> {
         let mut askers = vec![];
-        self.0.retain(|(at, _, request)| {
-            let late = is_late(*at, now);
-            if late {
+        self.0.retain(|(_, request)| {
+            let ends = ends(request);
+            if ends {
                 askers.push(request.asker.clone());
             }
-            !late
+            !ends
         });
         askers
     }
+    pub fn expired(&mut self, now: Instant) -> Vec<Asker> {
+        self.take(|request| is_late(request.at, now))
+    }
     pub fn into_requests(self) -> impl Iterator<Item = Request> {
-        self.0.into_iter().map(|(_, _, request)| request)
+        self.0.into_iter().map(|(_, request)| request)
     }
 }
 
@@ -104,16 +154,31 @@ pub(crate) struct Open {
     recorded: Arc<Document>,
     /// The first one is on its way to the disk. Without any, the recorded document is also the latest one.
     batches: VecDeque<Batch>,
+    /// What the user has to know about the file.
+    set_aside: Option<DocSetAside>,
 }
 impl Open {
     pub fn new(recorded: Arc<Document>) -> Self {
         Self {
             recorded,
             batches: VecDeque::new(),
+            set_aside: None,
         }
     }
     pub fn document(&self) -> &Arc<Document> {
         &self.recorded
+    }
+    pub fn snapshot(&self) -> DocSnapshot {
+        DocSnapshot {
+            set_aside: self.set_aside.clone(),
+            ..self.recorded.snapshot()
+        }
+    }
+    /// Takes what the journal says about its file, and returns whether that is news.
+    pub fn hear(&mut self, set_aside: Option<DocSetAside>) -> bool {
+        let news = self.set_aside != set_aside;
+        self.set_aside = set_aside;
+        news
     }
     /// The document with every change that core has taken. A new command applies to it.
     fn latest(&self) -> &Arc<Document> {
@@ -276,6 +341,12 @@ pub(crate) fn error(fault: &Fault, change: bool) -> ErrorObject {
             ErrorCode::StorageCannotRead,
             json!({"path":path,"os_error":os_error}),
             "The journal could not be read.",
+        ),
+        // Without a change, only the choice of a new document writes.
+        Fault::CannotWrite { path, os_error } if !change => app_error(
+            ErrorCode::JournalNotKept,
+            json!({"path":path,"os_error":os_error}),
+            "The journal could not be kept under another name, so no new document was begun.",
         ),
         // Before some changes the journal is read again.
         Fault::CannotRead { path, os_error } | Fault::CannotWrite { path, os_error } => app_error(
@@ -519,17 +590,19 @@ mod tests {
     }
 
     #[test]
-    fn a_request_waits_ten_seconds_for_the_opening() {
-        let request = |id, bytes| Request {
+    fn a_request_waits_ten_seconds_for_all_openings_together() {
+        let start = Instant::now();
+        let request = |id, at, bytes| Request {
             asker: asker(id),
+            at,
             method: "doc.apply".into(),
             params: json!("x".repeat(bytes)),
         };
-        let start = Instant::now();
         let second = start + Duration::from_secs(1);
         let mut early = Early::default();
-        early.add(start, request(1, 10)).unwrap();
-        early.add(second, request(2, 10)).unwrap();
+        // The first one waited for another opening already, behind the one that led to this opening.
+        early.add(request(2, second, 10)).unwrap();
+        early.add(request(1, start, 10)).unwrap();
         let limit = Duration::from_secs(10);
         assert_eq!(
             early.expired(start + limit - Duration::from_millis(1)),
@@ -540,17 +613,17 @@ mod tests {
         assert_eq!(early.expired(second + limit), vec![]);
 
         for id in 0..4 {
-            early.add(start, request(id, (1 << 20) - 2)).unwrap();
+            early.add(request(id, start, (1 << 20) - 2)).unwrap();
         }
-        assert_eq!(code(early.add(start, request(4, 0)).unwrap_err()), full());
+        assert_eq!(code(early.add(request(4, start, 0)).unwrap_err()), full());
         let waited: Vec<_> = early.into_requests().map(|request| request.asker).collect();
         assert_eq!(waited, [0, 1, 2, 3].map(asker));
         let mut early = Early::default();
         for id in 0..1024 {
-            early.add(start, request(id, 0)).unwrap();
+            early.add(request(id, start, 0)).unwrap();
         }
         assert_eq!(
-            code(early.add(start, request(1024, 0)).unwrap_err()),
+            code(early.add(request(1024, start, 0)).unwrap_err()),
             full()
         );
     }
@@ -573,15 +646,12 @@ mod tests {
         let detail = "the checksum is wrong".into();
         let corrupt = Fault::Corrupt { path, detail };
         let read_params = json!({"path":"journal","os_error":33});
+        let write_params = json!({"path":"journal","os_error":112});
         for (fault, change, name, params) in [
             (&read, false, "STORAGE_CANNOT_READ", read_params.clone()),
             (&read, true, "JOURNAL_WRITE_FAILED", read_params),
-            (
-                &write,
-                true,
-                "JOURNAL_WRITE_FAILED",
-                json!({"path":"journal","os_error":112}),
-            ),
+            (&write, false, "JOURNAL_NOT_KEPT", write_params.clone()),
+            (&write, true, "JOURNAL_WRITE_FAILED", write_params),
             (
                 &newer,
                 false,
@@ -602,6 +672,14 @@ mod tests {
             ),
         ] {
             assert_eq!(code(error(fault, change)), (name.into(), params));
+        }
+        // Core tries again by itself what can go away by itself, and nothing else.
+        let now = Instant::now();
+        let again = Duration::from_secs(5);
+        for (fault, tries) in [(&read, true), (&newer, false), (&corrupt, false)] {
+            let closed = Closed::new(error(fault, false), now);
+            assert!(!closed.is_due(now + again - Duration::from_millis(1)));
+            assert_eq!(closed.is_due(now + again), tries, "{fault:?}");
         }
         let detail = error(&corrupt, false).english_detail;
         assert_eq!(detail, "The journal is damaged: the checksum is wrong.");

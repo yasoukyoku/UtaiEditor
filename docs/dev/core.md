@@ -81,9 +81,10 @@ With `session.shutdown` core stops acceptance. `doc.apply`, `doc.newTestProject`
 and `export.start` get `IPC_TIMEOUT` (component core, timeout_ms 0) from then on,
 and so does every request that still waits for the opening of the journal, for
 which core does not wait. The changes that core has taken before are still
-recorded and answered; heartbeats and other requests go on meanwhile. After half
-of the deadline core waits for the disk no longer. A change without an answer may
-then be in the journal or not, which is also what its sender knows of it.
+recorded and answered, and so is a new document that is on its way; heartbeats and
+other requests go on meanwhile. After half of the deadline core waits for the disk no
+longer. What has no answer then may be in the journal or not, and the new document may be
+there or not, which is also all that the sender knows of it.
 
 Core then sends cancellation requests for running exports,
 drains audio for at most 500 ms or a third of the remaining deadline, and closes
@@ -143,9 +144,10 @@ with a repeat count.
 
 | Method | Behaviour |
 | --- | --- |
-| `doc.getSnapshot` | Revision and track ids/names. |
+| `doc.getSnapshot` | Revision and track ids/names, and `setAside` if there is something about the file that the user has to know ("The document at work" below). |
 | `doc.getRange` | Checks reversed ticks, UUID syntax, then track existence; otherwise returns empty items. Errors are `DOC_COMMAND_INVALID {op}` or `DOC_TARGET_NOT_FOUND {target}`. |
 | `doc.apply` | Applies one validated command and records it in the journal. Only then it answers revision and `committed: true`, broadcasts the resolved form and refreshes audio. `clientSeq` is logged only. |
+| `doc.recover` | What the user chose while there is no document: `again` opens the journal once more, `new` begins a new document and keeps the old file. Answers the revision. While there is a document it gets -32602 and changes nothing. |
 | `doc.newTestProject` | Diagnostics only; starts the journal anew with other content, then answers revision, broadcasts `refetch: true` and refreshes audio. |
 | `transport.command` | Without a Ready audio link: `IPC_PEER_GONE` (component audio), or the error of an end after which audio stays off. Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. Otherwise replaces the client's sequence with core's sequence and forwards to audio. |
 | `export.start` | Waits for the record of the changes before it, then creates an export task after validating audio, path and range, in that order. |
@@ -380,15 +382,46 @@ the user of it.
 **While the journal is opened**, core is ready and serves everything that needs no
 document. The other requests wait up to 10 s, in their order, and then get `IPC_TIMEOUT`
 (component core, timeout_ms 10000); the limits of number and size above hold for them
-too. When the document is there, those that still wait are carried out, and audio gets
-the project.
+too. When the document is there, audio gets the project, every window gets `doc.changed`
+with `refetch: true`, and the requests that still wait are carried out. If there is no
+document, every window gets that notice too, with the revision 0. So a window whose own
+limit for a request is shorter than an opening still learns how it ended.
 
 **Without a document**, each request that needs it gets the reason: `STORAGE_CANNOT_READ
 {path, os_error}`, `STORAGE_FORMAT_NEWER {path, format}` or `STORAGE_CORRUPT {path}`.
-Core never puts an empty document in the place of one that it cannot read. It opens the
-journal once in a run, so a journal that somebody held, or that was put back meanwhile,
-is read when UtaiEditor starts again. No page says yet that a file was kept under another
-name; the log does.
+Core never puts an empty document in the place of one that it cannot read. After
+`STORAGE_CANNOT_READ` it opens the journal again every 5 s by itself, because whatever
+holds the file or the drive can go away; a damaged or a newer file stays what it is. A
+try that ends with the same error tells nobody.
+
+If the file itself is gone after such an error, core says so with `os_error` 2 and goes
+on trying, because it may come back; only `new` begins an empty document then.
+
+The user can choose with `doc.recover`. `again` opens the journal at once, for example
+after a good copy was put in its place. `new` keeps the journal under another name and
+begins an empty document. If the journal cannot be kept, there is no new document: the
+file stays, `new` gets `JOURNAL_NOT_KEPT {path, os_error}`, and the other requests go on
+getting the reason from before. No choice of the user deletes a journal, and nothing that
+core does by itself; only `doc.newTestProject` of a diagnostic build puts its project in
+the place of the old one. During each of these tries the other requests wait as above,
+10 s for all of them together. An `again` that comes meanwhile gets the result of that
+try, and a `new` is carried out after it if there still is no document.
+
+**What the user has to know about the file** is in every snapshot as `setAside {reason,
+path, keptAs, detail}`, also after a restart of core in the same run:
+
+| `reason` | `keptAs` | Meaning |
+| --- | --- | --- |
+| `damaged` | present | The document lacks the changes from the damage on. The file was kept. |
+| `damaged` | absent | The same, and the file is still in its place, because it cannot be kept now. The document can be read, and each change gets `JOURNAL_WRITE_FAILED` until the file can be kept. Core has closed it, so the user can move it away too, and the next change then begins a new one. |
+| `altered` | present | The file was not as core had written it. It was kept, and core goes on with the document that it has. Nothing is missing. |
+| `new` | present | The user chose a new document. |
+
+There is one `setAside`, the newest. But an `altered` file never takes the place of a
+`damaged` or a `new` one of the same run, because the user misses nothing in it; the log
+has its new name. `detail` is English, for a log or a report. If a change makes another
+`setAside` of it, every window gets `doc.changed` with `refetch: true` after the notices
+of that change.
 
 ## The command journal
 
@@ -411,7 +444,8 @@ document of the journal, because a project cannot be saved yet.
   digits, a space, the JSON text and a line feed.
 - **The header** has the number of the format, the id of the document, the number of
   records that form the base, and the revision after the base. `setAside {run, path,
-  keptAs, detail}` names a file that was kept, and the run in which that happened.
+  keptAs, reason, detail}` names a file that was kept, and the run in which that happened.
+  `reason` is absent for `damaged`, and one that a build does not know counts as that.
   `test: true` marks a document of `doc.newTestProject`, also after later commands.
   Only a build with the Cargo feature `diag` has that method, so no release writes the
   mark. Tests remove a journal with it, and no other one ([harness.md](harness.md)).
@@ -452,7 +486,9 @@ anew closes the journal for a moment ([storage.md](storage.md)).
 A good journal is flushed at its opening, because a core that ended before the flush of
 its last record leaves that record only in the memory of Windows. Without a document the
 journal is closed again and the lock is kept, so that a user can put a good copy in its
-place, and the next `Open` reads that one.
+place, and the next `Open` sees that. No journal means an empty document only if this core
+has not met one: once an opening has failed at the journal itself, a missing one is a
+`STORAGE_CANNOT_READ` with `os_error` 2, until it is back or a `New` comes.
 
 A line end that is damaged in the very last record looks like an unfinished append.
 That record is then lost with no more than a line in the log.
@@ -472,10 +508,11 @@ answer:
 | `Open` | the document, or why there is none |
 | `Append`, a group and the document after it | the group is on the disk, or it is refused |
 | `Begin`, the document of `doc.newTestProject`; only with the Cargo feature `diag` | the journal starts anew with it, under a new document id, or it is refused |
-| `New`; only in tests, because no page can ask for it yet | an empty document. A journal that is there is kept as `kept-<n>` |
+| `New` | an empty document. A journal that is there is kept as `kept-<n>`; if that fails, it stays, and there is no document |
 
-Every answer also has the file that was set aside in this run, even if a core before
-this one did it, and what is wrong with a file that could not be set aside yet.
+Every answer also has what the user has to know about the file: the one that was set
+aside in this run, even if a core before this one did it, or the damage of one that could
+not be set aside yet.
 
 - **An append that fails** is cut off, and the change is refused. If the cut fails too,
   nobody knows what the file holds, and the next change reads the file again before
@@ -506,8 +543,9 @@ The log has `journal.tailCut` with the number of bytes; `journal.damaged` with t
 reason, the revision of the document that core goes on with and `keptAs`, if the file
 could be kept; `journal.notStartedAnew`, where `replaced` says if the new file is in its
 place; `journal.waited` for a group that took more than a second; and `storage.held` for
-each wait. Only a wait for the lock that ended well, and one of `New` for the journal, are
-in no log.
+each wait. In no log are a wait for the lock that ended well, one of `New` for the
+journal, and one that ends like the failed opening before it, because core tries a held
+file every 5 s.
 
 ## Audio, transport and exports
 
@@ -600,7 +638,8 @@ Core logs to `<instance>.<run8>.<n>.jsonl`; [guardian.md](guardian.md) says how 
 files are numbered. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docOpened`,
-`core.noDocument`, `core.docCommitted` (debug), `core.docRefused`, `journal.tailCut`,
+`core.noDocument`, `core.recover`, `core.docNotBegun`, `core.docCommitted` (debug),
+`core.docRefused`, `journal.tailCut`,
 `journal.damaged`, `journal.notStartedAnew`, `journal.waited`, `task.started`,
 `task.ended`, `core.forwardFailed`,
 `core.fanoutDropped`, `settings.changed`, `settings.setAside`, `settings.refused`,
@@ -608,10 +647,12 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus
 received process lifecycle event names.
 
-- `core.docOpened {revision, keptAs, damage}`: the document is there. `keptAs` names a
-  file that was set aside in this run, `damage` says what is wrong with a file that could
-  not be set aside yet.
-- `core.noDocument {error}`: there is no document in this run of core.
+- `core.docOpened {revision, setAside}`: the document is there. `setAside` is that of the
+  snapshot.
+- `core.noDocument {error}`: there is no document. A later try that ends with the same
+  error has no line.
+- `core.recover {choice}`: what the user chose without a document.
+- `core.docNotBegun {error}`: a `new` failed, and the old file is as it was.
 - `core.docCommitted {revision, op, clientSeq}`: a command is recorded.
 - `core.docRefused {revision, replaced, requests, error}`: so many requests got this
   error. `revision` is that of the document that core goes on with, and `replaced` says
@@ -741,11 +782,11 @@ not settled by this implementation.
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Journal: groups of 1 MiB, lines up to 4 MiB, started anew after 4 MiB or the length of its base | Opening times of large real projects. |
-| 1024 changes and exports without an answer, or 4 MiB of them; a request waits 10 seconds for the opening; at a shutdown half of the deadline for the disk | Load and shutdown measurements with slow disks. |
+| 1024 changes and exports without an answer, or 4 MiB of them; a request waits 10 seconds for the opening; a held journal is opened again after 5 seconds; at a shutdown half of the deadline for the disk | Load and shutdown measurements with slow disks. |
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 
-Known gaps: no page shows that there is no document, or that a file was kept under
-another name; a request gets the error, and the rest is in the log. A document whose
+Known gaps: no page shows that there is no document or that a file was kept under
+another name, and none offers `doc.recover`. A document whose
 `engine.loadProject` is longer than one message (1 MiB) cannot be played or exported,
 because audio gets the whole project at once. The requests that waited for the opening are
 carried out in one turn of the dispatcher, and each command copies the document: with
@@ -758,8 +799,8 @@ has no WorkerDiagnostic (exit code, log tail or dump), required by ADR-0013
 items 11 and 25. Ownership of partial files after a dead real audio process is
 undecided. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
-lanes, chord, key and section tracks) are absent. Undo, project files and the choice of
-a user whose journal gives no document remain later work. Failure runs
+lanes, chord, key and section tracks) are absent. Undo and project files remain later
+work. Failure runs
 (audio link and listener; the guardian's listener likewise) do not report
 repeats counted after their last line when the run ends or its code changes;
 the per-session counts of notification send errors and fan-out drops lose theirs

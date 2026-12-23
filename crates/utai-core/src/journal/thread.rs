@@ -17,9 +17,11 @@ use std::{
 use utai_doc::Document;
 use utai_errors::ErrorCode;
 use utai_log::{Level, Logger};
-use utai_protocol::types::ErrorObject;
+use utai_protocol::types::{DocSetAside, DocSetAsideReason, ErrorObject};
 use utai_storage::{Failure, PATIENCE, Waited, kept_name};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_EXISTS};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
+};
 
 /// The journal is started anew when it has grown by this much, or by its base if that is longer.
 pub(crate) const GROWTH: u64 = 4 << 20;
@@ -35,9 +37,7 @@ pub(crate) enum Job {
     /// test. No release has this job, so none can write that.
     #[cfg(any(test, feature = "diag"))]
     Begin(Arc<Document>),
-    /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none, and
-    /// no page can yet.
-    #[cfg(test)]
+    /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none.
     New,
 }
 
@@ -45,16 +45,17 @@ pub(crate) enum Job {
 #[derive(Debug)]
 pub(crate) struct Answer {
     pub outcome: Outcome,
-    /// The file that was set aside in this run, by this core or by one before it.
-    pub set_aside: Option<SetAside>,
-    /// What is wrong with a file that could not be set aside yet. The document is the one before the damage.
-    pub damage: Option<String>,
+    /// The file that was set aside in this run, by this core or by one before it, or the damaged one that could not be
+    /// set aside yet. The document is then the one before the damage.
+    pub set_aside: Option<DocSetAside>,
 }
 
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// For `Open` and `New`: the document, or why there is none.
+    /// For `Open`: the document, or why there is none.
     Opened(Result<Arc<Document>, Fault>),
+    /// For `New`: the empty document, or why the old file is still the journal.
+    New(Result<Arc<Document>, Fault>),
     /// For `Append` and `Begin`: the change is on the disk, or it was refused.
     Recorded(Result<(), Refused>),
 }
@@ -96,6 +97,16 @@ pub(crate) enum Fault {
         os_error: u32,
     },
 }
+impl Fault {
+    fn path(&self) -> &Path {
+        match self {
+            Fault::CannotRead { path, .. }
+            | Fault::Newer { path, .. }
+            | Fault::Corrupt { path, .. }
+            | Fault::CannotWrite { path, .. } => path,
+        }
+    }
+}
 
 /// Starts the thread. It ends, and gives the lock back, when the sender of the jobs is gone or `answer` returns false.
 pub(crate) fn start(
@@ -113,6 +124,8 @@ pub(crate) fn start(
                 run,
                 log,
                 state: None,
+                failed: None,
+                was_there: false,
             };
             for job in receive {
                 if !answer(journal.run(job)) {
@@ -132,6 +145,10 @@ struct Journal<S> {
     log: Arc<Logger>,
     /// Nothing as long as there is no document.
     state: Option<State>,
+    /// Why the last opening gave no document.
+    failed: Option<Fault>,
+    /// Whether an opening has found a journal that gives no document.
+    was_there: bool,
 }
 
 /// What core knows of the journal. If the store has none open and there is no doubt, there was no file at the opening.
@@ -163,6 +180,14 @@ impl State {
             refused: None,
         }
     }
+    /// Why a file is set aside while core has this document. Nothing is lost by that, but what the document already
+    /// lacked at the opening stays lost.
+    fn reason(&self) -> DocSetAsideReason {
+        match self.damage {
+            Some(_) => DocSetAsideReason::Damaged,
+            None => DocSetAsideReason::Altered,
+        }
+    }
 }
 
 /// A journal that was read, before anything is done about what stands behind its last good record.
@@ -182,45 +207,68 @@ impl<S: Store> Journal<S> {
             Job::Open => {
                 self.state = None;
                 let opened = self.open();
-                self.opened(opened)
+                Outcome::Opened(self.opened(opened))
             }
-            #[cfg(test)]
             Job::New => {
                 self.state = None;
-                let opened = self.new_document();
-                self.opened(opened)
+                let begun = self.new_document();
+                Outcome::New(self.opened(begun))
             }
             Job::Append(group, document) => Outcome::Recorded(self.append(&group, document)),
             #[cfg(any(test, feature = "diag"))]
             Job::Begin(document) => Outcome::Recorded(self.begin(document)),
         };
-        let state = self.state.as_ref();
-        let set_aside = state.and_then(|state| state.header.set_aside.clone());
         Answer {
             outcome,
-            set_aside: set_aside.filter(|aside| aside.run == self.run),
-            damage: state.and_then(|state| state.damage.clone()),
+            set_aside: self.told(),
         }
     }
-    fn opened(&mut self, opened: Result<State, Fault>) -> Outcome {
-        if opened.is_err() {
+    /// What the user has to know about the file.
+    fn told(&self) -> Option<DocSetAside> {
+        let state = self.state.as_ref()?;
+        if let Some(detail) = &state.damage {
+            return Some(DocSetAside {
+                reason: DocSetAsideReason::Damaged,
+                path: self.store.path().to_string_lossy().into(),
+                kept_as: None,
+                detail: detail.clone(),
+            });
+        }
+        let aside = state.header.set_aside.clone();
+        let aside = aside.filter(|aside| aside.run == self.run)?;
+        Some(DocSetAside {
+            reason: aside.reason,
+            path: aside.path,
+            kept_as: Some(aside.kept_as),
+            detail: aside.detail,
+        })
+    }
+    fn opened(&mut self, opened: Result<State, Fault>) -> Result<Arc<Document>, Fault> {
+        self.failed = opened.as_ref().err().cloned();
+        if let Err(fault) = &opened {
+            self.was_there |= fault.path() == self.store.path();
             // The user can put a good copy in the place of a file that gives no document.
             self.store.close();
         }
-        Outcome::Opened(opened.map(|state| {
+        opened.map(|state| {
             let document = state.recorded.clone();
             self.state = Some(state);
             document
-        }))
+        })
     }
 
     fn open(&mut self) -> Result<State, Fault> {
         let until = Instant::now() + PATIENCE;
         self.claim(until)?;
-        Ok(match self.look(until)? {
-            Some(found) => self.settle(found),
-            None => State::new(Header::new(platform::uuid()), Arc::default(), 0),
-        })
+        match self.look(until)? {
+            Some(found) => Ok(self.settle(found, DocSetAsideReason::Damaged)),
+            // Somebody took it away, and it may come back. Only `New` goes on without it.
+            None if self.was_there => Err(Fault::CannotRead {
+                path: self.store.path().into(),
+                os_error: ERROR_FILE_NOT_FOUND,
+            }),
+            None => Ok(State::new(Header::new(platform::uuid()), Arc::default(), 0)),
+        }
     }
     fn claim(&mut self, until: Instant) -> Result<(), Fault> {
         let claimed = self.store.claim(until);
@@ -278,9 +326,9 @@ impl<S: Store> Journal<S> {
         Ok(true)
     }
 
-    /// Takes the document of the file over. What stands behind its last good record is cut off or set aside; if that
-    /// cannot be done now, the document can be read, and the state is in doubt.
-    fn settle(&mut self, found: Found) -> State {
+    /// Takes the document of the file over. What stands behind its last good record is cut off or set aside, with this
+    /// reason; if that cannot be done now, the document can be read, and the state is in doubt.
+    fn settle(&mut self, found: Found, reason: DocSetAsideReason) -> State {
         let Found { content, read_only } = found;
         let mut state = State::new(content.header, Arc::new(content.document), content.base_end);
         state.doubt = read_only;
@@ -288,9 +336,12 @@ impl<S: Store> Journal<S> {
             Rest::Damage { line, why } => {
                 let detail = at_line(line, &why);
                 let (header, document) = (state.header.clone(), state.recorded.clone());
-                match self.keep_damaged(header, document, detail.clone(), state.doubt.take()) {
+                let lost = reason == DocSetAsideReason::Damaged;
+                match self.keep_damaged(header, document, reason, detail.clone()) {
                     Ok(anew) => state = anew,
-                    Err(fault) => (state.doubt, state.damage) = (Some(fault), Some(detail)),
+                    Err(fault) => {
+                        (state.doubt, state.damage) = (Some(fault), lost.then_some(detail))
+                    }
                 }
             }
             Rest::Torn if state.doubt.is_none() => {
@@ -314,7 +365,7 @@ impl<S: Store> Journal<S> {
         state
     }
 
-    #[cfg(test)]
+    /// The old file always stays, under another name. If it cannot, it stays the journal.
     fn new_document(&mut self) -> Result<State, Fault> {
         let until = Instant::now() + PATIENCE;
         self.claim(until)?;
@@ -324,8 +375,15 @@ impl<S: Store> Journal<S> {
         if !there {
             return Ok(State::new(header, Arc::default(), 0));
         }
+        let kept = kept_name(self.store.path());
         let detail = "The user began a new document.".into();
-        self.set_aside(header, Arc::default(), detail)
+        self.set_aside(
+            header,
+            Arc::default(),
+            &kept,
+            DocSetAsideReason::New,
+            detail,
+        )
     }
 
     fn append(&mut self, group: &Group, document: Arc<Document>) -> Result<(), Refused> {
@@ -410,8 +468,7 @@ impl<S: Store> Journal<S> {
                 return Ok(());
             }
             Err(Fault::Corrupt { detail, .. }) => {
-                let detail = format!("The beginning of the journal: {detail}.");
-                return self.keep_ours(detail, None);
+                return self.keep_ours(format!("The beginning of the journal: {detail}."));
             }
             Err(fault) => return Err(fault.into()),
         };
@@ -423,9 +480,14 @@ impl<S: Store> Journal<S> {
                 Rest::Damage { line, why } => at_line(*line, why),
                 _ => format!("The journal ends at revision {there}, not at {ours}."),
             };
-            return self.keep_ours(detail, found.read_only);
+            return self.keep_ours(detail);
         }
-        let found = self.settle(found);
+        let reason = if found.content.document == *state.recorded {
+            state.reason()
+        } else {
+            DocSetAsideReason::Damaged
+        };
+        let found = self.settle(found, reason);
         let state = self.state();
         if found.recorded != state.recorded {
             let instead = Some(found.recorded.clone());
@@ -444,11 +506,11 @@ impl<S: Store> Journal<S> {
             None => Ok(()),
         }
     }
-    fn keep_ours(&mut self, detail: String, read_only: Option<Fault>) -> Result<(), Refused> {
-        let detail = format!("{detail} Core still had the whole document.");
+    fn keep_ours(&mut self, detail: String) -> Result<(), Refused> {
         let state = self.state();
         let (header, recorded) = (state.header.clone(), state.recorded.clone());
-        let started = self.keep_damaged(header, recorded, detail, read_only);
+        let reason = state.reason();
+        let started = self.keep_damaged(header, recorded, reason, detail);
         Ok(self.take(started)?)
     }
 
@@ -516,38 +578,47 @@ impl<S: Store> Journal<S> {
             }
         }
     }
-    /// Starts the journal anew and keeps the old file under another name.
+    /// Starts the journal anew and keeps the old file under this name.
     fn set_aside(
         &mut self,
         mut header: Header,
         document: Arc<Document>,
+        kept: &Path,
+        reason: DocSetAsideReason,
         detail: String,
     ) -> Result<State, Fault> {
-        let kept = kept_name(self.store.path());
-        header.set_aside = Some(SetAside {
-            run: self.run.clone(),
-            path: self.store.path().to_string_lossy().into(),
-            kept_as: kept.to_string_lossy().into(),
-            detail,
-        });
-        self.start(header, document, Some(&kept))
+        // Nothing is lost with an altered file, so it does not hide one of this run with which something may be.
+        let told = header.set_aside.as_ref();
+        let told = told.filter(|aside| aside.run == self.run && aside.reason != reason);
+        if reason != DocSetAsideReason::Altered || told.is_none() {
+            header.set_aside = Some(SetAside {
+                run: self.run.clone(),
+                path: self.store.path().to_string_lossy().into(),
+                kept_as: kept.to_string_lossy().into(),
+                reason,
+                detail,
+            });
+        }
+        self.start(header, document, Some(kept))
     }
-    /// The same for a damaged file, which stays where it is if it can only be read.
+    /// The same for a damaged file. One that has to stay where it is gets closed, so that the user can move it away.
     fn keep_damaged(
         &mut self,
         header: Header,
         document: Arc<Document>,
-        detail: String,
-        read_only: Option<Fault>,
+        reason: DocSetAsideReason,
+        mut detail: String,
     ) -> Result<State, Fault> {
+        if reason == DocSetAsideReason::Altered {
+            detail.push_str(" Core still had the whole document.");
+        }
         let mut fields =
             json!({"path":self.store.path(),"revision":document.revision(),"detail":detail});
-        let started = match read_only {
-            Some(fault) => Err(fault),
-            None => self.set_aside(header, document, detail),
-        };
-        if let Ok(state) = &started {
-            fields["keptAs"] = json!(state.header.set_aside.as_ref().map(|aside| &aside.kept_as));
+        let kept = kept_name(self.store.path());
+        let started = self.set_aside(header, document, &kept, reason, detail);
+        match &started {
+            Ok(_) => fields["keptAs"] = json!(kept),
+            Err(_) => self.store.close(),
         }
         let code = Some(ErrorCode::StorageCorrupt);
         self.log(Level::Warn, "journal.damaged", fields, code);
@@ -582,9 +653,17 @@ impl<S: Store> Journal<S> {
             Unusable::Corrupt(detail) => Fault::Corrupt { path, detail },
         }
     }
-    /// How long files are held on the machines of users is only known from this line.
+    /// How long files are held on the machines of users is only known from this line. There is one, and not one for each
+    /// try, for a file that keeps the journal closed all the time.
     fn held(&self, path: &Path, waited: Option<Waited>, ok: bool) {
         if let Some(waited) = waited {
+            let fault = Fault::CannotRead {
+                path: path.into(),
+                os_error: waited.os_error as u32,
+            };
+            if !ok && self.failed.as_ref() == Some(&fault) {
+                return;
+            }
             let fields = json!({"path":path,"tries":waited.tries,"waited_ms":waited.time.as_millis() as u64,
                 "os_error":waited.os_error,"ok":ok});
             self.log(Level::Warn, "storage.held", fields, None);
