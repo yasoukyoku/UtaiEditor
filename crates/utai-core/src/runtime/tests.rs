@@ -573,6 +573,10 @@ fn without_a_document_the_user_can_begin_a_new_one_and_the_old_file_stays() {
     }
     let again = recover(&client, DocRecoverChoice::Again);
     assert_eq!(refusal(&mut client, &again), corrupt);
+    // Core has not ended at any record of it.
+    let before = recover(&client, DocRecoverChoice::Before);
+    let refused = client.result::<DocRecoverMethod>(&before, 5).unwrap_err();
+    assert_eq!(refused.code, INVALID_PARAMS);
 
     // Without a place for the old file there is no new document.
     let reader = core.root.reader();
@@ -773,17 +777,31 @@ fn until_the_link_ends(client: &mut Client) {
 
 #[test]
 fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
-    let mut damaged = journal_of(OTHER_DOCUMENT, &made_by(&[set_format()]));
-    damaged[20] ^= 1;
-    for in_time in [true, false] {
-        let (mut core, open) = opening(&damaged);
+    // Core ended at the record behind the base.
+    let mut editor = Editor::default();
+    editor.group(&[set_format()]);
+    let base = editor.0.clone();
+    let mut journal = journal_of(OTHER_DOCUMENT, &base);
+    let record = editor.group(&[add_track()]);
+    journal.extend(record.line(Some(editor.0.revision())));
+    let new = (DocRecoverChoice::New, Document::default());
+    let before = (DocRecoverChoice::Before, base);
+    let cases = [
+        (&new, true),
+        (&new, false),
+        (&before, true),
+        (&before, false),
+    ];
+    for ((choice, wanted), in_time) in cases {
+        let (mut core, open) = opening(&journal);
+        core.root.set_mark(core.run.as_str(), 2, 1);
         let mut client = core.client();
         drop(open);
         assert_eq!(refetched(&mut client), 0);
         let mut gate = None;
         core.script(|script| gate = Some(opening_waits(script)));
         let (stands, open) = gate.unwrap();
-        let new = recover(&client, DocRecoverChoice::New);
+        let new = recover(&client, choice.clone());
         stands.recv_timeout(DEADLINE).unwrap();
         let again = recover(&client, DocRecoverChoice::Again);
         let others = [
@@ -802,7 +820,7 @@ fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
             drop(open);
             for id in [&new, &again] {
                 let begun = client.result::<DocRecoverMethod>(id, 5).unwrap();
-                assert_eq!(begun.revision, 0);
+                assert_eq!(begun.revision, wanted.revision());
             }
             core.ended();
         } else {
@@ -813,9 +831,21 @@ fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
             // The journal thread takes the lock again before it does this.
             until(|| core.root.kept().exists());
         }
-        assert_eq!(core.root.document(), Document::default());
-        assert_eq!(fs::read(core.root.kept()).unwrap(), damaged);
+        assert_eq!(core.root.document(), *wanted);
+        assert_eq!(fs::read(core.root.kept()).unwrap(), journal);
     }
+}
+
+#[test]
+fn the_mark_of_an_opening_goes_when_core_has_had_the_document_for_a_while() {
+    let theirs = made_by(&[set_format(), add_track()]);
+    let (core, open) = opening(&journal_of(OTHER_DOCUMENT, &theirs));
+    core.root.set_mark(core.run.as_str(), 1, 0);
+    let mut client = core.client();
+    drop(open);
+    assert_eq!(snapshot(&mut client).revision, theirs.revision());
+    until(|| !core.root.mark().exists());
+    assert_eq!(core.end(), theirs);
 }
 
 #[test]

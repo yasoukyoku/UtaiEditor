@@ -16,7 +16,7 @@ export interface DocumentState {
   readonly asking: boolean;
   /** What the user has chosen and core has not answered yet. */
   readonly asked: DocRecoverChoice | null;
-  /** Why core did not begin a new document; the next choice or the next document ends it. */
+  /** Why core did not put another document in the place of the file; the next choice or the next document ends it. */
   readonly refused: ErrorObject | null;
 }
 export const OPENING: DocumentState = {
@@ -29,13 +29,16 @@ export const OPENING: DocumentState = {
 };
 
 /** "yes" and "no" answer the question that "new" leads to. */
-export type Button = "again" | "new" | "yes" | "no";
+export type Button = "again" | "before" | "new" | "yes" | "no";
 
 /** Whether core has said something about the file. After any other error this window does not know how things are. */
-const ofFile = ({ code }: ErrorObject) => code.startsWith("STORAGE_") || code === "JOURNAL_NOT_KEPT";
+const ofFile = ({ code }: ErrorObject) => code.startsWith("STORAGE_") || code.startsWith("JOURNAL_NOT_");
 
 /** Whether core said that there is no document. Only then the user has a choice. */
 export const isClosed = ({ error }: DocumentState) => error !== null && ofFile(error);
+
+/** Whether the user can choose the document without its last changes. */
+export const hasBefore = ({ error }: DocumentState) => error?.params.before === true;
 
 /** Keeps `show` told about the document until `stop`. The last answer of core is right, as with the language. */
 export function followDocument(
@@ -76,7 +79,7 @@ export function followDocument(
       () => ended(null),
       (reason: unknown) => {
         const error = coded(reason);
-        ended(choice === "new" && ofFile(error) ? error : null);
+        ended(choice !== "again" && ofFile(error) ? error : null);
       },
     );
   };
@@ -94,7 +97,7 @@ export function followDocument(
   read();
   return {
     press(button) {
-      if (button === "again") recover("again");
+      if (button === "again" || button === "before") recover(button);
       else if (button === "yes") recover("new");
       else update({ asking: button === "new" });
     },
@@ -120,7 +123,9 @@ function special({ code, params }: ErrorObject): string | undefined {
 export function notice(state: DocumentState, text: Texts): string[] {
   const { error, refused, setAside } = state;
   const lines: string[] = [];
-  if (refused !== null) {
+  // Only "before" gets this one: core cannot say what to leave out.
+  if (refused?.code === "JOURNAL_NOT_REPLAYED") lines.push(text("document-no-before", refused.params));
+  else if (refused !== null) {
     if (refused.code !== "JOURNAL_NOT_KEPT") lines.push(text("document-not-begun"));
     lines.push(...explain(refused, text, special(refused)));
   }
@@ -130,8 +135,11 @@ export function notice(state: DocumentState, text: Texts): string[] {
     const instead = special(error);
     lines.push(...explain(error, text, instead));
     if (error.code === "STORAGE_CANNOT_READ") lines.push(text("document-held"));
+    if (hasBefore(state)) lines.push(text("document-without-last"));
     if (isClosed(state)) lines.push(text("document-closed"));
-    if (isClosed(state) && instead === undefined) lines.push(text("document-closed.action"));
+    // The action of JOURNAL_NOT_REPLAYED says all that there is to do too.
+    const general = instead === undefined && error.code !== "JOURNAL_NOT_REPLAYED";
+    if (isClosed(state) && general) lines.push(text("document-closed.action"));
   }
   if (setAside !== null) {
     const { reason, path, keptAs } = setAside;

@@ -169,8 +169,10 @@ fn remove_test_journal(folder: &Path, wait: &Deadline) -> Result<()> {
     for entry in entries {
         let entry = entry.map_err(|e| wait.os("FindNextFileW recovery folder", e))?;
         let name = entry.file_name();
-        // The lock is empty, and an unfinished new journal has nothing that the old one does not have.
+        // The lock is empty, the mark only counts openings, and an unfinished new journal has nothing that the old one
+        // does not have.
         if name != "lock"
+            && name != "replay.mark"
             && !name.as_encoded_bytes().ends_with(b".utai-partial")
             && !made_by_test(&entry.path(), wait)?
         {

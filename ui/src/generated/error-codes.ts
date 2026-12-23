@@ -238,6 +238,14 @@ export const errorCodes = {
     ],
     "fluentId": "error-journal-not-kept"
   },
+  "JOURNAL_NOT_REPLAYED": {
+    "params": [
+      "path",
+      "starts",
+      "before"
+    ],
+    "fluentId": "error-journal-not-replayed"
+  },
   "EXPORT_PATH_INVALID": {
     "params": [
       "path"

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The files in `recovery/` below the data root.
 use std::{
-    fs::File,
-    io::{Read, Seek},
+    fs::{self, File},
+    io::{self, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
     time::Instant,
 };
-use utai_storage::{Failure, Held, Waited};
+use utai_storage::{Failure, Held, PATIENCE, Waited, retry};
 
 const LOCK: &str = r"recovery\lock";
 const JOURNAL: &str = r"recovery\document.utai-journal";
+const MARK: &str = r"recovery\replay.mark";
 
 /// What the journal thread does with its files. A test puts a slow or failing disk in the place of [`Files`].
 pub(crate) trait Store: Send + 'static {
@@ -46,6 +47,11 @@ pub(crate) trait Store: Send + 'static {
         keep: Option<&Path>,
         until: Instant,
     ) -> Result<Option<Waited>, Failure>;
+    /// What the last opening wrote of how far it got ([`super::mark`]), if there is something that can be read.
+    fn mark(&self) -> Option<Vec<u8>>;
+    /// Begins a new one, which is empty.
+    fn begin_mark(&mut self) -> io::Result<File>;
+    fn remove_mark(&mut self) -> io::Result<()>;
 }
 
 pub(crate) struct Files {
@@ -126,5 +132,27 @@ impl Store for Files {
         until: Instant,
     ) -> Result<Option<Waited>, Failure> {
         Held::start(&mut self.journal, &self.path, bytes, keep, until)
+    }
+    fn mark(&self) -> Option<Vec<u8>> {
+        // Of a file that is something else no more than what shows that.
+        const MORE_THAN_A_MARK: u64 = 100;
+        let mut mark = Vec::new();
+        let file = File::open(self.root.join(MARK)).ok()?;
+        file.take(MORE_THAN_A_MARK).read_to_end(&mut mark).ok()?;
+        Some(mark)
+    }
+    fn begin_mark(&mut self) -> io::Result<File> {
+        File::create(self.root.join(MARK))
+    }
+    fn remove_mark(&mut self) -> io::Result<()> {
+        // Without the lock it can be that of another core.
+        if self.lock.is_none() {
+            return Ok(());
+        }
+        let mark = self.root.join(MARK);
+        match retry(Instant::now() + PATIENCE, || fs::remove_file(&mark)).0 {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
     }
 }

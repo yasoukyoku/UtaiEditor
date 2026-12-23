@@ -95,12 +95,17 @@ test("the page has the region for notices from the start, and the buttons only w
   assert.ok(none.html.includes(">none: STORAGE_CORRUPT</output>"), none.html);
   assert.ok(none.html.includes(`<p>${TEXTS.ja("document-closed")}</p>`), none.html);
   assert.deepEqual([...none.buttons.keys()], ["doc-again", "doc-new"]);
+  const notReplayed = (before: boolean) => coded("JOURNAL_NOT_REPLAYED", { path: "p", starts: 2, before });
+  assert.deepEqual([...view({ error: notReplayed(false) }).buttons.keys()], ["doc-again", "doc-new"]);
+  const all = view({ error: notReplayed(true) });
+  assert.deepEqual([...all.buttons.keys()], ["doc-again", "doc-before", "doc-new"]);
   const question = view({ error, asking: true });
   assert.deepEqual([...question.buttons.keys()], ["doc-new-no", "doc-new-yes"]);
-  for (const button of [...none.buttons.values(), ...question.buttons.values()]) {
+  for (const button of [...all.buttons.values(), ...question.buttons.values()]) {
     assert.ok(button.disabled !== true);
     button.onClick();
   }
-  assert.deepEqual(pressed, ["again", "new", "no", "yes"]);
-  assert.ok([...view({ error, asked: "again" }).buttons.values()].every(({ disabled }) => disabled));
+  assert.deepEqual(pressed, ["again", "before", "new", "no", "yes"]);
+  const waiting = view({ error: notReplayed(true), asked: "before" });
+  assert.ok([...waiting.buttons.values()].every(({ disabled }) => disabled));
 });

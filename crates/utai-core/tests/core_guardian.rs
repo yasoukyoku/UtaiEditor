@@ -200,6 +200,85 @@ fn real_guardian_starts_core_and_audio_and_owns_their_lifetimes() {
         started.elapsed().as_secs_f64()
     );
 }
+/// Ends a process that a guardian of this test started, as a crash does: nobody asked it to.
+fn end(pid: u32, start: &str) {
+    let rights = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+    // SAFETY: OpenProcess returns a new handle or null, without dereferencing pointers.
+    let handle = unsafe { OpenProcess(rights, 0, pid) };
+    assert!(!handle.is_null(), "{}", std::io::Error::last_os_error());
+    // SAFETY: The successful call transfers unique handle ownership.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    assert_eq!(creation_time(handle.as_raw_handle()), start);
+    // SAFETY: The owned handle is live and permits this.
+    let ended = unsafe { TerminateProcess(handle.as_raw_handle(), 1) };
+    assert_ne!(ended, 0, "{}", std::io::Error::last_os_error());
+}
+
+#[test]
+fn a_core_that_the_guardian_starts_again_after_two_ends_in_the_replay_leaves_the_journal_alone() {
+    let made = Fixture::new(false, None);
+    let bytes = long_journal(&made);
+    let watchdog = Watchdog::new();
+    let run = RunId::generate().unwrap();
+    let folder = Folder::new(&run, &watchdog);
+    let recovery = folder.0.join(r"data\recovery");
+    fs::create_dir_all(&recovery).unwrap();
+    let journal = recovery.join("document.utai-journal");
+    fs::write(&journal, &bytes).unwrap();
+    let (lock, place) = lock_from(&journal, BLOCK);
+    let plan = folder.0.join("plan.json");
+    let core = json!({"role":"core","instance":"core","exe":env!("CARGO_BIN_EXE_utai-core"),
+        "restart":"onFailure"});
+    fs::write(&plan, json!({ "children": [core] }).to_string()).unwrap();
+    let mut command = clean_command(sibling("UtaiEditor.exe"));
+    command.arg("--plan").arg(plan);
+    command.arg("--app-root").arg(&folder.0);
+    command.arg("--run-id").arg(run.as_str());
+    let guardian = watchdog.spawn(&mut command);
+    let log = format!("guardian.{}.0.jsonl", &run.as_str()[..8]);
+    let log = folder.0.join("logs").join(log);
+    let logged = |event: &str| -> Vec<Value> {
+        let lines = lines(&log).into_iter();
+        let fields = lines.filter(|line| line["evt"] == event);
+        fields.map(|mut line| line["f"].take()).collect()
+    };
+    let started = |number: usize| {
+        wait_until(|| logged("proc.started").len() >= number, 15);
+        let process = &logged("proc.started")[number - 1];
+        let time = process["processStartTime"].as_str().unwrap().to_owned();
+        (process["pid"].as_u64().unwrap() as u32, time)
+    };
+    let (mut starts, mut openings, mut mark) = (0, 0, None);
+    while starts < 2 {
+        openings += 1;
+        // The guardian starts it three times again.
+        assert!(openings <= 3, "core was never ended in time");
+        let (pid, time) = started(openings);
+        starts = stands_at(&recovery, &run, place, mark);
+        mark = mark_time(&recovery);
+        end(pid, &time);
+    }
+    drop(lock);
+    let last = started(openings + 1);
+    wait_until(|| logged("proc.ready").len() == openings + 1, 15);
+    let mut client = Client::connect(&run, "shell", None).unwrap();
+    let refused = client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap_err();
+    assert_eq!(refused.data.code, "JOURNAL_NOT_REPLAYED");
+    let params = json!({"path":journal,"starts":2,"before":true});
+    assert_eq!(json!(refused.data.params), params);
+    assert_eq!(fs::read(&journal).unwrap(), bytes);
+    // Nothing is wrong with the journal, and core can open it if the user asks for it.
+    let choice = DocRecoverChoice::Again;
+    let opened = client.call::<DocRecoverMethod>(&DocRecover { choice });
+    let records = bytes.iter().filter(|byte| **byte == b'\n').count() - 1;
+    assert_eq!(opened.unwrap().revision, records as u64);
+    assert_eq!(logged("proc.started").len(), openings + 1);
+    drop(client);
+    guardian.kill().unwrap();
+    wait_until(|| !alive(last.0, &last.1), 10);
+    // Let the streams of the processes close before the folder is removed.
+    thread::sleep(Duration::from_millis(20));
+}
 fn command_doc(op: &str, fields: Value) -> DocCommand {
     support::command(op, None, fields)
 }

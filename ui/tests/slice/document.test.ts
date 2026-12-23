@@ -13,6 +13,7 @@ import { coded, fakeBridge, TEXTS } from "./bridge.ts";
 const path = "<data root>\\recovery\\document.utai-journal";
 const held = coded("STORAGE_CANNOT_READ", { path, os_error: 32 });
 const corrupt = coded("STORAGE_CORRUPT", { path });
+const notReplayed = (before: boolean) => coded("JOURNAL_NOT_REPLAYED", { path, starts: 2, before });
 const slow = coded("IPC_TIMEOUT", { component: "shell", timeout_ms: 5000 });
 const gone = coded("IPC_PEER_GONE", { component: "core" });
 const refetch = { revision: 0, refetch: true };
@@ -95,11 +96,14 @@ test("while the document is opened a window says only that, and goes on asking u
 test("without a document each language says why, that no work is lost and what the user can do", async () => {
   const cannotRead = (os_error: number, of = path) => coded("STORAGE_CANNOT_READ", { path: of, os_error });
   const lock = "<data root>\\recovery\\lock";
-  const { STORAGE_CANNOT_READ, STORAGE_CORRUPT } = errorCodes;
+  const { JOURNAL_NOT_REPLAYED, STORAGE_CANNOT_READ, STORAGE_CORRUPT } = errorCodes;
   for (const [error, id, after] of [
     [held, STORAGE_CANNOT_READ.fluentId, ["document-held", "document-closed", "document-closed.action"]],
     [cannotRead(5, lock), STORAGE_CANNOT_READ.fluentId, ["document-held", "document-closed", "document-closed.action"]],
     [corrupt, STORAGE_CORRUPT.fluentId, ["document-closed", "document-closed.action"]],
+    // The third choice is named only where core can do it.
+    [notReplayed(true), JOURNAL_NOT_REPLAYED.fluentId, ["document-without-last", "document-closed"]],
+    [notReplayed(false), JOURNAL_NOT_REPLAYED.fluentId, ["document-closed"]],
     // Here the general words would send the user the wrong way.
     [cannotRead(2), "document-gone", ["document-held", "document-closed"]],
     [cannotRead(32, lock), "document-running", ["document-held", "document-closed"]],
@@ -132,6 +136,7 @@ test("each thing that can become of the file has words of its own, which name th
     [{ reason: "damaged", path, detail: "d" }, "document-damaged-held"],
     [{ reason: "altered", path, keptAs, detail: "d" }, "document-altered"],
     [{ reason: "replaced", path, keptAs, detail: "d" }, "document-replaced"],
+    [{ reason: "before", path, keptAs, detail: "d" }, "document-before"],
     [{ reason: "new", path, keptAs, detail: "d" }, "document-new"],
   ];
   for (const language of LANGUAGES) {
@@ -157,8 +162,9 @@ test("each thing that can become of the file has words of its own, which name th
 test("the texts about the document have no words of the inner parts of UtaiEditor", () => {
   const inner = /journal|process|component|ジャーナル|プロセス|コンポーネント|日志(?!文件)|进程|组件/i;
   const errors = ["opening", "gone", "newer", "running", "closed"];
-  const states = [...errors, "damaged", "damaged-held", "altered", "replaced", "new"];
-  for (const id of ["held", "not-begun", ...states, ...states.map((each) => `${each}.action`)]) {
+  const states = [...errors, "damaged", "damaged-held", "altered", "replaced", "before", "new"];
+  const alone = ["held", "without-last", "not-begun", "no-before"];
+  for (const id of [...alone, ...states, ...states.map((each) => `${each}.action`)]) {
     for (const language of LANGUAGES) {
       const words = TEXTS[language](`document-${id}`, { path: "", format: 2, kept_as: "" });
       assert.doesNotMatch(words, inner, words);
@@ -180,6 +186,31 @@ test("a new document needs a yes, and no choice is sent before it", async () => 
   const setAside = { reason: "new", path, keptAs: `${path}.kept-1`, detail: "d" } as const;
   await window.answerRead(0, setAside);
   assert.deepEqual(window.state(), { ...OPENING, revision: 0, setAside });
+});
+
+test("the document without its last changes comes at once, or the window says why not", async () => {
+  const window = await closed(notReplayed(true));
+  // Core found that there is nothing to leave out, and does not offer it again.
+  window.press("before");
+  assert.deepEqual([window.state().asked, window.waiting()], ["before", 1]);
+  await window.endRecover("before", notReplayed(false));
+  await window.failRead(notReplayed(false));
+  const { fluentId } = errorCodes.JOURNAL_NOT_REPLAYED;
+  for (const language of LANGUAGES) {
+    const text = TEXTS[language];
+    const ids = ["document-no-before", fluentId, `${fluentId}.action`, "document-closed"];
+    assert.deepEqual(
+      notice(window.state(), text),
+      ids.map((id) => text(id, notReplayed(false).params)),
+    );
+  }
+
+  const other = await closed(notReplayed(true));
+  other.press("before");
+  await other.endRecover("before");
+  const setAside = { reason: "before", path, keptAs: `${path}.kept-1`, detail: "d" } as const;
+  await other.answerRead(6, setAside);
+  assert.deepEqual(other.state(), { ...OPENING, revision: 6, setAside });
 });
 
 test("a question that the user has not answered goes when core has another answer", async () => {
@@ -236,11 +267,11 @@ test("a new document that core did not begin is said until the next choice or th
 test("after a choice the window asks core how it is now, whatever the answer was", async () => {
   // Core may still be at it, or it has a document already, which makes the request invalid.
   for (const error of [corrupt, slow, gone, coded("IPC_FRAME_MALFORMED", { component: "shell" })]) {
-    for (const choice of ["again", "new"] as const) {
+    for (const choice of ["again", "before", "new"] as const) {
       const window = await closed();
       window.press(choice === "new" ? "yes" : choice);
       await window.endRecover(choice, error);
-      assert.equal(window.state().refused, choice === "new" && error === corrupt ? corrupt : null);
+      assert.equal(window.state().refused, choice !== "again" && error === corrupt ? corrupt : null);
       await window.answerRead(2);
       assert.deepEqual(window.state(), { ...OPENING, revision: 2 });
     }

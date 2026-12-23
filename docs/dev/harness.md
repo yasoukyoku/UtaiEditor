@@ -34,7 +34,8 @@ the new media folder.
 One thing in an assembled root does go: `data\recovery`, the folder of the command
 journal ([core.md](core.md), "The command journal"), so that a run begins without the
 document of the one before it. It is removed before each run, but only if the header
-of every journal in it has `"test":true`, the sign of `doc.newTestProject`. If
+of every journal in it has `"test":true`, the sign of `doc.newTestProject`. The lock, the
+mark of an opening (`replay.mark`) and an unfinished new journal go with them. If
 another file is there, the run does not begin and nothing is touched: somebody may
 have worked in that root by hand. The message names the file; move `data\recovery`
 away then. Changes that somebody made by hand to the project of a test go with it.

@@ -3,7 +3,7 @@
 // are in the language of the window; the reading and the buttons are English, like the rest of the page.
 import { useEffect, useRef, useState } from "react";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
-import { followDocument, isClosed, notice, OPENING } from "./document.ts";
+import { followDocument, hasBefore, isClosed, notice, OPENING } from "./document.ts";
 import type { Button, DocumentState } from "./document.ts";
 import { Reading } from "./Reading";
 import type { Texts } from "./texts.ts";
@@ -42,6 +42,11 @@ export function DocumentView({ state, text, press }: ViewProps) {
           <button id="doc-again" disabled={asked !== null} onClick={() => press("again")}>
             Try again
           </button>
+          {hasBefore(state) && (
+            <button id="doc-before" disabled={asked !== null} onClick={() => press("before")}>
+              Open without the last changes
+            </button>
+          )}
           <button id="doc-new" disabled={asked !== null} onClick={() => press("new")}>
             Start a new project
           </button>

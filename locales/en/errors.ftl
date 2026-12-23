@@ -107,8 +107,11 @@ error-doc-template-unsupported = Diagnostics: this build cannot create the test 
 error-journal-write-failed = Your last change was not made, because UtaiEditor could not save it to { $path } (system error { $os_error }).
     .action = Make room on the drive, close programs that may be using the file and check its permissions. Then make the change again.
 
-error-journal-not-kept = UtaiEditor did not start a new project, because it could not keep { $path } under another name (system error { $os_error }). The file is as it was.
-    .action = Close programs that may be using the file, check its permissions and the free space on the drive, and try again. If that does not help, move the file to another folder yourself and start a new project again. Do not delete the file: your work is in it.
+error-journal-not-kept = UtaiEditor could not do what you chose, because it could not keep { $path } under another name (system error { $os_error }). The file is as it was.
+    .action = Close programs that may be using the file, check its permissions and the free space on the drive, and try again. If that does not help, move the file to another folder yourself and start a new project. Do not delete the file: your work is in it.
+
+error-journal-not-replayed = A part of UtaiEditor stopped { $starts } times in a row while it opened your project or shortly after, so UtaiEditor did not open the project again by itself. Your work is still in { $path }.
+    .action = Try again, or start a new project. If you start a new one, UtaiEditor keeps the file with your earlier work under another name. The details are in the log files.
 
 error-export-path-invalid = Cannot export to "{ $path }" because it is not a complete file path or Windows does not allow the file name.
     .action = Choose the destination file again in the export dialog.

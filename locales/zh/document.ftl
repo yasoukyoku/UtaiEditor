@@ -1,4 +1,4 @@
-## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10e).
+## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10f).
 
 document-opening = 正在打开您的工程，请稍候。
     .action = 如果磁盘较慢，可能需要更长时间。如果这条消息一直不消失，请重新启动 UtaiEditor。
@@ -16,8 +16,12 @@ document-held = UtaiEditor 每隔几秒会自动再试一次。
 document-closed = 您的工程没有打开。您之前的工作没有被更改或删除。
     .action = 请在问题解决后再试一次，或者新建工程。如果新建工程，之前工作的文件会以另一个名称保留下来。
 
+# Follows the error that UtaiEditor did not open the project again, if there are changes that it can leave out.
+document-without-last = 您也可以打开不含最后修改的工程。根据 UtaiEditor 停止时的位置，略去的可能只是一处修改，也可能几乎是您的全部工作。包含全部工作的文件会以另一个名称保留下来。
+
 # The reason follows it.
-document-not-begun = 没有新建工程。
+document-not-begun = UtaiEditor 没能执行您选择的操作。
+document-no-before = UtaiEditor 没能打开不含最后修改的工程，因为它无法确定应该略去 { $path } 中的哪些修改。
 
 document-damaged = { $path } 有一部分已损坏，所以 UtaiEditor 没能完全恢复您最后的修改。工程已恢复到损坏部分之前的状态，该文件已保留为 { $kept_as }。
     .action = 请检查您的工程，把缺少的修改重新做一遍。详细信息在日志文件中。
@@ -30,6 +34,9 @@ document-altered = { $path } 的内容与 UtaiEditor 保存时的不一样了。
 
 document-replaced = { $path } 已被工程的另一个副本替换，UtaiEditor 将继续使用那个副本。您之前打开的工程已保留为 { $kept_as }。
     .action = 请检查现在打开的工程。如果需要之前的工程，请关闭 UtaiEditor，把 { $path } 移到其他文件夹，再把保留下来的文件改成被移走的那个文件的名称。
+
+document-before = 每次打开整个工程时，UtaiEditor 的某个组成部分都会停止运行，所以 UtaiEditor 打开了不含最后修改的工程。包含全部工作的文件已保留为 { $kept_as }。
+    .action = 请检查您的工程，把缺少的修改重新做一遍。UtaiEditor 的后续版本也许能打开保留下来的文件，请不要删除它。如果想再试一次，请关闭 UtaiEditor，把 { $path } 移到其他文件夹，再把保留下来的文件改成被移走的那个文件的名称。
 
 document-new = 已新建工程。保存着您之前工作的文件还在：{ $kept_as }
     .action = 如果还需要之前的工作，请不要删除这个文件。问题解决后如果想回到之前的工作，请关闭 UtaiEditor，把 { $path } 移到其他文件夹，再把保留下来的文件改成被移走的那个文件的名称。

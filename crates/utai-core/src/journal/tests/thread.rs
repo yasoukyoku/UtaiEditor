@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::journal::{
-    format::{GROUP_BYTES, read as read_journal},
+    format::GROUP_BYTES,
+    mark::{self, LAST},
     store::Store,
     thread::GROWTH,
 };
@@ -20,10 +21,12 @@ use std::{
 };
 use utai_log::Logger;
 use utai_protocol::types::{DocSetAside, DocSetAsideReason};
-use utai_storage::{Failure, Waited};
+use utai_storage::{Failure, PATIENCE, Waited};
 
 const RUN: &str = "0123456789abcdef0123456789abcdef";
 const OTHER_RUN: &str = "ffffffffffffffffffffffffffffffff";
+/// As core does it by itself.
+const OPEN: Job = Job::Open { again: false };
 pub(crate) const DISK_FULL: i32 = 112;
 const MAPPED: i32 = 1224;
 /// Much longer than any step takes, and much shorter than the limit of a test run.
@@ -81,15 +84,30 @@ impl Root {
     pub fn read(&self) -> Vec<u8> {
         fs::read(self.journal()).unwrap()
     }
-    /// Without the lock.
+    /// Without the lock and the mark.
     fn names(&self) -> Vec<String> {
         let entries = fs::read_dir(self.0.join("recovery")).unwrap();
         let mut names: Vec<_> = entries
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "replay.mark")
             .collect();
         names.sort();
         assert_eq!(names.pop().as_deref(), Some("lock"));
         names
+    }
+    pub fn mark(&self) -> PathBuf {
+        self.0.join(r"recovery\replay.mark")
+    }
+    /// The number of the opening and the place that the mark of this run has.
+    fn marked(&self, run: &str) -> Option<(u32, u64)> {
+        let mark = fs::read_to_string(self.mark()).ok()?;
+        let parts: Vec<_> = mark.trim_end().split(' ').collect();
+        assert_eq!((parts.len(), parts[0]), (3, run));
+        Some((parts[1].parse().unwrap(), parts[2].parse().unwrap()))
+    }
+    /// A mark as an opening leaves it that ended core.
+    pub fn set_mark(&self, run: &str, starts: u32, place: u64) {
+        fs::write(self.mark(), mark::line(run, starts, place)).unwrap();
     }
     pub fn header(&self) -> Value {
         let text = String::from_utf8(self.read()).unwrap();
@@ -195,7 +213,7 @@ impl Thread {
         self.answer()
     }
     fn opened(&self, job: Job) -> (Result<Arc<Document>, Fault>, Option<DocSetAside>) {
-        let new = matches!(job, Job::New);
+        let new = matches!(job, Job::New | Job::Before);
         let answer = self.ask(job);
         match answer.outcome {
             Outcome::Opened(opened) if !new => (opened, answer.set_aside),
@@ -204,7 +222,7 @@ impl Thread {
         }
     }
     fn open(&self) -> Result<Arc<Document>, Fault> {
-        self.opened(Job::Open).0
+        self.opened(OPEN).0
     }
     fn change(&self, job: Job) -> Result<(), Refused> {
         match self.ask(job).outcome {
@@ -390,6 +408,15 @@ impl Store for Disk {
             before();
         }
         self.0.start(bytes, keep, until)
+    }
+    fn mark(&self) -> Option<Vec<u8>> {
+        self.0.mark()
+    }
+    fn begin_mark(&mut self) -> std::io::Result<File> {
+        self.0.begin_mark()
+    }
+    fn remove_mark(&mut self) -> std::io::Result<()> {
+        self.0.remove_mark()
     }
 }
 
@@ -731,7 +758,7 @@ fn a_file_that_has_something_else_wins_over_what_core_remembers() {
     thread.end();
     // The next core of this run tells it too.
     let thread = root.start(RUN);
-    let (document, again) = thread.opened(Job::Open);
+    let (document, again) = thread.opened(OPEN);
     assert_eq!((*document.unwrap()).clone(), theirs.0);
     assert_eq!(again, told);
     thread.end();
@@ -869,7 +896,7 @@ fn as_long_as_core_cannot_keep_its_document_no_other_one_takes_the_place() {
     assert_eq!(root.kept_document(1), ours);
     // The file has what the user was told, and the next core of the run tells it again.
     let thread = root.start(RUN);
-    let (document, again) = thread.opened(Job::Open);
+    let (document, again) = thread.opened(OPEN);
     assert_eq!((*document.unwrap()).clone(), theirs.0);
     assert_eq!(again, set_aside);
     thread.end();
@@ -956,7 +983,7 @@ fn what_only_core_has_is_on_the_disk_before_it_ends() {
         // Each core of the next run tells it, and those of a later run do not.
         for (run, told) in [(OTHER_RUN, told.clone()), (OTHER_RUN, told), (RUN, None)] {
             let thread = root.start(run);
-            let (document, now) = thread.opened(Job::Open);
+            let (document, now) = thread.opened(OPEN);
             assert_eq!(now, told);
             if journal {
                 assert_eq!(*document.unwrap(), editor.0);
@@ -1015,7 +1042,7 @@ fn what_only_core_has_is_on_the_disk_before_it_ends() {
     thread.end();
     assert_eq!(root.names(), ["document.utai-journal"]);
     let thread = root.start(OTHER_RUN);
-    let told = thread.opened(Job::Open).1.unwrap();
+    let told = thread.opened(OPEN).1.unwrap();
     assert_eq!(told.reason, DocSetAsideReason::Damaged);
     thread.end();
 }
@@ -1239,7 +1266,7 @@ fn what_the_user_has_to_know_gets_into_the_journal_also_after_a_start_anew_that_
     thread.recorded(&mut theirs, &[gain(-8.5)]);
     thread.end();
     let thread = root.start(RUN);
-    let (document, again) = thread.opened(Job::Open);
+    let (document, again) = thread.opened(OPEN);
     assert_eq!(*document.unwrap(), theirs.0);
     assert_eq!(again, told);
     thread.end();
@@ -1371,10 +1398,7 @@ fn an_unfinished_append_is_cut_off_and_core_goes_on_in_the_same_file() {
     let torn = [&good[..], b"0123abcd {\"revision\":4,\"comm"].concat();
     fs::write(root.journal(), &torn).unwrap();
     let thread = root.start(RUN);
-    assert_eq!(
-        thread.opened(Job::Open),
-        (Ok(Arc::new(editor.0.clone())), None)
-    );
+    assert_eq!(thread.opened(OPEN), (Ok(Arc::new(editor.0.clone())), None));
     assert_eq!(root.read(), good);
     let line = json!({"path":root.journal(),"bytes":torn.len() - good.len(),"revision":3});
     assert_eq!(root.logged("journal.tailCut"), [line]);
@@ -1429,7 +1453,7 @@ fn a_damaged_file_is_kept_and_every_core_of_the_run_tells_it() {
     let (damaged, mut editor) = with_damage(&root);
     let id = root.header()["document"].clone();
     let thread = root.start(RUN);
-    let (document, set_aside) = thread.opened(Job::Open);
+    let (document, set_aside) = thread.opened(OPEN);
     assert_eq!(*document.unwrap(), editor.0);
     let detail = "Line 3 of the journal: the checksum is wrong.";
     assert_eq!(
@@ -1444,7 +1468,7 @@ fn a_damaged_file_is_kept_and_every_core_of_the_run_tells_it() {
     thread.end();
 
     let thread = root.start(RUN);
-    let (document, again) = thread.opened(Job::Open);
+    let (document, again) = thread.opened(OPEN);
     assert_eq!(*document.unwrap(), editor.0);
     assert_eq!(again, set_aside);
     thread.end();
@@ -1452,7 +1476,7 @@ fn a_damaged_file_is_kept_and_every_core_of_the_run_tells_it() {
 
     // Another run does not tell it, and forgets it with the next start anew.
     let thread = root.start(OTHER_RUN);
-    assert_eq!(thread.opened(Job::Open).1, None);
+    assert_eq!(thread.opened(OPEN).1, None);
     assert_ne!(root.header()["setAside"], Value::Null);
     for _ in 0..5 {
         grow(&thread, &mut editor);
@@ -1478,7 +1502,7 @@ fn damage_that_cannot_be_set_aside_yet_refuses_the_changes_until_it_can() {
             tries.push_back(Box::new(move || drop(reader)));
         }
         let thread = root.start_with(RUN, disk);
-        let (document, set_aside) = thread.opened(Job::Open);
+        let (document, set_aside) = thread.opened(OPEN);
         assert_eq!(*document.unwrap(), editor.0);
         let detail = "Line 3 of the journal: the checksum is wrong.";
         let told = |kept| root.aside(DocSetAsideReason::Damaged, kept, detail);
@@ -1507,7 +1531,7 @@ fn a_damaged_file_that_cannot_be_set_aside_is_free_for_the_user_to_move_away() {
         root.read_only("document.utai-journal", read_only);
         let full = (!read_only).then(|| root.no_new_journal());
         let thread = root.start(RUN);
-        let (document, set_aside) = thread.opened(Job::Open);
+        let (document, set_aside) = thread.opened(OPEN);
         assert_eq!(*document.unwrap(), editor.0);
         let detail = "Line 3 of the journal: the checksum is wrong.";
         let told = root.aside(DocSetAsideReason::Damaged, false, detail);
@@ -1534,7 +1558,7 @@ fn a_file_with_which_nothing_is_lost_does_not_hide_one_with_which_something_may_
         let (_, mut editor) = with_damage(&root);
         let (disk, script) = Disk::new(&root);
         let thread = root.start_with(RUN, disk);
-        let job = if new { Job::New } else { Job::Open };
+        let job = if new { Job::New } else { OPEN };
         let (_, told) = thread.opened(job);
         let first = told.as_ref().unwrap();
         let kept = root.kept().to_string_lossy().into_owned();
@@ -1568,11 +1592,12 @@ fn a_file_with_which_nothing_is_lost_does_not_hide_one_with_which_something_may_
         thread.end();
         // Not the next core of the run either.
         let thread = root.start(RUN);
-        let (document, again) = thread.opened(Job::Open);
+        let (document, again) = thread.opened(OPEN);
         assert_eq!((*document.unwrap()).clone(), editor.0);
         assert_eq!(again, told);
 
         // But damage that is there now goes before both.
+        thread.ask(Job::Settled);
         thread.end();
         let mut bytes = root.read();
         let place = bytes.len() - 5;
@@ -1580,7 +1605,7 @@ fn a_file_with_which_nothing_is_lost_does_not_hide_one_with_which_something_may_
         fs::write(root.journal(), &bytes).unwrap();
         let reader = root.reader();
         let thread = root.start(RUN);
-        let now = thread.opened(Job::Open).1.unwrap();
+        let now = thread.opened(OPEN).1.unwrap();
         assert_eq!(
             (now.reason, now.kept_as),
             (DocSetAsideReason::Damaged, None)
@@ -1633,7 +1658,7 @@ fn a_long_journal_in_doubt_is_not_started_anew_before_it_was_read_again() {
         starts.push_back(Box::new(move || drop(full)));
     }
     let thread = root.start_with(RUN, disk);
-    let (document, set_aside) = thread.opened(Job::Open);
+    let (document, set_aside) = thread.opened(OPEN);
     assert_eq!(*document.unwrap(), before.0);
     assert_eq!(set_aside.unwrap().kept_as, None);
     thread.recorded(&mut before, &[gain(-4.0)]);
@@ -1677,7 +1702,7 @@ fn a_new_journal_that_is_there_but_cannot_be_opened_yet_is_told_as_it_is() {
     let (damaged, mut editor) = with_damage(&root);
     let other = root.deleter();
     let thread = root.start(RUN);
-    let (document, set_aside) = thread.opened(Job::Open);
+    let (document, set_aside) = thread.opened(OPEN);
     assert_eq!(*document.unwrap(), editor.0);
     let kept = set_aside.and_then(|told| told.kept_as).unwrap();
     assert_eq!(fs::read(&kept).unwrap(), damaged);
@@ -1803,6 +1828,267 @@ fn a_new_document_keeps_the_old_file_and_a_held_one_stays() {
     thread.recorded(&mut editor, &[set_format()]);
     thread.end();
     assert_eq!(root.document(), editor.0);
+}
+
+fn not_replayed(root: &Root, starts: u32, before: bool) -> Fault {
+    Fault::NotReplayed {
+        path: root.journal(),
+        starts,
+        before,
+    }
+}
+
+#[test]
+fn two_openings_in_a_row_that_end_core_are_the_last_ones_that_the_user_did_not_ask_for() {
+    let root = Root::new();
+    let editor = with_records(&root);
+    assert_eq!(root.marked(RUN), None, "nothing was read");
+    let there = root.read();
+    // Core has had the document for a while, or was asked to end. It can end now as it likes.
+    for _ in 0..2 {
+        for job in [Job::Settled, Job::End] {
+            let thread = root.start(RUN);
+            thread.open().unwrap();
+            assert_eq!(root.marked(RUN), Some((1, LAST)));
+            thread.ask(job);
+            assert_eq!(root.marked(RUN), None);
+            // That it is gone already is no failure.
+            assert_eq!(thread.last(), Ok(()));
+            thread.end();
+        }
+    }
+    for starts in [1, 2] {
+        let thread = root.start(RUN);
+        thread.open().unwrap();
+        assert_eq!(root.marked(RUN), Some((starts, LAST)));
+        thread.end();
+    }
+    // This holds for every later core of the run too.
+    for told in 1..=2 {
+        let thread = root.start(RUN);
+        assert_eq!(thread.open(), Err(not_replayed(&root, 2, true)));
+        thread.end();
+        let logged = vec![json!({"starts":2,"place":LAST}); told];
+        assert_eq!(root.logged("journal.notReplayed"), logged);
+    }
+    assert_eq!(root.read(), there);
+    assert_eq!(root.marked(RUN), Some((2, LAST)));
+
+    // What the user asked for counts on.
+    for starts in 3..=4 {
+        let thread = root.start(RUN);
+        let refused = not_replayed(&root, starts - 1, true);
+        assert_eq!(thread.open(), Err(refused));
+        let (document, set_aside) = thread.opened(Job::Open { again: true });
+        assert_eq!((*document.unwrap()).clone(), editor.0);
+        assert_eq!(set_aside, None);
+        assert_eq!(root.marked(RUN), Some((starts, LAST)));
+        thread.end();
+    }
+    // In another run nobody knows what ended core.
+    root.set_mark(RUN, 2, 1);
+    assert_eq!(root.document(), editor.0);
+    assert_eq!(root.marked(OTHER_RUN), Some((1, LAST)));
+    assert_eq!(root.logged("journal.markFailed"), [] as [Value; 0]);
+}
+
+#[test]
+fn a_held_file_does_not_make_core_forget_that_the_user_asked_for_it() {
+    let root = Root::new();
+    let editor = with_records(&root);
+    root.set_mark(RUN, 2, 1);
+    let thread = root.start(RUN);
+    thread.open().unwrap_err();
+    let writer = root.writer();
+    let (held, _) = thread.opened(Job::Open { again: true });
+    assert_eq!(os_error(held.unwrap_err()), 32);
+    // Core tries it by itself now.
+    assert_eq!(os_error(thread.open().unwrap_err()), 32);
+    assert_eq!(root.marked(RUN), Some((2, 1)));
+    drop(writer);
+    assert_eq!((*thread.open().unwrap()).clone(), editor.0);
+    assert_eq!(root.marked(RUN), Some((3, LAST)));
+    thread.end();
+}
+
+#[test]
+fn a_mark_that_another_program_reads_goes_when_that_one_has_done_or_stays_and_is_logged() {
+    let root = Root::new();
+    with_records(&root);
+    let thread = root.start(RUN);
+    thread.open().unwrap();
+    let held = reader(&root.mark());
+    let answer = thread.ask(Job::Settled);
+    assert!(matches!(answer.outcome, Outcome::Settled));
+    let failed = [json!({"os_error":32})];
+    assert_eq!(root.logged("journal.markFailed"), failed);
+    assert_eq!(root.marked(RUN), Some((1, LAST)));
+
+    thread.jobs.send(Job::Settled).unwrap();
+    std::thread::sleep(PATIENCE / 4);
+    drop(held);
+    thread.answer();
+    assert_eq!(root.marked(RUN), None);
+    assert_eq!(root.logged("journal.markFailed"), failed);
+    thread.end();
+}
+
+#[test]
+fn the_user_can_leave_out_the_record_at_which_core_ended_and_the_old_file_stays() {
+    for (place, line, revision) in [(1, 2, 0), (2, 3, 2), (LAST, 3, 2)] {
+        let root = Root::new();
+        with_records(&root);
+        let there = root.read();
+        root.set_mark(RUN, 2, place);
+        let thread = root.start(RUN);
+        assert_eq!(thread.open(), Err(not_replayed(&root, 2, true)));
+        // As long as the old file cannot be kept, it stays the journal, and no core opens it.
+        let other = root.no_new_journal();
+        let (document, set_aside) = thread.opened(Job::Before);
+        assert!(matches!(document, Err(Fault::CannotWrite { .. })));
+        assert_eq!(set_aside, None);
+        assert_eq!(root.names().len(), 2);
+        assert_eq!(root.marked(RUN), Some((2, place)));
+        drop(other);
+
+        let (document, set_aside) = thread.opened(Job::Before);
+        let mut editor = Editor((*document.unwrap()).clone());
+        assert_eq!(editor.0.revision(), revision);
+        let detail = format!(
+            "Line {line} of the journal: it is left out with all that follows, as the user chose."
+        );
+        let told = root.aside(DocSetAsideReason::Before, true, &detail);
+        assert_eq!(set_aside, told);
+        assert_eq!(fs::read(root.kept()).unwrap(), there);
+        assert_eq!(root.marked(RUN), None);
+        thread.recorded(&mut editor, &[set_format()]);
+        thread.end();
+        let thread = root.start(RUN);
+        let (document, set_aside) = thread.opened(OPEN);
+        assert_eq!((*document.unwrap()).clone(), editor.0);
+        assert_eq!(set_aside, told);
+        thread.end();
+    }
+}
+
+#[test]
+fn one_record_after_the_other_can_be_left_out_down_to_the_base() {
+    let lines = |journal: &[u8]| -> Vec<Vec<u8>> {
+        let lines = journal.split_inclusive(|byte| *byte == b'\n');
+        lines.skip(1).map(<[u8]>::to_vec).collect()
+    };
+    let root = Root::new();
+    let mut editor = with_records(&root);
+    let mut journal = journal_of("00000000-0000-4000-8000-0000000000d1", &editor.0);
+    let mut documents = vec![];
+    for db in [-2.0, -3.0, -4.0] {
+        documents.push(editor.0.clone());
+        let group = editor.group(&[gain(db)]);
+        journal.extend(group.line(Some(editor.0.revision())));
+    }
+    fs::write(root.journal(), &journal).unwrap();
+    let mut left = lines(&journal);
+    while let Some(document) = documents.pop() {
+        root.set_mark(RUN, 2, LAST);
+        let thread = root.start(RUN);
+        assert_eq!(thread.open(), Err(not_replayed(&root, 2, true)));
+        assert_eq!(*thread.opened(Job::Before).0.unwrap(), document);
+        thread.end();
+        left.pop();
+        assert_eq!(lines(&root.read()), left);
+    }
+}
+
+#[test]
+fn nothing_is_left_out_of_a_journal_that_is_not_the_one_that_ended_core() {
+    let root = Root::new();
+    let mut editor = with_records(&root);
+    root.set_mark(RUN, 2, 1);
+    let thread = root.start(RUN);
+    assert_eq!(thread.open(), Err(not_replayed(&root, 2, true)));
+    let mut other = root.read();
+    let group = editor.group(&[gain(-2.0)]);
+    other.extend(group.line(Some(editor.0.revision())));
+    fs::write(root.journal(), &other).unwrap();
+    let nothing = (Err(not_replayed(&root, 2, false)), None);
+    assert_eq!(thread.opened(Job::Before), nothing);
+    assert_eq!(root.read(), other);
+    assert_eq!(root.names(), ["document.utai-journal"]);
+    let (document, _) = thread.opened(Job::Open { again: true });
+    assert_eq!(*document.unwrap(), editor.0);
+    thread.end();
+}
+
+#[test]
+fn where_nothing_can_be_left_out_the_file_stays_and_the_user_can_still_begin_a_new_document() {
+    // Core ended before the first record, or it started the journal anew after the replay.
+    for (place, before) in [(0, false), (LAST, true)] {
+        let root = Root::new();
+        let document = with_records(&root).0;
+        let there = journal_of("00000000-0000-4000-8000-0000000000d1", &document);
+        fs::write(root.journal(), &there).unwrap();
+        root.set_mark(RUN, 2, place);
+        let thread = root.start(RUN);
+        assert_eq!(thread.open(), Err(not_replayed(&root, 2, before)));
+        let nothing = (Err(not_replayed(&root, 2, false)), None);
+        assert_eq!(thread.opened(Job::Before), nothing);
+        assert_eq!(root.read(), there);
+        assert_eq!(root.names(), ["document.utai-journal"]);
+        assert_eq!(root.marked(RUN), Some((2, place)));
+        let (document, _) = thread.opened(Job::New);
+        assert_eq!(*document.unwrap(), Document::default());
+        assert_eq!(fs::read(root.kept()).unwrap(), there);
+        assert_eq!(root.marked(RUN), None);
+        thread.end();
+    }
+}
+
+#[test]
+fn an_opening_that_fails_has_not_ended_core_and_touches_no_mark_of_another_one() {
+    let root = Root::new();
+    with_records(&root);
+    let good = root.read();
+    // It was begun and came to its end, so it takes the place of the one that ended core.
+    root.set_mark(RUN, 1, 1);
+    fs::write(root.journal(), &good[1..]).unwrap();
+    let thread = root.start(RUN);
+    for _ in 0..3 {
+        assert!(matches!(thread.open(), Err(Fault::Corrupt { .. })));
+        assert_eq!(root.marked(RUN), None);
+    }
+    fs::write(root.journal(), &good).unwrap();
+    // It did not get as far as that.
+    root.set_mark(RUN, 1, 1);
+    let writer = root.writer();
+    assert_eq!(os_error(thread.open().unwrap_err()), 32);
+    assert_eq!(root.marked(RUN), Some((1, 1)));
+    drop(writer);
+    thread.open().unwrap();
+    assert_eq!(root.marked(RUN), Some((2, LAST)));
+
+    // While this core has the lock, the mark is its own.
+    let second = root.start(RUN);
+    assert_eq!(os_error(second.open().unwrap_err()), 32);
+    for job in [Job::Settled, Job::End] {
+        second.ask(job);
+        assert_eq!(root.marked(RUN), Some((2, LAST)));
+    }
+    second.end();
+    thread.end();
+}
+
+#[test]
+fn a_mark_that_cannot_be_written_costs_no_document_and_one_line_for_each_opening() {
+    let root = Root::new();
+    let editor = with_records(&root);
+    fs::create_dir(root.mark()).unwrap();
+    for openings in 1..=3 {
+        let thread = root.start(RUN);
+        assert_eq!((*thread.open().unwrap()).clone(), editor.0);
+        thread.end();
+        let failed = vec![json!({"os_error":5}); openings];
+        assert_eq!(root.logged("journal.markFailed"), failed);
+    }
 }
 
 #[test]

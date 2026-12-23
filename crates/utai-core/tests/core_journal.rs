@@ -151,7 +151,8 @@ fn a_core_that_is_ended_in_a_burst_leaves_everything_that_it_confirmed() {
         confirmed = end_in_a_burst(&core);
     }
     // A record that was never finished is no damage.
-    assert_eq!(files(&home), ["document.utai-journal", "lock"]);
+    let names = ["document.utai-journal", "lock", "replay.mark"];
+    assert_eq!(files(&home), names);
 }
 
 /// The changes are refused with this error, and the document can still be read.
@@ -398,6 +399,122 @@ fn damage_behind_the_base_costs_what_stands_there_and_every_core_of_the_run_tell
     assert_eq!((seen.revision, seen.set_aside), (revision + 1, None));
     core.shutdown();
     assert_eq!(fs::read(&kept).unwrap(), damaged);
+}
+
+fn not_replayed(home: &Fixture, starts: u32, before: bool) -> (String, Value) {
+    let params = json!({"path":journal(home),"starts":starts,"before":before});
+    ("JOURNAL_NOT_REPLAYED".into(), params)
+}
+/// Ends core as it is, starts it again in the same run and asks for the document.
+fn again(home: &mut Fixture) -> Result<DocSnapshot, (String, Value)> {
+    home.restart();
+    snapshot(&mut home.client("shell"))
+}
+
+#[test]
+fn a_journal_that_ends_core_twice_in_the_replay_stays_as_it_is_until_the_user_chooses() {
+    let mut home = Fixture::new(false, None);
+    let bytes = long_journal(&home);
+    let path = journal(&home);
+    let (lock, place) = lock_from(&path, 2 * BLOCK);
+    let mut starts = 0;
+    while starts < 2 {
+        let last = mark_time(&recovery(&home));
+        home.restart();
+        starts = stands_at(&recovery(&home), &home.run, place, last);
+        home.core.kill().unwrap();
+    }
+    drop(lock);
+    let refused = not_replayed(&home, 2, true);
+    for _ in 0..2 {
+        assert_eq!(again(&mut home).unwrap_err(), refused);
+        let error = apply(&mut home.client("shell"), gain(-3.0));
+        assert_eq!(error.unwrap_err(), refused);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    // The user goes on without the record at which core ended.
+    let mut client = home.client("shell");
+    let before = recover(&mut client, DocRecoverChoice::Before);
+    assert_eq!(before, Ok(place - 1));
+    let kept = format!("{}.kept-1", path.display());
+    assert_eq!(fs::read(&kept).unwrap(), bytes);
+    let told = snapshot(&mut client).unwrap().set_aside;
+    let told = told.expect("the user is told");
+    assert_eq!(told.reason, DocSetAsideReason::Before);
+    assert_eq!(told.kept_as.as_ref(), Some(&kept));
+    assert_eq!(apply(&mut client, gain(-3.0)), Ok(place));
+    let seen = again(&mut home).unwrap();
+    assert_eq!((seen.revision, seen.set_aside), (place, Some(told)));
+    home.shutdown();
+    assert_eq!(fs::read(&kept).unwrap(), bytes);
+    let names = [
+        "document.utai-journal",
+        "document.utai-journal.kept-1",
+        "lock",
+    ];
+    assert_eq!(files(&home), names);
+}
+
+#[test]
+fn an_end_of_core_right_after_the_replay_counts_too() {
+    let mut home = Fixture::new(false, None);
+    begin(&mut home.client("shell"));
+    home.shutdown();
+    let bytes = fs::read(journal(&home)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(again(&mut home).unwrap().revision, 2);
+    }
+    // If the user asks for it, core tries it once more. If that ends core too, the next one asks at once.
+    for starts in 2..=3 {
+        let refused = not_replayed(&home, starts, true);
+        assert_eq!(again(&mut home).unwrap_err(), refused);
+        let mut client = home.client("shell");
+        assert_eq!(recover(&mut client, DocRecoverChoice::Again), Ok(2));
+    }
+    let refused = not_replayed(&home, 4, true);
+    assert_eq!(again(&mut home).unwrap_err(), refused);
+    assert_eq!(fs::read(journal(&home)).unwrap(), bytes);
+
+    // One record after the other can be left out, until there is none.
+    let mut client = home.client("shell");
+    for left in [1, 0] {
+        assert_eq!(recover(&mut client, DocRecoverChoice::Before), Ok(left));
+        home.core.kill().unwrap();
+        let mark = format!("{} 2 {}\n", home.run, "9".repeat(16));
+        fs::write(recovery(&home).join("replay.mark"), mark).unwrap();
+        let refused = not_replayed(&home, 2, true);
+        assert_eq!(again(&mut home).unwrap_err(), refused);
+        client = home.client("shell");
+    }
+    let nothing = not_replayed(&home, 2, false);
+    let before = recover(&mut client, DocRecoverChoice::Before);
+    assert_eq!(before.as_ref(), Err(&nothing));
+    assert_eq!(snapshot(&mut client).unwrap_err(), nothing);
+    let (code, _) = recover(&mut client, DocRecoverChoice::Before).unwrap_err();
+    assert_eq!(code, "IPC_FRAME_MALFORMED");
+    assert_eq!(recover(&mut client, DocRecoverChoice::New), Ok(0));
+    home.shutdown();
+}
+
+#[test]
+fn a_replay_that_the_user_ends_in_run_after_run_never_counts_as_one_that_ends_core() {
+    let home = Fixture::new(false, None);
+    let bytes = long_journal(&home);
+    let path = journal(&home);
+    for blocks in [2, 1, 2] {
+        let (_lock, place) = lock_from(&path, blocks * BLOCK);
+        let other = next(&home);
+        assert_eq!(stands_at(&recovery(&home), &other.run, place, None), 1);
+        other.core.kill().unwrap();
+    }
+    let core = next(&home);
+    let seen = snapshot(&mut core.client("shell")).unwrap();
+    let records = bytes.iter().filter(|byte| **byte == b'\n').count() - 1;
+    assert_eq!((seen.revision, seen.set_aside), (records as u64, None));
+    core.shutdown();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(files(&home), ["document.utai-journal", "lock"]);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! The bytes of the journal: a header, the commands that make the document as it was when the journal was started (the
 //! base), and one record for each group after that, each a line of JSON with a checksum. What is read is untrusted, and
 //! no number in it is used to allocate anything.
+use super::mark::LAST;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, value::RawValue};
 use std::io::{self, BufRead, BufReader, Read, Seek};
@@ -133,11 +134,14 @@ pub(crate) fn begin(header: &mut Header, document: &Document) -> Vec<u8> {
     header.utai_journal = FORMAT;
     header.revision = document.revision();
     header.base = groups.len() as u64;
-    let mut bytes = line(&serde_json::to_string(header).expect("a header has a text"));
+    let mut bytes = first_line(header);
     for group in groups {
         bytes.append(&mut group.line(None));
     }
     bytes
+}
+pub(crate) fn first_line(header: &Header) -> Vec<u8> {
+    line(&serde_json::to_string(header).expect("a header has a text"))
 }
 
 /// The checksum is CRC-32 as in zip files (IEEE).
@@ -176,9 +180,9 @@ impl From<io::Error> for Unusable {
 pub(crate) struct Content {
     pub header: Header,
     pub document: Document,
-    /// Where the base ends.
+    /// Where the header ends, the base, and the last record that is in the document.
+    pub header_end: u64,
     pub base_end: u64,
-    /// Where the last record ends that is in the document.
     pub end: u64,
     pub rest: Rest,
 }
@@ -196,15 +200,22 @@ pub(crate) enum Rest {
     },
 }
 
-/// Reads a journal from its beginning and replays it.
-pub(crate) fn read(mut input: impl Read + Seek) -> Result<Content, Unusable> {
+/// Reads a journal from its beginning and replays it. Tells each place that it comes to ([`super::mark`]) before it reads
+/// on there. The record at the place `leave_out` counts as damage; that is the last one if it is [`LAST`].
+pub(crate) fn read(
+    mut input: impl Read + Seek,
+    mut leave_out: Option<u64>,
+    mut at: impl FnMut(u64),
+) -> Result<Content, Unusable> {
     // How many records to replay, and why not the one behind them.
     let mut stop: Option<(u64, String)> = None;
     'again: loop {
         input.rewind()?;
+        at(0);
         let mut reader = Reader::new(&mut input)?;
         let mut replay = Replay::default();
-        let mut base_end = reader.end;
+        let header_end = reader.end;
+        let mut base_end = header_end;
         let rest = loop {
             let line = reader.records + 2;
             let damage = |why| Rest::Damage { line, why };
@@ -212,6 +223,13 @@ pub(crate) fn read(mut input: impl Read + Seek) -> Result<Content, Unusable> {
                 && *records == reader.records
             {
                 break damage(why.clone());
+            }
+            let place = reader.place();
+            if place > 0 {
+                if leave_out == Some(place) {
+                    break damage("it is left out with all that follows, as the user chose".into());
+                }
+                at(place);
             }
             let in_base = reader.in_base();
             let why = match reader.next()? {
@@ -245,8 +263,15 @@ pub(crate) fn read(mut input: impl Read + Seek) -> Result<Content, Unusable> {
             };
             return Err(Unusable::Corrupt(why));
         };
+        let behind = reader.place() - 1;
+        if leave_out == Some(LAST) && behind > 0 {
+            leave_out = Some(behind);
+            continue;
+        }
+        at(if behind > 0 { LAST } else { 0 });
         return Ok(Content {
             document: replay.finish(reader.revision),
+            header_end,
             base_end,
             end: reader.end,
             rest,
@@ -290,6 +315,10 @@ impl<R: Read> Reader<R> {
     }
     fn in_base(&self) -> bool {
         self.records < self.header.base
+    }
+    /// The number of the next record, counted from the end of the base; 0 if that one is in the base.
+    fn place(&self) -> u64 {
+        (self.records + 1).saturating_sub(self.header.base)
     }
     fn next(&mut self) -> io::Result<Next> {
         next_line(&mut self.input, &mut self.line)?;
