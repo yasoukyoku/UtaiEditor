@@ -514,8 +514,8 @@ Each barrier carries a process-unique job serial; stale or
 repeated snapshots cannot start a later job reusing the task id. Cancelling a
 job still waiting for its snapshot removes it immediately and sends cancelled
 right after the answer; its eventual snapshot is ignored. Each worker renders the requested half-open frame range,
-without looping, at the project rate in blocks starting at the range's start.
-It uses `Encoder::write_frames` and runs independently of playback and devices.
+without looping, at the project rate in blocks of at most 512 frames starting at the
+range's start, and looks for a cancel before each block. It uses `Encoder::write_frames` and runs independently of playback and devices.
 
 Integer writing multiplies by `2^(bits-1)`, rounds half away from zero and clamps
 to the signed range, with candidate no dither. Float output is unchanged and

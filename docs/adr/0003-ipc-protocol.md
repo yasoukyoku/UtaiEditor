@@ -50,6 +50,8 @@ External precedents (2026-12):
    - when a worker dies, its running tasks end as failed, with a diagnostic: which process died, its exit code decoded as NTSTATUS, the last log lines and the dump location (ADR-0013);
    - a process that exits with code 0 without reporting completion is a silent exit and counts as a failure (ADR-0028 classifies every process end).
 
+5a. A cancel is a request to the process that runs the task. Once that process has accepted it, the task can leave no result. If its end is not reported within 10 seconds after that, core ends the task as cancelled, or as failed if core cancelled it by itself. (settled on 2026-12-23)
+
 6. The control channel does no compute and carries no bulk data. Requests on it carry commands and state. Compute runs in tasks, never in the handler that serves the channel.
 
 7. Bulk data (audio, features, tensors, render artefacts) moves only by reference: a path to a file or a reference to shared memory. It is never embedded in a message. Files passed by reference follow the atomic-write rules of ADR-0014.
@@ -106,7 +108,7 @@ Risks and how we watch them:
 - Which schema language and generator form the single source of message definitions? Python workers also speak the protocol; are Python types generated from the same source?
 - How `{code, params, englishDetail}` maps onto the JSON-RPC error object, whose numeric code field reserves -32768 to -32000.
 - Whether Python workers need a dedicated channel for control messages and heartbeats, as in Jupyter, or share the protocol pipe with a reader thread that is never blocked by compute.
-- Cancellation semantics. Research suggests two stages: a cooperative cancel, then a hard kill of the worker after a deadline. Research also suggests latest-wins coalescing of automatic re-renders.
+- What follows a cancel (item 5a) that a worker does not carry out. Research suggests a hard kill of the worker after a deadline. Research also suggests latest-wins coalescing of automatic re-renders.
 - The exact difference between the terminal states failed and lost.
 - Compatibility rules for message evolution: whether unknown fields and message types are allowed, as Jupyter recommends, and whether a version mismatch refuses the connection or disables features.
 - Named-pipe access control: per-run pipe names, the pipe's access list, and rejection of remote clients.

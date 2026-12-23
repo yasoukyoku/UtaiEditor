@@ -293,15 +293,18 @@ fn nobody_hears_of_a_change_before_it_is_recorded_and_those_that_wait_share_a_re
     let mut heard = vec![];
     let mut others = VecDeque::new();
     let mut task = None;
-    while heard.len() < 13 {
+    while heard.len() < 12 || task.is_none() {
         match client.find(5, |_| true) {
             Envelope::Response { id, result } => {
                 let name = asked.iter().find(|(asked, _)| *asked == id).unwrap().1;
-                match result["revision"].as_u64() {
-                    Some(revision) => assert_eq!(name, format!("applied {revision}")),
-                    None => task = Some(decode::<TaskId>(result).task_id),
+                if let Some(revision) = result["revision"].as_u64() {
+                    assert_eq!(name, format!("applied {revision}"));
+                    heard.push(name.to_owned());
+                } else {
+                    // This answer waits for audio too, so it has no order with the others.
+                    assert_eq!(name, "export");
+                    task = Some(decode::<TaskId>(result).task_id);
                 }
-                heard.push(name.to_owned());
             }
             Envelope::Notification { method, params } if method == DOC_CHANGED => {
                 assert_eq!(params["changes"].as_array().unwrap().len(), 1);
@@ -313,7 +316,7 @@ fn nobody_hears_of_a_change_before_it_is_recorded_and_those_that_wait_share_a_re
         }
     }
     client.saved = others;
-    let first = ["applied 3", "changed 3", "export"].map(str::to_owned);
+    let first = ["applied 3", "changed 3"].map(str::to_owned);
     let applied = (4..=8).map(|revision| format!("applied {revision}"));
     let changed = (4..=8).map(|revision| format!("changed {revision}"));
     let expected: Vec<_> = first.into_iter().chain(applied).chain(changed).collect();

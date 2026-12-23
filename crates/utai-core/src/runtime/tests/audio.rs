@@ -618,12 +618,150 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
     say(ended(own + 1));
     until(|| core.root.logged("proc.ended").len() == 2);
     assert_eq!(state_of(&mut client, &task), TaskState::Running);
-    let cancel = client.send::<TaskCancelMethod>(&TaskCancel {
-        task_id: task.clone(),
-    });
-    let gone = json!({"component":"audio"});
-    assert_eq!(refusal(&mut client, &cancel), (IPC_PEER_GONE.into(), gone));
+    let cancel = cancel(&client, &task);
+    assert_eq!(refusal(&mut client, &cancel), gone());
     say(ended(own));
     is_lost(client.terminal(&task));
+    core.end();
+}
+
+fn cancel(client: &Client, task: &str) -> Id {
+    let task_id = task.into();
+    client.send::<TaskCancelMethod>(&TaskCancel { task_id })
+}
+fn is_accepted(client: &mut Client, cancel: &Id) -> bool {
+    let answer = client.result::<TaskCancelMethod>(cancel, 5).unwrap();
+    answer.accepted
+}
+fn gone() -> (String, Value) {
+    (IPC_PEER_GONE.into(), json!({"component":"audio"}))
+}
+/// The export that audio was asked for.
+fn asked_for(core: &Running) -> ExportRun {
+    let run = |received| match received {
+        Received::Export(run) => Some(run),
+        _ => None,
+    };
+    let run = || core.audio.received().into_iter().find_map(run);
+    until(|| run().is_some());
+    run().unwrap()
+}
+fn completed(task: &str) -> ExportFinished {
+    ExportFinished {
+        task_id: task.into(),
+        outcome: Outcome::Completed,
+        error: None,
+    }
+}
+
+#[test]
+fn windows_that_cancel_an_export_share_one_request_and_can_ask_again_after_a_lost_link() {
+    let (core, mut client) = Running::with(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    let slow = |options: &mut Options| {
+        options.export_steps = 1000;
+        options.export_interval = Duration::from_secs(1);
+        options.unanswered = vec![TASK_CANCEL];
+    };
+    core.audio.set_options(slow).unwrap();
+    let export = core.export(&client);
+    let started = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let run = asked_for(&core);
+    assert_eq!(run.task_id, started.task_id);
+    let task = run.task_id.as_str();
+    let mut other = core.client();
+    let (first, second) = (cancel(&client, task), cancel(&other, task));
+    client.settle();
+    other.settle();
+    let cancels = || {
+        let asked = core.asked_of_audio();
+        asked.iter().filter(|asked| *asked == "cancel").count()
+    };
+    until(|| cancels() > 0);
+
+    let runs = json!([{"run":run,"renderedFrames":7}]);
+    let tells = |options: &mut Options| {
+        options.unanswered.clear();
+        options.describe = told(3, TransportState::Stopped, runs);
+    };
+    core.audio.set_options(tells).unwrap();
+    core.audio.end_connection();
+    assert_eq!(refusal(&mut client, &first), gone());
+    assert_eq!(refusal(&mut other, &second), gone());
+    assert_eq!(cancels(), 1);
+    while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+    // This time it is too late: the file gets its name.
+    let again = cancel(&client, task);
+    assert!(!is_accepted(&mut client, &again));
+    assert_eq!(cancels(), 2);
+    assert_eq!(state_of(&mut client, task), TaskState::Running);
+    core.audio.notify::<ExportFinishedMethod>(&completed(task));
+    assert_eq!(client.terminal(task).state, TaskState::Completed);
+    core.end();
+}
+
+#[test]
+fn an_export_without_an_answer_of_audio_has_an_error_and_is_a_task_only_then() {
+    let (core, mut client) = Running::with(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    let silent = |options: &mut Options| options.unanswered = vec![EXPORT_RUN];
+    core.audio.set_options(silent).unwrap();
+    let export = core.export(&client);
+    let run = asked_for(&core);
+    let task = run.task_id.as_str();
+    let tasks = client.call::<TaskListMethod>(&Empty {}).unwrap().tasks;
+    assert_eq!(tasks, []);
+    // No window can know the id yet.
+    let early = cancel(&client, task);
+    assert!(!is_accepted(&mut client, &early));
+
+    let ended = json!([{"run":run,"renderedFrames":9,"finished":completed(task)}]);
+    let tells = |options: &mut Options| {
+        options.describe = told(3, TransportState::Stopped, ended);
+    };
+    core.audio.set_options(tells).unwrap();
+    core.audio.end_connection();
+    assert_eq!(refusal(&mut client, &export), gone());
+    assert_eq!(client.terminal(task).state, TaskState::Completed);
+    assert!(!core.asked_of_audio().contains(&"cancel".into()));
+    core.end();
+}
+
+#[test]
+fn core_cancels_an_export_that_audio_does_not_answer_in_time_and_hears_its_end() {
+    let (core, mut client) = Running::with(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    let silent = |options: &mut Options| options.unanswered = vec![EXPORT_RUN];
+    core.audio.set_options(silent).unwrap();
+    let export = core.export(&client);
+    let run = asked_for(&core);
+    let task = run.task_id.as_str();
+    let limit = json!({"component":"audio","timeout_ms":AUDIO_REQUEST_TIMEOUT_MS});
+    let late = (IPC_TIMEOUT.into(), limit);
+    assert_eq!(refusal_within(&mut client, &export, 15), late);
+    // Audio does not accept the cancel of core, and core does not send that of a window after it.
+    let mut other = core.client();
+    let too_late = cancel(&other, task);
+    assert!(!is_accepted(&mut other, &too_late));
+    assert_eq!(state_of(&mut other, task), TaskState::Running);
+    let asked = core.asked_of_audio();
+    assert_eq!(asked[asked.len() - 2..], ["export 3", "cancel"]);
+
+    core.audio.notify::<ExportFinishedMethod>(&completed(task));
+    assert_eq!(client.terminal(task).state, TaskState::Completed);
+    // What comes after the end changes nothing. It is no failure either: audio can go on with what core gave up.
+    let failures = || core.root.logged("core.forwardFailed").len();
+    let before = failures();
+    core.audio.notify::<ExportProgressMethod>(&ExportProgress {
+        task_id: task.into(),
+        rendered_frames: 5,
+        total_frames: 10,
+    });
+    let failed = ExportFinished {
+        outcome: Outcome::Failed,
+        ..completed(task)
+    };
+    core.audio.notify::<ExportFinishedMethod>(&failed);
+    let pause = ask(&client, TransportOp::Pause);
+    taken(&mut client, &pause);
+    assert_eq!(state_of(&mut client, task), TaskState::Completed);
+    assert_eq!(failures(), before);
     core.end();
 }

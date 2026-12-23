@@ -776,10 +776,15 @@ fn export_refusal_failure_and_validation_use_the_assigned_codes() {
         "EXPORT_RANGE_EMPTY"
     );
     test.project(&mut client);
-    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
-    let failed = client.terminal(&task.task_id);
-    assert_eq!(failed.state, TaskState::Failed);
-    assert_eq!(failed.error.unwrap().code, "EXPORT_FAILED");
+    // Without the word of audio there is no export, and no window hears of one.
+    let refused = client
+        .call::<ExportStartMethod>(&test.export())
+        .unwrap_err();
+    assert_eq!(refused.data.code, "EXPORT_FAILED");
+    let tasks = client.call::<TaskListMethod>(&Empty {}).unwrap().tasks;
+    assert_eq!(tasks, []);
+    let is_update = |message: &Envelope| matches!(message, Envelope::Notification { method, .. } if method == TASK_UPDATED);
+    assert!(!client.saved.iter().any(is_update));
     test.audio
         .as_ref()
         .unwrap()
@@ -873,10 +878,8 @@ fn an_export_of_a_project_that_cannot_be_sent_fails_with_that_error() {
             break changed.changes.unwrap()[0].target_id.clone().unwrap();
         }
     };
-    let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
-    let failed = client.terminal(&task.task_id);
-    assert_eq!(failed.state, TaskState::Failed);
-    assert_eq!(failed.error.unwrap().code, IPC_MESSAGE_TOO_LARGE);
+    let refused = client.call::<ExportStartMethod>(&test.export());
+    assert_eq!(refused.unwrap_err().data.code, IPC_MESSAGE_TOO_LARGE);
     let applied = client
         .call::<DocApplyMethod>(&DocApply {
             client_seq: 6,
