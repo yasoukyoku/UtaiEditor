@@ -91,7 +91,7 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
-| `0` | The main window was closed | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed` |
+| `0` | The main window was closed, or the user logged off | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed`; no `window.closed` when the user logged off |
 | `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a second shell, a preload that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
 | `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
@@ -115,6 +115,10 @@ differences:
 - At the end the last words are the last step, after the lines of the log and the link to core, and the process ends
   once they have left, or after 1 s. That limit does not use the code of the link, so a fault in it cannot keep the
   process alive either.
+- When the user logs off, the shell ends at the event `session-end` of a window. Windows may end the process right after
+  that event, so the goodbye is written before it returns. Only when an earlier message, such as a heartbeat, is still on
+  its way at that moment does the goodbye wait for it, and then it can be lost. Before the first window is made there is
+  no such event, so a start that a logoff ends then says no goodbye.
 
 ## The log
 
@@ -275,8 +279,8 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
   `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the first lines, the accessibility
   features at the start and at the main window's close, the pages' guards, the network, sound, lost renderers, a lost
-  GPU process and the name of its service, two windows sharing core, a page that sends without a pause, a second shell,
-  faults (one of them in the link's own code, after which the windows stay) and the sandbox.
+  GPU process and the name of its service, two windows sharing core, a page that sends without a pause, a second shell, a
+  logoff, faults (one of them in the link's own code, after which the windows stay) and the sandbox.
 
 ## What shell B cannot do
 

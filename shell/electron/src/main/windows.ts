@@ -50,16 +50,16 @@ export function watchHelpers(): void {
 export class Windows {
   readonly #hop: Hop;
   readonly #act: (effects: Effect[]) => void;
-  readonly #mainClosed: () => void;
+  readonly #userEnds: () => void;
   /** By the label that the log has for them. The number behind the id is that of the engine, as in shell A. */
   readonly #views = new Map<string, View>();
   #opened = MAIN.number;
 
-  /** `act` carries out what the hop says; `mainClosed` is called when no window is left. */
-  constructor(hop: Hop, act: (effects: Effect[]) => void, mainClosed: () => void) {
+  /** `act` carries out what the hop says; `userEnds` is called when the main window was closed or Windows signs out. */
+  constructor(hop: Hop, act: (effects: Effect[]) => void, userEnds: () => void) {
     this.#hop = hop;
     this.#act = act;
-    this.#mainClosed = mainClosed;
+    this.#userEnds = userEnds;
     // Without a listener Electron would end the process with the last window, before the link has written its counts.
     app.on("window-all-closed", () => {});
   }
@@ -126,6 +126,8 @@ export class Windows {
     this.#views.set(label, { window, spec });
     this.#hop.opened(label);
     window.on("closed", () => this.#closed(label));
+    // Windows signs out or shuts down. It may end the process once this has returned, so nothing here is put off.
+    window.on("session-end", () => this.#userEnds());
     this.#connect(window, label, id);
     // Last, because it loads the first page.
     setUpContents(window.webContents, windowAddress(spec), () => show(window), log);
@@ -175,6 +177,6 @@ export class Windows {
       const features = app.getAccessibilitySupportFeatures();
       log("window.closed", closedWindowFields(windowId(spec.number), counts, features));
     }
-    if (main) this.#mainClosed();
+    if (main) this.#userEnds();
   }
 }
