@@ -86,11 +86,11 @@ The guardian tells core what becomes of the other processes: `proc.started`,
 about each other instance ([guardian.md](guardian.md), "What core hears"). Core
 logs each under its method name with its parameters as fields: at info, and an
 end with an `error` at warn with the code of that error. Such an end means that
-the process stays off until UtaiEditor starts again (`PROC_RESTART_BUDGET_SPENT`
-or `PROC_NOT_ENDING`). For audio core keeps that error for the rest of its run and
-no longer looks for an audio link; a link that it still has, to a process that
-the guardian gave up because it did not end, it lets go as if it had ended.
-`transport.command` and `export.start` then get the error instead of
+the process stays off until UtaiEditor starts again (`PROC_RESTART_BUDGET_SPENT`,
+`PROC_NEVER_READY` or `PROC_NOT_ENDING`). For audio core keeps that error for the
+rest of its run and no longer looks for an audio link; a link that it still has, to
+a process that the guardian gave up because it did not end, it lets go as if it had
+ended. `transport.command` and `export.start` then get the error instead of
 `IPC_PEER_GONE`, and the engine status is down with it. Requests that were sent to
 audio before its link ended, and exports that ran in it, keep `IPC_PEER_GONE`,
 whose detail says that audio may have carried them out. Under the `never` restart

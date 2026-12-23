@@ -139,6 +139,13 @@ export const errorCodes = {
     ],
     "fluentId": "error-proc-restart-budget-spent"
   },
+  "PROC_NEVER_READY": {
+    "params": [
+      "component",
+      "starts"
+    ],
+    "fluentId": "error-proc-never-ready"
+  },
   "PROC_NOT_ENDING": {
     "params": [
       "component"

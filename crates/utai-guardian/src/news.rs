@@ -56,7 +56,7 @@ pub enum Next {
     /// The instance is started again.
     Again(ProcRestarting),
     /// It stays off until UtaiEditor starts again. The error tells the user why, where the contract has one for it: its
-    /// restarts are used up, or it did not end after the guardian tried to end it.
+    /// restarts are used up, none of its last starts became ready, or it did not end after the guardian tried to end it.
     Stay(Option<ErrorObject>),
 }
 

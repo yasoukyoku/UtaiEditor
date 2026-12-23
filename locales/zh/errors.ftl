@@ -65,6 +65,9 @@ error-proc-call-failed = UtaiEditor 无法管理它的组成部分（{ $call } �
 error-proc-restart-budget-spent = UtaiEditor 的组成部分“{ $component }”在 { $minutes } 分钟内被重新启动了 { $restarts } 次，但每次都再次停止。现在它已停止运行，不会再自动启动。
     .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。详细信息在日志文件中。
 
+error-proc-never-ready = UtaiEditor 的组成部分“{ $component }”连续 { $starts } 次启动失败。现在它已停用，不会再自动启动。
+    .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。
+
 error-proc-not-ending = UtaiEditor 的组成部分“{ $component }”已停止响应，Windows 也无法结束它。现在它已停用。
     .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。如果再次出现，请重新启动 Windows。
 

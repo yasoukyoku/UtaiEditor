@@ -422,7 +422,7 @@
         "error": {
           "type": "ErrorObject",
           "optional": true,
-          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NOT_ENDING when it stopped responding and could not be ended. Absent: the end alone does not say whether the process is started again; proc.restarting says that it is."
+          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when it stopped responding and could not be ended. Absent: the end alone does not say whether the process is started again; proc.restarting says that it is."
         }
       },
       "candidate": true,
@@ -3913,7 +3913,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 9,
+      "value": 10,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
@@ -3941,6 +3941,11 @@
       "value": 300,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
+    },
+    "neverReadyStarts": {
+      "value": 4,
+      "candidate": true,
+      "note": "An instance stays off after this many starts in a row that failed or ended before it was ready, however long they took. Settled by supervision and recovery experiments."
     },
     "heartbeatIntervalMs": {
       "value": 1000,

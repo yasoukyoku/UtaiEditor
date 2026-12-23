@@ -21,6 +21,7 @@ GUARDIAN_PEER_REFUSED	candidate	role,pid	The guardian refused a connection: the 
 PROC_START_FAILED	candidate	role,call,os_error	A child process could not be created, assigned to the job or resumed; a suspended child is ended through its handle.
 PROC_CALL_FAILED	candidate	call,os_error	Another system call of process supervision failed (job, pipe, output draining, termination); carries the OS error code.
 PROC_RESTART_BUDGET_SPENT	candidate	component,restarts,minutes	A process ended again after the guardian had started it again as often as its restart budget allows within the window; it stays off until the app is started again.
+PROC_NEVER_READY	candidate	component,starts	Every one of this many starts in a row failed or ended before the instance was ready; it stays off until the app is started again.
 PROC_NOT_ENDING	candidate	component	A process that hung, or was stuck in its own crash, did not end after the guardian tried to end it; it stays off, and the guardian no longer waits for it.
 CRASH_CHANNEL_PATH_TOO_LONG	candidate	path,bytes,limit	The path of the dump server's socket is longer than the server takes; the run goes on without crash dumps (ADR-0013 item 2).
 CRASH_CHANNEL_FAILED	candidate	call,os_error	The dump server could not be started, or a process could not connect to it at its start; both run on, and a crash may leave no dump (ADR-0013 item 2).

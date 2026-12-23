@@ -1,6 +1,6 @@
 # ADR-0013: Crashes, errors and logging
 
-- Status: Accepted; items 5 and 7 superseded by ADR-0027; items 9, 12 and 26 superseded by ADR-0028
+- Status: Accepted; items 5 and 7 superseded by ADR-0027; items 9, 12 and 26 superseded by ADR-0028; item 28 superseded by ADR-0029
 - Date: 2026-12-06
 
 ## Context
@@ -105,7 +105,7 @@ Liveness of core, the audio process and the shell
 
 Starting again
 
-28. An instance is started again after a failed start and after every end with an exit code except a clean exit, if its launch plan entry allows it: at most three times in any 300 s, after 0 s, 1 s and 5 s. Then it stays off, with an error code that the user sees. Only time resets the count. The number for the shell's main process is open. (settled on 2026-12-22)
+28. An instance is started again after a failed start and after every end with an exit code except a clean exit, if its launch plan entry allows it: at most three times in any 300 s, after 0 s, 1 s and 5 s. Then it stays off, with an error code that the user sees. Only time resets the count. The number for the shell's main process is open. (settled on 2026-12-22) (superseded by ADR-0029)
 
 ## Consequences
 
@@ -146,7 +146,7 @@ Starting again
 - Panic strategy for the guardian, core, the Rust workers and the shell's main process under Tauri: unwind (catch per task, keep serving) or abort (die and restart). For the guardian, abort means no restart: a guardian abort ends every child under kill-on-close (ADR-0002). The audio process uses unwind (item 24); how its panic hook knows whether a panic is inside a `catch_unwind` region is open. The v2 lesson is to use the same panic semantics in test and release builds.
 - Dump type (minidump only, or full dumps on request), size cap and retention period.
 - Heartbeat interval and timeout; Python `dump_traceback_later` as an in-process stack dump on hang.
-- Restart policy values that item 28 leaves open: the fallback order (for example GPU to CPU) and the budget of the shell's main process. Precedents: Chromium counts GPU-process crashes and falls back to another mode when a crash limit is hit, usually 3 crashes in a short time; VS Code stops restarting a remote extension host after 3 crashes in 5 minutes. After a crash, does a render retry by itself or stop and show the diagnosis first?
+- Restart policy values that ADR-0029 item 1 leaves open: the fallback order (for example GPU to CPU) and the budget of the shell's main process. Precedents: Chromium counts GPU-process crashes and falls back to another mode when a crash limit is hit, usually 3 crashes in a short time; VS Code stops restarting a remote extension host after 3 crashes in 5 minutes. After a crash, does a render retry by itself or stop and show the diagnosis first?
 - A per-launch sentinel so that the next start can report guardian death and power loss (research recommends one). This also settles how a guardian death is reported (ADR-0002).
 - Bundle redaction scope (paths only, or also user names inside file and project names), whether dumps go into the bundle by default, and whether any upload channel is ever wanted.
 - The threshold for "nearly silent".
