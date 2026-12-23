@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
-import type { Task, TransportChanged, TransportOp } from "../../src/generated/protocol/types.ts";
+import type { ErrorObject, Task, TransportChanged, TransportOp } from "../../src/generated/protocol/types.ts";
 import { LanguageSetting } from "./LanguageSetting";
 
 function Reading({ id, label, children }: { id: string; label: string; children: ReactNode }) {
@@ -19,8 +19,8 @@ function Reading({ id, label, children }: { id: string; label: string; children:
   );
 }
 
-const describe = (error: unknown) =>
-  error instanceof ShellError ? `${error.error.code}: ${error.error.englishDetail}` : String(error);
+const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetail}`;
+const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
 
 export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   const [transport, setTransport] = useState<TransportChanged | null>(null);
@@ -36,7 +36,11 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
     if (bridge === undefined) return;
     const stops = [
       bridge.onNotification("transport.stateChanged", setTransport),
-      bridge.onNotification("task.updated", ({ task: next }) => setTask(next)),
+      bridge.onNotification("task.updated", ({ task: next }) => {
+        setTask(next);
+        // An export that was accepted can still fail.
+        if (next.error !== undefined) setFailure(coded(next.error));
+      }),
     ];
     bridge.qpc.resync().then(
       ({ offsetQpc, rttUs }) => setSync(`offset ${offsetQpc}, round trip ${rttUs.toFixed(0)} us`),
