@@ -78,19 +78,18 @@ Other places:
 - **A drive that is gone**: error 3 at the first step, and nothing is created (measured with a letter that no drive has,
   and with a disk that is detached between a read and a write).
 - **A full disk**: error 112, and the old file stays (measured on NTFS, FAT32 and exFAT). On NTFS the space of a deleted
-  file can come back a little later: on Windows 11 a write right after the deletion was still refused (measured once).
+  file can come back later. On Windows 11 writes were still refused for 50 seconds after a deletion once, and for at most
+  33 ms in 16 other runs (measured); why is not known. So a user who makes room may have to wait before a save succeeds.
 
 `tools/ci/run_storage_volumes.py` runs the tests of the crate on virtual disks with NTFS, FAT32 and exFAT in CI, fills
 each of them and detaches it between a read and a write ([ci.md](ci.md)). On every file system the tests ask that a write
 that fails leaves the old content and no partial file, and that a reader never meets a missing or half-written file. On
-FAT32 and exFAT they accept five things that they do not accept on NTFS, and print what happened:
+FAT32 and exFAT they accept four things that they do not accept on NTFS, and print what happened:
 
 - a target that is open and shared for deletion is refused;
 - a read-only target is refused with error 183 instead of 5;
 - no hard or symbolic link can be made, so that nothing is tested about links, and a start anew that has to keep the old
-  file (below) fails and leaves it where it is (the second half is inferred from the first);
-- a start anew fails before its rename, not after it, when another program has opened the partial file for deletion
-  (inferred: no run on these file systems has shown it);
+  file (below) fails and leaves it where it is;
 - fewer than four writes get past a reader that opens the file again and again for half a second.
 
 Another test that fails there corrects the rows above; it is not loosened.

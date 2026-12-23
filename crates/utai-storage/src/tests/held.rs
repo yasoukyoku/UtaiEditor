@@ -328,15 +328,11 @@ fn a_start_anew_that_fails_at_any_step_leaves_a_whole_file_and_no_second_name() 
             let failure = start(&mut held);
             assert!(held.is_none());
             drop(other);
-            if failure.replaced {
-                assert_eq!(failure.os_error, 32);
-                assert_eq!(fs::read(&path).unwrap(), b"new");
-                if keep.is_some() {
-                    assert_eq!(fs::read(&kept).unwrap(), b"old");
-                    fs::remove_file(&kept).unwrap();
-                }
-            } else {
-                assert!(on_fat() && fs::read(&path).unwrap() == b"old");
+            assert!(failure.replaced && failure.os_error == 32, "{failure:?}");
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            if keep.is_some() {
+                assert_eq!(fs::read(&kept).unwrap(), b"old");
+                fs::remove_file(&kept).unwrap();
             }
 
             // With nobody in the way the next one succeeds.
