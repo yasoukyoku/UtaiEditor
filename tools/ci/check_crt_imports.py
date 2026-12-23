@@ -9,8 +9,9 @@ which have no version. DLLs of that form that belong to Windows are not reported
 library) or _clr0400 (the runtimes of the .NET Framework), and msvcp60.dll, mfc42.dll and mfc42u.dll, as found in
 System32 of clean Windows 10 and 11 installations. --programs names the folder of a cargo build and checks the
 programs that tools/dev/app_root.py calls GUARDIAN, CORE, AUDIO and SHELL (in a cargo build, SHELL is shell A);
-further files can be named after it. A missing file or one that is not a whole PE image is an operational error. It
-reads the tables only, so it does not see a DLL that a program loads by name at run time.
+further files can be named after it. The one called GUARDIAN may also have no library of a window in its import table,
+only in its delay-load import table (docs/dev/report-window.md). A missing file or one that is not a whole PE image is
+an operational error. It reads the tables only, so it does not see a DLL that a program loads by name at run time.
 """
 import ast
 import itertools
@@ -34,6 +35,10 @@ RUNTIME = re.compile(r'(vcruntime|msvcp|msvcrt?|msvcm|concrt|vccorlib|vcamp|mfcm
 # SysWOW64, which a 64-bit program does not load from, so they are reported.
 WINDOWS_OWN = re.compile(r'.*_(win|clr0400)\.dll|msvcp60\.dll|mfc42u?\.dll')
 DEBUG_UCRT = 'ucrtbased.dll'
+# The libraries of a window. The guardian may only load them late, so that it runs without them until it shows its report
+# window, and says in its log that one is missing (docs/dev/report-window.md).
+OF_A_WINDOW = {'user32.dll', 'gdi32.dll', 'comctl32.dll', 'shell32.dll', 'dwmapi.dll', 'uxtheme.dll', 'ole32.dll',
+               'oleacc.dll'}
 # Indexes of the two tables in the data directories of the optional header.
 IMPORT, DELAY_IMPORT = 1, 13
 
@@ -131,8 +136,8 @@ def program_names(root):
     return [assigned[name] for name in PROGRAMS]
 
 
-def check(programs):
-    """Check each (shown name, path) pair."""
+def check(programs, guardian=None):
+    """Check each (shown name, path) pair. The program with the shown name guardian may import no library of a window."""
     report = Report('crt-imports')
     for shown, path in programs:
         try:
@@ -155,6 +160,10 @@ def check(programs):
                 if visual_cpp_runtime(dll):
                     report.add(shown, 1, code, f'{verb} {dll}, a Visual C++ runtime DLL that a clean Windows lacks; '
                                                'link the C runtime as docs/dev/building.md says')
+        for dll in imported if shown == guardian else ():
+            if dll.lower() in OF_A_WINDOW:
+                report.add(shown, 1, 'WINDOW_IMPORT', f'imports {dll}, a library of its report window that it has to '
+                                                      'load late; name it in crates/utai-guardian/build.rs')
     return report
 
 
@@ -166,8 +175,9 @@ def main():
     args = ap.parse_args()
     if args.programs is None and not args.files:
         ap.error('name a --programs folder, files, or both')
-    programs = [(name, args.programs / name) for name in program_names(args.root.resolve())] if args.programs else []
-    return check(programs + [(str(path), path) for path in args.files]).finish()
+    names = program_names(args.root.resolve()) if args.programs else []
+    programs = [(name, args.programs / name) for name in names] + [(str(path), path) for path in args.files]
+    return check(programs, names[0] if names else None).finish()
 
 
 if __name__ == '__main__':

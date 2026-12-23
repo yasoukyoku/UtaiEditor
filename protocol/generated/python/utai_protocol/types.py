@@ -6,7 +6,7 @@ type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, J
 class ProtocolVersion(TypedDict):
     major: int
     minor: int
-Role = Literal['guardian', 'core', 'audio', 'shell', 'probe', 'worker', 'test'] | str
+Role = Literal['guardian', 'core', 'audio', 'shell', 'report', 'probe', 'worker', 'test'] | str
 # Candidate: Settled by compatibility and byte-accounting conformance measurements.
 class Hello(TypedDict):
     protocol: ProtocolVersion

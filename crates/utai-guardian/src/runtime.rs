@@ -9,6 +9,7 @@ use crate::{
     hang::Watched,
     news::{Message, News, Next},
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
+    report::NotStarted,
     restart::{self, Decision, Instances, Why},
     runtime_access,
     server::Server,
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     fs, io, mem,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -240,8 +241,7 @@ impl Shared {
             .retain(|known| !Arc::ptr_eq(known, record));
     }
     pub fn log(&self, level: Level, evt: &str, msg: &str, fields: Value, code: Option<&str>) {
-        let fields = fields.as_object().expect("log fields").clone();
-        self.log.log_or_report(level, evt, msg, fields, code);
+        write_log(&self.log, level, evt, msg, fields, code);
     }
     pub fn failed_call(&self, e: ErrorObject) {
         self.log(
@@ -252,6 +252,21 @@ impl Shared {
             Some(&e.code),
         );
     }
+}
+pub fn write_log(
+    log: &Logger,
+    level: Level,
+    evt: &str,
+    msg: &str,
+    fields: Value,
+    code: Option<&str>,
+) {
+    let fields = fields.as_object().expect("log fields").clone();
+    log.log_or_report(level, evt, msg, fields, code);
+}
+/// Whether this process may do what only tests and diagnosis need: it is built for that and started for that.
+pub fn diagnostics() -> bool {
+    cfg!(feature = "diag") && std::env::var_os("UTAI_DIAG").is_some_and(|v| v == "1")
 }
 fn child_environment(
     options: &Options,
@@ -411,54 +426,82 @@ fn log_swept(shared: &Shared, swept: io::Result<utai_log::files::Swept>, elapsed
         ),
     }
 }
-pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
+/// Makes the folders of a run and opens the log of the guardian.
+fn open_log(options: &Options) -> Result<Logger, ErrorObject> {
+    let cannot_write = |path: &Path, e: io::Error| {
+        error(
+            ErrorCode::StorageCannotWrite,
+            json!({"path":path,"os_error":e.raw_os_error().unwrap_or(0)}),
+            "A folder of the run or the log of the guardian could not be made.",
+        )
+    };
+    let logs = options.app_root.join("logs");
+    for folder in [logs.clone(), options.app_root.join("data").join("temp")] {
+        fs::create_dir_all(&folder).map_err(|e| cannot_write(&folder, e))?;
+    }
+    Logger::new(&logs, "guardian", "guardian", options.run.as_str())
+        .map_err(|e| cannot_write(&logs, e))
+}
+/// Reads the plan and finds every executable before any child starts. An error comes with whether the plan, a file of the
+/// program itself, is missing or damaged.
+fn read_plan(options: &Options) -> Result<Vec<(Entry, PathBuf)>, (ErrorObject, bool)> {
+    let bytes = fs::read(&options.plan).map_err(|e| {
+        let error = error(
+            ErrorCode::StorageCannotRead,
+            json!({"path":options.plan,"os_error":e.raw_os_error().unwrap_or(0)}),
+            "The launch plan could not be read.",
+        );
+        (error, e.kind() == io::ErrorKind::NotFound)
+    })?;
+    let corrupt = |detail| {
+        let error = error(
+            ErrorCode::StorageCorrupt,
+            json!({"path":options.plan}),
+            detail,
+        );
+        (error, true)
+    };
+    let resolve = |entry: Entry| {
+        let exe = options.app_root.join(&entry.exe);
+        if !exe.is_absolute() || exe.parent().is_none() {
+            let detail = "A resolved executable must be absolute and have a parent folder.";
+            return Err(corrupt(detail.into()));
+        }
+        Ok((entry, exe))
+    };
+    let plan = Plan::parse(&bytes).map_err(corrupt)?;
+    plan.children.into_iter().map(resolve).collect()
+}
+/// Why a run of the guardian was no success.
+pub enum Failure {
+    /// Nothing has run.
+    NotStarted(NotStarted),
+    /// A child has failed.
+    Child,
+}
+pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
+    let not_started = |error, incomplete, shared| {
+        Failure::NotStarted(NotStarted {
+            error: Some(error),
+            incomplete,
+            root: Some(options.app_root.clone()),
+            shared,
+        })
+    };
+    let log = open_log(&options).map_err(|error| not_started(error, false, None))?;
+    let shared = Arc::new(Shared::new(log, diagnostics()));
+    let failed = |error: ErrorObject, incomplete| {
+        shared.failed_call(error.clone());
+        not_started(error, incomplete, Some(shared.clone()))
+    };
     let logs = options.app_root.join("logs");
     let data = options.app_root.join("data");
-    fs::create_dir_all(&logs).map_err(|_| ())?;
-    fs::create_dir_all(data.join("temp")).map_err(|_| ())?;
-    let log = Logger::new(&logs, "guardian", "guardian", options.run.as_str()).map_err(|_| ())?;
-    let diag = cfg!(feature = "diag") && std::env::var_os("UTAI_DIAG").is_some_and(|v| v == "1");
-    let shared = Arc::new(Shared::new(log, diag));
     report_panics(&shared);
     shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":options.plan,"diagnostics":shared.diag}),None);
     log_capture(&shared, capture);
     sweep_logs(&shared, &logs);
-    let plan = match fs::read(&options.plan) {
-        Ok(bytes) => match Plan::parse(&bytes) {
-            Ok(plan) => plan,
-            Err(e) => {
-                shared.failed_call(error(
-                    ErrorCode::StorageCorrupt,
-                    json!({"path":options.plan}),
-                    e,
-                ));
-                return Err(());
-            }
-        },
-        Err(e) => {
-            shared.failed_call(error(
-                ErrorCode::StorageCannotRead,
-                json!({"path":options.plan,"os_error":e.raw_os_error().unwrap_or(0)}),
-                "The launch plan could not be read.",
-            ));
-            return Err(());
-        }
-    };
-    // Validate every resolved executable before starting any child.
-    let mut resolved = Vec::new();
-    for entry in plan.children {
-        let exe = options.app_root.join(&entry.exe);
-        if !exe.is_absolute() || exe.parent().is_none() {
-            shared.failed_call(error(
-                ErrorCode::StorageCorrupt,
-                json!({"path":options.plan}),
-                "A resolved executable must be absolute and have a parent folder.",
-            ));
-            return Err(());
-        }
-        resolved.push((entry, exe));
-    }
-    supervise(&options, &shared, resolved, Hooks::default())?;
+    let plan = read_plan(&options).map_err(|(error, incomplete)| failed(error, incomplete))?;
+    supervise(&options, &shared, plan, Hooks::default()).map_err(|error| failed(error, false))?;
     // The threads of the pipe server have ended, and the child waiters write nothing into the log, so no line can follow
     // this one. Nor does a dump thread that was left to itself.
     shared.log(
@@ -469,7 +512,7 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), ()> {
         None,
     );
     if shared.failed.load(Ordering::Acquire) {
-        Err(())
+        Err(Failure::Child)
     } else {
         Ok(())
     }
@@ -526,13 +569,14 @@ impl Default for Hooks {
 }
 
 /// Starts the planned children and waits until each has ended. The pipe server and the job live only in here. When this
-/// returns, every link is closed and counted, and the job is closed, which ends what the children left running.
+/// returns, every link is closed and counted, and the job is closed, which ends what the children left running. An error
+/// means that no child was started.
 fn supervise(
     options: &Options,
     shared: &Arc<Shared>,
     plan: Vec<(Entry, PathBuf)>,
     hooks: Hooks,
-) -> Result<(), ()> {
+) -> Result<(), ErrorObject> {
     // Before the pipe server, whose threads already tell the loop something.
     let (sender, events) = mpsc::channel();
     // A second loop would get none of the events, which would all go to the first one.
@@ -540,9 +584,8 @@ fn supervise(
         .events
         .set(sender)
         .expect("a guardian has one supervision loop");
-    let job = Arc::new(Job::new().map_err(|e| shared.failed_call(call_error(e)))?);
-    let _server = Server::start(&options.run, shared.clone(), job.clone())
-        .map_err(|e| shared.failed_call(e))?;
+    let job = Arc::new(Job::new().map_err(call_error)?);
+    let _server = Server::start(&options.run, shared.clone(), job.clone())?;
     let temp = options.app_root.join("data").join("temp");
     let live = clear_sockets(&temp, shared);
     let folder = options.app_root.join("logs").join("crash");
@@ -1730,7 +1773,7 @@ mod tests {
         folder: PathBuf,
         shared: Arc<Shared>,
         commands: PathBuf,
-        supervising: thread::JoinHandle<Result<(), ()>>,
+        supervising: thread::JoinHandle<Result<(), ErrorObject>>,
     }
     impl Supervised {
         /// `commands` are there from the start.

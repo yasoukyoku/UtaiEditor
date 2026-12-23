@@ -188,6 +188,13 @@ class CrtImportTests(CheckTest):
         folder = self.scratch()
         for name in names:
             (folder / name).write_bytes(image(WINDOWS))
+        # The guardian is the one that has no window until it needs one.
+        window = ('Shell32.dll', 'USER32.dll')
+        result = self.cli('check_crt_imports.py', '--programs', str(folder))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual([line.split(', a library')[0] for line in result.stdout.splitlines() if 'WINDOW_IMPORT' in line],
+                         [f'{app_root.GUARDIAN}:1: WINDOW_IMPORT imports USER32.dll'])
+        (folder / app_root.GUARDIAN).write_bytes(image(('KERNEL32.dll',), window))
         result = self.cli('check_crt_imports.py', '--programs', str(folder))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual([line.split(':')[0] for line in result.stdout.splitlines()[:-1]], names)
@@ -202,7 +209,7 @@ class CrtImportTests(CheckTest):
         lines = ["GUARDIAN = 'g.exe'", "CORE = 'c.exe'", "AUDIO = 'a.exe'", "SHELL = 's.exe'"]
         (root / 'tools/dev/app_root.py').write_text('\n'.join(lines) + '\n', encoding='utf-8')
         for name in ('g.exe', 'c.exe', 'a.exe'):
-            (folder / name).write_bytes(image(WINDOWS))
+            (folder / name).write_bytes(image(('KERNEL32.dll',)))
         (folder / 's.exe').write_bytes(image(('vcruntime140.dll',)))
         result = self.cli('check_crt_imports.py', '--programs', str(folder), root=root)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

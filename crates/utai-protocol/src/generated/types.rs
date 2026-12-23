@@ -16,6 +16,7 @@ impl Role {
     pub const CORE: &'static str = "core";
     pub const AUDIO: &'static str = "audio";
     pub const SHELL: &'static str = "shell";
+    pub const REPORT: &'static str = "report";
     pub const PROBE: &'static str = "probe";
     pub const WORKER: &'static str = "worker";
     pub const TEST: &'static str = "test";

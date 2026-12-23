@@ -74,6 +74,7 @@ tries again; a path that can name no socket is not tried again. A process withou
 | Program | `crash.capture` | A panic ends with |
 | --- | --- | --- |
 | `UtaiEditor.exe`, the guardian | After `guardian.started` | What the standard library does |
+| `UtaiEditor.exe --report` | After `report.started` | Exit code 101 ([report-window.md](report-window.md)) |
 | `utai-core` | After `core.started` | Exit code 101 ([core.md](core.md)) |
 | `audio` | After `audio.started` | An error in a recoverable region, the end of the connection on one of its two threads, exit code 101 elsewhere ([audio.md](audio.md)) |
 | `utai-ui` of shell A | After `shell.policies` | What the standard library does ([shell.md](shell.md)) |
@@ -180,8 +181,8 @@ when their work ends in that time, wait for the hook. A panic that ends the proc
 (`RUST_PANIC_EXIT`), which is a crash ([guardian.md](guardian.md)). Shell A does not wait: if its main window closes in
 that time, the dump is lost.
 
-`report_cleaned_panics` is `report_panics` for a process that keeps something out of the texts. The guardian, core,
-audio and Shell A take the text of Windows out with `utai_log::without_system_text`: it is in the language of the user,
+`report_cleaned_panics` is `report_panics` for a process that keeps something out of the texts. The guardian, its report
+process, core, audio and Shell A take the text of Windows out with `utai_log::without_system_text`: it is in the language of the user,
 so it is neither in their logs nor in the announcement. With `AfterPanic::PreviousHook`, as in the guardian and Shell A,
 a text that the cleaning changed does not go to the hook that was there before, which would print it as it is: the hook
 writes the report of the standard library itself to stderr, with the cleaned text. As the standard hook, it asks

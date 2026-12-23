@@ -8,11 +8,14 @@ mod hang;
 mod inject;
 mod news;
 mod plan;
+mod report;
 mod restart;
 mod runtime;
 mod runtime_access;
 mod server;
-use std::{ffi::OsString, path::PathBuf};
+use report::NotStarted;
+use runtime::Failure;
+use std::{ffi::OsString, io::Write, path::PathBuf};
 use utai_ipc::RunId;
 
 struct Options {
@@ -60,16 +63,35 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     })
 }
 fn main() {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|first| first == "--report").is_some() {
+        let capture = utai_crash::start(utai_crash::Start::from_environment());
+        std::process::exit(report::run(&capture));
+    }
     // Before anything else: every child inherits the error mode (ADR-0027 item 1). There is no socket, because the
     // guardian is the one that writes the dumps of the others and has nobody to write its own.
     let capture = utai_crash::start(utai_crash::Start { socket: None });
-    let options = match parse(std::env::args_os().skip(1)) {
-        Ok(options) => options,
-        Err(_) => std::process::exit(1),
+    let outcome = match parse(args) {
+        Ok(options) => runtime::run(options, &capture),
+        Err(reason) => {
+            // For whoever gave them. There is no log yet, and the window has nothing of it for a user.
+            let _ = writeln!(std::io::stderr(), "{reason}");
+            Err(Failure::NotStarted(NotStarted {
+                error: None,
+                incomplete: false,
+                root: std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(Into::into)),
+                shared: None,
+            }))
+        }
     };
-    if runtime::run(options, &capture).is_err() {
-        std::process::exit(1);
+    match outcome {
+        Ok(()) => return,
+        Err(Failure::NotStarted(not_started)) => not_started.tell(),
+        Err(Failure::Child) => {}
     }
+    std::process::exit(1);
 }
 #[cfg(test)]
 mod tests {

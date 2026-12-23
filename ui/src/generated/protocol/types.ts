@@ -5,7 +5,7 @@ export interface ProtocolVersion {
   major: number;
   minor: number;
 }
-export type Role = "guardian" | "core" | "audio" | "shell" | "probe" | "worker" | "test" | (string & {});
+export type Role = "guardian" | "core" | "audio" | "shell" | "report" | "probe" | "worker" | "test" | (string & {});
 // Candidate: Settled by compatibility and byte-accounting conformance measurements.
 export interface Hello {
   protocol: ProtocolVersion;

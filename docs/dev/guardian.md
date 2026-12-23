@@ -3,7 +3,11 @@
 `UtaiEditor.exe --plan <path> [--app-root <absolute path>] [--run-id <32 lowercase hex digits>]`
 
 The plan is required. The app root defaults to the executable's folder and the
-run id defaults to `RunId::generate`. Invalid arguments exit with 1. The guardian
+run id defaults to `RunId::generate`. Invalid arguments and every other failure
+before the first child exit with 1, and a window tells the user of them if
+somebody is there to see it ([report-window.md](report-window.md)). With
+`--report` as its first argument the program is no guardian but the process of
+that window. The guardian
 starts the crash client ([crash-capture.md](crash-capture.md)) before parsing
 arguments. That sets the error mode
 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX`. Its
@@ -353,8 +357,10 @@ hears it only when it becomes ready once more.
 When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
 end. It then writes `guardian.exiting` as the last line of its log and exits 0,
-or 1 if a child waiter failed. A guardian that gives up earlier, after a
-`guardian.failed`, exits 1 without that line.
+or 1 if a child waiter failed. A guardian that fails before its first child writes
+`guardian.failed` if its log is open, says so in a window where somebody can see
+it ([report-window.md](report-window.md#a-guardian-that-could-not-start)), and
+exits 1 without that line.
 
 The pipe exists before spawning. Hello admission requires the pipe client PID
 to match the hello PID, a still-running held child process with that PID and
@@ -438,7 +444,9 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`, `job.memberSkipped`,
-`shell.runtimeAccess` and those of the dump server. The two events of the error
+`shell.runtimeAccess`, those of the dump server, and `report.shown`,
+`report.notShown` and `report.failed` of a guardian that could not start
+([report-window.md](report-window.md#events)). The two events of the error
 mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events contain role,
