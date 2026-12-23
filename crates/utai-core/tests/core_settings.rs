@@ -377,7 +377,9 @@ fn an_edit_while_a_write_waits_is_kept_with_the_new_value() {
     let partial = path.with_file_name("settings.json.utai-partial");
     wait_until(|| partial.exists(), 5);
     edit(&path, r#"{"format":1,"values":{"mine":"edited"}}"#);
-    thread::sleep(Duration::from_millis(50));
+    // A look that began before the edit has to be over before the file can be replaced: a busy machine can stop core for
+    // longer than its tries are apart. Core gives up after a second.
+    thread::sleep(Duration::from_millis(300));
     drop(held);
     let answer = client.answer(&id, 5);
     assert!(
