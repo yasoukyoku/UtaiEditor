@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 diag = []
 
 [dependencies]
+crc32fast = "=1.5.6"
 serde.workspace = true
 # The settings keep the text of every value that they do not change.
 serde_json = { workspace = true, features = ["raw_value"] }

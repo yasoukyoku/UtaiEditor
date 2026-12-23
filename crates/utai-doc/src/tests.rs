@@ -825,7 +825,8 @@ fn a_replay_and_the_commands_of_a_document_make_it_again() {
         }
     }
     println!("applied {applied:?}, refused {refused}");
-    assert_eq!(applied.len(), 6);
+    // `Dice::command` has to give every operation.
+    assert!(OPERATIONS.iter().all(|op| applied.contains_key(*op)));
     assert!(applied.values().all(|count| *count > 50) && refused > 50);
 }
 
