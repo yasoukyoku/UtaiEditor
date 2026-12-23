@@ -509,6 +509,7 @@ class TaskId(TypedDict):
     taskId: str
 class ExportRun(TypedDict):
     taskId: str
+    revision: int
     outputPath: str
     tempPath: str
     format: ExportFormat

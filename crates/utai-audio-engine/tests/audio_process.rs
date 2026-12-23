@@ -261,8 +261,6 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
         "load answers retain arrival order including rate refusals"
     );
     assert!(matches!(c.answer(&invalid,5),Envelope::Error{error,..} if error.code==-32602));
-    let epoch = c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch;
-    assert_eq!(c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch, epoch);
     let mut invalid = p.clone();
     invalid.sample_rate_hz = 7999;
     assert_eq!(
@@ -271,6 +269,8 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
             .code,
         -32602
     );
+    let epoch = c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch;
+    assert_eq!(c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch, epoch);
     assert_eq!(
         c.call::<EngineApplyEditsMethod>(&ApplyEdits {
             revision: 1,
@@ -319,6 +319,7 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
         ),
     ] {
         let mut refused = p.clone();
+        refused.revision = 2;
         let clip = &mut refused.graph.tracks[0].clips[0];
         clip.clip_id = "distinctive-refused-clip".into();
         clip.source_path = path.clone();
@@ -339,7 +340,12 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
         if code == "AUDIO_CLIP_BEYOND_SOURCE" {
             assert_eq!(e.data.params["source_frames"], 96000);
         }
+        // The mixer keeps its project. An export needs a load that did not fail.
+        let engine = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+        assert_eq!(engine.loaded_revision, 1);
         let run = f.export("after-refusal", 96000, SampleFormat::Float, 32);
+        assert_eq!(run_export(&mut c, &run).error.unwrap(), e.data);
+        assert_eq!(c.call::<EngineLoadProjectMethod>(&p).unwrap().epoch, epoch);
         assert_eq!(run_export(&mut c, &run).outcome, Outcome::Completed);
         assert_bits(
             &baseline.samples,
@@ -351,12 +357,14 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
     p.revision = 7;
     p.graph.tracks[0].mute = true;
     let load = c.send::<EngineLoadProjectMethod>(&p);
-    let run = f.export("pending-load", 96000, SampleFormat::Float, 32);
+    let mut run = f.export("pending-load", 96000, SampleFormat::Float, 32);
+    run.revision = 7;
     let export = c.send::<ExportRunMethod>(&run);
     c.answer(&load, 5);
     c.answer(&export, 5);
     assert_eq!(finished(&mut c, "pending-load").outcome, Outcome::Completed);
-    let expected = f.export("after-pending-load", 96000, SampleFormat::Float, 32);
+    let mut expected = f.export("after-pending-load", 96000, SampleFormat::Float, 32);
+    expected.revision = 7;
     run_export(&mut c, &expected);
     let pending = utai_audio_decode::decode_file(&run.output_path).unwrap();
     assert_bits(
@@ -598,10 +606,13 @@ fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
     let f = Fixture::new(false, "null", false);
     let mut c = f.client();
     let empty = f.export("no-project", 4, SampleFormat::Int, 16);
-    assert_eq!(
-        c.call::<ExportRunMethod>(&empty).unwrap_err().data.code,
-        "AUDIO_NO_PROJECT"
-    );
+    let end = run_export(&mut c, &empty);
+    assert_eq!(end.outcome, Outcome::Failed);
+    assert_eq!(end.error.unwrap().code, "AUDIO_NO_PROJECT");
+    let absent = f.folder.0.join("absent.wav").to_string_lossy().into_owned();
+    let refused = c.call::<EngineLoadProjectMethod>(&project(&absent, 4));
+    let end = run_export(&mut c, &empty);
+    assert_eq!(end.error.unwrap(), refused.unwrap_err().data);
     let p = mix_project(&f);
     c.call::<EngineLoadProjectMethod>(&p).unwrap();
     for (index, (sample, bits, header, tag)) in [
@@ -782,6 +793,63 @@ fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
         "export suite duration: {:.3} s",
         start.elapsed().as_secs_f64()
     );
+}
+/// Core may have to name a revision whose load found no room in the queue, or whose load is on its way and will fail.
+#[test]
+fn an_export_renders_the_revision_that_it_names_or_fails_with_the_reason() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    let format = utai_audio_wav::SampleFormat::Int16;
+    let (path, samples) = f.source("clip.wav", format, 2, 48000, 64);
+    let absent = f.folder.0.join("absent.wav").to_string_lossy().into_owned();
+    let load = |revision, path: &str| LoadProject {
+        revision,
+        ..project(path, 64)
+    };
+    let export = |c: &mut Client, revision| {
+        let run = ExportRun {
+            revision,
+            ..f.export("named", 64, SampleFormat::Int, 16)
+        };
+        fs::write(&run.output_path, b"old").unwrap();
+        let end = run_export(c, &run);
+        assert!(!std::path::Path::new(&run.temp_path).exists());
+        if end.outcome == Outcome::Completed {
+            let decoded = utai_audio_decode::decode_file(&run.output_path).unwrap();
+            assert_bits(&decoded.samples, &samples);
+            return None;
+        }
+        assert_eq!(end.outcome, Outcome::Failed);
+        assert_eq!(fs::read(&run.output_path).unwrap(), b"old");
+        Some(end.error.unwrap())
+    };
+    c.call::<EngineLoadProjectMethod>(&load(1, &path)).unwrap();
+    assert_eq!(export(&mut c, 1), None);
+    // Nobody has sent the load of 2.
+    let error = export(&mut c, 2).expect("audio has 1");
+    assert_eq!(error.code, "AUDIO_NO_PROJECT");
+    let mut invalid_rate = load(3, &path);
+    invalid_rate.sample_rate_hz = 7999;
+    for refused in [load(3, &absent), invalid_rate] {
+        let id = c.send::<EngineLoadProjectMethod>(&refused);
+        let error = export(&mut c, 3).expect("the load of 3 failed");
+        let answer = c.answer(&id, 5);
+        assert!(
+            matches!(&answer, Envelope::Error { error: refusal, .. } if refusal.data == error),
+            "{error:?} {answer:?}"
+        );
+        // Every export says so until a load succeeds, also one of the project that still plays.
+        assert_eq!(export(&mut c, 1), Some(error));
+    }
+    c.call::<EngineLoadProjectMethod>(&load(4, &path)).unwrap();
+    assert_eq!(export(&mut c, 4), None);
+    let error = export(&mut c, 1).expect("audio has 4");
+    assert_eq!(error.code, "AUDIO_NO_PROJECT");
+    f.shutdown();
+    let mut named = f.log_lines();
+    named.retain(|line| line["evt"] == "export.started");
+    let named: Vec<_> = named.iter().map(|line| &line["f"]["revision"]).collect();
+    assert_eq!(named, [1, 2, 3, 1, 3, 1, 4, 1]);
 }
 #[test]
 fn core_loss_cancels_export_and_preserves_project_and_position() {

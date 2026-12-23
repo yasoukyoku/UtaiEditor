@@ -290,6 +290,8 @@ fn serve(connection: Arc<Connection>, shared: Arc<Shared>) {
 #[derive(Clone)]
 struct State {
     loaded: Option<LoadProject>,
+    /// The error of the last load, if it failed.
+    load_error: Option<ErrorObject>,
     transport: TransportChanged,
     loop_range: Option<Loop>,
 }
@@ -351,6 +353,18 @@ impl State {
         }
         sent
     }
+    /// Why an export of this revision fails, as in the real audio process.
+    fn export_error(&self, revision: u64) -> Option<ErrorObject> {
+        if self.load_error.is_some() {
+            return self.load_error.clone();
+        }
+        let loaded = self.loaded.as_ref().map(|project| project.revision);
+        (loaded != Some(revision)).then(|| ErrorObject {
+            code: ErrorCode::AudioNoProject.as_str().into(),
+            params: BTreeMap::new(),
+            english_detail: format!("The stand-in has not loaded revision {revision}."),
+        })
+    }
 }
 fn wait() -> SendWait {
     SendWait::Until(Instant::now() + Duration::from_secs(5))
@@ -397,6 +411,7 @@ fn answer_loop(
     let epoch = shared.options.lock().unwrap().epoch;
     let mut state = State {
         loaded: None,
+        load_error: None,
         transport: TransportChanged {
             seq: 0,
             state: TransportState::Stopped,
@@ -429,22 +444,20 @@ fn answer_loop(
         let Envelope::Request { id, method, params } = request else {
             continue;
         };
+        // Switches may have changed while the loop waited for this request.
+        let options = shared.options.lock().unwrap().clone();
         // The connection runner validated parameters before delivering this request.
         match method.as_str() {
             ENGINE_LOAD_PROJECT => {
                 let project: LoadProject =
                     serde_json::from_value(params).expect("validated load project");
                 if options.fail_load_project {
-                    let _ = sender.send_error(
-                        id,
-                        RpcError::application(utai_ipc::malformed(
-                            "audio",
-                            "injected load-project error",
-                        )),
-                        wait(),
-                    );
+                    let error = utai_ipc::malformed("audio", "injected load-project error");
+                    state.load_error = Some(error.clone());
+                    let _ = sender.send_error(id, RpcError::application(error), wait());
                 } else {
                     state.loaded = Some(project);
+                    state.load_error = None;
                     let _ = sender.send_response::<EngineLoadProjectMethod>(
                         id,
                         &Epoch { epoch },
@@ -497,7 +510,14 @@ fn answer_loop(
                     &TaskCancelResult { accepted },
                     wait(),
                 );
-                if accepted {
+                if accepted && let Some(error) = state.export_error(run.revision) {
+                    let finished = ExportFinished {
+                        task_id: run.task_id,
+                        outcome: Outcome::Failed,
+                        error: Some(error),
+                    };
+                    let _ = sender.send_notification::<ExportFinishedMethod>(&finished, wait());
+                } else if accepted {
                     let cancel = Arc::new(Cancel::default());
                     exports.lock().unwrap().insert(
                         run.task_id.clone(),

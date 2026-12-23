@@ -136,6 +136,8 @@ struct Core {
     /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
     audio_off: Option<ErrorObject>,
     audio_up_epoch: Option<Option<u32>>,
+    /// The revision that audio loaded last or is loading; none after a load that failed or could not be sent.
+    audio_revision: Option<u64>,
     last_transport: Option<TransportChanged>,
     started: Instant,
     accept_control: Arc<Control>,
@@ -279,6 +281,7 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         },
         audio_off: None,
         audio_up_epoch: None,
+        audio_revision: None,
         last_transport: None,
         started: Instant::now(),
         accept_control,
@@ -954,16 +957,20 @@ impl Core {
             self.error(session, id, error);
         }
     }
-    fn refresh(&mut self) {
-        if self.audio.is_some()
-            && let Some(project) = self.document.load_project()
-            && let Err(error) =
-                self.send_audio::<EngineLoadProjectMethod>(&project, PendingKind::Load)
+    /// Sends the project to audio, if there are both. Returns why it could not be sent.
+    fn refresh(&mut self) -> Option<ErrorObject> {
+        self.audio.as_ref()?;
+        let project = self.document.load_project()?;
+        if let Err(error) = self.send_audio::<EngineLoadProjectMethod>(&project, PendingKind::Load)
         {
-            self.load_error(error);
+            self.load_error(error.clone());
+            return Some(error);
         }
+        self.audio_revision = Some(project.revision);
+        None
     }
     fn load_error(&mut self, error: ErrorObject) {
+        self.audio_revision = None;
         // A load still in flight logs the link-up when it answers.
         if !self
             .pending
@@ -1226,6 +1233,7 @@ impl Core {
         self.fanout::<TaskUpdatedMethod>(&update);
         let run = ExportRun {
             task_id: task.clone(),
+            revision: self.document.revision(),
             output_path: request.output_path,
             temp_path,
             format: request.format,
@@ -1234,6 +1242,13 @@ impl Core {
             range_frames: range,
             include_metronome: request.include_metronome,
         };
+        // Without an edit nothing else loads the project again, so every export after a failed load would fail.
+        if self.audio_revision != Some(run.revision)
+            && let Some(error) = self.refresh()
+        {
+            self.finish_task(&task, TaskState::Failed, Some(error));
+            return;
+        }
         if let Err(error) =
             self.send_audio::<ExportRunMethod>(&run, PendingKind::Export(task.clone()))
         {

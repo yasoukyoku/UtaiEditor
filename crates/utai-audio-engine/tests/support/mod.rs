@@ -612,9 +612,11 @@ impl Fixture {
         writer.finish().unwrap();
         (path.to_string_lossy().into_owned(), samples)
     }
+    /// Names revision 1, which the projects of this file have.
     pub fn export(&self, task: &str, frames: i64, format: SampleFormat, bits: u16) -> ExportRun {
         ExportRun {
             task_id: task.into(),
+            revision: 1,
             output_path: self
                 .folder
                 .0

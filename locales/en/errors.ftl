@@ -122,8 +122,8 @@ error-audio-peer-refused = The audio process refused a connection from a { $role
 error-audio-output-unavailable = Playback cannot start: no audio output is open.
     .action = Check that an output device is connected and enabled in Windows, then press Play again. The details are in the log files.
 
-error-audio-no-project = The audio engine has no project loaded, so it cannot export.
-    .action = Wait until the project has loaded, or fix the problem the project reported, then export again.
+error-audio-no-project = The audio engine has not loaded the current state of the project, so it cannot export.
+    .action = Export again. If it keeps happening, save your work, restart UtaiEditor and report the problem with the log files.
 
 error-audio-clip-beyond-source = A clip reaches past the end of { $path }, which has { $source_frames } sample frames.
     .action = Shorten the clip or move its start inside the file, then try again.

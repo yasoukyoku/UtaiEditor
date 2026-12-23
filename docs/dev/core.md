@@ -100,8 +100,9 @@ process that has ended and stays off.
 
 What a page can show of this today: the product page (`ui/src/App.tsx`) shows
 nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
-English detail of a failed play, stop or export as its last failure, and so the
-error of an end after which audio stays off. No page shows `engine.status`; the
+English detail of a refused play, stop or export as its last failure, and so the
+error of an end after which audio stays off. Of an export that core accepted and
+that then failed it shows the state, not the error. No page shows `engine.status`; the
 pages read it only to ask for their language again. The shells pass core's
 answers and notifications to the pages unchanged.
 
@@ -365,8 +366,13 @@ past end is empty. Other format fields pass unchanged to audio.
 
 An export gets a random version-4 UUID, log timestamp and a running task with
 zero completed frames and the range length as total. Core answers the task id,
-broadcasts task creation, then sends `export.run`. The temporary sibling name is
-`<output file name>.<first eight hexadecimal task-id digits>.utai-partial`.
+broadcasts task creation, then sends `export.run` with the revision of the
+document; audio renders no other ([audio.md](audio.md)). If a load failed or
+could not be sent and none has been sent since, core sends the project again
+before `export.run`, so an export works as soon as the cause is gone. If that
+cannot be sent either, the task fails with the error of the send and audio gets
+no `export.run`. The temporary sibling
+name is `<output file name>.<first eight hexadecimal task-id digits>.utai-partial`.
 Core never manages export files. Audio progress updates the task table, which
 emits at most `TASK_UPDATE_HZ` nonterminal updates per second and retains the
 latest withheld progress for a timer tick. Terminal updates bypass throttling.
@@ -475,6 +481,9 @@ answers after disconnect are dropped. Transport changes are
 computed on a copy and committed only after the answer is queued. Refused seek
 and loop commands produce no state notice.
 
+An export fails without a file if the last load failed, with the error of that
+load, or if it was not of the revision that the export names, with
+`AUDIO_NO_PROJECT`, as in the real audio process.
 Export creates the temporary file, sends configurable frame progress, writes
 `utai stand-in export` and the export parameters as two ASCII/JSON lines, then
 renames over the output. This placeholder is not audio. Cancellation stops the

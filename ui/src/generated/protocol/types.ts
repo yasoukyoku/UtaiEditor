@@ -608,6 +608,7 @@ export interface TaskId {
 }
 export interface ExportRun {
   taskId: string;
+  revision: number;
   outputPath: string;
   tempPath: string;
   format: ExportFormat;
