@@ -323,6 +323,9 @@ fn a_reader_never_sees_a_part_of_a_file_or_no_file() {
 
 const SMALL_VOLUME: &str = "started by tools/ci/run_storage_volumes.py, on a small volume";
 
+/// NTFS may give the space of a deleted file back later, so the next writes can still find the disk full.
+const SPACE_COMES_BACK: Duration = Duration::from_secs(150);
+
 /// Fills the volume with the file `filler`, in ever smaller pieces, down to less than a cluster.
 fn fill(work: &Work) -> File {
     let mut filler = File::create(work.path("filler")).unwrap();
@@ -365,16 +368,16 @@ fn a_full_disk_refuses_an_append_and_a_cut_removes_what_was_written_of_it() {
     let journal = held
         .as_mut()
         .expect("the old file did not have to be closed");
-    // As below, the space may come back a little later.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let freed = Instant::now();
     while let Err(failure) = journal.append(&record, patiently()) {
         assert!(
-            failure.os_error == 112 && Instant::now() < deadline,
+            failure.os_error == 112 && freed.elapsed() < SPACE_COMES_BACK,
             "{failure:?}"
         );
         journal.cut(journal.end()).unwrap();
         thread::sleep(Duration::from_millis(20));
     }
+    println!("the space came back after {:?}", freed.elapsed());
     assert_eq!(fs::read(&path).unwrap(), [b"base\n", &record[..]].concat());
 }
 
@@ -393,20 +396,22 @@ fn a_full_disk_refuses_the_write_and_the_old_file_stays() {
     assert_eq!(work.names(), ["a.json", "filler"]);
     drop(filler);
     fs::remove_file(work.path("filler")).unwrap();
-    // NTFS may give the space of a deleted file back a little later, so the next writes can still find the disk full.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let freed = Instant::now();
     let mut refused = 0;
     while let Err(error) = slot(&work, "a.json").write(&new, patiently()) {
         let failure = failed(Err::<(), _>(error));
         assert!(
-            failure.os_error == 112 && Instant::now() < deadline,
+            failure.os_error == 112 && freed.elapsed() < SPACE_COMES_BACK,
             "after {refused} refused writes: {failure:?}"
         );
         assert_eq!(fs::read(work.path("a.json")).unwrap(), b"old");
         refused += 1;
         thread::sleep(Duration::from_millis(20));
     }
-    println!("{refused} writes were refused after the space was freed");
+    println!(
+        "the space came back after {:?} and {refused} refused writes",
+        freed.elapsed()
+    );
     assert_eq!(fs::read(work.path("a.json")).unwrap(), new);
 }
 
