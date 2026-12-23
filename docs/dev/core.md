@@ -268,11 +268,21 @@ it. A violation gets `DOC_COMMAND_INVALID`; content end therefore stays within
 this bound. Paths accept absolute Windows drive,
 UNC and extended-length syntax, with no NUL; core never opens source paths.
 
-`Document::apply` is the only command mutation path. It accepts an id source
-and returns the resolved command, including created ids in `targetId` and all
-filled optional defaults. Replay uses those ids without consulting the source.
-Validation applies to a temporary document copy before commit. Public model
-access is read-only. Snapshot, graph, load-project and content-end views derive
+Commands are the only way to change a document. `Document::apply` accepts an id
+source and returns the resolved command, including created ids in `targetId` and
+all filled optional defaults. Validation applies to a temporary document copy
+before commit.
+
+`Replay` makes a document out of resolved commands by the same rules, but in
+place, without a copy of the document for each command, and with the used ids in a
+set. It gives no ids: a command that adds something without one fails. A command
+that fails can leave a part of itself behind, so the caller drops the `Replay`
+then. `Replay::finish` is told the revision, because a replay does not count.
+`Document::commands` gives the commands that make a document out of an empty one:
+the format, then each track with its settings and its clips. Core does not use
+the two yet.
+
+Public model access is read-only. Snapshot, graph, load-project and content-end views derive
 from this model; the frame-based graph and load-project exist only after format
 is set. Buses, sends and inserts are empty. Metronome is disabled for playback
 and export. Empty content has end 0.

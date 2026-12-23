@@ -710,3 +710,147 @@ fn text_replay_matches_after_each_command_and_graph_keeps_mix_values() {
         }
     }
 }
+
+/// Commands at random out of few ids, so that many a command is refused and many an id comes back after a removal.
+struct Dice(u64);
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, end: u64) -> u64 {
+        self.next() % end
+    }
+    /// From 0 to 1, with all the digits that a double can have.
+    fn part(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// Tracks and clips have ids of their own and a few that both can get.
+    fn id(&mut self, op: &str) -> String {
+        let number = if op.starts_with("clip") {
+            4 + self.below(16)
+        } else {
+            self.below(6)
+        };
+        format!("00000000-0000-4000-8000-{number:012x}")
+    }
+    /// Any operation that `apply` knows. A new one belongs here, or nothing shows that it can be replayed.
+    fn command(&mut self) -> DocCommand {
+        let (op, mut fields) = match self.below(12) {
+            0 => (
+                "project.setFormat",
+                json!({"sampleRateHz":8000 + self.below(376_001),"bpm":1000.0 * (1.0 - self.part())}),
+            ),
+            1..=3 => (
+                "track.add",
+                json!({"name":format!("Track {}", self.below(100)),
+                    "kind":if self.below(4) == 0 { "vocal" } else { "audio" }}),
+            ),
+            4 => ("track.remove", json!({})),
+            5..=6 => (
+                "track.set",
+                json!({"name":format!("Set {}", self.below(100)),"gainDb":24.0 - 100.0 * self.part(),
+                    "pan":1.0 - 2.0 * self.part(),"mute":self.below(2) == 0}),
+            ),
+            7..=10 => (
+                "clip.add",
+                json!({"trackId":self.id("track"),"sourcePath":SOURCE,"sourceStartFrame":self.below(1 << 40),
+                    "timelineStartTick":self.below(1 << 20),"lengthFrames":1000 + self.below(1 << 30),
+                    "gainDb":-0.0 - 100.0 * self.part() * self.below(2) as f64,
+                    "fadeInFrames":self.below(500),"fadeOutFrames":self.below(500)}),
+            ),
+            _ => ("clip.remove", json!({})),
+        };
+        let optional: &[&str] = match op {
+            "track.set" => &["name", "gainDb", "pan", "mute"],
+            "clip.add" => &["gainDb", "fadeInFrames", "fadeOutFrames"],
+            _ => &[],
+        };
+        for name in optional {
+            if self.below(3) == 0 {
+                fields.as_object_mut().unwrap().remove(*name);
+            }
+        }
+        let given = op != "project.setFormat" && (!op.ends_with(".add") || self.below(2) == 0);
+        command(op, given.then(|| self.id(op)).as_deref(), fields)
+    }
+}
+
+/// The command as a reader of its text gets it.
+fn read(command: &DocCommand) -> DocCommand {
+    let text = utai_protocol::runtime::encode("DocCommand", command).unwrap();
+    let (read, unknown) = utai_protocol::runtime::decode("DocCommand", &text).unwrap();
+    assert_eq!(unknown, 0);
+    read
+}
+fn replayed(commands: &[DocCommand]) -> Replay {
+    let mut replay = Replay::default();
+    for command in commands {
+        replay.apply(command).unwrap();
+    }
+    replay
+}
+fn same(made: &Document, doc: &Document) {
+    assert_eq!(made, doc);
+    // This one also tells 0 from -0.
+    assert_eq!(format!("{made:?}"), format!("{doc:?}"));
+}
+
+#[test]
+fn a_replay_and_the_commands_of_a_document_make_it_again() {
+    let mut applied = BTreeMap::<String, u32>::new();
+    let mut refused = 0;
+    for seed in 1..=20 {
+        let mut dice = Dice(seed);
+        let mut doc = Document::default();
+        let mut recorded = vec![];
+        for _ in 0..200 {
+            let asked = dice.command();
+            match doc.apply(&asked, &mut || dice.id(&asked.op)) {
+                Ok(resolved) => {
+                    recorded.push(read(&resolved));
+                    same(&replayed(&recorded).finish(doc.revision()), &doc);
+                    let commands: Vec<_> = doc.commands().map(|command| read(&command)).collect();
+                    same(&replayed(&commands).finish(doc.revision()), &doc);
+                    *applied.entry(resolved.op).or_default() += 1;
+                }
+                Err(error) => {
+                    let refusal = replayed(&recorded).apply(&asked).unwrap_err();
+                    assert_eq!(refusal, error, "{asked:?}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    println!("applied {applied:?}, refused {refused}");
+    assert_eq!(applied.len(), 6);
+    assert!(applied.values().all(|count| *count > 50) && refused > 50);
+}
+
+#[test]
+fn a_replay_gives_no_id_and_knows_which_are_free() {
+    let mut recorded = vec![format(), track(Some(TRACK)), clip(Some(CLIP))];
+    for add in [
+        track(None),
+        clip(None),
+        track(Some(TRACK)),
+        track(Some(CLIP)),
+        clip(Some(TRACK)),
+        clip(Some(CLIP)),
+    ] {
+        let error = replayed(&recorded).apply(&add).unwrap_err();
+        assert_eq!(error.code, "DOC_COMMAND_INVALID");
+        assert!(error.english_detail.contains("unused"), "{error:?}");
+    }
+    // The clips of a track go with it, and all of them can come back under their old ids.
+    recorded.extend([
+        command("track.remove", Some(TRACK), json!({})),
+        track(Some(TRACK)),
+        clip(Some(CLIP)),
+        command("clip.remove", Some(CLIP), json!({})),
+        clip(Some(CLIP)),
+    ]);
+    replayed(&recorded);
+}
