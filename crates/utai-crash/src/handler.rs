@@ -7,14 +7,14 @@
 //! - always `SetErrorMode`, which waits neither for the heap of the process nor for the lock of the loader (measured);
 //! - always `GetSystemTimeAsFileTime`, and with a dump server `GetTickCount64`, which read memory that Windows shares with
 //!   every process;
-//! - with a connection `send`, and `setsockopt` and `recv` for each part of the answer, as a rule once;
+//! - with a connection `send`, and `select` and `recv` for each part of the answer, as a rule once;
 //! - without a connection, or when it broke, `socket`, `SetHandleInformation` and `connect` for each try, between tries
 //!   `Sleep`;
 //! - `closesocket` for each connection that was refused, broke or timed out;
 //! - after a call that failed `WSAGetLastError`, or `GetLastError`, which read memory of the thread.
 //!
-//! Winsock itself uses the heap of the process in `socket`, `connect`, `setsockopt` and `closesocket` (measured), and that
-//! heap may be what is damaged. With the waiting connection only `setsockopt` is left of the four.
+//! Winsock itself uses the heap of the process in `socket`, `connect` and `closesocket` (measured), and that heap may be
+//! what is damaged. With the waiting connection none of the three is called before the answer.
 //!
 //! crash-handler holds a lock of its own while the callback runs. Except for `abort` it also takes its handlers away
 //! before. Two limits follow:
