@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use utai_protocol::{constants::TEST_SAMPLE_RATE_HZ, types as wire};
 
 mod commands;
+mod replay;
 mod template;
 pub use commands::{absolute_windows_path, invalid_command, valid_uuid};
+pub use replay::Replay;
 
 /// Document tick resolution (ADR-0007 item 16).
 pub const TICKS_PER_QUARTER: i64 = 480;
@@ -131,7 +133,7 @@ impl Document {
             .checked_add(1)
             .ok_or_else(|| invalid_command(&command.op, "revision space exhausted"))?;
         let mut next = self.clone();
-        let resolved = next.apply_inner(command, ids)?;
+        let resolved = next.apply_inner(command, ids, &Document::has_id)?;
         next.revision = revision;
         *self = next;
         Ok(resolved)

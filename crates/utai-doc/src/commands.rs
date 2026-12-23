@@ -122,19 +122,23 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Whether a document has this id already.
+type Taken<'a> = &'a dyn Fn(&Document, &str) -> bool;
+
 impl Document {
+    pub(super) fn has_id(&self, id: &str) -> bool {
+        self.tracks
+            .iter()
+            .any(|t| t.track_id == id || t.clips.iter().any(|c| c.clip_id == id))
+    }
     fn added_id(
         &self,
         command: &DocCommand,
         ids: &mut dyn FnMut() -> String,
+        taken: Taken,
     ) -> Result<String, ErrorObject> {
         let id = command.target_id.clone().unwrap_or_else(ids);
-        if !valid_uuid(&id)
-            || self
-                .tracks
-                .iter()
-                .any(|t| t.track_id == id || t.clips.iter().any(|c| c.clip_id == id))
-        {
+        if !valid_uuid(&id) || taken(self, &id) {
             return Err(invalid_command(
                 &command.op,
                 "targetId must be an unused lowercase UUID",
@@ -146,6 +150,7 @@ impl Document {
         &mut self,
         command: &DocCommand,
         ids: &mut dyn FnMut() -> String,
+        taken: Taken,
     ) -> Result<DocCommand, ErrorObject> {
         let mut resolved = command.clone();
         match command.op.as_str() {
@@ -175,7 +180,7 @@ impl Document {
                 if !TRACK_KINDS.iter().any(|k| k.name == kind) {
                     return Err(f.bad("kind"));
                 }
-                let id = self.added_id(command, ids)?;
+                let id = self.added_id(command, ids, taken)?;
                 self.tracks.push(Track {
                     track_id: id.clone(),
                     name,
@@ -293,7 +298,7 @@ impl Document {
                         "fade sum exceeds lengthFrames",
                     ));
                 }
-                let id = self.added_id(command, ids)?;
+                let id = self.added_id(command, ids, taken)?;
                 self.tracks[index].clips.push(Clip {
                     clip_id: id.clone(),
                     source_path: source_path.into(),
