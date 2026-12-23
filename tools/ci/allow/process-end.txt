@@ -1,3 +1,4 @@
 # Files in the scope of check_process_end.py that may end a process, through a handle they hold.
 crates/utai-harness/src/end.rs	The one module of the harness that ends processes: through the handle kept since the start.
 tools/ci/run_ipc_smoke.py	Ends a step that runs over its limit through the process object that started it.
+tools/drill-kit/screen/run.ps1	Ends a run of shell-screen that hangs, through the process object that started it.

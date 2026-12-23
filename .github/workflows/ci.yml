@@ -316,6 +316,6 @@ jobs:
       - name: Drill workspace checks, real diagnostic rehearsals and the crash matrix
         run: python -X utf8 -I -B tools/ci/run_drill_kit.py --work $env:UTAI_DRILL_WORK
 
-      # The crash matrix also has to start on a clean Windows.
-      - name: Check that the program of the crash matrix imports no Visual C++ runtime DLL
-        run: python -X utf8 -I -B tools/ci/check_crt_imports.py (Join-Path $env:CARGO_TARGET_DIR 'debug\slice-e2e.exe')
+      # Both also have to start on a clean Windows.
+      - name: Check that the programs of the drill kit import no Visual C++ runtime DLL
+        run: python -X utf8 -I -B tools/ci/check_crt_imports.py (Join-Path $env:CARGO_TARGET_DIR 'debug\slice-e2e.exe') (Join-Path $env:CARGO_TARGET_DIR 'debug\shell-screen.exe')

@@ -23,6 +23,11 @@ license = "GPL-3.0-or-later"
 name = "slice-e2e"
 path = "src/main.rs"
 
+# Sends keys, so it is a program of its own and nothing of it is in the library.
+[[bin]]
+name = "shell-screen"
+path = "src/screen/main.rs"
+
 [[test]]
 name = "programs"
 required-features = ["diag-programs"]
@@ -46,6 +51,8 @@ utai-protocol = { path = "../../crates/utai-protocol" }
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "=0.28.0"
+# Only for the interfaces of the text services, which windows-sys does not have.
+windows = { version = "=0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_TextServices"] }
 windows-sys = { version = "=0.101.0", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
@@ -59,9 +66,14 @@ windows-sys = { version = "=0.101.0", features = [
     "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
