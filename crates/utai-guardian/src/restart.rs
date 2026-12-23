@@ -230,6 +230,13 @@ impl Instances {
         decision
     }
 
+    /// The next start of this instance is not due before this time, if one is to come at all.
+    pub fn postpone(&mut self, place: usize, until: Duration) {
+        if let Slot::Waiting { due } = &mut self.slots[place] {
+            *due = (*due).max(until);
+        }
+    }
+
     /// How long the loop may wait for something to happen, at most until its next look at `look`: until a start is due, or
     /// not at all if one is due now. `None` when it is over, and the loop must not wait at all.
     pub fn wait(&self, now: Duration, look: Duration) -> Option<Duration> {
@@ -544,6 +551,32 @@ mod tests {
         assert_eq!(instances.overdue(at(35)), None);
         assert_eq!(instances.overdue(at(60)), Some(1));
         assert_eq!(instances.due(at(60)), Some(2));
+    }
+
+    #[test]
+    fn a_restart_can_be_held_back_but_not_brought_forward() {
+        let mut instances = first_started();
+        // Nothing waits there.
+        instances.postpone(0, at(50));
+        instances.postpone(1, at(50));
+        assert_eq!(instances.wait(at(1), LOOK), Some(at(29)));
+        instances.ended(0, Restart::OnFailure, &FAILED, true, at(2));
+        instances.postpone(0, at(4));
+        // The next first start goes ahead.
+        assert_eq!(instances.due(at(3)), Some(1));
+        instances.started(1, at(30));
+        assert_eq!(instances.due(at(3)), None);
+        assert_eq!(instances.wait(at(3), LOOK), Some(at(1)));
+        assert_eq!(instances.due(at(4)), Some(0));
+        instances.started(0, at(40));
+        // The second restart waits for a second in any case.
+        instances.ended(0, Restart::OnFailure, &FAILED, true, at(10));
+        instances.postpone(0, at(10));
+        instances.released(1);
+        assert_eq!(instances.due(at(10)), Some(2));
+        instances.started(2, at(40));
+        assert_eq!(instances.due(at(10)), None);
+        assert_eq!(instances.due(at(11)), Some(0));
     }
 
     #[test]

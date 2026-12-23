@@ -2,8 +2,10 @@
 //! Stands in for a program that is not ours, such as a resampler or a process of a web engine: it has no crash client and no
 //! link to the guardian, and it sets its error mode as it likes. So it uses no crate of ours.
 use std::{
-    env, io,
-    os::windows::process::CommandExt,
+    env,
+    fs::OpenOptions,
+    io,
+    os::windows::{fs::OpenOptionsExt, process::CommandExt},
     process::{self, Command, Stdio},
     thread,
     time::Duration,
@@ -19,7 +21,7 @@ use windows_sys::Win32::{
     },
 };
 
-const HELP: &str = "test-third-party idle | exit <n> | clearMode [0x<mode>] | refuse | tree <depth> [<mode of the last process>]";
+const HELP: &str = "test-third-party idle | exit <n> | clearMode [0x<mode>] | refuse | hold <file> | tree <depth> [<mode of the last process>]";
 const BAD_ARGUMENTS_EXIT: i32 = 2;
 /// The only revision of a security descriptor.
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
@@ -42,6 +44,7 @@ fn run(words: &[&str]) -> io::Result<()> {
             clear_mode(number(u32::from_str_radix(digits, 16).ok()))
         }
         ["refuse"] => refuse(),
+        ["hold", path] => hold(path),
         ["tree", depth, last @ ..] => tree(number(depth.parse().ok()), last),
         _ => bad_arguments(),
     }
@@ -107,6 +110,26 @@ fn refuse() -> io::Result<()> {
     }
     println!("refuse {}", process::id());
     idle()
+}
+
+/// Opens a file so that nobody else can while this process runs, as a web engine does in its data folder.
+fn hold(path: &str) -> io::Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(path);
+    match file {
+        Ok(_held) => {
+            println!("holds {}", process::id());
+            idle()
+        }
+        Err(error) => {
+            println!("held-by-another {}", error.raw_os_error().unwrap_or(0));
+            Ok(())
+        }
+    }
 }
 
 /// Has as many processes below it as `depth` says, one below the other. The last one does what `last` says. Nothing here

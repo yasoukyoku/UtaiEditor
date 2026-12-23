@@ -464,6 +464,7 @@ impl Told {
             drop(state);
             self.ended(record, now, say);
         } else if method == SHELL_READY && is_shell {
+            state.shown = true;
             self.beats.get_or_insert(Beats {
                 count: 0,
                 last: None,

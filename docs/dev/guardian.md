@@ -138,9 +138,10 @@ duplicates its handle. `CreateProcessW` creates each child suspended and inside
 the job, with no console window, a Unicode environment and extended startup
 information. Its job list holds that job, so no child exists outside it, even
 when the guardian ends during a start; if the job cannot take the child,
-`CreateProcessW` fails. Its handle list contains exactly NUL stdin and the
-stdout/stderr pipe write ends. Both pipe ends start non-inheritable; only each
-child's write end is then made inheritable. Creation-time retrieval precedes
+`CreateProcessW` fails. For a shell the list has a second job, which then lies
+inside the first ("The processes below a shell" below). Its handle list contains
+exactly NUL stdin and the stdout/stderr pipe write ends. Both pipe ends start
+non-inheritable; only each child's write end is then made inheritable. Creation-time retrieval precedes
 `ResumeThread`. The child stays suspended so that a registration callback
 records the held identity and `proc.started` before resume: a hello never
 arrives before its identity is held. The records lock covers only registration
@@ -164,13 +165,13 @@ the child. Start failures count as ended and the next entry is attempted.
 One loop on the main thread supervises (`Supervision` in `src/runtime.rs`). The
 other threads tell it over one channel that a child is ready, that its process
 has exited, and what belongs to its end. One turn takes everything that happened,
-looks after the children and the error modes of the job if 500 ms have passed
-since the last look (`LOOK_EVERY`), and starts one child at most. Then the loop
-waits for the next event or the next thing that is due. `src/restart.rs` holds
-what does not need a process or a clock: which instance runs and which one starts
-next. The loop ends as soon as nothing runs and nothing is left to start, without
-waiting for its next look. The waiter thread of each child waits for its process
-and its output. The loop itself writes the crash records of an end and then
+looks after the children, the processes below a shell and the error modes of the
+job if 500 ms have passed since the last look (`LOOK_EVERY`), and starts one child
+at most. Then the loop waits for the next event or the next thing that is due.
+`src/restart.rs` holds what does not need a process or a clock: which instance runs
+and which one starts next. The loop ends as soon as nothing runs and nothing is left
+to start, without waiting for its next look. The waiter thread of each child waits
+for its process and its output. The loop itself writes the crash records of an end and then
 `proc.ended`; after that the guardian lets go of the process. It also names the
 dump of a child that hangs and writes its record, trims the crash folder, ends a
 start that failed (up to five seconds) and checks the folder of the web engine
@@ -341,6 +342,49 @@ the child would inherit an error mode without the flag against error reports for
 those milliseconds. The loop goes on meanwhile; `proc.startWaited` says how long a
 start waited ([crash-capture.md](crash-capture.md#limits)).
 
+The processes below a shell. Each start of a shell has a job of its own inside the
+one of the guardian (`src/tree.rs`). The processes that a shell starts, such as those
+of its web engine, can go on after its end, and then they can hold what the next
+start needs for itself, such as the data folder of the engine. So the guardian ends
+all that is left in this job, with the code 1, as soon as the shell has exited with
+another code than 0. Neither the guardian nor another child is in it. No dump of a
+crash is lost, since that is read from the shell itself, which has ended by then. A
+dump of a hang needs the clone of the shell, which is in this job too: while one is
+being written, the job ends only with the last step of the end of the shell, which
+waits for that dump.
+
+After an exit with 0 that last step decides, because only then it is known whether the
+shell said goodbye. Without a goodbye the job ends then. After a clean exit no start
+follows, so nobody waits for the data folder, and the engine has the time to end in
+order: WebView2 was often gone within 3 s, but on a busy machine it also took 27 s. This
+job stays open until the guardian ends, and that ends what still runs.
+
+The next start of that shell waits until those processes have ended, 5 s at most
+(`LEFT_WAIT`), and the loop goes on meanwhile. The job stops counting a process before
+that has closed its files, so the guardian holds a handle of each process and waits
+for its end. With WebView2 on a machine whose processors were all busy, the lock file
+of the data folder stayed up to 0.8 s after the job was empty, and a few times a
+process of the engine took more than 5 s to end. If some have not ended in that time,
+`job.notEmpty` (warn) names them, and the shell starts all the same.
+
+Before the guardian ends the job, `job.leftRunning` (info) names the processes that
+still run in it. So after a start that hangs the log says whether its web engine was
+there. Both lines have the `role` and `instance` of the shell and `processes`, each
+with `imageName`, `pid` and `processStartTime`, or with `pid` alone if the guardian
+could not open it.
+
+In each look the guardian finds the processes that are new in this job, except while
+a dump of a hang of the shell is written, also one that was left to its thread, because
+the clone is new too. It logs `job.memberEnded` (info) for those that have ended:
+`role` and `instance` of the shell, and `imageName`, `pid`, `processStartTime`,
+`exitCode` and `exitCodeName` of the process. Until the shell has said `shell.ready`
+that is every one, because a start that fails may have failed for it, and from then on
+only one whose code is not 0. Shell B never says it, so there it is every one for as
+long as the shell runs. What counts is when the guardian looks: a process that ended
+with 0 between the last look and `shell.ready` has no line. A process that lives
+shorter than the time between two looks (500 ms) can be missed altogether, and one
+that the guardian cannot open always is. One that ends after the shell has no line.
+
 What core hears. Every child in the role `core` that has a link to the guardian
 hears what becomes of the other children, over the session that became ready last:
 `proc.started` when a process of another instance has started, `proc.ended` when
@@ -466,13 +510,13 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
-`session.reported`, `session.beats`, `job.memberSkipped`,
-`shell.runtimeAccess`, those of the dump server, and `report.shown`,
-`report.notShown` and `report.failed` of a guardian that could not start
+`session.reported`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
+`job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, those of the dump server, and
+`report.shown`, `report.notShown` and `report.failed` of a guardian that could not start
 ([report-window.md](report-window.md#events)). The two events of the error
 mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
-fields. The other process events contain role,
+fields. The other process events (`proc.*`) contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
 instance, call and OS error, and `proc.restarting`, `proc.notRestarted` and
 `proc.startWaited`, which are about an instance and not one of its processes,
@@ -595,6 +639,7 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `beat` | Send a heartbeat now and one each second from then on. |
 | `busy <ms>` | Send a heartbeat whose `busy` announces a step of this length, and none after it. |
 | `ready` | Send `shell.ready`, as a shell does when its main window is on the screen. |
+| `start <mode> [<argument>]` | Start `test-third-party` in this mode and print `started <pid>`. It goes on when `test-child` ends. The rest of the line is one argument. |
 | `done` | Send done and exit zero, like `--done-after-ms`. |
 
 `test-third-party` of the same package stands in for a program that is not ours,
@@ -607,6 +652,7 @@ nor a link to the guardian, and it sets no error mode except when it is told to.
 | `exit <n>` | Exit with this decimal code. |
 | `clearMode [0x<mode>]` | Take `SEM_NOGPFAULTERRORBOX` out of its error mode, or set this mode, and print `error-mode 0x<mode>`. Print the mode again when somebody else has changed it. Then do both once more and remain alive. |
 | `refuse` | Give its process object an empty access list, so that nobody can open it any more, the guardian neither, print `refuse <pid>` and remain alive. A handle from before keeps its rights, and the job still ends it. |
+| `hold <file>` | Open this file, which is made if it is missing, so that no other process can open it. Print `holds <pid>` and remain alive, or print `held-by-another <OS error>` and exit zero. |
 | `tree <depth> [<mode>]` | Print `tree <depth> <pid>` and start the same with a depth of one less, down to 0. The last process does what the mode says, and all others remain alive. Only a job ends the whole tree. |
 
 In every mode of `test-child` without `--no-client` the crash client writes its
@@ -697,6 +743,7 @@ the first file and the last three, and the retention of 30 days and 256 MiB are 
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
 | Spawned/InJob/Running/Ready/Ended lifecycle, readiness at the handshake and for a shell at `shell.ready` | Restart measurements of the shell; later. |
+| 5 s for the processes that a shell left running; every end below a shell at info before `shell.ready`, and after it only one with a code that is not 0 | Restart measurements of the shell, and the logs of real starts; later. |
 | Start failure logs and continues; timeout advances without terminating | Component startup/failure measurements; later. |
 | Event names and output filenames use instance instead of role | Log consumer integration, including repeated roles. |
 | Compile-time feature plus runtime opt-in for diagnostics | Diagnostic availability/release review; later. |

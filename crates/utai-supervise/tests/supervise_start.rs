@@ -239,6 +239,81 @@ fn closing_the_job_ends_its_members() {
 }
 
 #[test]
+fn a_job_inside_another_one_ends_alone_and_what_its_processes_held_is_free_once_they_have_ended() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut run = Run::start(&["idle"]);
+    let deadline = Instant::now() + Duration::from_secs(50);
+    let held = run.folder.join("held");
+    let folder = run.folder.join("inner");
+    // Not once only, because the order in which Windows takes a process apart is what counts.
+    for _ in 0..10 {
+        let inner = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        assert!(inner.is_empty().unwrap());
+        fs::create_dir_all(&folder).unwrap();
+        let spec = Spawn {
+            exe: test_program("test-third-party.exe"),
+            args: ["tree", "1", "hold", held.to_str().unwrap()]
+                .map(Into::into)
+                .into(),
+            current_dir: folder.clone(),
+            environment: Environment::default(),
+            log_dir: folder.clone(),
+            events_on_stdout: false,
+            role: "test".into(),
+            instance: "inner".into(),
+            run: "0123456789abcdef0123456789abcdef".into(),
+        };
+        let child = run
+            .job
+            .spawn_registered(&spec, Some(&inner), |_| {})
+            .expect("CreateProcessW with two jobs");
+        while !child
+            .last_log_lines()
+            .iter()
+            .any(|line| line.contains("holds"))
+        {
+            assert!(Instant::now() < deadline, "nothing holds the file");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let known = child.process.pid();
+        let below = inner.open_others(|pid| pid == known).unwrap();
+        // The other one can be its console host.
+        let name = |process: &Process| process.image_name().unwrap();
+        let ours: Vec<_> = below
+            .iter()
+            .filter(|process| name(process) == "test-third-party.exe")
+            .collect();
+        assert_eq!(ours.len(), 1);
+        assert_eq!(ours[0].exit_code(), Ok(None));
+        let outer = run.job.open_others(|_| false).unwrap();
+        for pid in [run.process.pid(), known, ours[0].pid()] {
+            assert!(outer.iter().any(|process| process.pid() == pid), "{pid}");
+        }
+        let open = || {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).share_mode(0).open(&held)
+        };
+        assert_eq!(open().unwrap_err().raw_os_error(), Some(32));
+        inner.terminate(7).unwrap();
+        assert!(ours[0].wait_until(deadline).unwrap());
+        // Not before: the job no longer counts a process that still closes its files.
+        open().expect("the file is still held");
+        assert_eq!(ours[0].exit_code(), Ok(Some(7)));
+        assert!(ours[0].image_name().is_err());
+        assert_eq!(child.wait_exit(), Ok(7));
+        drop((below, outer));
+        while !inner.is_empty().unwrap() {
+            assert!(Instant::now() < deadline, "the inner job is not empty");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(run.process.is_running().unwrap());
+    }
+    run.process.terminate(1).unwrap();
+    run.wait();
+    run.cleanup();
+}
+
+#[test]
 fn a_member_gets_the_missing_flag_of_its_error_mode_and_nothing_else() {
     // The process sets 0x1, waits for a change and says what it found, twice. Seen from outside this flag is the other way
     // round, so a constant value would change it.

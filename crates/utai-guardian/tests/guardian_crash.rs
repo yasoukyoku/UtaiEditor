@@ -217,6 +217,8 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
         ("panic", "panic", Some(PANIC_DUMP_CODE)),
         ("fast", "fastFail --code 2", None),
         ("rust-abort", "rustAbort", None),
+        // With a job of its own inside that of the guardian.
+        ("shell", "accessViolation", Some(0xC000_0005)),
     ];
     // The server writes one dump after the other, and a process waits `DUMP_WAIT_MS` for its own. On a slow machine that is
     // not long enough for many of them at once.
@@ -227,10 +229,16 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
 
 fn crash_at_once(cases: &[(&str, &str, Option<u32>)]) {
     let test = Test::new(60);
+    let role_of = |instance| match instance {
+        "shell" => "shell",
+        _ => "test",
+    };
     let mut children: Vec<_> = cases
         .iter()
         .map(|(instance, trigger, _)| {
-            entry(instance, &trigger.split(' ').collect::<Vec<_>>(), false)
+            let mut entry = entry(instance, &trigger.split(' ').collect::<Vec<_>>(), false);
+            entry["role"] = role_of(instance).into();
+            entry
         })
         .collect();
     // Windows changes how the heap of a program works that corrupted it three times in an hour, and it tells programs
@@ -283,7 +291,7 @@ fn crash_at_once(cases: &[(&str, &str, Option<u32>)]) {
             panic!("{instance} has no dump: {lines:?}");
         };
         for fields in [&request, &dumped] {
-            assert_eq!(fields["role"], "test");
+            assert_eq!(fields["role"], role_of(instance));
             assert_eq!(fields["pid"], child["pid"]);
             assert_eq!(fields["thread"], thread);
             assert_eq!(fields["exceptionCode"], format!("0x{exception:08X}"));

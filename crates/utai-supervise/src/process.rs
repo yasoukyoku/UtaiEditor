@@ -136,7 +136,7 @@ impl Job {
         Ok(self.members_with_skips()?.members)
     }
     /// The pids in this job. Any of these processes can end at any time, and its pid can then name another one.
-    fn ids(&self) -> Result<Vec<u32>> {
+    pub fn ids(&self) -> Result<Vec<u32>> {
         let mut capacity = 32;
         loop {
             let bytes = mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()
@@ -303,13 +303,67 @@ impl Job {
             .terminate(code)
             .map_err(TargetError::Call)
     }
-    pub fn spawn(&self, spec: &Spawn) -> Result<Child> {
-        self.spawn_registered(spec, |_| {})
+    /// Opens the processes of this job whose pids are not `known`. One that cannot be opened is left out. While a process is
+    /// held, Windows gives its pid to no other one, so a caller that holds what it got gets each one once.
+    pub fn open_others(&self, known: impl Fn(u32) -> bool) -> Result<Vec<Process>> {
+        let others = self.ids()?.into_iter().filter(|pid| !known(*pid));
+        let open = |pid| {
+            // SAFETY: One open acquires the rights for the identity, the membership and the exit code.
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                )
+            };
+            let handle = owned(raw, "OpenProcess job member").ok()?;
+            // Its pid can be that of a process outside by now.
+            let is_member = in_job(&handle, self.handle.as_raw_handle()).ok()?;
+            let creation_time = creation_time(&handle).ok()?;
+            is_member.then_some(Process {
+                handle,
+                pid,
+                creation_time,
+            })
+        };
+        Ok(others.filter_map(open).collect())
     }
-    /// Register the held identity of a child that is in the job and has not run yet.
+    /// Ends every process of this job, also those of a job inside it. They go a little later.
+    pub fn terminate(&self, code: u32) -> Result<()> {
+        // SAFETY: The held job handle has every right.
+        if unsafe { TerminateJobObject(self.handle.as_raw_handle(), code) } == 0 {
+            return Err(Error::last("TerminateJobObject"));
+        }
+        Ok(())
+    }
+    /// Whether the job has no process any more. It lets go of a process before that has closed its files, on a loaded machine
+    /// most of a second before, so whoever waits for these has to hold the process and wait for its end.
+    pub fn is_empty(&self) -> Result<bool> {
+        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: The held job handle has every right, and the output is live and has the given size.
+        if unsafe {
+            QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&raw mut counts).cast(),
+                mem::size_of_val(&counts) as u32,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(Error::last("QueryInformationJobObject"));
+        }
+        Ok(counts.ActiveProcesses == 0)
+    }
+    pub fn spawn(&self, spec: &Spawn) -> Result<Child> {
+        self.spawn_registered(spec, None, |_| {})
+    }
+    /// Register the held identity of a child that is in the job and has not run yet. `inner` is a job without a process: the
+    /// child and all that it starts are in it too, so it can end them alone. It then lies inside this one.
     pub fn spawn_registered(
         &self,
         spec: &Spawn,
+        inner: Option<&Job>,
         register: impl FnOnce(&Arc<Process>),
     ) -> Result<Child> {
         let mut command = command_line(&spec.exe, &spec.args)?;
@@ -358,15 +412,20 @@ impl Job {
             err_write.as_raw_handle(),
         ];
         // The child is created inside the job. Assigned after creation, it would stay
-        // suspended outside every job if this process ended between the two calls.
-        let jobs = [self.handle.as_raw_handle()];
+        // suspended outside every job if this process ended between the two calls. The
+        // order counts: Windows puts each job of the list inside the one before.
+        let jobs: Vec<_> = [Some(self), inner]
+            .into_iter()
+            .flatten()
+            .map(|job| job.handle.as_raw_handle())
+            .collect();
         let mut list = Attributes::new()?;
         for (attribute, value) in [
             (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles[..]),
             (PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs[..]),
         ] {
             // SAFETY: Each value points to live handles retained until CreateProcessW
-            // returns: exactly the three inheritable standard handles, or this job.
+            // returns: exactly the three inheritable standard handles, or the jobs.
             if unsafe {
                 UpdateProcThreadAttribute(
                     list.pointer(),
@@ -655,6 +714,17 @@ impl Process {
             _ => Err(Error::last("WaitForSingleObject")),
         }
     }
+    /// The last part of the path of its program. Windows no longer knows it when the process has ended.
+    pub fn image_name(&self) -> Result<String> {
+        image_name(&self.handle)
+    }
+    /// The code with which it ended, or `None` while it runs.
+    pub fn exit_code(&self) -> Result<Option<u32>> {
+        if self.is_running()? {
+            return Ok(None);
+        }
+        exit_code(&self.handle).map(Some)
+    }
     pub fn terminate(&self, code: u32) -> Result<()> {
         terminate(&self.handle, code)
     }
@@ -793,12 +863,7 @@ impl Child {
             given_up if given_up == WAIT_OBJECT_0 + 1 => return Err(GIVEN_UP),
             _ => return Err(Error::last("WaitForMultipleObjects")),
         }
-        let mut code = 0;
-        // SAFETY: The process has ended and the output points to a live DWORD.
-        if unsafe { GetExitCodeProcess(self.process.handle.as_raw_handle(), &mut code) } == 0 {
-            return Err(Error::last("GetExitCodeProcess"));
-        }
-        Ok(code)
+        exit_code(&self.process.handle)
     }
     /// Drains the output of a process that has ended, and says what is known about the end. `exit` comes from `wait_exit`.
     /// The callback shares the drain deadline and supplies facts from a session without coupling this library to IPC.
@@ -855,6 +920,15 @@ fn times(handle: &OwnedHandle) -> Result<[u64; 3]> {
 }
 fn creation_time(handle: &OwnedHandle) -> Result<u64> {
     times(handle).map(|[start, ..]| start)
+}
+/// Of a process that has ended.
+fn exit_code(handle: &OwnedHandle) -> Result<u32> {
+    let mut code = 0;
+    // SAFETY: The held handle grants the query and the output points to a live DWORD.
+    if unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut code) } == 0 {
+        return Err(Error::last("GetExitCodeProcess"));
+    }
+    Ok(code)
 }
 fn in_job(handle: &OwnedHandle, job: HANDLE) -> Result<bool> {
     let mut result = 0;
