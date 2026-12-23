@@ -484,7 +484,6 @@ The server must not hold up the guardian or a process, so everything in it has a
 | `DUMP_WAIT_MS` and one second | For the dump of a process that hangs | It is stopped, and then left to itself. While its thread has the turn, every other dump fails at once |
 | `STOP_LIMIT` | 2 s for the end of the server | The guardian ends without the thread. The thread holds the job only for the moments of a check, and it can no longer write into the log |
 | `RESTART_DELAY_MIN`, `RESTART_DELAY_MAX` | 0, then 50 ms to 2 s | The pause before a new server. The first one comes at once, because the clients wait only 250 ms. After 60 s without an end it begins at 0 again |
-| `START_WAIT` | 10 s for a start of a process to wait for a dump to be over (below) | The process is started all the same, and `proc.startWaited` says so as a warning |
 
 The server ends by itself when a message has the wrong length, or by an error of the socket. All its connections break
 then, and the clients connect again. A client that is connected and silent is normal, so it is never closed.
@@ -500,23 +499,12 @@ guardian in such a moment therefore leaves an event of Windows and what else the
 once, with a dump half written. This stays open: nothing keeps the guardian itself from such a fast-fail in those
 milliseconds.
 
-A process that the guardian started in such a moment would inherit the mode. Ours set their own one first of all, but a
-worker or a program that is not ours would not, and the guardian starts processes at any time, also to start one again.
-So every start waits until no dump is written and the server does not wait for its turn: it takes the turn of DbgHelp
-(`crash/turns.rs`) without waiting, and holds it while the process is set up (its environment, the files of its output,
-its pipes) and created, until it is created and still suspended. The check of the folder of the web engine before a shell
-starts comes before the turn. A dump that comes meanwhile waits that long, within its own limit; if that is more than
-`TURN_LIMIT`, its detail says that a dump of a hang or a start held the turn. A start that
-finds the turn taken lets the loop go on and looks again every 20 ms, up to `START_WAIT`, counted from when this start
-became due; if another instance becomes due first, its own wait begins. `proc.startWaited` (info) then
-has `role`, `instance`, `waitedMs` and `dumpOver` true. If the limit comes first, or a dump that was left to its thread
-holds the turn and may never give it back, the process is started at once all the same: the line is a warning with
-`dumpOver` false and `reason` `limit` or `leftBehind`. `START_WAIT` is longer than one dump of the server or of a hang,
-not than a series of them, such as a dump of a hang that is followed by the request of a crash, or two crashes at once.
-That is enough: the pass over the error modes of the job gives such a process the flag within half a second
-([below](#the-error-mode-of-the-whole-job)). Only a process that is created in the few milliseconds in which a dump has
-changed the mode of the guardian lacks it meanwhile, and only its crash in that half second could reach Windows Error
-Reporting.
+A process that the guardian creates in such a moment inherits the mode. Ours set their own one first of all, but a
+worker or a program that is not ours does not. So the guardian looks at the mode of each new process while it is still
+suspended, and adds the flag if it is missing (`Job::create`): the process has it before its first instruction. A start
+therefore neither takes a turn of DbgHelp nor waits for one, and no dump waits for a start, however long Windows takes to
+create the process. If Windows refuses the change, the process is started all the same, and the pass over the error modes
+of the job, which meets the same refusal, logs it ([below](#the-error-mode-of-the-whole-job)).
 
 The server believes the processes of the same user as far as Windows does. Such a process can make minidumper reserve up
 to 4 GiB with the length in one message, end the server again and again, or ask for a dump of the guardian itself. That
@@ -561,9 +549,10 @@ it as `ProcessDefaultHardErrorMode`, and there the lowest bit, `SEM_FAILCRITICAL
 as 0x8002. So the guardian never writes a constant, but the value that it has read with the missing flag. What the process
 changes between the two calls is lost.
 
-A crash is safe only from the next look on. Until then, for about half a second after its start or after a change, and longer
-while the loop starts a child or finishes an end, a process can be without the flag, and a fast-fail leaves a record of
-Windows.
+A child of the guardian has the flag before it runs ([above](#limits)), and so has what it starts, until one of them
+changes its own mode. After such a change a crash is safe only from the next look on. Until then, for about half a second,
+and longer while the loop starts a child or finishes an end, the process is without the flag, and a fast-fail leaves a
+record of Windows.
 
 While the [dump of a process that hangs](#the-dump-of-a-process-that-hangs) is being written, its clone is in the list as
 well. In a test the clone had the mode of its process; when that lacked the flag, a pass gave it to both, and no pass

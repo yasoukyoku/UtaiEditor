@@ -489,7 +489,7 @@ fn a_request_whose_turn_does_not_come_has_no_dump_and_the_next_one_has() {
     assert!(bench.handler.create_minidump_file().is_err());
     let late = failure(&of_a);
     assert_eq!(late.os_error, ERROR_TIMEOUT);
-    let detail = "the dump of a process that hangs, or the start of a process, did not give way within 3000 ms";
+    let detail = "the dump of a process that hangs did not give way within 3000 ms";
     assert_eq!(late.detail, detail);
     let failed = bench.events("crash.dumpFailed");
     assert_eq!(failed.len(), 1);

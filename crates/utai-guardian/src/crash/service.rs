@@ -409,7 +409,7 @@ impl Service {
                         call: "MiniDumpWriteDump",
                         os_error: ERROR_TIMEOUT,
                         detail: format!(
-                            "the dump of a process that hangs, or the start of a process, did not give way within {} ms",
+                            "the dump of a process that hangs did not give way within {} ms",
                             TURN_LIMIT.as_millis()
                         ),
                     }
