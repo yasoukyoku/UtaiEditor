@@ -53,6 +53,10 @@ impl<'a> ClockPublisher<'a> {
             sequence: view[END].load(Ordering::Relaxed),
         }
     }
+    /// The number of the last record that was prepared here, or found on the view before that.
+    pub fn sequence(&self) -> u32 {
+        self.sequence
+    }
     /// Prepare all bytes and the checksum before making any store visible.
     pub fn prepare(&mut self, record: &ClockRecord) -> ClockWrite<'a> {
         self.sequence = self.sequence.wrapping_add(1);

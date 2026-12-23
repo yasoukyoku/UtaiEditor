@@ -76,6 +76,27 @@ fn fail_first_fails_the_first_starts_in_a_data_folder_and_then_does_its_mode() {
 }
 
 #[test]
+fn the_clock_writer_refuses_options_that_do_not_fit() {
+    let run = "--run 0123456789abcdef0123456789abcdef";
+    let section = "--section Local\\utai-0123456789abcdef0123456789abcdef-clock-0123456789abcdef";
+    for options in [
+        format!("--kind static {run} {section}"),
+        format!("--kind static {section} {run}"),
+        format!("--kind sequence {run} --epoch 1"),
+        format!("--kind sequence {section} --notify-ms 1"),
+        format!("--kind other {run}"),
+        "--kind static".into(),
+        run.into(),
+    ] {
+        let args: Vec<_> = ["clockWriter"]
+            .into_iter()
+            .chain(options.split(' '))
+            .collect();
+        assert_eq!(code_of(&args, None), Some(2), "{options}");
+    }
+}
+
+#[test]
 fn missing_mode_exits_two() {
     let child = support::Guard::spawn(
         Command::new(env!("CARGO_BIN_EXE_test-child"))

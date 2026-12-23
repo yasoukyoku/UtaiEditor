@@ -91,6 +91,17 @@ fn all_interleavings_and_wrong_order_controls() {
     );
 }
 #[test]
+fn the_publisher_tells_the_number_of_its_last_record() {
+    let view: [AtomicU32; 32] = std::array::from_fn(|_| AtomicU32::new(0));
+    let mut publisher = ClockPublisher::new(&view);
+    assert_eq!(publisher.sequence(), 0);
+    assert_eq!(publisher.publish(&pattern::record(1)), 1);
+    publisher.prepare(&pattern::record(2));
+    assert_eq!(publisher.sequence(), 2);
+    // A new publisher goes on from the record that the view holds.
+    assert_eq!(ClockPublisher::new(&view).sequence(), 1);
+}
+#[test]
 fn retries_keep_last_good_and_report_each_failed_check() {
     let view: [AtomicU32; 32] = std::array::from_fn(|_| AtomicU32::new(0));
     let mut reader = ClockReader::new(&view);
