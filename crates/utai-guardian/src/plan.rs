@@ -34,6 +34,24 @@ pub struct Entry {
     #[serde(default)]
     pub restart: Restart,
 }
+impl Entry {
+    /// The report process, which no plan has. `exe` is the program of the guardian. Its limit is short: the program runs
+    /// already, and until this process is ready the user has no window and no word.
+    pub fn report(exe: PathBuf) -> Self {
+        Self {
+            role: Role(Role::REPORT.into()),
+            instance: REPORT_NAME.into(),
+            exe,
+            args: vec!["--report".into()],
+            env: BTreeMap::new(),
+            connects: yes(),
+            ready_timeout_ms: 10_000,
+            heartbeat_timeout_ms: None,
+            stdout: Stdout::Text,
+            restart: Restart::OnFailure,
+        }
+    }
+}
 /// What a child writes to stdout.
 #[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -86,10 +104,11 @@ pub fn reserved_env(name: &str) -> bool {
             .iter()
             .any(|p| name_starts_with(name, std::ffi::OsStr::new(p)))
 }
-/// The name of the guardian itself, whose log files a child of that name would share.
-const GUARDIAN_NAME: &str = "guardian";
+/// The names of the guardian itself and of its report process, whose log files a child of such a name would share.
+const OWN_NAMES: [&str; 2] = ["guardian", REPORT_NAME];
+const REPORT_NAME: &str = "report";
 fn instance(name: &str) -> bool {
-    !name.eq_ignore_ascii_case(GUARDIAN_NAME)
+    !OWN_NAMES.iter().any(|own| name.eq_ignore_ascii_case(own))
         && name.len() <= 32
         && name
             .bytes()
@@ -195,7 +214,7 @@ mod tests {
         );
         assert!(parse(vec![entry.clone(), entry.clone()]).is_err());
         for value in [
-            "CON", "nul", "COM1", "LPT9", "bad.name", "", "guardian", "Guardian",
+            "CON", "nul", "COM1", "LPT9", "bad.name", "", "guardian", "Guardian", "report",
         ] {
             let mut e = entry.clone();
             e["instance"] = value.into();

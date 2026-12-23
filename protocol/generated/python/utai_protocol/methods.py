@@ -75,6 +75,12 @@ SHELL_PIN_CHECK = "shell.pinCheck"
 SHELL_REFUSED = "shell.refused"
 SHELL_RENDERER_GONE = "shell.rendererGone"
 SHELL_UI_AUDIO_EMITTED = "shell.uiAudioEmitted"
+# Candidate: The report window shows this from now on. Settled by process supervision and restart measurements.
+REPORT_SHOW = "report.show"
+# Candidate: There is nothing to say any more, so the window goes once it could be read. The process stays. Settled by process supervision and restart measurements.
+REPORT_HIDE = "report.hide"
+# Candidate: Settled by process supervision and restart measurements.
+REPORT_PRESSED = "report.pressed"
 # Candidate: Settled by process supervision and restart measurements.
 APP_QUIT_REQUESTED = "app.quitRequested"
 TRANSPORT_COMMAND = "transport.command"
@@ -170,6 +176,9 @@ SHELL_PIN_CHECK: (T.PinCheck, None),
 SHELL_REFUSED: (T.ErrorParams, None),
 SHELL_RENDERER_GONE: (T.RendererGone, None),
 SHELL_UI_AUDIO_EMITTED: (T.UiAudioEmitted, None),
+REPORT_SHOW: (T.ReportShow, None),
+REPORT_HIDE: (T.Empty, None),
+REPORT_PRESSED: (T.ReportPressed, None),
 APP_QUIT_REQUESTED: (T.QuitRequested, T.TaskCancelResult),
 TRANSPORT_COMMAND: (T.TransportCommand, T.TransportResult),
 TRANSPORT_STATE_CHANGED: (T.TransportChanged, None),

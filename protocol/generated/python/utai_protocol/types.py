@@ -375,6 +375,24 @@ class UiAudioEmitted(TypedDict):
     error: ErrorObject
 class QuitRequested(TypedDict):
     source: str
+# Candidate: What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements.
+ReportState = Literal['away', 'hung', 'slow', 'closed', 'keepsClosing', 'off', 'refused', 'ending']
+# Candidate: Settled by process supervision and restart measurements.
+class ReportShow(TypedDict):
+    number: int
+    state: ReportState
+    tryAgain: bool
+    goesOn: bool
+    error: NotRequired[ErrorObject]
+    restarts: NotRequired[int]
+    minutes: NotRequired[int]
+    starts: NotRequired[int]
+# Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
+ReportButton = Literal['tryAgain', 'exit', 'close']
+# Candidate: Settled by process supervision and restart measurements.
+class ReportPressed(TypedDict):
+    number: int
+    button: ReportButton
 TransportState = Literal['stopped', 'playing', 'paused', 'held']
 TransportOp = Literal['play', 'pause', 'stop', 'seek', 'setLoop']
 class FrameRange(TypedDict):

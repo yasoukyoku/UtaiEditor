@@ -11,9 +11,10 @@ window of Windows with standard controls and has no web engine and no graphics A
 | `window.rs` | The window |
 | `mod.rs` | The guardian that could not start, and the process `--report` |
 
-It has two users. A guardian that could not start shows it in its own process. And `UtaiEditor.exe --report` is a program
-of its own in the role `report`, a child of the guardian: a fault in the window then harms neither the guardian nor the
-sound. The guardian does not start this process yet, so of the states below a user sees only *Not started*.
+It has two users. A guardian that could not start shows it in its own process, and that is the state *Not started* below.
+For every other state the guardian starts `UtaiEditor.exe --report`, a program of its own in the role `report`: a fault in
+the window then harms neither the guardian nor the sound. The guardian decides what the window says
+([guardian.md](guardian.md), "What the user hears of the interface"), and the process shows it.
 
 ## A guardian that could not start
 
@@ -39,10 +40,13 @@ It shows no window, and exits with 1 at once, where nobody would see it. Windows
 
 So a program that starts the guardian gives it at least one standard stream, which can lead nowhere. Without one the
 guardian takes it for a user and waits in the window. `subprocess.run` of Python, for one, gives none unless it is told
-to.
+to. A guardian with streams that did start has no report process either, for the same reason; the first time that there
+is something to say, `report.notShown` says so. Its `reason` is `noProgram` if Windows does not tell the guardian where
+its own program is, which the report process would run.
 
 With diagnostics (the feature `diag` and `UTAI_DIAG=1`) the last two do not count, so that a test can have the window on
-a desktop that nobody sees.
+a desktop that nobody sees. They never count for the report process: a machine that is locked now will be unlocked, and
+the report has to be there then.
 
 ## The process
 
@@ -55,36 +59,57 @@ starts it by hand, it says what is missing on stderr and exits with 1. `--report
 3. It connects to the guardian. So a report process that is ready can show its window.
 4. It beats once a second from the thread of the window: a window that hangs is silent, and the guardian sees that.
 
+Three messages belong to it (candidates of the [protocol](protocol.md)):
+
+- `report.show` from the guardian has everything that the window shows: the `state`, whether it can be tried again
+  (`tryAgain`), whether playback and exports go on (`goesOn`), the counts that the text names (`restarts`, `minutes`,
+  `starts`), an `error`, and a `number`, which rises with every new state. It replaces the one before.
+- `report.hide` from the guardian takes the window away, since there is nothing to say any more. The process stays for the
+  next time.
+- `report.pressed` from the process has the `button` and the `number` of what stood there. *Try again*, *Exit* and the
+  close box of a state that lasts (`close`) are for the guardian to act on; nothing in the window changes until it says
+  so. A press of *Try again* or of the close box with another number than that of the last state does nothing, so an
+  impatient second press cannot mean what has come up meanwhile. *Exit* counts always. The process opens the log folder
+  itself.
+
 `session.shutdown` ends it with `session.done` and exit code 0; it does not wait for the time that a text stays readable.
 Without its guardian it exits with 1. A call that fails is `report.failed` in its log, and a failure at the start is exit
 code 1. A panic leaves a dump and exits with 101 (`RUST_PANIC_EXIT`). It answers every request with -32601.
 
-No message to it says what to show yet. With diagnostics it reads that from its standard input, one line of JSON with the
-facts of `state.rs` for each change. The guardian gives every child an empty input, and a program without the feature
-`diag` never reads it, so the process of a user can be shown nothing this way. A press of a button is only logged, except
-that the log folder opens.
+It has 10 s to become ready, or the guardian ends it and starts it again. A state that lasts and that no report process
+has been told of for 30 s ends the program, because the interface is gone and nobody can say so. For so long the user can
+be without any window and any word.
 
 ## States
 
 `state` makes the view from the facts: how it stands with the shell's main process, whether a window was open in this
-run, whether audio runs, whether the end of the program has begun, how far a Stop is, and the error.
+run, whether core and audio run, whether the end of the program has begun, how far a Stop is, and the error.
 
 | State | When | Stop | Try again | Log folder | Exit |
 | --- | --- | --- | --- | --- | --- |
-| Away | The interface ended after its window was open | yes | | | yes |
-| Hung | It is silent for 10 s | yes | | | yes |
+| Away | The interface ended after its window was open, and its next start is due or runs | yes | | | yes |
+| Hung | Its window is open and it is silent for 10 s | yes | | | yes |
 | Slow | A start takes 10 s, or one failed and the next one follows | if a window was open | | | yes |
-| Keeps closing | It is not started again, and its windows had opened | yes | yes | yes | yes |
+| Closed | It ended after its window was open, and it is not started again by itself | yes | yes | yes | yes |
+| Keeps closing | It was started again as often as the budget allows, and its windows had opened | yes | yes | yes | yes |
 | Off | It is not started again, and the last start showed no window | if a window was open | yes | yes | yes |
 | Refused | It has refused its start | if a window was open | yes | yes | yes |
 | Not started | The guardian could not start | | | if it exists | yes |
 | Ending | The end of the program has begun while a report was on the screen | | | | |
 
-Keeps closing, Off, Refused and Not started last until the user does something; the others go by themselves. A window that
-goes stays until it was there for 3 s, so that it can be read. That playback and exports go on, and that an exit ends
-them, stands there only while audio runs and a window was open before. While a Stop is under way its button is grey.
-Afterwards the button and a line say that the playback has stopped, and exports go on while audio runs. If it did not
-stop, a line says so while audio runs, and the button can be pressed again.
+The guardian cannot pass a Stop on, so its button is not there in any state, and `report.show` has nothing about it.
+*Try again* is missing in Closed, Keeps closing and Off if the last process of the interface may still run; the text of
+Closed then says to exit and to start UtaiEditor again.
+
+A window of the interface is open once a shell has said `shell.ready`, whatever the launch plan says of its link. Shell B
+never says it, so each start of it is slow after 10 s.
+
+Closed, Keeps closing, Off, Refused and Not started last until the user does something; the others go by themselves. A
+window that goes stays until it was there for 3 s, so that it can be read. That playback and exports go on, and that an
+exit ends them, stands there only while core and audio both run and a window was open before: once core has gone, audio
+stops its playback and cancels its exports ([audio.md](audio.md)). While a Stop is under way its button is grey.
+Afterwards the button and a line say that the playback has stopped, and exports go on while both run. If it did not stop,
+a line says so while both run, and the button can be pressed again.
 
 Off says how many starts in a row showed no window, if more than one did. If only the last one did, its windows had
 opened before, and the text has no number.
@@ -103,9 +128,9 @@ When the window in front goes, Windows chooses the next one, and that can be the
 with the activation: the window itself has it, and Enter, the space bar and letters do nothing until the user goes to a
 button. A letter presses a button only together with Alt, although `IsDialogMessageW` would take it alone.
 
-It comes up in the middle of the screen on which the main window was, else of the first one. The taskbar button flashes
-three times for a state that lasts, and for Away and Hung while something may sound without an interface. The window
-makes no sound.
+It comes up in the middle of the first screen, also if the main window was on another one: no shell tells the guardian
+where that was. The taskbar button flashes three times for a state that lasts, and for Away and Hung while something may
+sound without an interface. The window makes no sound.
 
 `SHQueryUserNotificationState` is asked for each new state, and once a second while something waits. While a program fills
 the screen or a presentation runs, the window comes up minimised and flashes, and it opens when the screen is free. While
@@ -161,7 +186,9 @@ the linker and to `window.rs`.
 | `report.failed` | error | Both | `error` |
 | `report.notShown` | info | The guardian | `reason` |
 | `report.started` | info | The process | `diagnostics` |
-| `report.pressed` | info | The process | `button`: `stop`, `tryAgain`, `logs` or `exit` |
+| `report.pressed` | info | The process | `number` of the state, `button`: `tryAgain`, `logs`, `exit` or `close` |
+| `report.pressIgnored` | info | The guardian | `button` and `number` of a press for something that is no longer there |
+| `report.pressIgnored` | warn | The guardian | The fields of the child and the `error` of a press that cannot be read |
 | `report.shutdown` | info | The process | Those of `session.shutdown` |
 | `report.guardianEnded` | warn | The process | |
 | `report.panic` | error | The process | Those of a panic ([crash-capture.md](crash-capture.md)) |
@@ -184,6 +211,9 @@ window. The tests in `tests/guardian_report.rs` need the feature `diag`:
 cargo test --locked -p utai-guardian --features diag --test guardian_report
 ```
 
-One of them listens with UI Automation from another process, as a screen reader does. The full-screen program and the
-locked machine are values in the tests, because `SHQueryUserNotificationState` tells of the real ones only. No test opens
-the log folder, which would open a window of Explorer.
+One of them has the whole way of a user: a guardian without streams, a shell that is ended from outside, and the window,
+in which it starts the shell again and then exits. The tests of `runtime.rs` have a test child in place of the report
+process, which prints what the guardian tells it and presses what the test writes. Another test listens with UI
+Automation from another process, as a screen reader does. The full-screen program and the locked machine are values in
+the tests, because `SHQueryUserNotificationState` tells of the real ones only. No test opens the log folder, which would
+open a window of Explorer.

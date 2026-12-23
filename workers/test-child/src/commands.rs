@@ -7,8 +7,9 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
+use utai_protocol::types::ReportPressed;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Command {
     /// Sends no more heartbeats.
     Silent,
@@ -20,6 +21,8 @@ pub enum Command {
     Ready,
     /// Starts `test-third-party` with this mode and at most one argument for it. It goes on when this process ends.
     Start(Vec<String>),
+    /// Says as the report process that the user pressed a button.
+    Press(ReportPressed),
     /// Says goodbye and goes on, as if its end hung.
     Goodbye,
     /// Ends in order.
@@ -35,6 +38,9 @@ fn parse(line: &str) -> Result<Command, String> {
         None if line == "done" => Command::Done,
         Some(("busy", time)) => Command::Busy(crate::connect::timer(time)?),
         Some(("start", mode)) => Command::Start(mode.splitn(2, ' ').map(Into::into).collect()),
+        Some(("press", pressed)) => {
+            Command::Press(serde_json::from_str(pressed).map_err(|error| error.to_string())?)
+        }
         _ => return Err(format!("unknown command {line}")),
     })
 }
@@ -81,6 +87,7 @@ impl Commands {
 mod tests {
     use super::*;
     use std::fs;
+    use utai_protocol::types::ReportButton;
 
     #[test]
     fn only_whole_lines_are_commands_and_each_is_taken_once() {
@@ -92,7 +99,8 @@ mod tests {
         assert_eq!(commands.next(), Ok(None));
         fs::write(
             &path,
-            "silent\nbusy 5000\nbeat\nready\nstart hold a file\ngoodbye\ndone\nbusy\n",
+            "silent\nbusy 5000\nbeat\nready\nstart hold a file\n\
+             press {\"number\": 2, \"button\": \"exit\"}\ngoodbye\ndone\nbusy\n",
         )
         .unwrap();
         for command in [
@@ -100,6 +108,10 @@ mod tests {
             Command::Beat,
             Command::Ready,
             Command::Start(vec!["hold".into(), "a file".into()]),
+            Command::Press(ReportPressed {
+                number: 2,
+                button: ReportButton::Exit,
+            }),
             Command::Goodbye,
             Command::Done,
         ] {

@@ -2,7 +2,7 @@
 use crate::{
     crash::Say,
     hang::{beat, between},
-    runtime::{Record, Shared, call_error, error, io_error},
+    runtime::{self, Record, Shared, call_error, error, io_error},
 };
 use serde_json::json;
 use std::{
@@ -390,8 +390,14 @@ fn serve(
                     .as_ref()
                 {
                     match told.notified(record, &message, Instant::now(), say) {
-                        Some(Word::Ready) => record.ready(&shared),
+                        Some(Word::Ready) => {
+                            record.ready(&shared);
+                            shared.tell(runtime::Event::Shown(record.clone()));
+                        }
                         Some(Word::Goodbye) => record.said_goodbye(&shared),
+                        Some(Word::Pressed(pressed)) => {
+                            shared.tell(runtime::Event::Pressed(pressed));
+                        }
                         None => {}
                     }
                 }
@@ -452,6 +458,8 @@ enum Word {
     /// A shell is ready.
     Ready,
     Goodbye,
+    /// The user has pressed a button of the report window.
+    Pressed(ReportPressed),
 }
 impl Told {
     /// Keeps what a child tells about itself for the supervision loop, and logs what a shell reports. `now` is when the
@@ -481,9 +489,30 @@ impl Told {
                 largest_gap: Duration::ZERO,
             });
             return Some(Word::Ready);
+        } else if method == REPORT_PRESSED && record.entry.role.0 == Role::REPORT {
+            drop(state);
+            match envelope::typed_params::<ReportPressedMethod>(message, "guardian") {
+                Ok(pressed) => return Some(Word::Pressed(pressed)),
+                Err(error) => {
+                    let mut fields = record.fields();
+                    fields["error"] = json!(error);
+                    say(
+                        Level::Warn,
+                        "report.pressIgnored",
+                        "A press in the report window could not be read, so nothing comes of it.",
+                        fields,
+                        Some(&error.code),
+                    );
+                }
+            }
         } else if [SHELL_PIN_CHECK, SHELL_REFUSED, SHELL_RENDERER_GONE].contains(&method.as_str())
             && is_shell
         {
+            if let Ok(ErrorParams { error }) =
+                envelope::typed_params::<ShellRefusedMethod>(message, "guardian")
+            {
+                state.refusal = Some(error);
+            }
             drop(state);
             let mut fields = record.fields();
             fields["method"] = json!(method);
@@ -503,6 +532,7 @@ impl Told {
                 Ok(_) if is_shell && !state.ready => {}
                 Ok(heartbeat) => {
                     state.beat = Some(beat(&heartbeat, self.frequency));
+                    state.report_beat = state.beat;
                     if let Some(beats) = &mut self.beats {
                         let gap = match beats.last.replace(heartbeat.sent_qpc) {
                             Some(last) => between(last, heartbeat.sent_qpc, self.frequency),
@@ -738,6 +768,8 @@ mod tests {
         told: Told,
         /// The time by the clock of the guardian.
         now: Instant,
+        /// What the loop would hear of the report window.
+        presses: Vec<ReportPressed>,
         // Dropped after the job, whose process works in it and has its output open.
         folder: Folder,
     }
@@ -759,6 +791,7 @@ mod tests {
                     ..Told::default()
                 },
                 now: Instant::now(),
+                presses: Vec::new(),
                 folder,
             }
         }
@@ -773,6 +806,7 @@ mod tests {
             match (self.told).notified(&self.record, &message, self.now, &say) {
                 Some(Word::Ready) => self.record.ready(&self.folder.shared()),
                 Some(Word::Goodbye) => self.record.said_goodbye(&self.folder.shared()),
+                Some(Word::Pressed(pressed)) => self.presses.push(pressed),
                 None => {}
             }
         }
@@ -888,6 +922,40 @@ mod tests {
                 assert_eq!(line["f"]["pid"], bench.record.process.pid());
             }
         }
+    }
+
+    #[test]
+    fn only_a_shell_can_say_why_it_refused_its_start() {
+        let error = json!({"code": "SHELL_RUNTIME_MISSING", "params": {"path": "webview2"}, "englishDetail": "A test."});
+        for role in ["shell", "core"] {
+            let mut bench = Bench::new(role);
+            bench.tell(SHELL_REFUSED, json!({"error": error}));
+            // A later report does not take it away.
+            bench.tell(SHELL_PIN_CHECK, json!({}));
+            let kept = bench.record.state.lock().unwrap().refusal.take();
+            let expected = (role == "shell").then(|| error.clone());
+            assert_eq!(kept.map(|kept| json!(kept)), expected, "{role}");
+        }
+    }
+
+    #[test]
+    fn only_the_report_process_can_say_that_a_button_was_pressed() {
+        let pressed = json!({"number": 3, "button": "tryAgain"});
+        let mut shell = Bench::new("shell");
+        shell.tell(REPORT_PRESSED, pressed.clone());
+        assert_eq!(shell.presses, []);
+        let mut report = Bench::new("report");
+        report.tell(REPORT_PRESSED, pressed);
+        // One that cannot be read says so and does nothing.
+        report.tell(REPORT_PRESSED, json!({"button": "exit"}));
+        let expected = ReportPressed {
+            number: 3,
+            button: ReportButton::TryAgain,
+        };
+        assert_eq!(report.presses, [expected]);
+        let ignored = report.lines("report.pressIgnored");
+        assert_eq!(ignored.len(), 1, "{ignored:?}");
+        assert!(ignored[0]["f"]["error"].is_object(), "{ignored:?}");
     }
 
     #[test]

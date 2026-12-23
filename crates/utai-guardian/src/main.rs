@@ -6,6 +6,7 @@ mod error_mode;
 mod hang;
 #[cfg(feature = "diag")]
 mod inject;
+mod interface;
 mod news;
 mod plan;
 mod report;

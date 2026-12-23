@@ -768,7 +768,7 @@ fn the_close_box_puts_away_what_passes_and_exits_from_what_stays() {
             window.show(view);
             send(window.frame, WM_CLOSE, 0, 0);
             let expected: &[Event] = match state.lasts() {
-                true => &[Event::Pressed(Button::Exit)],
+                true => &[Event::Closed],
                 false => &[],
             };
             assert_eq!(heard(&events), expected, "{state:?}");

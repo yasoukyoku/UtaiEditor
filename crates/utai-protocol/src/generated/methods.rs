@@ -390,6 +390,33 @@ impl Method for ShellUiAudioEmittedMethod {
     const NAME: &'static str = SHELL_UI_AUDIO_EMITTED;
     const NOTIFICATION: bool = true;
 }
+/// Candidate: The report window shows this from now on. Settled by process supervision and restart measurements.
+pub const REPORT_SHOW: &str = "report.show";
+pub struct ReportShowMethod;
+impl Method for ReportShowMethod {
+    type Params = ReportShow;
+    type Result = ();
+    const NAME: &'static str = REPORT_SHOW;
+    const NOTIFICATION: bool = true;
+}
+/// Candidate: There is nothing to say any more, so the window goes once it could be read. The process stays. Settled by process supervision and restart measurements.
+pub const REPORT_HIDE: &str = "report.hide";
+pub struct ReportHideMethod;
+impl Method for ReportHideMethod {
+    type Params = Empty;
+    type Result = ();
+    const NAME: &'static str = REPORT_HIDE;
+    const NOTIFICATION: bool = true;
+}
+/// Candidate: Settled by process supervision and restart measurements.
+pub const REPORT_PRESSED: &str = "report.pressed";
+pub struct ReportPressedMethod;
+impl Method for ReportPressedMethod {
+    type Params = ReportPressed;
+    type Result = ();
+    const NAME: &'static str = REPORT_PRESSED;
+    const NOTIFICATION: bool = true;
+}
 /// Candidate: Settled by process supervision and restart measurements.
 pub const APP_QUIT_REQUESTED: &str = "app.quitRequested";
 pub struct AppQuitRequestedMethod;
@@ -709,6 +736,9 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (SHELL_REFUSED, "ErrorParams", None),
     (SHELL_RENDERER_GONE, "RendererGone", None),
     (SHELL_UI_AUDIO_EMITTED, "UiAudioEmitted", None),
+    (REPORT_SHOW, "ReportShow", None),
+    (REPORT_HIDE, "Empty", None),
+    (REPORT_PRESSED, "ReportPressed", None),
     (
         APP_QUIT_REQUESTED,
         "QuitRequested",

@@ -7,10 +7,15 @@ report-away = UtaiEditor のウィンドウが予期せず閉じました
     .detail = ウィンドウを開き直しています。
 
 report-hung = UtaiEditor のウィンドウが応答していません
-    .detail = 回復しない場合は、ウィンドウを開き直します。
+    .detail = しばらくお待ちください。回復しない場合は、UtaiEditor を終了して、もう一度起動してください。
 
 report-slow = UtaiEditor はまだウィンドウを開いているところです
     .detail = 初回の起動時や、USB メモリーなどの低速なドライブから起動した場合は、数分かかることがあります。
+
+# "exit" stands in place of the detail if the window cannot be opened again in this run.
+report-closed = UtaiEditor のウィンドウが予期せず閉じました
+    .detail = 「もう一度試す」を選ぶと、ウィンドウを開き直します。
+    .exit = UtaiEditor を終了して、もう一度起動してください。
 
 report-keeps-closing = UtaiEditor のウィンドウが繰り返し閉じてしまいます
     .detail = { $minutes } 分以内に { $restarts } 回開き直しましたが、そのたびに閉じたため、自動で開くのをやめました。

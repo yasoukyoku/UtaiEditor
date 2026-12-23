@@ -76,6 +76,12 @@ interface Definitions {
 "shell.refused": {params:T.ErrorParams; result:void; notification:true};
 "shell.rendererGone": {params:T.RendererGone; result:void; notification:true};
 "shell.uiAudioEmitted": {params:T.UiAudioEmitted; result:void; notification:true};
+  // Candidate: The report window shows this from now on. Settled by process supervision and restart measurements.
+"report.show": {params:T.ReportShow; result:void; notification:true};
+  // Candidate: There is nothing to say any more, so the window goes once it could be read. The process stays. Settled by process supervision and restart measurements.
+"report.hide": {params:T.Empty; result:void; notification:true};
+  // Candidate: Settled by process supervision and restart measurements.
+"report.pressed": {params:T.ReportPressed; result:void; notification:true};
   // Candidate: Settled by process supervision and restart measurements.
 "app.quitRequested": {params:T.QuitRequested; result:T.TaskCancelResult; notification:false};
 "transport.command": {params:T.TransportCommand; result:T.TransportResult; notification:false};
@@ -176,6 +182,9 @@ export const SHELL_PIN_CHECK = "shell.pinCheck" as const;
 export const SHELL_REFUSED = "shell.refused" as const;
 export const SHELL_RENDERER_GONE = "shell.rendererGone" as const;
 export const SHELL_UI_AUDIO_EMITTED = "shell.uiAudioEmitted" as const;
+export const REPORT_SHOW = "report.show" as const;
+export const REPORT_HIDE = "report.hide" as const;
+export const REPORT_PRESSED = "report.pressed" as const;
 export const APP_QUIT_REQUESTED = "app.quitRequested" as const;
 export const TRANSPORT_COMMAND = "transport.command" as const;
 export const TRANSPORT_STATE_CHANGED = "transport.stateChanged" as const;
@@ -254,6 +263,9 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "shell.refused": ["ErrorParams", null],
 "shell.rendererGone": ["RendererGone", null],
 "shell.uiAudioEmitted": ["UiAudioEmitted", null],
+"report.show": ["ReportShow", null],
+"report.hide": ["Empty", null],
+"report.pressed": ["ReportPressed", null],
 "app.quitRequested": ["QuitRequested", "TaskCancelResult"],
 "transport.command": ["TransportCommand", "TransportResult"],
 "transport.stateChanged": ["TransportChanged", null],

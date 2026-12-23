@@ -1,22 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the report window says, and when it asks for attention. Pure: it reads no clock and calls nothing of Windows.
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::time::Duration;
-use utai_protocol::types::ErrorObject;
+use utai_protocol::{
+    constants::{RESTART_MAX, RESTART_WINDOW_SEC},
+    types::{ErrorObject, ReportShow, ReportState},
+};
 
-/// How long the interface may be silent, or its start take, before the user hears of it.
-const PATIENCE_MS: u64 = 10_000;
 /// A window that has come up stays at least that long, so that it can be read.
 const READING_TIME: Duration = Duration::from_secs(3);
 
 /// How it stands with the interface, which is the shell's main process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(
-    tag = "is",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
     /// The guardian itself could not start, so there is none.
     Never {
@@ -24,31 +19,35 @@ pub enum Shell {
         /// A file of the program itself is missing or damaged.
         incomplete: bool,
     },
-    /// It is being started since then. The first start counts from that of the guardian.
-    Starting { for_ms: u64 },
-    /// Its window is open.
-    Open { silent_ms: u64 },
+    /// It is being started. `long`: for longer than the user should wait without a word.
+    Starting { long: bool },
+    /// Its window is open. `silent`: it has not beaten for so long that it hangs.
+    Open { silent: bool },
     /// It has ended, and its next start is due.
     Waiting,
-    /// Too many of its processes have failed, so it is not started again by itself.
+    /// It is not started again by itself.
     Off {
         /// Its last starts in a row that failed or showed no window. The windows of earlier ones may have opened.
         starts: u32,
-        /// How often it was started again within so many minutes.
-        restarts: u32,
-        minutes: u32,
+        /// It was started again as often as the budget allows.
+        spent: bool,
+        /// It can be started once more: nothing of its last process is left.
+        can_start: bool,
     },
     /// It has refused its start, which no other start would change.
     Refused,
 }
 
 /// How far a Stop from the report window is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the guardian cannot pass a Stop on yet")
+)]
 pub enum Stop {
     /// It cannot be asked for.
-    None,
     #[default]
+    None,
     Offered,
     Asked,
     Stopped,
@@ -56,8 +55,7 @@ pub enum Stop {
 }
 
 /// Where the main window was, in pixels of the whole desktop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place {
     pub x: i32,
     pub y: i32,
@@ -66,31 +64,22 @@ pub struct Place {
 }
 
 /// Everything on which the report depends.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
     pub shell: Shell,
     /// A window of the interface was open in this run.
-    #[serde(default)]
     pub was_open: bool,
     /// The last start of the interface failed, or ended before its window was open.
-    #[serde(default)]
     pub start_failed: bool,
-    /// The audio process runs.
-    #[serde(default)]
-    pub audio_runs: bool,
+    /// Core and audio run. Without one of them nothing plays and no export goes on.
+    pub can_play: bool,
     /// The end of the program has begun.
-    #[serde(default)]
     pub ending: bool,
     /// A report is on the screen.
-    #[serde(default)]
     pub shown: bool,
-    #[serde(default)]
     pub stop: Stop,
     /// Why the interface or the guardian did not start.
-    #[serde(default)]
     pub error: Option<ErrorObject>,
-    #[serde(default)]
     pub place: Option<Place>,
 }
 
@@ -100,7 +89,7 @@ impl From<Shell> for Facts {
             shell,
             was_open: false,
             start_failed: false,
-            audio_runs: false,
+            can_play: false,
             ending: false,
             shown: false,
             stop: Stop::default(),
@@ -115,6 +104,7 @@ pub enum State {
     Away,
     Hung,
     Slow,
+    Closed,
     KeepsClosing { restarts: u32, minutes: u32 },
     Off { starts: u32 },
     Refused,
@@ -129,6 +119,7 @@ impl State {
             Self::Away => "away",
             Self::Hung => "hung",
             Self::Slow => "slow",
+            Self::Closed => "closed",
             Self::KeepsClosing { .. } => "keeps-closing",
             Self::Off { .. } => "off",
             Self::Refused => "refused",
@@ -141,7 +132,11 @@ impl State {
     pub fn lasts(self) -> bool {
         matches!(
             self,
-            Self::KeepsClosing { .. } | Self::Off { .. } | Self::Refused | Self::NotStarted { .. }
+            Self::Closed
+                | Self::KeepsClosing { .. }
+                | Self::Off { .. }
+                | Self::Refused
+                | Self::NotStarted { .. }
         )
     }
 }
@@ -160,6 +155,8 @@ pub enum Button {
 pub struct View {
     pub state: State,
     pub stop: Stop,
+    /// The interface can be started once more.
+    pub try_again: bool,
     pub logs: bool,
     /// Playback and exports go on, and an exit would end them.
     pub goes_on: bool,
@@ -168,12 +165,46 @@ pub struct View {
 }
 
 impl View {
+    /// What the guardian sends for it to its report process, or nothing for the state that the guardian shows itself.
+    pub fn message(&self, number: u32) -> Option<ReportShow> {
+        let (mut restarts, mut minutes, mut starts) = (None, None, None);
+        let state = match self.state {
+            State::Away => ReportState::Away,
+            State::Hung => ReportState::Hung,
+            State::Slow => ReportState::Slow,
+            State::Closed => ReportState::Closed,
+            State::KeepsClosing {
+                restarts: count,
+                minutes: within,
+            } => {
+                (restarts, minutes) = (Some(count), Some(within));
+                ReportState::KeepsClosing
+            }
+            State::Off { starts: count } => {
+                starts = Some(count);
+                ReportState::Off
+            }
+            State::Refused => ReportState::Refused,
+            State::NotStarted { .. } => return None,
+            State::Ending => ReportState::Ending,
+        };
+        Some(ReportShow {
+            number,
+            state,
+            try_again: self.try_again,
+            goes_on: self.goes_on,
+            error: self.error.clone(),
+            restarts,
+            minutes,
+            starts,
+        })
+    }
+
     /// The buttons in their order.
     pub fn buttons(&self) -> Vec<Button> {
-        let try_again = self.state.lasts() && !matches!(self.state, State::NotStarted { .. });
         [
             (Button::Stop, self.stop != Stop::None),
-            (Button::TryAgain, try_again),
+            (Button::TryAgain, self.try_again),
             (Button::Logs, self.logs),
             (Button::Exit, self.state != State::Ending),
         ]
@@ -188,6 +219,35 @@ impl View {
     }
 }
 
+impl From<ReportShow> for View {
+    fn from(show: ReportShow) -> Self {
+        let state = match show.state {
+            ReportState::Away => State::Away,
+            ReportState::Hung => State::Hung,
+            ReportState::Slow => State::Slow,
+            ReportState::Closed => State::Closed,
+            ReportState::KeepsClosing => State::KeepsClosing {
+                restarts: show.restarts.unwrap_or_default(),
+                minutes: show.minutes.unwrap_or_default(),
+            },
+            ReportState::Off => State::Off {
+                starts: show.starts.unwrap_or_default(),
+            },
+            ReportState::Refused => State::Refused,
+            ReportState::Ending => State::Ending,
+        };
+        Self {
+            state,
+            stop: Stop::None,
+            try_again: show.try_again,
+            logs: state.lasts(),
+            goes_on: show.goes_on,
+            error: show.error,
+            place: None,
+        }
+    }
+}
+
 /// The report that fits the facts, or nothing if the interface is well or may still become so.
 pub fn state(facts: &Facts) -> Option<View> {
     let slow = facts.start_failed;
@@ -196,17 +256,24 @@ pub fn state(facts: &Facts) -> Option<View> {
         _ if facts.ending && !facts.shown => return None,
         _ if facts.ending => State::Ending,
         Shell::Never { incomplete, .. } => State::NotStarted { incomplete },
-        Shell::Open { silent_ms } if silent_ms >= PATIENCE_MS => State::Hung,
-        Shell::Open { .. } => return None,
-        Shell::Starting { for_ms } if slow || for_ms >= PATIENCE_MS => State::Slow,
+        Shell::Open { silent: true } => State::Hung,
+        Shell::Open { silent: false } => return None,
+        Shell::Starting { long } if slow || long => State::Slow,
         Shell::Waiting if slow => State::Slow,
         Shell::Starting { .. } | Shell::Waiting if facts.was_open => State::Away,
         Shell::Starting { .. } | Shell::Waiting => return None,
         Shell::Off { starts, .. } if facts.start_failed => State::Off { starts },
-        Shell::Off {
-            restarts, minutes, ..
-        } => State::KeepsClosing { restarts, minutes },
+        Shell::Off { spent: true, .. } => State::KeepsClosing {
+            restarts: RESTART_MAX as u32,
+            minutes: (RESTART_WINDOW_SEC / 60) as u32,
+        },
+        Shell::Off { spent: false, .. } => State::Closed,
         Shell::Refused => State::Refused,
+    };
+    let can_start = match facts.shell {
+        Shell::Off { can_start, .. } => can_start,
+        Shell::Refused => true,
+        _ => false,
     };
     let may_sound = facts.was_open && !matches!(state, State::NotStarted { .. } | State::Ending);
     // The errors about files give advice for the files of a user, which does not help with one of the program.
@@ -217,11 +284,12 @@ pub fn state(facts: &Facts) -> Option<View> {
     Some(View {
         state,
         stop: if may_sound { facts.stop } else { Stop::None },
+        try_again: can_start && state.lasts(),
         logs: match facts.shell {
             Shell::Never { log_folder, .. } => log_folder && state.lasts(),
             _ => state.lasts(),
         },
-        goes_on: may_sound && facts.audio_runs,
+        goes_on: may_sound && facts.can_play,
         error: facts.error.clone().filter(|_| has_error),
         place: facts.place,
     })
@@ -302,13 +370,16 @@ pub mod tests {
     use serde_json::json;
 
     fn facts(shell: Shell) -> Facts {
-        shell.into()
+        Facts {
+            stop: Stop::Offered,
+            ..shell.into()
+        }
     }
-    /// A window was open, and the audio process runs.
+    /// A window was open, and core and audio run.
     fn playing(shell: Shell) -> Facts {
         Facts {
             was_open: true,
-            audio_runs: true,
+            can_play: true,
             ..facts(shell)
         }
     }
@@ -320,14 +391,22 @@ pub mod tests {
     }
     const OFF: Shell = Shell::Off {
         starts: 4,
-        restarts: 3,
-        minutes: 5,
+        spent: true,
+        can_start: true,
     };
-    fn starting(for_ms: u64) -> Shell {
-        Shell::Starting { for_ms }
+    /// Off after a window that was open, without a restart.
+    fn closed(can_start: bool) -> Shell {
+        Shell::Off {
+            starts: 0,
+            spent: false,
+            can_start,
+        }
     }
-    fn open(silent_ms: u64) -> Shell {
-        Shell::Open { silent_ms }
+    fn starting(long: bool) -> Shell {
+        Shell::Starting { long }
+    }
+    fn open(silent: bool) -> Shell {
+        Shell::Open { silent }
     }
     const NEVER: Shell = Shell::Never {
         log_folder: true,
@@ -339,12 +418,12 @@ pub mod tests {
         let ending = Facts {
             ending: true,
             shown: true,
-            ..playing(open(0))
+            ..playing(open(false))
         };
         vec![
             playing(Shell::Waiting),
-            playing(open(PATIENCE_MS)),
-            playing(starting(PATIENCE_MS)),
+            playing(open(true)),
+            playing(starting(true)),
             playing(OFF),
             Facts {
                 error: error.clone(),
@@ -362,14 +441,16 @@ pub mod tests {
             // After windows that had opened.
             failed(playing(Shell::Off {
                 starts: 1,
-                restarts: 3,
-                minutes: 5,
+                spent: false,
+                can_start: true,
             })),
             facts(NEVER),
             facts(Shell::Never {
                 log_folder: true,
                 incomplete: true,
             }),
+            playing(closed(true)),
+            playing(closed(false)),
         ]
     }
     pub fn refusal() -> ErrorObject {
@@ -405,17 +486,40 @@ pub mod tests {
                 &[STOP, Exit][..],
                 true,
             ),
-            (playing(starting(0)), State::Away, &[STOP, Exit], true),
-            (playing(open(10_000)), State::Hung, &[STOP, Exit], true),
-            (facts(starting(10_000)), State::Slow, &[Exit], false),
-            (playing(starting(10_000)), State::Slow, &[STOP, Exit], true),
+            (playing(starting(false)), State::Away, &[STOP, Exit], true),
+            (playing(open(true)), State::Hung, &[STOP, Exit], true),
+            (facts(starting(true)), State::Slow, &[Exit], false),
+            (playing(starting(true)), State::Slow, &[STOP, Exit], true),
             (failed(facts(Shell::Waiting)), State::Slow, &[Exit], false),
-            (failed(facts(starting(0))), State::Slow, &[Exit], false),
+            (failed(facts(starting(false))), State::Slow, &[Exit], false),
             (
                 failed(playing(Shell::Waiting)),
                 State::Slow,
                 &[STOP, Exit],
                 true,
+            ),
+            (
+                playing(closed(true)),
+                State::Closed,
+                &[STOP, TryAgain, Logs, Exit],
+                true,
+            ),
+            // Its last process may still run, so another start is not offered, whatever the state is.
+            (
+                playing(closed(false)),
+                State::Closed,
+                &[STOP, Logs, Exit],
+                true,
+            ),
+            (
+                failed(facts(Shell::Off {
+                    starts: 4,
+                    spent: false,
+                    can_start: false,
+                })),
+                off,
+                &[Logs, Exit],
+                false,
             ),
             (
                 playing(OFF),
@@ -455,11 +559,31 @@ pub mod tests {
     #[test]
     fn nothing_is_said_while_the_interface_is_well_or_may_become_so() {
         for quiet in [
-            facts(starting(9_999)),
+            facts(starting(false)),
             facts(Shell::Waiting),
-            playing(open(9_999)),
+            playing(open(false)),
         ] {
             assert_eq!(state(&quiet), None, "{quiet:?}");
+        }
+    }
+
+    #[test]
+    fn the_report_process_shows_what_the_guardian_found() {
+        for facts in fullest() {
+            // The guardian cannot pass a Stop on yet.
+            let view = state(&Facts {
+                stop: Stop::None,
+                ..facts
+            })
+            .unwrap();
+            let sent = view.message(7);
+            if matches!(view.state, State::NotStarted { .. }) {
+                assert_eq!(sent, None);
+                continue;
+            }
+            let line = serde_json::to_string(&sent.unwrap()).unwrap();
+            let came: ReportShow = serde_json::from_str(&line).unwrap();
+            assert_eq!((came.number, View::from(came)), (7, view), "{line}");
         }
     }
 
@@ -476,10 +600,10 @@ pub mod tests {
     }
 
     #[test]
-    fn without_audio_nothing_goes_on_but_stop_can_be_asked_for() {
+    fn without_core_or_audio_nothing_goes_on_but_stop_can_be_asked_for() {
         for facts in fullest() {
             let silent = Facts {
-                audio_runs: false,
+                can_play: false,
                 ..facts.clone()
             };
             let (view, loud) = (state(&silent).unwrap(), state(&facts).unwrap());
@@ -525,7 +649,7 @@ pub mod tests {
         for stop in [Stop::Offered, Stop::Asked, Stop::Stopped, Stop::Failed] {
             let asked = |facts| state(&Facts { stop, ..facts }).unwrap().stop;
             assert_eq!(asked(playing(Shell::Waiting)), stop);
-            assert_eq!(asked(facts(starting(10_000))), Stop::None);
+            assert_eq!(asked(facts(starting(true))), Stop::None);
             assert_eq!(asked(facts(NEVER)), Stop::None);
         }
     }
@@ -541,14 +665,14 @@ pub mod tests {
     #[test]
     fn the_taskbar_button_flashes_when_the_user_should_look() {
         for facts in fullest() {
-            for audio_runs in [true, false] {
+            for can_play in [true, false] {
                 let view = state(&Facts {
-                    audio_runs,
+                    can_play,
                     ..facts.clone()
                 })
                 .unwrap();
                 let expected = match view.state {
-                    State::Away | State::Hung => audio_runs,
+                    State::Away | State::Hung => can_play,
                     State::Slow | State::Ending => false,
                     _ => true,
                 };
@@ -567,7 +691,7 @@ pub mod tests {
 
     #[test]
     fn a_full_screen_program_keeps_the_window_in_the_taskbar_until_it_is_over() {
-        let slow = state(&facts(starting(10_000))).unwrap();
+        let slow = state(&facts(starting(true))).unwrap();
         let mut attention = Attention::default();
         let notice = attention.shown(&slow, true, Situation::FullScreen);
         assert!(notice.minimised && notice.flashes);

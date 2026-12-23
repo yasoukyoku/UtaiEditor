@@ -425,7 +425,7 @@
         "error": {
           "type": "ErrorObject",
           "optional": true,
-          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when it stopped responding and could not be ended, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart or its end is not known. Absent after a clean exit, and when the process is started again, which proc.restarting says."
+          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when it stopped responding and could not be ended, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart, its end is not known or a shell has refused its start. A shell can be started again all the same, when the user asks for it. Absent after a clean exit, and when the process is started again, which proc.restarting says."
         }
       },
       "candidate": true,
@@ -1422,6 +1422,87 @@
           "type": "string"
         }
       }
+    },
+    "ReportState": {
+      "kind": "enum",
+      "values": [
+        "away",
+        "hung",
+        "slow",
+        "closed",
+        "keepsClosing",
+        "off",
+        "refused",
+        "ending"
+      ],
+      "candidate": true,
+      "note": "What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements."
+    },
+    "ReportShow": {
+      "kind": "object",
+      "fields": {
+        "number": {
+          "type": "u32",
+          "note": "Rises with every new state, and comes back in report.pressed."
+        },
+        "state": {
+          "type": "ReportState"
+        },
+        "tryAgain": {
+          "type": "bool",
+          "note": "The interface can be started once more."
+        },
+        "goesOn": {
+          "type": "bool",
+          "note": "Playback and exports go on, and the end of the program would end them."
+        },
+        "error": {
+          "type": "ErrorObject",
+          "optional": true,
+          "note": "Why the interface did not start, with the states off and refused."
+        },
+        "restarts": {
+          "type": "u32",
+          "optional": true,
+          "note": "How often the interface was started again within so many minutes: with the state keepsClosing."
+        },
+        "minutes": {
+          "type": "u32",
+          "optional": true,
+          "note": "With restarts."
+        },
+        "starts": {
+          "type": "u32",
+          "optional": true,
+          "note": "How many starts in a row showed no window: with the state off."
+        }
+      },
+      "candidate": true,
+      "note": "Settled by process supervision and restart measurements."
+    },
+    "ReportButton": {
+      "kind": "enum",
+      "values": [
+        "tryAgain",
+        "exit",
+        "close"
+      ],
+      "candidate": true,
+      "note": "close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements."
+    },
+    "ReportPressed": {
+      "kind": "object",
+      "fields": {
+        "number": {
+          "type": "u32",
+          "note": "That of the report.show that the user saw."
+        },
+        "button": {
+          "type": "ReportButton"
+        }
+      },
+      "candidate": true,
+      "note": "Settled by process supervision and restart measurements."
     },
     "TransportState": {
       "kind": "enum",
@@ -3368,6 +3449,36 @@
       "diagnostic": false
     },
     {
+      "name": "report.show",
+      "params": "ReportShow",
+      "result": null,
+      "notification": true,
+      "route": "guardian->report",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "The report window shows this from now on. Settled by process supervision and restart measurements."
+    },
+    {
+      "name": "report.hide",
+      "params": "Empty",
+      "result": null,
+      "notification": true,
+      "route": "guardian->report",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "There is nothing to say any more, so the window goes once it could be read. The process stays. Settled by process supervision and restart measurements."
+    },
+    {
+      "name": "report.pressed",
+      "params": "ReportPressed",
+      "result": null,
+      "notification": true,
+      "route": "report->guardian",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "Settled by process supervision and restart measurements."
+    },
+    {
       "name": "app.quitRequested",
       "params": "QuitRequested",
       "result": "TaskCancelResult",
@@ -3969,7 +4080,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 17,
+      "value": 18,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
