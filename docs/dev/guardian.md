@@ -141,19 +141,23 @@ when the guardian ends during a start; if the job cannot take the child,
 `CreateProcessW` fails. For a shell the list has a second job, which then lies
 inside the first ("The processes below a shell" below). Its handle list contains
 exactly NUL stdin and the stdout/stderr pipe write ends. Both pipe ends start
-non-inheritable; only each child's write end is then made inheritable. Creation-time retrieval precedes
-`ResumeThread`. The child stays suspended so that a registration callback
-records the held identity and `proc.started` before resume: a hello never
-arrives before its identity is held. The records lock covers only registration
-and that write. A failed start terminates the held process and waits at most
-five seconds; the error preserves the original call and any termination or
-cleanup-wait failure.
+non-inheritable; only each child's write end is then made inheritable. So several
+children can be created at the same time, and none gets a handle of another one.
+`Job::create` gives the child while it is still suspended, with its creation time
+read and with the flag against error reports in its error mode
+([crash-capture.md](crash-capture.md#limits)). The guardian then holds its identity
+and writes `proc.started`, and only then lets it run (`Suspended::run`): a hello
+never arrives before its identity is held. The records lock covers only
+registration and that write. A process that is dropped instead ends without having
+run. If its creation time or its output cannot be read, the start has failed, and the
+process is terminated and waited for at most five seconds; the error preserves the
+original call and any termination or cleanup-wait failure.
 Executable paths are absolute and command-line quoting follows
 `CommandLineToArgvW`. A caller mixing supervisor starts with std process starts
 in the same process must serialize them: std inherits all inheritable handles.
 
 Spawned and InJob occur together, because the child is created inside the job,
-and Running follows; all three happen inside the spawn call. Ready
+and Running follows once its identity is held. Ready
 means the guardian handshake completed, or Running for a non-connecting child. A
 child of the role `shell` that connects is Ready only when it sends
 `shell.ready`, which means that its main window is on the screen: a handshake
@@ -337,11 +341,6 @@ a process of its own, with its own pid, start time and stdio file. Under `never`
 The loop ends when no child runs, none waits for its restart and none is left to
 start.
 
-Every start, the first one and each restart, waits while a dump is written, because
-the child would inherit an error mode without the flag against error reports for
-those milliseconds. The loop goes on meanwhile; `proc.startWaited` says how long a
-start waited ([crash-capture.md](crash-capture.md#limits)).
-
 The processes below a shell. Each start of a shell has a job of its own inside the
 one of the guardian (`src/tree.rs`). The processes that a shell starts, such as those
 of its web engine, can go on after its end, and then they can hold what the next
@@ -507,7 +506,7 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `guardian.panic`, `crash.capture`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
-`proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
+`proc.notRestarted`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
 `session.reported`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
@@ -518,8 +517,8 @@ mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events (`proc.*`) contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
-instance, call and OS error, and `proc.restarting`, `proc.notRestarted` and
-`proc.startWaited`, which are about an instance and not one of its processes,
+instance, call and OS error, and `proc.restarting` and `proc.notRestarted`,
+which are about an instance and not one of its processes,
 role, instance and their own fields. End events add `exitCode`, `exitCodeName`,
 `stdioLogPath` and `lastLogLines`, optional `endClass`, `dumpPath` and
 `noDumpReason` ([crash-capture.md](crash-capture.md#the-record)), and

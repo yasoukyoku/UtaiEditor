@@ -2,8 +2,8 @@
 use crate::{
     Options,
     crash::{
-        Channel, Crashes, End, Ending, ForAStart, Hang, Outside, Request, Requests, Say, Turn,
-        Turns, Uptime, Who, WriteDump, clear_sockets,
+        Channel, Crashes, End, Ending, Hang, Outside, Request, Requests, Say, Uptime, Who,
+        WriteDump, clear_sockets,
     },
     error_mode::Keeper,
     hang::Watched,
@@ -44,14 +44,10 @@ use utai_supervise::{
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How long a process that the guardian has ended may take to go, counted in looks. Then the guardian no longer waits for it.
 const NOT_ENDING: Duration = Duration::from_secs(10);
-/// How long a start waits for a dump to be over: longer than one dump of the server (`DUMP_LIMIT`, 8 s) or of a process
-/// that hangs (`DUMP_WAIT_MS` and a second) may take, but not than a series of them. Then the process is started all the
-/// same, and the pass over the error modes gives it the flag against error reports within half a second.
-const START_WAIT: Duration = Duration::from_secs(10);
-/// How often a start that waits looks whether that is over.
-const START_LOOK: Duration = Duration::from_millis(20);
 /// How long the next start of a shell waits for the processes that the last one left running to go.
 const LEFT_WAIT: Duration = Duration::from_secs(5);
+/// How often it looks whether they have gone.
+const LEFT_LOOK: Duration = Duration::from_millis(20);
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
     let params = params
@@ -541,10 +537,6 @@ struct Hooks {
     not_ending: Duration,
     /// How long a restart counts against the budget of its instance.
     restart_window: Duration,
-    /// The turns of the dumps, which a test can hold.
-    turns: Arc<Turns>,
-    /// How long a start waits for a dump to be over.
-    start_wait: Duration,
     end_left: EndLeft,
     /// How long the next start of a shell waits for what the last one left running.
     left_wait: Duration,
@@ -571,8 +563,6 @@ impl Default for Hooks {
             is_stopped: |process| process.stopped().ok().flatten(),
             not_ending: NOT_ENDING,
             restart_window: restart::WINDOW,
-            turns: Arc::default(),
-            start_wait: START_WAIT,
             end_left: |job| job.terminate(1),
             left_wait: LEFT_WAIT,
             looks: Arc::default(),
@@ -601,15 +591,12 @@ fn supervise(
     let temp = options.app_root.join("data").join("temp");
     let live = clear_sockets(&temp, shared);
     let folder = options.app_root.join("logs").join("crash");
-    let mut crashes = Crashes::new(folder, live.is_empty());
-    crashes.turns = hooks.turns;
-    let crashes = Arc::new(crashes);
+    let crashes = Arc::new(Crashes::new(folder, live.is_empty()));
     crashes.tidy(&|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code));
     // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
     let channel = Channel::start(&temp, &live, &crashes, &options.run, shared, &job);
     let outside = Outside::new(crashes.clone(), hooks.write_dump, hooks.dump_limit);
-    let plan_len = plan.len();
-    let mut instances = Instances::new(plan_len);
+    let mut instances = Instances::new(plan.len());
     instances.window = hooks.restart_window;
     let names = plan
         .iter()
@@ -633,11 +620,9 @@ fn supervise(
         end_hung: hooks.end_hung,
         is_stopped: hooks.is_stopped,
         not_ending: hooks.not_ending,
-        start_wait: hooks.start_wait,
         end_left: hooks.end_left,
         left_wait: hooks.left_wait,
         looks: hooks.looks,
-        starts: Starts::new(plan_len),
         begun: Instant::now(),
         looked: Duration::ZERO,
     };
@@ -680,59 +665,6 @@ struct Left {
     until: Duration,
 }
 
-/// What the loop knows of the starts that are due: which ones have had what comes before their turn, and since when one
-/// waits for a dump to be over.
-struct Starts {
-    /// For each place, whether its next start has had what comes before its turn.
-    prepared: Vec<bool>,
-    /// The place whose start waits, and since when.
-    waits: Option<(usize, Duration)>,
-}
-
-impl Starts {
-    fn new(places: usize) -> Self {
-        Self {
-            prepared: vec![false; places],
-            waits: None,
-        }
-    }
-
-    /// Whether the next start at this place still needs what comes before its turn. It needs it once, also when another
-    /// start goes first meanwhile.
-    fn prepare(&mut self, place: usize) -> bool {
-        !mem::replace(&mut self.prepared[place], true)
-    }
-
-    /// How long the start at this place has waited by `now`. Its wait begins when it is due; that of a start at another
-    /// place that was due before does not count.
-    fn waited(&mut self, place: usize, now: Duration) -> Duration {
-        let since = match self.waits {
-            Some((waits, since)) if waits == place => since,
-            _ => {
-                self.waits = Some((place, now));
-                now
-            }
-        };
-        now.saturating_sub(since)
-    }
-
-    /// The start at this place goes ahead. Its next start needs everything again.
-    fn started(&mut self, place: usize) {
-        self.prepared[place] = false;
-        self.waits = None;
-    }
-
-    /// No start is due.
-    fn none_due(&mut self) {
-        self.waits = None;
-    }
-
-    /// Whether a start waits for a dump to be over.
-    fn is_waiting(&self) -> bool {
-        self.waits.is_some()
-    }
-}
-
 /// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. The waiter
 /// of each child waits for its process and its output and tells the loop what it found. What the loop does itself holds up
 /// everything else meanwhile: it names the dumps of hangs, writes the crash records and trims their folder, ends a start
@@ -759,11 +691,9 @@ struct Supervision<'a> {
     end_hung: EndHung,
     is_stopped: IsStopped,
     not_ending: Duration,
-    start_wait: Duration,
     end_left: EndLeft,
     left_wait: Duration,
     looks: Arc<AtomicUsize>,
-    starts: Starts,
     /// The times that `instances` gets count from here.
     begun: Instant,
     /// When the last look began.
@@ -789,28 +719,14 @@ impl Supervision<'_> {
             // One time for both: what the first one moves is not due before the next turn, however long this one takes.
             let now = self.begun.elapsed();
             self.wait_for_what_is_left(now);
-            match self.instances.due(now) {
-                Some(place) => {
-                    // Once for each start, and before it takes the turn, which a dump would wait for meanwhile.
-                    if self.starts.prepare(place) {
-                        self.before_start(place);
-                    }
-                    if let Some(turn) = self.turn_for_a_start(place) {
-                        self.starts.started(place);
-                        self.start(place, turn);
-                    }
-                }
-                None => self.starts.none_due(),
+            if let Some(place) = self.instances.due(now) {
+                self.before_start(place);
+                self.start(place);
             }
             // Also right after the last end or a failed last start of this turn.
-            let Some(mut left) = self.instances.wait(self.begun.elapsed(), next_look) else {
+            let Some(left) = self.instances.wait(self.begun.elapsed(), next_look) else {
                 return;
             };
-            if self.starts.is_waiting() {
-                // A start that waits for a dump looks again soon, but not at once.
-                let look = next_look.saturating_sub(self.begun.elapsed());
-                left = START_LOOK.min(look);
-            }
             if let Ok(event) = events.recv_timeout(left) {
                 self.take(event);
             }
@@ -1063,7 +979,7 @@ impl Supervision<'_> {
                 return false;
             }
             if now < *until {
-                self.instances.postpone(*place, now + START_LOOK);
+                self.instances.postpone(*place, now + LEFT_LOOK);
                 return true;
             }
             let entry = &self.plan[*place].0;
@@ -1104,37 +1020,6 @@ impl Supervision<'_> {
         tell(self.shared, &self.children, place, messages);
     }
 
-    /// Whether this instance may start now: not while a dump is written, whose error mode the process would inherit
-    /// (docs/dev/crash-capture.md, "Limits"). `None`: it waits. Else the turn that it holds until its process is created, or
-    /// none if it starts without one, after its wait or because a dump that was left to its thread holds the turn. A start
-    /// that waited says how long.
-    fn turn_for_a_start(&mut self, place: usize) -> Option<Option<Turn>> {
-        let waited = self.starts.waited(place, self.begun.elapsed());
-        let (turn, reason) = match self.crashes.turns.for_a_start() {
-            ForAStart::Free(turn) => (Some(turn), None),
-            ForAStart::Taken if waited < self.start_wait => return None,
-            ForAStart::Taken => (None, Some("limit")),
-            ForAStart::LeftBehind => (None, Some("leftBehind")),
-        };
-        if waited.is_zero() && reason.is_none() {
-            return Some(turn);
-        }
-        let entry = &self.plan[place].0;
-        let mut fields = json!({"role": entry.role, "instance": entry.instance,
-            "waitedMs": waited.as_millis() as u64, "dumpOver": reason.is_none()});
-        let (level, msg) = match reason {
-            None => (Level::Info, "The start waited for a dump to be over."),
-            Some(reason) => {
-                fields["reason"] = reason.into();
-                let msg = "The child is started while a dump may be written, and may lack the error mode that keeps its crashes away from Windows Error Reporting.";
-                (Level::Warn, msg)
-            }
-        };
-        self.shared
-            .log(level, "proc.startWaited", msg, fields, None);
-        Some(turn)
-    }
-
     /// Grants a shell the access to the folder of its web engine, a walk of a whole folder.
     fn before_start(&self, place: usize) {
         let (entry, exe) = &self.plan[place];
@@ -1145,9 +1030,9 @@ impl Supervision<'_> {
         }
     }
 
-    fn start(&mut self, place: usize, turn: Option<Turn>) {
+    fn start(&mut self, place: usize) {
         let (entry, exe) = self.plan[place].clone();
-        let (options, shared, begun) = (self.options, self.shared, self.begun);
+        let (options, shared) = (self.options, self.shared);
         let parent = exe.parent().expect("checked before the first start");
         let channel = self
             .channel
@@ -1159,52 +1044,38 @@ impl Supervision<'_> {
             Ok(tree) => tree,
             Err(error) => return self.not_started(place, &entry, None, &error),
         };
-        let mut registered = None;
-        let mut started = begun.elapsed();
-        let spawned = self.job.spawn_registered(
-            &Spawn {
-                args: entry.args.iter().map(Into::into).collect(),
-                current_dir: options.app_root.clone(),
-                environment,
-                log_dir: options.app_root.join("logs"),
-                events_on_stdout: entry.stdout == Stdout::JsonLines,
-                role: entry.role.0.clone(),
-                instance: entry.instance.clone(),
-                run: options.run.to_string(),
-                exe,
-            },
-            tree.as_ref().map(|tree| &tree.job),
-            |process| {
-                #[cfg(test)]
-                if let Some(turn) = &turn {
-                    turn.created();
-                }
-                // The process is created, and still suspended: a dump may begin now.
-                drop(turn);
-                let record = Arc::new(Record::new(entry.clone(), process.clone(), uptime));
-                let mut fields = record.fields();
-                fields["crashChannel"] = record.server.is_some().into();
-                let mut records = shared
-                    .records
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                records.push(record.clone());
-                shared.log(
-                    Level::Info,
-                    "proc.started",
-                    "The child process started.",
-                    fields,
-                    None,
-                );
-                started = begun.elapsed();
-                registered = Some(record);
-            },
-        );
-        let child = match spawned {
-            Ok(child) => Arc::new(child),
-            Err(error) => return self.not_started(place, &entry, registered, &error),
+        let spec = Spawn {
+            args: entry.args.iter().map(Into::into).collect(),
+            current_dir: options.app_root.clone(),
+            environment,
+            log_dir: options.app_root.join("logs"),
+            events_on_stdout: entry.stdout == Stdout::JsonLines,
+            role: entry.role.0.clone(),
+            instance: entry.instance.clone(),
+            run: options.run.to_string(),
+            exe,
         };
-        let record = registered.expect("successful start registered its identity");
+        let inner = tree.as_ref().map(|tree| &tree.job);
+        let (child, suspended) = match self.job.create(&spec, inner) {
+            Ok((child, suspended)) => (Arc::new(child), suspended),
+            Err(error) => return self.not_started(place, &entry, None, &error),
+        };
+        let record = Arc::new(Record::new(entry.clone(), child.process.clone(), uptime));
+        let mut fields = record.fields();
+        fields["crashChannel"] = record.server.is_some().into();
+        // Before the process runs, so that its first word on the pipe finds its identity held.
+        let mut records = shared
+            .records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        records.push(record.clone());
+        let msg = "The child process started.";
+        shared.log(Level::Info, "proc.started", msg, fields, None);
+        drop(records);
+        let started = self.begun.elapsed();
+        if let Err(error) = suspended.run() {
+            return self.not_started(place, &entry, Some(record), &error);
+        }
         if let Err(error) = (self.start_waiter)(&child, &record, shared) {
             // Nobody would see its end.
             let error = record
@@ -2667,98 +2538,6 @@ mod tests {
         assert_eq!(child.all("guardian.failed"), [json!(null); 0]);
         assert!(!child.shared.failed.load(Ordering::Acquire));
         child.end();
-    }
-
-    #[test]
-    fn a_start_waits_while_a_dump_is_written_and_says_how_long() {
-        let turns = Arc::new(Turns::default());
-        // The server writes a dump.
-        let dump = turns.urgent(Duration::ZERO).unwrap();
-        let hooks = Hooks {
-            turns: turns.clone(),
-            ..Hooks::default()
-        };
-        let held = Instant::now();
-        let child = Supervised::start(hooks, "done\n");
-        until("the start does not wait", || {
-            (turns.starts_held_up() > 0).then_some(())
-        });
-        // The start waits at least from here on.
-        let waits = Instant::now();
-        // It looks again and again meanwhile.
-        until("the start does not look again", || {
-            (turns.starts_held_up() > 10).then_some(())
-        });
-        assert_eq!(child.all("proc.started"), [json!(null); 0]);
-        let at_least = waits.elapsed().as_millis() as u64;
-        drop(dump);
-        let waited = child.until("proc.startWaited");
-        let held = held.elapsed().as_millis() as u64;
-        let waited_ms = waited["waitedMs"].as_u64().unwrap();
-        assert!(
-            (at_least..=held).contains(&waited_ms),
-            "{waited_ms} of {at_least} to {held}"
-        );
-        assert_eq!(waited["dumpOver"], true);
-        assert_eq!(waited.get("reason"), None);
-        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
-        let events = child.events();
-        let at = |event| events.iter().position(|seen| seen == event).unwrap();
-        assert!(at("proc.startWaited") < at("proc.started"), "{events:?}");
-        let line = &child.all("proc.startWaited")[0];
-        assert_eq!(line["lvl"], "info");
-        // Its process was created while it held the turn.
-        assert_eq!(turns.created_while_held(), 1);
-        child.end();
-    }
-
-    #[test]
-    fn each_start_waits_from_when_it_was_due_and_is_prepared_once() {
-        let at = Duration::from_secs;
-        let mut starts = Starts::new(2);
-        assert!(starts.prepare(0));
-        assert!(!starts.prepare(0));
-        assert_eq!(starts.waited(0, at(1)), Duration::ZERO);
-        assert_eq!(starts.waited(0, at(4)), at(3));
-        // A restart becomes due first, and goes ahead after its own wait.
-        assert!(starts.prepare(1));
-        assert_eq!(starts.waited(1, at(5)), Duration::ZERO);
-        assert_eq!(starts.waited(1, at(7)), at(2));
-        assert!(starts.is_waiting());
-        starts.started(1);
-        assert!(!starts.is_waiting());
-        // The first one keeps what came before its turn, and waits anew.
-        assert!(!starts.prepare(0));
-        assert_eq!(starts.waited(0, at(8)), Duration::ZERO);
-        starts.none_due();
-        assert!(!starts.is_waiting());
-        starts.started(0);
-        // Its next start needs everything again.
-        assert!(starts.prepare(0));
-        assert!(starts.prepare(1));
-    }
-
-    #[test]
-    fn a_start_that_waited_in_vain_starts_all_the_same_and_says_so() {
-        let turns = Arc::new(Turns::default());
-        let dump = turns.urgent(Duration::ZERO).unwrap();
-        let hooks = Hooks {
-            turns: turns.clone(),
-            start_wait: Duration::from_millis(500),
-            ..Hooks::default()
-        };
-        let child = Supervised::start(hooks, "done\n");
-        let line = until("no start", || {
-            child.all("proc.startWaited").first().cloned()
-        });
-        assert_eq!(line["lvl"], "warn");
-        let fields = &line["f"];
-        assert!(fields["waitedMs"].as_u64().unwrap() >= 500);
-        assert_eq!(fields["dumpOver"], false);
-        assert_eq!(fields["reason"], "limit");
-        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
-        child.end();
-        drop(dump);
     }
 
     /// A process that a child started, held by the test. The child had printed its pid while it ran.

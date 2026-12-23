@@ -263,10 +263,11 @@ fn a_job_inside_another_one_ends_alone_and_what_its_processes_held_is_free_once_
             instance: "inner".into(),
             run: "0123456789abcdef0123456789abcdef".into(),
         };
-        let child = run
+        let (child, suspended) = run
             .job
-            .spawn_registered(&spec, Some(&inner), |_| {})
+            .create(&spec, Some(&inner))
             .expect("CreateProcessW with two jobs");
+        suspended.run().expect("ResumeThread");
         while !child
             .last_log_lines()
             .iter()

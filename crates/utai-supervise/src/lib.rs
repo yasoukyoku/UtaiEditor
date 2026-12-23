@@ -13,7 +13,7 @@ pub use exit::{
 pub use output::{DRAIN_GRACE, LAST_LINES, MAX_EVENT_BYTES, MAX_LINE_BYTES};
 pub use process::{
     Child, EndFailure, EndReport, ErrorModes, GIVEN_UP, Job, Member, MemberSkip, MemberSnapshot,
-    Process, RepairedErrorMode, Spawn, TargetError,
+    Process, RepairedErrorMode, Spawn, Suspended, TargetError,
 };
 pub use snapshot::{
     DumpChoice, DumpError, DumpKind, DumpReason, DumpSource, LIVE_DUMP_FROM_BYTES,

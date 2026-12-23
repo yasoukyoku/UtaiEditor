@@ -258,12 +258,7 @@ impl Job {
         if !in_job(&handle, self.handle.as_raw_handle())? {
             return Ok(None);
         }
-        let mode = error_mode(&handle)?;
-        if mode & SEM_NOGPFAULTERRORBOX != 0 {
-            return Ok(None);
-        }
-        set_error_mode(&handle, mode | SEM_NOGPFAULTERRORBOX)?;
-        Ok(Some(handle))
+        Ok(forbid_error_reports(&handle)?.then_some(handle))
     }
     /// Opens a running process of this job by its pid and its creation time. While the result is held, Windows gives the
     /// pid to no other process.
@@ -355,17 +350,18 @@ impl Job {
         }
         Ok(counts.ActiveProcesses == 0)
     }
+    /// Both steps of a start in one call, for tests. The guardian takes them one by one, with `create` and [`Suspended::run`].
     pub fn spawn(&self, spec: &Spawn) -> Result<Child> {
-        self.spawn_registered(spec, None, |_| {})
+        let (child, suspended) = self.create(spec, None)?;
+        suspended.run()?;
+        Ok(child)
     }
-    /// Register the held identity of a child that is in the job and has not run yet. `inner` is a job without a process: the
+    /// Creates a child that is in the job and does not run before [`Suspended::run`]. `inner` is a job without a process: the
     /// child and all that it starts are in it too, so it can end them alone. It then lies inside this one.
-    pub fn spawn_registered(
-        &self,
-        spec: &Spawn,
-        inner: Option<&Job>,
-        register: impl FnOnce(&Arc<Process>),
-    ) -> Result<Child> {
+    ///
+    /// Windows can read the whole program before this returns, which takes minutes from a slow drive. Calls on several
+    /// threads do not disturb each other: each child gets only its own three handles.
+    pub fn create(&self, spec: &Spawn, inner: Option<&Job>) -> Result<(Child, Suspended)> {
         let mut command = command_line(&spec.exe, &spec.args)?;
         let exe = wide(spec.exe.as_os_str())?;
         // SAFETY: Unnamed, not inheritable, reset by hand and not set: no pointer is passed.
@@ -460,7 +456,7 @@ impl Job {
                 ptr::null(),
                 ptr::null(),
                 1,
-                // Suspended only until `register` has run: the guardian admits a
+                // Suspended until the caller lets it run: the guardian admits a
                 // child's hello only for an identity it has registered.
                 CREATE_SUSPENDED
                     | CREATE_NO_WINDOW
@@ -485,6 +481,10 @@ impl Job {
         let process_handle = owned(info.hProcess, "CreateProcessW process handle")?;
         let thread_handle = owned(info.hThread, "CreateProcessW thread handle")
             .map_err(|error| cleanup_start(&process_handle, error))?;
+        // The child has the error mode that this process had at that moment, and while a dump
+        // is written that one can lack the flag. A failure is no reason not to start it: a
+        // pass over the job tries again, and says it if it fails too.
+        let _ = forbid_error_reports(&process_handle);
         let started = (|| {
             let creation_time = creation_time(&process_handle)?;
             output.start(File::from(out_read), 0)?;
@@ -500,37 +500,45 @@ impl Job {
             pid: info.dwProcessId,
             creation_time,
         });
-        if let Err(payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| register(&process)))
-        {
-            // The child is still suspended: end it before the panic goes on.
-            let _ = cleanup_start(
-                &process.handle,
-                Error {
-                    call: "registration callback",
-                    os_error: 0,
-                    cleanup: vec![],
-                },
-            );
-            std::panic::resume_unwind(payload);
-        }
-        let resumed = (|| {
-            // SAFETY: This is the primary thread returned by our suspended creation.
-            if unsafe { ResumeThread(thread_handle.as_raw_handle()) } == u32::MAX {
-                return Err(Error::last("ResumeThread"));
-            }
-            Ok(())
-        })();
-        if let Err(error) = resumed {
-            return Err(cleanup_start(&process.handle, error));
-        }
-        Ok(Child {
+        let suspended = Suspended {
+            process: process.clone(),
+            thread: thread_handle,
+            runs: false,
+        };
+        let child = Child {
             process,
             output,
             role: spec.role.clone(),
             instance: spec.instance.clone(),
             give_up,
-        })
+        };
+        Ok((child, suspended))
+    }
+}
+/// A process that has been created and has not run yet. If this is dropped, the process ends without having run.
+pub struct Suspended {
+    process: Arc<Process>,
+    /// Its only thread.
+    thread: OwnedHandle,
+    runs: bool,
+}
+impl Suspended {
+    /// Lets the process run. If that fails, the process ends.
+    pub fn run(mut self) -> Result<()> {
+        // SAFETY: This is the primary thread returned by our suspended creation.
+        if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
+            return Err(Error::last("ResumeThread"));
+        }
+        self.runs = true;
+        Ok(())
+    }
+}
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        if !self.runs {
+            // It fails only for a process that has ended already.
+            let _ = self.process.terminate(1);
+        }
     }
 }
 /// A value without which a member cannot be listed; without it, the member is recorded as skipped.
@@ -966,6 +974,15 @@ fn set_error_mode(handle: &OwnedHandle, mode: u32) -> Result<()> {
         )
     };
     succeeded(status, "NtSetInformationProcess error mode")
+}
+/// Adds `SEM_NOGPFAULTERRORBOX` to the error mode if it is missing, and gives whether it was.
+fn forbid_error_reports(handle: &OwnedHandle) -> Result<bool> {
+    let mode = error_mode(handle)?;
+    let is_missing = mode & SEM_NOGPFAULTERRORBOX == 0;
+    if is_missing {
+        set_error_mode(handle, mode | SEM_NOGPFAULTERRORBOX)?;
+    }
+    Ok(is_missing)
 }
 fn succeeded(status: NTSTATUS, call: &'static str) -> Result<()> {
     if status >= 0 {
@@ -1587,10 +1604,114 @@ mod tests {
         drop((child, job));
         let _ = std::fs::remove_dir_all(&folder);
     }
+    /// This test program again, in a test that only waits.
+    fn waiting_child(folder: &Path) -> Spawn {
+        std::fs::create_dir_all(folder).unwrap();
+        Spawn {
+            exe: std::env::current_exe().unwrap(),
+            args: [
+                "--exact",
+                "process::tests::waits_as_a_child",
+                "--ignored",
+                "--nocapture",
+            ]
+            .map(Into::into)
+            .into(),
+            current_dir: folder.into(),
+            environment: Environment::default(),
+            log_dir: folder.into(),
+            role: "test".into(),
+            instance: "child".into(),
+            run: "0123456789abcdef0123456789abcdef".into(),
+            events_on_stdout: false,
+        }
+    }
+    #[test]
+    fn a_child_runs_only_once_it_is_let_and_never_if_its_start_is_dropped() {
+        let folder = std::env::temp_dir().join(format!("supervise create {}", std::process::id()));
+        let spec = waiting_child(&folder);
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (child, suspended) = job.create(&spec, None).unwrap();
+        assert!(job.ids().unwrap().contains(&child.process.pid));
+        assert_eq!(child.process.stopped(), Ok(Some(Stopped::Suspended)));
+        assert!(child.last_log_lines().is_empty());
+        suspended.run().unwrap();
+        while child.last_log_lines().is_empty() {
+            assert!(Instant::now() < deadline, "the child does not run");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let (dropped, suspended) = job.create(&spec, None).unwrap();
+        drop(suspended);
+        assert!(dropped.process.wait_until(deadline).unwrap());
+        let end = dropped.wait(|_| false).unwrap();
+        assert_eq!(end.exit_code, 1);
+        // Its first line comes before everything else that it does.
+        assert!(end.last_log_lines.is_empty(), "{:?}", end.last_log_lines);
+        assert!(child.process.is_running().unwrap());
+        drop(job);
+        assert!(child.process.wait_until(deadline).unwrap());
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    #[test]
+    fn a_child_does_not_get_the_handles_of_another_one_that_is_being_created() {
+        let folder = std::env::temp_dir().join(format!("supervise handles {}", std::process::id()));
+        let spec = waiting_child(&folder);
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        // What the other creation has open: the end to write can be inherited.
+        let (read, write) = pipe().unwrap();
+        let child = job.spawn(&spec).unwrap();
+        drop(write);
+        // Nobody can write any more, so the pipe ends, unless the child has the end to write too.
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tell.send(io::Read::read(&mut File::from(read), &mut [0]).ok());
+        });
+        let end = told.recv_timeout(Duration::from_secs(20));
+        let runs = child.process.is_running();
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(child.process.wait_until(deadline).unwrap());
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!((end, runs), (Ok(Some(0)), Ok(true)));
+    }
+    /// For a test that changes the error mode of this program, which the others see too.
+    static OWN_MODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn a_child_has_the_flag_against_error_reports_before_it_runs_also_if_its_parent_lacks_it() {
+        let folder = std::env::temp_dir().join(format!("supervise flag {}", std::process::id()));
+        let spec = waiting_child(&folder);
+        let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
+        let this = this_process();
+        let alone = OWN_MODE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = error_mode(&this).unwrap();
+        let without = before & !SEM_NOGPFAULTERRORBOX;
+        set_error_mode(&this, without).unwrap();
+        // As while a dump is written.
+        let created = job.create(&spec, None);
+        set_error_mode(&this, before).unwrap();
+        drop(alone);
+        let (child, suspended) = created.unwrap();
+        let mode = error_mode(&child.process.handle);
+        drop(suspended);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(child.process.wait_until(deadline).unwrap());
+        drop(child);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(mode, Ok(without | SEM_NOGPFAULTERRORBOX));
+    }
     #[test]
     fn a_process_outside_the_job_keeps_its_error_mode() {
         let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
         let this = this_process();
+        let _alone = OWN_MODE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = error_mode(&this).unwrap();
         let without = before & !SEM_NOGPFAULTERRORBOX;
         set_error_mode(&this, without).unwrap();

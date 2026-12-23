@@ -85,26 +85,10 @@ struct State {
     /// woke up to look whether it was still wanted.
     #[cfg(test)]
     waits: usize,
-    /// How often a start found the turn taken.
-    #[cfg(test)]
-    starts_held_up: usize,
-    /// How many processes were created while their start held the turn.
-    #[cfg(test)]
-    created_while_held: usize,
 }
 
 /// Dropping it ends the turn.
 pub struct Turn(Arc<Turns>);
-
-/// What the start of a process finds when it asks for the turn.
-pub enum ForAStart {
-    /// No dump is written until this is dropped.
-    Free(Turn),
-    /// A dump is being written, or the server waits for its turn.
-    Taken,
-    /// The dump that has the turn was given up and left to its thread, which may never give it back.
-    LeftBehind,
-}
 
 impl Turns {
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -173,38 +157,6 @@ impl Turns {
         Ok(Turn(self.clone()))
     }
 
-    /// For the start of a process, without waiting: only while no dump is written and the server does not wait. While Windows
-    /// writes a dump, the error mode of the guardian lacks `SEM_NOGPFAULTERRORBOX` for some milliseconds, and a process that
-    /// is created then inherits that mode. The start holds the turn until its process is created; a dump that comes meanwhile
-    /// waits that long.
-    pub fn for_a_start(self: &Arc<Self>) -> ForAStart {
-        let mut state = self.lock();
-        if state.left_behind {
-            return ForAStart::LeftBehind;
-        }
-        if state.taken || state.is_urgent {
-            #[cfg(test)]
-            {
-                state.starts_held_up += 1;
-            }
-            return ForAStart::Taken;
-        }
-        state.taken = true;
-        ForAStart::Free(Turn(self.clone()))
-    }
-
-    /// How often a start found the turn taken.
-    #[cfg(test)]
-    pub fn starts_held_up(&self) -> usize {
-        self.lock().starts_held_up
-    }
-
-    /// How many processes were created while their start held the turn.
-    #[cfg(test)]
-    pub fn created_while_held(&self) -> usize {
-        self.lock().created_while_held
-    }
-
     /// Asks the dump of a process that hangs to stop because its limit is over, and wakes it if it waits for its turn. The
     /// result is whether it has not had its turn, so that it never began.
     pub fn stop_at_limit(&self, stop: &Stop) -> bool {
@@ -234,14 +186,6 @@ impl Turns {
     #[cfg(test)]
     pub fn waits(&self) -> usize {
         self.lock().waits
-    }
-}
-
-impl Turn {
-    /// Notes that the process of the start that holds this turn has been created.
-    #[cfg(test)]
-    pub fn created(&self) {
-        self.0.lock().created_while_held += 1;
     }
 }
 
@@ -347,44 +291,6 @@ mod tests {
         assert!(stop.is_late());
         assert_eq!(tells.recv_timeout(LONG).unwrap(), Some(NoTurn::Late));
         drop(other);
-    }
-
-    #[test]
-    fn a_start_takes_the_turn_only_while_no_dump_is_written_and_the_dumps_wait_for_it() {
-        let turns = Arc::new(Turns::default());
-        let is = |found: ForAStart| match found {
-            ForAStart::Free(_) => "free",
-            ForAStart::Taken => "taken",
-            ForAStart::LeftBehind => "leftBehind",
-        };
-        // The server writes a dump.
-        let dump = turns.urgent(Duration::ZERO).unwrap();
-        assert_eq!(is(turns.for_a_start()), "taken");
-        drop(dump);
-        // So does the thread of a process that hangs.
-        let stop = Arc::new(Stop::default());
-        let dump = turns.patient(&stop).unwrap();
-        assert_eq!(is(turns.for_a_start()), "taken");
-        drop(dump);
-        let ForAStart::Free(start) = turns.for_a_start() else {
-            panic!("nobody writes a dump");
-        };
-        assert_eq!(is(turns.for_a_start()), "taken");
-        // A dump waits until the process is created.
-        let (told, tells) = mpsc::channel();
-        thread::spawn({
-            let turns = turns.clone();
-            move || told.send(turns.urgent(LONG).is_ok())
-        });
-        assert!(tells.recv_timeout(SHORT).is_err());
-        drop(start);
-        assert!(tells.recv_timeout(LONG).unwrap());
-        // A dump that was left behind with the turn may never give it back.
-        let dump = turns.patient(&stop).unwrap();
-        turns.left_behind(&stop);
-        assert_eq!(is(turns.for_a_start()), "leftBehind");
-        drop(dump);
-        assert_eq!(is(turns.for_a_start()), "free");
     }
 
     #[test]
