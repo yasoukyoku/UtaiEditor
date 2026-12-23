@@ -52,6 +52,7 @@ Layout
 
    The launcher sits outside the versioned program folders. ADR-0018 defines the launcher and the contents of `app/`.
 
+1a. The data root also has `recovery/`, with the command journal (ADR-0007 item 10d). (settled on 2026-12-23)
 2. The portable zip runs where it is unpacked. The optional installer also defaults to a location off the system drive.
 3. A copy of the whole app root on another drive starts without changes when the data root still meets the path constraints of item 7; otherwise the app shows the rule as item 8 describes (gate 4 of ADR-0015).
 
@@ -72,6 +73,7 @@ Storage layer (all disk access goes through it)
 10. Reads have three outcomes: ok, absent, unreadable.
 11. After a failed read the file is never written back over. A bad file is quarantined.
 12. Writes are atomic: write a temporary file, fsync, rename.
+12a. The command journal is appended to and flushed, not replaced for each command; ADR-0007 items 10a to 10d say how, and when an unfinished append at its end is cut off, which is not writing back after a failed read (item 11). Starting it anew is an atomic write. (settled on 2026-12-23)
 13. A recursive delete first confirms an ownership marker. Deletes never follow directory junctions.
 14. Every name we generate passes a Windows reserved-name check.
 15. Models load from bytes or through wide-character APIs, so CJK paths work.

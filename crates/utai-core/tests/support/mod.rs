@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(dead_code)]
+mod peers;
+pub use peers::*;
 use std::{
-    collections::VecDeque,
     fs,
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
@@ -14,11 +15,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use utai_ipc::{
-    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, Id, RpcError, RunId, SendWait,
-    envelope,
-    pipe::{self, PipeListener, PipeName, PipeSuffix},
-};
+use utai_ipc::{Connection, ConnectionEvent, RunId};
 use utai_protocol::{constants::*, methods::*, types::*};
 use utai_stand_in_audio::{Handle, Options};
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
@@ -201,7 +198,10 @@ pub fn clean_command(exe: impl AsRef<std::ffi::OsStr>) -> Command {
         .stderr(Stdio::null());
     command
 }
+/// Its data root is `data` in this folder, which is made here, because core does not make it.
 pub fn core_command(run: &RunId, folder: &Path, diag: bool) -> Command {
+    let data = folder.join("data");
+    fs::create_dir_all(&data).unwrap();
     let mut command = clean_command(env!("CARGO_BIN_EXE_utai-core"));
     command
         .env("UTAI_RUN_ID", run.as_str())
@@ -220,6 +220,7 @@ pub fn core_command(run: &RunId, folder: &Path, diag: bool) -> Command {
             format!("{PIPE_PREFIX}{run}-{PIPE_AUDIO_SUFFIX}"),
         )
         .env("UTAI_APP_ROOT", folder)
+        .env("UTAI_DATA_ROOT", data)
         .env("UTAI_LOG_DIR", folder.join("logs"));
     if diag {
         command.env("UTAI_DIAG", "1");
@@ -264,61 +265,19 @@ impl Fixture {
         let watchdog = Watchdog::new();
         let run = RunId::generate().unwrap();
         let folder = Folder::new(&run, &watchdog);
-        let mut listener = PipeListener::new(
-            PipeName::new(&run, PipeSuffix::Guardian),
-            "guardian",
-            Some("core"),
-        )
-        .unwrap();
+        let listener = Guardian::listen(&run);
         let audio = audio.map(|options| utai_stand_in_audio::start(run.clone(), options).unwrap());
         let mut command = core_command(&run, &folder.0, diag);
         change(&mut command, &folder.0);
         let core = watchdog.spawn(&mut command);
-        let stream = listener
-            .accept(Some(Instant::now() + Duration::from_secs(5)))
-            .unwrap()
-            .expect("core guardian connect deadline");
-        let mut hello = utai_core::platform::hello("guardian").unwrap();
-        hello.role = Role("guardian".into());
-        let captured = Arc::new(Mutex::new(None));
-        let checked = captured.clone();
-        let guardian = Arc::new(
-            Connection::server(
-                stream,
-                hello,
-                [],
-                Some("core"),
-                run.clone(),
-                move |hello, _| {
-                    *checked.lock().unwrap() = Some(hello.clone());
-                    Ok(())
-                },
-                ConnectionOptions::default(),
-            )
-            .unwrap(),
-        );
-        guardian
-            .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
-            .unwrap();
-        let guardian_ready_at = Instant::now();
-        let core_hello = captured.lock().unwrap().clone().unwrap();
-        let (send, guardian_events) = mpsc::channel();
-        let receiving = guardian.clone();
-        thread::spawn(move || {
-            while let Some(event) = receiving.next_event(None) {
-                let ended = matches!(event, ConnectionEvent::Ended(_));
-                if send.send(event).is_err() || ended {
-                    break;
-                }
-            }
-        });
+        let guardian = Guardian::accept(listener, &run);
         Self {
             run,
             core,
-            guardian,
-            guardian_events,
-            core_hello,
-            guardian_ready_at,
+            guardian: guardian.connection,
+            guardian_events: guardian.events,
+            core_hello: guardian.core_hello,
+            guardian_ready_at: Instant::now(),
             audio,
             folder,
             watchdog,
@@ -406,33 +365,11 @@ impl Fixture {
     /// Shuts core down, which must say that it is done and end with this code.
     pub fn shutdown_with(&self, code: i32) {
         let until = Instant::now() + Duration::from_secs(4);
-        self.guardian
-            .sender()
-            .send_notification::<SessionShutdownMethod>(
-                &Shutdown {
-                    reason: "test".into(),
-                    deadline_ms: 3000,
-                },
-                SendWait::NoWait,
-            )
-            .unwrap();
-        let mut done = false;
-        while let Ok(event) = self
-            .guardian_events
-            .recv_timeout(until.saturating_duration_since(Instant::now()))
-        {
-            match event {
-                ConnectionEvent::Event(Event::Message(Envelope::Notification {
-                    method, ..
-                })) if method == SESSION_DONE => {
-                    done = true;
-                    break;
-                }
-                ConnectionEvent::Ended(_) => break,
-                _ => {}
-            }
-        }
-        assert!(done, "session.done deadline");
+        send_shutdown(&self.guardian, 3000);
+        assert!(
+            is_done(&self.guardian_events, until),
+            "session.done deadline"
+        );
         assert_eq!(self.core.wait_until(until).code(), Some(code));
     }
 }
@@ -443,156 +380,5 @@ impl Drop for Fixture {
         if let Some(audio) = self.audio.as_mut() {
             audio.stop();
         }
-    }
-}
-
-pub fn command(op: &str, target: Option<&str>, fields: serde_json::Value) -> DocCommand {
-    DocCommand {
-        op: op.into(),
-        target_id: target.map(str::to_owned),
-        fields: serde_json::from_value(fields).unwrap(),
-    }
-}
-
-pub struct Client {
-    pub connection: Arc<Connection>,
-    pub events: mpsc::Receiver<ConnectionEvent>,
-    pub saved: VecDeque<Envelope>,
-}
-impl Client {
-    pub fn connect(run: &RunId, role: &str, pid: Option<u32>) -> Result<Self, utai_ipc::SendError> {
-        Self::connect_with_limit(run, role, pid, MAX_MESSAGE_BYTES as u32)
-    }
-    pub fn connect_with_limit(
-        run: &RunId,
-        role: &str,
-        pid: Option<u32>,
-        limit: u32,
-    ) -> Result<Self, utai_ipc::SendError> {
-        let stream = pipe::connect(
-            &PipeName::new(run, PipeSuffix::Core),
-            role,
-            Some("core"),
-            Some(Instant::now() + Duration::from_secs(5)),
-        )
-        .unwrap();
-        let mut hello = utai_core::platform::hello("client").unwrap();
-        hello.role = Role(role.into());
-        hello.max_message_bytes = limit;
-        if let Some(pid) = pid {
-            hello.pid = pid;
-        }
-        let connection = Arc::new(
-            Connection::client(
-                stream,
-                hello,
-                [],
-                Some("core"),
-                Some(run.clone()),
-                ConnectionOptions::default(),
-            )
-            .unwrap(),
-        );
-        if let Err(error) = connection.wait_ready(Some(Instant::now() + Duration::from_secs(6))) {
-            connection.close(Duration::from_secs(1));
-            return Err(error);
-        }
-        let (send, events) = mpsc::channel();
-        let receiving = connection.clone();
-        thread::spawn(move || {
-            while let Some(event) = receiving.next_event(None) {
-                let ended = matches!(event, ConnectionEvent::Ended(_));
-                if send.send(event).is_err() || ended {
-                    break;
-                }
-            }
-        });
-        Ok(Self {
-            connection,
-            events,
-            saved: VecDeque::new(),
-        })
-    }
-    pub fn send<M: Method>(&self, params: &M::Params) -> Id {
-        let sender = self.connection.sender();
-        let id = sender.allocate_request_id().unwrap();
-        sender
-            .send_request::<M>(id.clone(), params, SendWait::NoWait)
-            .unwrap();
-        id
-    }
-    pub fn answer(&mut self, id: &Id, seconds: u64) -> Envelope {
-        self.find(seconds,|m|matches!(m,Envelope::Response{id:reply,..}|Envelope::Error{id:Some(reply),..} if reply==id))
-    }
-    pub fn call<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, RpcError> {
-        let id = self.send::<M>(params);
-        let answer = self.answer(&id, 5);
-        match answer {
-            Envelope::Error { error, .. } => Err(error),
-            _ => Ok(envelope::typed_result::<M>(&answer, "shell").unwrap()),
-        }
-    }
-    pub fn notice<M: Method>(&mut self, seconds: u64) -> M::Params {
-        self.notice_until::<M>(Instant::now() + Duration::from_secs(seconds))
-    }
-    pub fn notice_until<M: Method>(&mut self, until: Instant) -> M::Params {
-        envelope::typed_params::<M>(
-            &self.find_until(
-                until,
-                |m| matches!(m,Envelope::Notification{method,..} if method==M::NAME),
-            ),
-            "shell",
-        )
-        .unwrap()
-    }
-    pub fn find(&mut self, seconds: u64, predicate: impl Fn(&Envelope) -> bool) -> Envelope {
-        self.find_until(Instant::now() + Duration::from_secs(seconds), predicate)
-    }
-    pub fn find_until(
-        &mut self,
-        until: Instant,
-        predicate: impl Fn(&Envelope) -> bool,
-    ) -> Envelope {
-        loop {
-            assert!(Instant::now() < until, "client overall deadline");
-            if let Some(index) = self.saved.iter().position(&predicate) {
-                return self.saved.remove(index).unwrap();
-            }
-            match self
-                .events
-                .recv_timeout(until.saturating_duration_since(Instant::now()))
-            {
-                Ok(ConnectionEvent::Event(Event::Message(message))) => {
-                    if predicate(&message) {
-                        return message;
-                    }
-                    self.saved.push_back(message);
-                }
-                Ok(ConnectionEvent::Ready(_)) => {}
-                other => panic!("client event deadline or unexpected event: {other:?}"),
-            }
-        }
-    }
-    pub fn terminal(&mut self, task: &str) -> Task {
-        let until = Instant::now() + Duration::from_secs(10);
-        loop {
-            let updated = self.notice_until::<TaskUpdatedMethod>(until);
-            if updated.task.task_id == task && updated.task.state != TaskState::Running {
-                return updated.task;
-            }
-        }
-    }
-}
-impl Drop for Client {
-    fn drop(&mut self) {
-        self.connection.close(Duration::ZERO);
-    }
-}
-
-pub fn wait_until(mut predicate: impl FnMut() -> bool, seconds: u64) {
-    let until = Instant::now() + Duration::from_secs(seconds);
-    while !predicate() {
-        assert!(Instant::now() < until, "condition deadline");
-        thread::sleep(Duration::from_millis(10));
     }
 }

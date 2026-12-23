@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::journal::{
-    format::{GROUP_BYTES, read as read_journal},
+    format::{GROUP_BYTES, SetAside, read as read_journal},
     store::Store,
     thread::GROWTH,
 };
@@ -23,15 +23,15 @@ use utai_storage::{Failure, Waited};
 
 const RUN: &str = "0123456789abcdef0123456789abcdef";
 const OTHER_RUN: &str = "ffffffffffffffffffffffffffffffff";
-const DISK_FULL: i32 = 112;
+pub(crate) const DISK_FULL: i32 = 112;
 const MAPPED: i32 = 1224;
 /// Much longer than any step takes, and much shorter than the limit of a test run.
-const DEADLINE: Duration = Duration::from_secs(20);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(20);
 
 /// A data root of its own for each test, with the log of the thread in it.
-struct Root(PathBuf);
+pub(crate) struct Root(pub PathBuf);
 impl Root {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         loop {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -48,13 +48,13 @@ impl Root {
             }
         }
     }
-    fn journal(&self) -> PathBuf {
+    pub fn journal(&self) -> PathBuf {
         self.0.join(r"recovery\document.utai-journal")
     }
     fn kept(&self) -> PathBuf {
         self.0.join(r"recovery\document.utai-journal.kept-1")
     }
-    fn read(&self) -> Vec<u8> {
+    pub fn read(&self) -> Vec<u8> {
         fs::read(self.journal()).unwrap()
     }
     /// Without the lock.
@@ -67,12 +67,12 @@ impl Root {
         assert_eq!(names.pop().as_deref(), Some("lock"));
         names
     }
-    fn header(&self) -> Value {
+    pub fn header(&self) -> Value {
         let text = String::from_utf8(self.read()).unwrap();
         serde_json::from_str(&text.lines().next().unwrap()[9..]).unwrap()
     }
     /// The fields of each line of the log with this event.
-    fn logged(&self, event: &str) -> Vec<Value> {
+    pub fn logged(&self, event: &str) -> Vec<Value> {
         let mut fields = vec![];
         for file in fs::read_dir(self.0.join("logs")).unwrap() {
             let text = fs::read_to_string(file.unwrap().path()).unwrap();
@@ -97,7 +97,7 @@ impl Root {
         Thread { jobs, answers }
     }
     /// The document that a core of another run finds.
-    fn document(&self) -> Document {
+    pub fn document(&self) -> Document {
         let thread = self.start(OTHER_RUN);
         let document = thread.open().unwrap();
         thread.end();
@@ -196,40 +196,40 @@ type Meanwhile = Box<dyn FnOnce(&Path) + Send>;
 
 /// What goes wrong with the files, and when.
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
     /// The next append writes so many bytes of the record and fails.
-    append_fails_after: Option<usize>,
+    pub append_fails_after: Option<usize>,
     /// So many cuts fail and leave the file as it is, and so many flushes without anything to write.
-    cuts_fail: u32,
+    pub cuts_fail: u32,
     flushes_fail: u32,
-    meanwhile: Option<Meanwhile>,
+    pub meanwhile: Option<Meanwhile>,
     /// The next append says that it begins and waits until the test drops its end.
-    append_waits: Option<Gate>,
+    pub append_waits: Option<Gate>,
     /// What happens right before the next starts anew, the first of them for the next one.
     before_starts: VecDeque<Box<dyn FnOnce() + Send>>,
     claims: u32,
 }
-struct Gate {
+pub(crate) struct Gate {
     begun: Sender<()>,
     go_on: Receiver<()>,
 }
 impl Gate {
     /// The gate, what tells that a call stands before it, and what opens it.
-    fn new() -> (Self, Receiver<()>, Sender<()>) {
+    pub fn new() -> (Self, Receiver<()>, Sender<()>) {
         let (begun, stands) = mpsc::channel();
         let (open, go_on) = mpsc::channel();
         (Self { begun, go_on }, stands, open)
     }
-    fn pass(self) {
+    pub fn pass(self) {
         self.begun.send(()).unwrap();
         let _ = self.go_on.recv_timeout(DEADLINE);
     }
 }
 
 /// The real files, with a disk that follows the script.
-struct Disk(Files, Arc<Mutex<Script>>);
+pub(crate) struct Disk(Files, Arc<Mutex<Script>>);
 impl Disk {
-    fn new(root: &Root) -> (Self, Arc<Mutex<Script>>) {
+    pub fn new(root: &Root) -> (Self, Arc<Mutex<Script>>) {
         let script = Arc::<Mutex<Script>>::default();
         (Self(Files::new(root.0.clone()), script.clone()), script)
     }
@@ -320,7 +320,7 @@ impl Store for Disk {
 }
 
 /// Waits for something that the thread does without an answer.
-fn until(done: impl Fn() -> bool) {
+pub(crate) fn until(done: impl Fn() -> bool) {
     let deadline = Instant::now() + DEADLINE;
     while !done() {
         assert!(Instant::now() < deadline, "it never happened");
@@ -510,7 +510,7 @@ fn header_end(journal: &[u8]) -> usize {
     journal.iter().position(|byte| *byte == b'\n').unwrap() + 1
 }
 /// Appends a change behind what the journal has.
-fn another_core_goes_on(path: &Path) {
+pub(crate) fn another_core_goes_on(path: &Path) {
     let mut other = Editor(read_journal(File::open(path).unwrap()).unwrap().document);
     let group = other.group(&[gain(-7.0)]);
     let mut file = OpenOptions::new().append(true).open(path).unwrap();

@@ -55,6 +55,10 @@ External formats (as of 2026-12):
 8. Autosave is a command journal that core appends to. No process serialises the whole project on a UI thread.
 9. If core dies, a new core replays the journal and recovers the document up to the last recorded command (ADR-0002).
 10. A failed journal write is reported to the user. It is never swallowed (ADR-0013).
+10a. A command is recorded when it is written to the journal and the journal is flushed to durable storage. Commands that wait for a flush share the next one. A command that cannot be recorded is not applied, and its sender gets a coded error. (settled on 2026-12-23)
+10b. The journal is a file of lines, each with a checksum. Its first line names the format version, the document and its revision. Then come the commands that make the document as it was when the journal was started, then one record for each flush. Commands are recorded with the ids and defaults that core filled in. A record is written only after the one before it is durable. (settled on 2026-12-23)
+10c. What follows the last whole record without a line end is an append that never finished. It was never confirmed; it is cut off, and core goes on in the same file. Any other record that cannot be read or replayed is damage: the file is kept under another name, and the document is restored up to that record. If the damage lies in the part that makes the document as it was when the journal was started, nothing is restored and the file stays as it is. (settled on 2026-12-23)
+10d. The journal lies in `recovery/` in the data root (ADR-0014), and one core at a time holds it. It is started anew, atomically, when it has grown by more than a set size and by more than the document it began with. Until projects can be saved, UtaiEditor opens with the document of the journal. If the journal is held, unreadable, damaged at its beginning or of a newer format when core opens it, there is no document, and the error says why. Core never leaves out a recorded command and never puts an empty document in the place of the journal by itself. If a running core finds that the file has less of its document than it has recorded, or is damaged, it keeps that file under another name and goes on in a new one with the document that it has. (settled on 2026-12-23)
 
 ### Project file format
 
@@ -117,7 +121,7 @@ Risks and how we watch them:
 - Rounding drift between subsystems. Test that playback, export and UTAU note planning map the same tick to the same frame, whatever the device rate.
 - Migration bugs. Keep a sample file for every format version and test that each one loads.
 - Silent loss on export. Under the export policy, test that every lossy transformation appears in the export report.
-- Journal growth. Measure journal size on long sessions; the compaction policy is an open question.
+- Journal growth. Measure journal size on long sessions; item 10d says when it is started anew.
 
 ## Alternatives considered
 
@@ -139,7 +143,7 @@ Risks and how we watch them:
 - MIDI files with another resolution (for example 960 ticks per quarter note) need rescaling on import. The rule, and how its losses are reported, is not settled.
 - MIDI import: how a Time Signature event that does not fall on a bar line is handled (snap, insert a partial bar, or refuse), and how this appears in the import report.
 - Project container: a single archive, a folder, or a container that can be read in place by offset.
-- Command journal: checkpoint or compaction cadence, its relation to the saved project file, and where it is stored.
+- Command journal: its relation to the saved project file.
 - Undo scopes: which scopes exist, and which actions are undoable. v2 treated a render as a commit and kept viewport and playhead out of undo.
 - The fields of a track-kind descriptor. The research lists content schema, editor, renderer, validation, polyphony policy, clipboard and split rules, controller lane kinds and default mix routing as candidates.
 - UST option A, if classic UTAU does not accept `+` (item 30): how an export is aimed at classic UTAU rather than OpenUtau (for example a target choice in the export dialog), the vowel-continuation rule for each voicebank type (CV, VCV, CVVC, VCCV), and what happens when no suitable alias exists.
@@ -148,4 +152,3 @@ Risks and how we watch them:
 - When the UI for editing tempo changes ships. The research suggested it can follow the data model later.
 - Where a lyric's language is stored: per part, per note, or a part default with a per-note override. The design in `docs/design` shows one lyric language for the part being edited; the glyph rule of ADR-0016 item 20 holds whichever is chosen.
 - Notes on audio tracks and the reference selection. An audio track whose notes are extracted from its audio is eligible as a reference track in the piano roll (ADR-0022 item 3; the extraction itself is open in ADR-0004), and the approved design (`docs/design`) keeps each editor's choice of reference tracks in the project. Open: how an audio track holds such notes and how its track kind declares that it may hold them, since core never infers a track's kind from whether it holds notes (item 20; see the question on descriptor fields above), and which view state the project file keeps, given that layouts, including detached windows, are user configuration (ADR-0015 item 4).
-- Command journal: the record format and a torn tail. Items 8 to 10 set appending, replay and the report of a failed write, and ADR-0014 item 11 forbids writing back over a file after a failed read and quarantines a bad file. Not set: the record format (framing, a checksum per record, a format version), and what happens to a last record that a kill left half-written. Candidates for that tail: (a) treat it as a command that was never committed (what counts as committed is open in ADR-0002), cut it off and keep appending, which may count as writing back after a failed read under ADR-0014 item 11; (b) leave the file as it is, quarantine it, and continue in a new journal that starts with its valid records. The prototype phase builds both and kills core while it writes.

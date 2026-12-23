@@ -2,6 +2,8 @@
 use crate::{
     config::Config,
     crash,
+    document::{self, Asker, Change, Export, Open, Request, State, WAIT_LIMIT},
+    journal::{self, Job},
     links::{self, Control},
     logs, platform,
     settings::Settings,
@@ -51,6 +53,8 @@ pub(crate) enum Input {
     Failure(Box<ErrorObject>),
     /// The answer of the log thread to a request of a session.
     Log(u64, Id, Box<logs::Answer>),
+    /// What the journal thread says to the job before.
+    Journal(Box<journal::Answer>),
 }
 type Admission = Arc<Mutex<Option<(Hello, bool)>>>;
 pub(crate) struct Session {
@@ -82,6 +86,13 @@ struct Pending {
     kind: PendingKind,
     at: Instant,
 }
+/// The guardian asked core to end.
+#[derive(Clone, Copy)]
+struct Ending {
+    deadline: Instant,
+    /// How long the changes that core has taken may still wait for their record.
+    until: Instant,
+}
 
 pub(crate) fn app_error(code: ErrorCode, params: Value, detail: &str) -> ErrorObject {
     ErrorObject {
@@ -107,6 +118,10 @@ fn timeout(milliseconds: u64) -> ErrorObject {
         },
     )
 }
+/// What a change or an export gets that core does not begin any more.
+fn ending() -> ErrorObject {
+    utai_ipc::timeout("core", 0, "The request was not taken: core is ending.")
+}
 fn export_failed() -> ErrorObject {
     app_error(ErrorCode::ExportFailed, json!({}), "The export failed.")
 }
@@ -115,14 +130,17 @@ fn timestamp() -> String {
 }
 
 struct Core {
-    #[cfg(feature = "diag")]
-    config: Config,
+    /// Whether core takes `doc.newTestProject`.
+    #[cfg(any(test, feature = "diag"))]
+    diag: bool,
     log: Arc<Logger>,
     guardian: Arc<Connection>,
     audio: Option<Arc<Connection>>,
     sessions: BTreeMap<u64, Session>,
     count: Arc<AtomicUsize>,
-    document: Document,
+    document: State,
+    journal: mpsc::Sender<Job>,
+    ending: Option<Ending>,
     settings: Settings,
     jobs: TaskTable,
     pending: BTreeMap<Id, Pending>,
@@ -172,6 +190,12 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         None,
     );
     crash::log_start(&log, capture);
+    let store = journal::Files::new(config.data_root.clone());
+    serve(config, log, store)
+}
+
+/// All of core behind its log. A test calls it with a disk of its own.
+fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
     let registry = Arc::new(links::Registry::default());
     let start = (|| -> Result<_, ErrorObject> {
         let listener =
@@ -215,6 +239,15 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
             config.run.as_str()[..8].to_owned(),
             send.clone(),
         )?;
+        let answers = send.clone();
+        let journal = journal::start(
+            store,
+            config.run.as_str().to_owned(),
+            log.clone(),
+            // This can wait for room, because the dispatcher takes inputs until it ends.
+            move |answer| answers.send(Input::Journal(Box::new(answer))).is_ok(),
+        )?;
+        let _ = journal.send(Job::Open);
         links::pump(guardian.clone(), Source::Guardian, send.clone())?;
         links::accept(
             listener,
@@ -235,10 +268,10 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
             send.clone(),
             log.clone(),
         )?;
-        Ok(logs)
+        Ok((logs, journal))
     })();
-    let logs = match threads {
-        Ok(logs) => logs,
+    let (logs, journal) = match threads {
+        Ok(threads) => threads,
         Err(error) => {
             accept_control.stop.store(true, Ordering::Release);
             listener_closer.close();
@@ -259,14 +292,16 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
     };
     let settings = Settings::new(config.app_root.clone(), log.clone());
     let mut core = Core {
-        #[cfg(feature = "diag")]
-        config,
+        #[cfg(any(test, feature = "diag"))]
+        diag: config.diag,
         log,
         guardian,
         audio: None,
         sessions: BTreeMap::new(),
         count,
-        document: Document::default(),
+        document: State::Opening(Default::default()),
+        journal,
+        ending: None,
         settings,
         jobs: TaskTable::default(),
         pending: BTreeMap::new(),
@@ -319,6 +354,9 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
             heartbeat = now + Duration::from_millis(HEARTBEAT_INTERVAL_MS);
         }
         registry.report_closed(&core.log);
+        if core.can_end() {
+            break 0;
+        }
         core.tick();
         match receive.recv_timeout(DISPATCH_TICK) {
             Ok(Input::Session(id, session)) => {
@@ -331,7 +369,10 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
             Ok(Input::Audio(connection)) => {
                 core.audio = Some(connection);
                 core.audio_up_epoch = None;
-                if core.document.sample_rate_hz().is_some() {
+                let format = core
+                    .document()
+                    .and_then(|document| document.sample_rate_hz());
+                if format.is_some() {
                     core.refresh();
                 } else {
                     core.audio_up(None);
@@ -354,6 +395,7 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
                 }
             }
             Ok(Input::Log(session, id, answer)) => core.log_answer(session, id, *answer),
+            Ok(Input::Journal(answer)) => core.journal_answer(*answer),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break 1,
         }
@@ -397,7 +439,10 @@ pub(crate) fn write_log(
         "core.sessionEnded" => "The session ended.",
         "core.audioUp" => "The audio link is ready.",
         "core.audioDown" => "The audio link ended.",
-        "core.docCommitted" => "The command changed the in-memory document.",
+        "core.docOpened" => "Core has the document of the journal.",
+        "core.noDocument" => "The journal gives no document.",
+        "core.docCommitted" => "The command is recorded in the journal.",
+        "core.docRefused" => "Changes were not made, because they could not be recorded.",
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
         "settings.changed" => "A setting was written.",
@@ -649,8 +694,7 @@ impl Core {
                     let shutdown =
                         envelope::typed_params::<SessionShutdownMethod>(&message, "guardian")
                             .expect("validated shutdown");
-                    self.shutdown(shutdown);
-                    return Some(0);
+                    self.begin_ending(shutdown);
                 }
                 Envelope::Notification { method, .. }
                     if [PROC_STARTED, PROC_ENDED, PROC_RESTARTING].contains(&method.as_str()) =>
@@ -690,89 +734,11 @@ impl Core {
             peer.requests.insert(id.clone(), method.clone());
         }
         match method.as_str() {
-            DOC_GET_SNAPSHOT => {
-                self.reply::<DocGetSnapshotMethod>(session, id, &self.document.snapshot())
+            DOC_GET_SNAPSHOT | DOC_GET_RANGE | DOC_APPLY | EXPORT_START => {
+                self.document_request(session, id, method, params)
             }
-            DOC_GET_RANGE => {
-                let range: DocRange = decode(params);
-                let error = if range.tick_start > range.tick_end {
-                    Some(utai_doc::invalid_command(
-                        DOC_GET_RANGE,
-                        "tickStart exceeds tickEnd",
-                    ))
-                } else if !utai_doc::valid_uuid(&range.track_id) {
-                    Some(utai_doc::invalid_command(
-                        DOC_GET_RANGE,
-                        "trackId must be a lowercase UUID",
-                    ))
-                } else if !self
-                    .document
-                    .tracks()
-                    .iter()
-                    .any(|t| t.track_id == range.track_id)
-                {
-                    Some(app_error(
-                        ErrorCode::DocTargetNotFound,
-                        json!({"target":range.track_id}),
-                        "The document track does not exist.",
-                    ))
-                } else {
-                    None
-                };
-                if let Some(error) = error {
-                    self.error(session, id, error);
-                } else {
-                    self.reply::<DocGetRangeMethod>(
-                        session,
-                        id,
-                        &DocRangeResult {
-                            items: vec![],
-                            next_cursor: None,
-                        },
-                    );
-                }
-            }
-            DOC_APPLY => {
-                let request: DocApply = decode(params);
-                match self.document.apply(&request.command, &mut platform::uuid) {
-                    Ok(resolved) => {
-                        let revision = self.document.revision();
-                        self.log(Level::Debug,"core.docCommitted",json!({"revision":revision,"op":resolved.op,"clientSeq":request.client_seq}),None);
-                        self.reply::<DocApplyMethod>(
-                            session,
-                            id,
-                            &DocApplied {
-                                revision,
-                                committed: true,
-                            },
-                        );
-                        self.fanout::<DocChangedMethod>(&DocChanged {
-                            revision,
-                            changes: Some(vec![resolved]),
-                            refetch: None,
-                        });
-                        self.refresh();
-                    }
-                    Err(error) => self.error(session, id, error),
-                }
-            }
-            #[cfg(feature = "diag")]
-            DOC_NEW_TEST_PROJECT if self.config.diag => {
-                let request: TestProject = decode(params);
-                match self.document.new_test_project(&request) {
-                    Ok(()) => {
-                        let revision = self.document.revision();
-                        self.reply::<DocNewTestProjectMethod>(session, id, &Revision { revision });
-                        self.fanout::<DocChangedMethod>(&DocChanged {
-                            revision,
-                            changes: None,
-                            refetch: Some(true),
-                        });
-                        self.refresh();
-                    }
-                    Err(error) => self.error(session, id, error),
-                }
-            }
+            #[cfg(any(test, feature = "diag"))]
+            DOC_NEW_TEST_PROJECT if self.diag => self.document_request(session, id, method, params),
             TRANSPORT_COMMAND => {
                 if self.audio.is_none() {
                     self.error(session, id, self.unavailable());
@@ -813,7 +779,6 @@ impl Core {
                     self.fanout::<SettingsChangedMethod>(&SettingsChanged { key, value });
                 }
             }
-            EXPORT_START => self.start_export(session, id, decode(params)),
             LOG_SOURCES => self.log_request(session, id, logs::Work::Sources),
             LOG_READ => self.log_request(session, id, logs::Work::Read(decode(params))),
             TASK_LIST => self.reply::<TaskListMethod>(session, id, &self.jobs.list()),
@@ -845,6 +810,190 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// The document that the journal has, if there is one.
+    fn document(&self) -> Option<&Arc<Document>> {
+        match &self.document {
+            State::Open(open) => Some(open.document()),
+            State::Opening(_) | State::Closed(_) => None,
+        }
+    }
+    /// A request that needs the document. It waits for the opening of the journal, and without a document it gets the
+    /// error that says why there is none.
+    fn document_request(&mut self, session: u64, id: Id, method: String, params: Value) {
+        let reads = method == DOC_GET_SNAPSHOT || method == DOC_GET_RANGE;
+        if self.ending.is_some() && !reads {
+            return self.error(session, id, ending());
+        }
+        let asker = Asker {
+            session,
+            id: id.clone(),
+        };
+        let open = match &mut self.document {
+            State::Open(open) => open,
+            State::Closed(error) => {
+                let error = error.clone();
+                return self.error(session, id, error);
+            }
+            State::Opening(early) => {
+                let request = Request {
+                    asker,
+                    method,
+                    params,
+                };
+                if let Err(error) = early.add(Instant::now(), request) {
+                    self.error(session, id, error);
+                }
+                return;
+            }
+        };
+        let document = open.document().clone();
+        let taken = match method.as_str() {
+            DOC_GET_SNAPSHOT => {
+                return self.reply::<DocGetSnapshotMethod>(session, id, &document.snapshot());
+            }
+            DOC_GET_RANGE => {
+                if let Some(error) = range_error(&document, &decode(params)) {
+                    return self.error(session, id, error);
+                }
+                let nothing = DocRangeResult {
+                    items: vec![],
+                    next_cursor: None,
+                };
+                return self.reply::<DocGetRangeMethod>(session, id, &nothing);
+            }
+            DOC_APPLY => open.apply(asker, decode(params), &mut platform::uuid),
+            #[cfg(any(test, feature = "diag"))]
+            DOC_NEW_TEST_PROJECT => open.new_test_project(asker, &decode(params)),
+            _ => {
+                let request = decode(params);
+                let at = Instant::now();
+                match open.export(Export { asker, at, request }) {
+                    Ok(Some(export)) => return self.start_export(export),
+                    Ok(None) => return,
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        match taken {
+            Ok(job) => self.record(job),
+            Err(error) => self.error(session, id, error),
+        }
+    }
+    fn record(&mut self, job: Option<Job>) {
+        if let Some(job) = job {
+            // The thread ends only after the dispatcher, or with a panic, which ends core.
+            let _ = self.journal.send(job);
+        }
+    }
+    fn journal_answer(&mut self, answer: journal::Answer) {
+        match answer.outcome {
+            journal::Outcome::Opened(Ok(document)) => {
+                let kept = answer.set_aside.map(|aside| aside.kept_as);
+                let fields =
+                    json!({"revision":document.revision(),"keptAs":kept,"damage":answer.damage});
+                self.log(Level::Info, "core.docOpened", fields, None);
+                self.opened(State::Open(Open::new(document)));
+            }
+            journal::Outcome::Opened(Err(fault)) => {
+                let error = document::error(&fault, false);
+                let fields = json!({"error":error});
+                self.log(Level::Error, "core.noDocument", fields, Some(&error.code));
+                self.opened(State::Closed(error));
+            }
+            journal::Outcome::Recorded(Ok(())) => self.recorded(),
+            journal::Outcome::Recorded(Err(refused)) => self.refused(refused),
+        }
+    }
+    fn opened(&mut self, state: State) {
+        let before = std::mem::replace(&mut self.document, state);
+        self.refresh();
+        if let State::Opening(early) = before {
+            for request in early.into_requests() {
+                let Asker { session, id } = request.asker;
+                self.document_request(session, id, request.method, request.params);
+            }
+        }
+    }
+    /// The changes that were on their way are on the disk. Only now anybody hears of them.
+    fn recorded(&mut self) {
+        let State::Open(open) = &mut self.document else {
+            return;
+        };
+        let (batch, next) = open.recorded();
+        self.record(next);
+        match batch.change {
+            Change::Commands(_, commands) => {
+                for command in &commands {
+                    let Asker { session, id } = command.asker.clone();
+                    let revision = command.revision;
+                    let fields = json!({"revision":revision,"op":command.resolved.op,"clientSeq":command.client_seq});
+                    self.log(Level::Debug, "core.docCommitted", fields, None);
+                    let applied = DocApplied {
+                        revision,
+                        committed: true,
+                    };
+                    self.reply::<DocApplyMethod>(session, id, &applied);
+                }
+                for command in commands {
+                    self.fanout::<DocChangedMethod>(&DocChanged {
+                        revision: command.revision,
+                        changes: Some(vec![command.resolved]),
+                        refetch: None,
+                    });
+                }
+            }
+            #[cfg(any(test, feature = "diag"))]
+            Change::TestProject(Asker { session, id }) => {
+                let revision = batch.document.revision();
+                self.reply::<DocNewTestProjectMethod>(session, id, &Revision { revision });
+                self.refetch(revision);
+            }
+        }
+        self.refresh();
+        for export in batch.exports {
+            if self.ending.is_some() {
+                self.error(export.asker.session, export.asker.id, ending());
+            } else {
+                self.start_export(export);
+            }
+        }
+    }
+    /// The changes that were on their way could not be recorded. They, and all that waited behind them, are not made.
+    fn refused(&mut self, refused: journal::Refused) {
+        let State::Open(open) = &mut self.document else {
+            return;
+        };
+        let before = open.document().clone();
+        let replaced = refused.instead.is_some();
+        let askers = open.refused(refused.instead);
+        let revision = open.document().revision();
+        let error = document::error(&refused.fault, true);
+        let fields =
+            json!({"revision":revision,"replaced":replaced,"requests":askers.len(),"error":error});
+        self.log(Level::Warn, "core.docRefused", fields, Some(&error.code));
+        for Asker { session, id } in askers {
+            self.error(session, id, error.clone());
+        }
+        if replaced {
+            self.refetch(revision);
+            // Audio plays what it has until it gets something else, also when it cannot load the new project, or when the
+            // new document has no format yet. No export asks for revision 0, so none can be silent because of this.
+            self.load(before.load_project().map(|mut project| {
+                project.revision = 0;
+                project.graph.tracks.clear();
+                project
+            }));
+            self.refresh();
+        }
+    }
+    fn refetch(&mut self, revision: u64) {
+        self.fanout::<DocChangedMethod>(&DocChanged {
+            revision,
+            changes: None,
+            refetch: Some(true),
+        });
     }
 
     /// Hands a log request to the log thread. A session has at most one open; a second one, and one that finds the queue
@@ -961,10 +1110,14 @@ impl Core {
             self.error(session, id, error);
         }
     }
-    /// Sends the project to audio, if there are both. Returns why it could not be sent.
+    /// Loads the recorded document in audio.
     fn refresh(&mut self) -> Option<ErrorObject> {
+        self.load(self.document().and_then(|document| document.load_project()))
+    }
+    /// Sends the project to audio, if there are both. Returns why it could not be sent.
+    fn load(&mut self, project: Option<LoadProject>) -> Option<ErrorObject> {
         self.audio.as_ref()?;
-        let project = self.document.load_project()?;
+        let project = project?;
         if let Err(error) = self.send_audio::<EngineLoadProjectMethod>(&project, PendingKind::Load)
         {
             self.load_error(error.clone());
@@ -1161,11 +1314,33 @@ impl Core {
                 self.pending_error(pending, timeout(AUDIO_REQUEST_TIMEOUT_MS));
             }
         }
+        let now = Instant::now();
+        let (late, detail) = match &mut self.document {
+            State::Opening(early) => (early.expired(now), "The journal is still being opened."),
+            State::Open(open) => (
+                open.expired(now),
+                "The export was not begun: the changes before it are still being recorded.",
+            ),
+            State::Closed(_) => Default::default(),
+        };
+        for Asker { session, id } in late {
+            let error = utai_ipc::timeout("core", WAIT_LIMIT.as_millis() as u64, detail);
+            self.error(session, id, error);
+        }
         for update in self.jobs.due_updates(self.now_ms()) {
             self.fanout::<TaskUpdatedMethod>(&update);
         }
     }
-    fn start_export(&mut self, session: u64, id: Id, request: ExportStart) {
+    /// Begins an export of the recorded document.
+    fn start_export(&mut self, export: Export) {
+        let Export {
+            asker: Asker { session, id },
+            request,
+            ..
+        } = export;
+        let Some(document) = self.document().cloned() else {
+            return;
+        };
         if self.audio.is_none() {
             self.error(session, id, self.unavailable());
             return;
@@ -1189,10 +1364,10 @@ impl Core {
         }
         let range = request.range_frames.unwrap_or(FrameRange {
             start_frame: 0,
-            end_frame: self.document.content_end(),
+            end_frame: document.content_end(),
         });
-        if self.document.sample_rate_hz().is_none()
-            || self.document.content_end() == 0
+        if document.sample_rate_hz().is_none()
+            || document.content_end() == 0
             || range.start_frame < 0
             || range.start_frame >= range.end_frame
         {
@@ -1237,7 +1412,7 @@ impl Core {
         self.fanout::<TaskUpdatedMethod>(&update);
         let run = ExportRun {
             task_id: task.clone(),
-            revision: self.document.revision(),
+            revision: document.revision(),
             output_path: request.output_path,
             temp_path,
             format: request.format,
@@ -1278,8 +1453,18 @@ impl Core {
             ),
         }
     }
-    fn shutdown(&mut self, shutdown: Shutdown) {
-        let deadline = Instant::now() + Duration::from_millis(u64::from(shutdown.deadline_ms));
+    /// From now on core takes no change and no export. The changes that it has taken get their answers before it ends, as
+    /// long as the journal does not need more than half of the time.
+    fn begin_ending(&mut self, shutdown: Shutdown) {
+        if self.ending.is_some() {
+            return;
+        }
+        let time = Duration::from_millis(u64::from(shutdown.deadline_ms));
+        let now = Instant::now();
+        self.ending = Some(Ending {
+            deadline: now + time,
+            until: now + time / 2,
+        });
         self.log(
             Level::Info,
             "core.shutdown",
@@ -1288,6 +1473,24 @@ impl Core {
         );
         self.accept_control.stop.store(true, Ordering::Release);
         self.listener_closer.close();
+        if let State::Opening(_) = &self.document {
+            // The early requests get this error too, and core does not wait for the journal.
+            self.opened(State::Closed(ending()));
+        }
+    }
+    /// Whether the guardian asked core to end and nothing waits any more. The links are closed then.
+    fn can_end(&mut self) -> bool {
+        let Some(Ending { deadline, until }) = self.ending else {
+            return false;
+        };
+        let waits = matches!(&self.document, State::Open(open) if open.waits());
+        if waits && Instant::now() < until {
+            return false;
+        }
+        self.shutdown(deadline);
+        true
+    }
+    fn shutdown(&mut self, deadline: Instant) {
         if let Some(audio) = self.audio.take() {
             let sender = audio.sender();
             for task in self
@@ -1347,24 +1550,24 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
 fn temporary_path(output: &str, task: &str) -> String {
     format!("{output}.{}.utai-partial", &task[..8])
 }
+fn range_error(document: &Document, range: &DocRange) -> Option<ErrorObject> {
+    let invalid = |why| Some(utai_doc::invalid_command(DOC_GET_RANGE, why));
+    if range.tick_start > range.tick_end {
+        return invalid("tickStart exceeds tickEnd");
+    }
+    if !utai_doc::valid_uuid(&range.track_id) {
+        return invalid("trackId must be a lowercase UUID");
+    }
+    let mut tracks = document.tracks().iter();
+    if tracks.any(|track| track.track_id == range.track_id) {
+        return None;
+    }
+    Some(app_error(
+        ErrorCode::DocTargetNotFound,
+        json!({"target":range.track_id}),
+        "The document track does not exist.",
+    ))
+}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn temporary_export_name_is_a_sibling_with_a_short_task_id() {
-        assert_eq!(
-            temporary_path("folder/file.wav", "12345678-0000-4000-8000-000000000000"),
-            "folder/file.wav.12345678.utai-partial"
-        );
-    }
-    #[test]
-    fn random_ids_have_the_uuid_version_and_variant() {
-        let a = platform::uuid();
-        let b = platform::uuid();
-        assert!(utai_doc::valid_uuid(&a));
-        assert_ne!(a, b);
-        assert_eq!(&a[14..15], "4");
-        assert!("89ab".contains(&a[19..20]));
-    }
-}
+mod tests;

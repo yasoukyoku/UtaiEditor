@@ -20,8 +20,9 @@ use utai_errors::ErrorCode;
 use utai_ipc::Id;
 use utai_log::{Level, Logger};
 use utai_protocol::types::{ErrorObject, LoadProject};
-/// How long loads do not wait for held sources after one that waited in vain. Core sends the whole project after every
-/// edit, so a source that stays held, or that may not be read, would cost each edit a second, and the loads would queue.
+/// How long loads do not wait for held sources after one that waited in vain. Core sends the whole project after each
+/// recorded group of edits, so a source that stays held, or that may not be read, would cost each group a second, and
+/// the loads would queue.
 const NO_WAIT: Duration = Duration::from_secs(5);
 #[derive(Hash, PartialEq, Eq)]
 struct Key {

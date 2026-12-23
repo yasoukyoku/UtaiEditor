@@ -182,9 +182,9 @@ exceed the decoded frame count. Zero-length clips contribute nothing.
 A source that another program holds is waited for on the loader thread, for one
 second in all per load, however many sources are held; the time for decoding does
 not count. For five seconds after a load that waited in vain, loads try each open
-once: core sends the whole project after every edit, so a source that stays held,
-or that may not be read, would cost every edit a second, and the loads would
-queue up. A source is opened once and decoded from that handle. An open that fails
+once: core sends the whole project after each recorded group of edits, so a source
+that stays held, or that may not be read, would cost each group a second, and the
+loads would queue up. A source is opened once and decoded from that handle. An open that fails
 with error 2 is not repeated, but logged as `storage.missing {path, os_error}`,
 because security software that has taken a file away looks like this.
 
