@@ -163,7 +163,8 @@ fn serve(stream: impl utai_ipc::Transport, options: &Options, tasks: &mut u64) {
             }
             Some(ConnectionEvent::Ended(reason)) => {
                 log("standIn.ended", json!({"reason": format!("{reason:?}")}));
-                connection.close(Duration::ZERO);
+                // The answer that refuses a hello can still be on its way.
+                connection.close(Duration::from_secs(1));
                 return;
             }
             Some(ConnectionEvent::Event(Event::Message(Envelope::Request {
