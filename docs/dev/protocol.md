@@ -90,8 +90,9 @@ field must be eight-byte aligned. Named states, flags (bit positions) and hold
 reasons are integer maps. The supported CRC is CRC-32/IEEE, reflected polynomial
 0xedb88320, initial and final XOR 0xffffffff. End-exclusive ranges are [0,8) and
 [12,120), excluding the two sequence fields and checksum. Sentinel positions and
-values are validated. General binary layouts and journal byte codecs are not
-implemented by this revision; journal record metadata is a candidate object.
+values are validated. General binary layouts are not implemented by this revision.
+The journal records of the contract are candidate objects; the file that core's journal
+writes has a format of its own ([core.md](core.md#the-command-journal)).
 
 The audit's three checked-in mutation fixtures introduce a numeric sample
 array, an unaligned i64 and a private planning identifier in an English note.
@@ -501,12 +502,10 @@ A program that closed on the request of the Processes tab ended with its own cod
 
 Core restart replays durable commands, describes audio and reconciles transport
 and exports. Whether exports continue under new ownership remains open. The
-candidate commit acknowledgement follows a durable journal flush. Journal
-records carry length, sequence and CRC before generated command JSON. Torn-tail
-truncation versus quarantining a copy remains open; interior corruption and
-sequence gaps are corruption, and unreadable files remain a separate error.
-Append failure reports the existing journal error. No journal reader is part of
-this IPC crate.
+candidate commit acknowledgement follows a durable journal flush. The format of the
+journal, and what happens to an unfinished, damaged or unreadable one, are in
+[core.md](core.md#the-command-journal). Append failure reports the existing journal
+error. No journal reader is part of this IPC crate.
 
 The UI reaches core through a ShellBridge and the shell's pipe relay. A rebuilt
 window refetches state. Snapshot/range queries page large document data; edits

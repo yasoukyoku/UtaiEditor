@@ -279,8 +279,9 @@ set. It gives no ids: a command that adds something without one fails. A command
 that fails can leave a part of itself behind, so the caller drops the `Replay`
 then. `Replay::finish` is told the revision, because a replay does not count.
 `Document::commands` gives the commands that make a document out of an empty one:
-the format, then each track with its settings and its clips. Core does not use
-the two yet.
+the format, then each track with its settings and its clips. Both are for the
+command journal below. `OPERATIONS` lists the operations of the table; one that is
+missing in it is unknown.
 
 Public model access is read-only. Snapshot, graph, load-project and content-end views derive
 from this model; the frame-based graph and load-project exist only after format
@@ -310,6 +311,125 @@ variant-1 UUIDs. Equal starting revision and seed produce equal documents;
 replacing content repeatedly preserves ids while revision grows by three.
 Other templates use `DOC_TEMPLATE_UNSUPPORTED {template}`. Unknown or invalid
 parameters use `DOC_COMMAND_INVALID {op: doc.newTestProject}` atomically.
+
+## The command journal
+
+The journal records every change of the document, so that the next core can make
+the document again (ADR-0007). Its format, its reader and the thread that owns it
+are in `crates/utai-core/src/journal`. **Core does not use them yet**: they are
+built for the tests only, and a change lives in memory alone.
+`JournalHeader` and `JournalRecord` in the contract are older candidates and not
+this format.
+
+### The file
+
+`recovery/document.utai-journal` below the data root is UTF-8 text:
+
+```text
+5f3a9c01 {"utaiJournal":1,"document":"<uuid>","revision":1204,"base":1}
+77b0e2d4 {"commands":[{"command":{"op":"project.setFormat","fields":{...}}},{"command":{...}}]}
+0c91aa37 {"revision":1206,"commands":[{"command":{...}},{"command":{...}}]}
+```
+
+- **A line** is the CRC-32 (IEEE) of its JSON text in 8 lowercase hexadecimal
+  digits, a space, the JSON text and a line feed.
+- **The header** has the number of the format, the id of the document, the number of
+  records that form the base, and the revision after the base. `setAside {run, path,
+  keptAs, detail}` names a file that was kept, and the run in which that happened.
+  `test: true` marks a document of `doc.newTestProject`.
+- **The base** is the commands that make the document as it was when the journal was
+  started. Its records have no revision.
+- **Each later record** is a group of commands that was written and flushed in one
+  call. Its revision is the one before plus the number of its commands.
+- **A command** has the ids and defaults that core filled in. It stands in an object
+  of its own, which can get more fields.
+
+A group takes no command that would make it longer than 1 MiB; a longer command has a
+group of its own. The reader takes no line above 4 MiB. It checks each command like
+one that arrives over the pipe, and applies it by the same rules.
+
+The number of the format rises when an older build would misread the file, so with
+every new command and every new field of a command. A build reads every format that a
+release has written. Fields that it does not know are ignored in the header and in a
+record, but not in a command.
+`tests/format-1.utai-journal` holds every command of format 1; a test fails when the
+document knows a command that is missing there. The file is never changed: a new
+format gets a sample of its own.
+
+### Opening
+
+Whoever opens the journal takes `recovery/lock` first and keeps it, because a start
+anew closes the journal for a moment ([storage.md](storage.md)).
+
+| Found | Result |
+| --- | --- |
+| no journal | an empty document; the file comes with the first change |
+| lock or journal held, no right to read the journal or to write the lock, data root gone, any read error | no document; the file stays. The wait is about a second for each thing that is held: the lock, the journal, a locked part of it |
+| a newer format | no document; the file stays |
+| header or base damaged, or the file ends inside them | no document; the file stays. A part of a base is a document that never existed |
+| behind the base, a rest without a line end | an append that never finished, so nobody was told that it is recorded. It is cut off |
+| behind the base, a line that is damaged, has a wrong revision or fails in the replay | the document before that line. The file is kept as `document.utai-journal.kept-<n>`, and a new journal begins with that document |
+| a journal that cannot be written, flushed, cut or set aside now | the document, but each change is refused until that works |
+
+A good journal is flushed at its opening, because a core that ended before the flush of
+its last record leaves that record only in the memory of Windows. Without a document the
+journal is closed again and the lock is kept, so that a user can put a good copy in its
+place, and the next `Open` reads that one.
+
+A line end that is damaged in the very last record looks like an unfinished append.
+That record is then lost with no more than a line in the log.
+
+`mark.rs` has the rule for a journal that ends core each time it is opened: after two
+openings in one run that did not finish there is no third one. Nothing writes such a
+mark yet.
+
+### The thread
+
+`core journal` alone touches these files, so that heartbeats, playback and snapshots
+go on whatever the disk does. It takes one job after the other and gives each one
+answer:
+
+| Job | Answer |
+| --- | --- |
+| `Open` | the document, or why there is none |
+| `Append`, a group and the document after it | the group is on the disk, or it is refused |
+| `Begin`, a document | the journal starts anew with it, under a new document id, or it is refused |
+| `New` | an empty document. A journal that is there is kept as `kept-<n>` |
+
+Every answer also has the file that was set aside in this run, even if a core before
+this one did it, and what is wrong with a file that could not be set aside yet.
+
+- **An append that fails** is cut off, and the change is refused. If the cut fails too,
+  nobody knows what the file holds, and the next change reads the file again before
+  anything is written. If core ends before that, the refused group can stand in the file,
+  and the next core has it in its document.
+- **Reading the file again** gives the lock back and takes it again. It also happens
+  after a flush or a start anew that failed. When there was no journal at the opening, the
+  first change looks for one too, but keeps the lock. The file then decides:
+
+| Found | Result |
+| --- | --- |
+| what was recorded, and behind it at most the refused group or a part of it | that is cut off, and the change is recorded |
+| no file | a new one begins with what was recorded, and the change is recorded |
+| fewer records of the same document, a damaged header or base, or damage behind what was recorded | the file is kept as `kept-<n>`, a new one begins with what was recorded, and the change is recorded |
+| a file that is held, cannot be read or has a newer format | the change is refused, and core keeps its document |
+| anything else | **the file wins**: the change is refused, and the answer has the document of the file |
+
+If one of these steps fails, the change is refused, and the next one tries it again.
+
+- **Starting anew.** When the journal has grown by 4 MiB, or by its base if that is
+  longer, the thread puts a new one in its place, after the answer. If that fails, for
+  example because a program is reading the file, nothing is lost: the thread goes on
+  with the old file and tries again after the same growth.
+- **A new journal that is in its place but cannot be opened** counts. So `Begin` can be
+  refused with its own document in the answer: the one before it is gone.
+
+The log has `journal.tailCut` with the number of bytes; `journal.damaged` with the
+reason, the revision of the document that core goes on with and `keptAs`, if the file
+could be kept; `journal.notStartedAnew`, where `replaced` says if the new file is in its
+place; `journal.waited` for a group that took more than a second; and `storage.held` for
+each wait. Only a wait for the lock that ended well, and one of `New` for the journal, are
+in no log.
 
 ## Audio, transport and exports
 
@@ -529,19 +649,21 @@ not settled by this implementation.
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
+| Journal: groups of 1 MiB, lines up to 4 MiB, started anew after 4 MiB or the length of its base | Opening times of large real projects. |
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 
 Known gaps: `committed: true` means in-memory application, without a durable
-journal flush. The contract snapshot exposes only track ids and names, not
-kind, clips or mix fields. `clientSeq` has no effect beyond logging. Transport
-sequence ownership needs revisiting if the shell talks directly to audio.
-An export failed by audio loss has no WorkerDiagnostic (exit code, log tail or
-dump), required by ADR-0013 items 11 and 25. Ownership of partial files after a
-dead real audio process is undecided. Notes, lyrics, pitch and the reserved
+journal flush, because core does not use the command journal yet. The contract
+snapshot exposes only track ids and names, not kind, clips or mix fields.
+`clientSeq` has no effect beyond logging. Transport sequence ownership needs
+revisiting if the shell talks directly to audio. An export failed by audio loss
+has no WorkerDiagnostic (exit code, log tail or dump), required by ADR-0013
+items 11 and 25. Ownership of partial files after a dead real audio process is
+undecided. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
-lanes, chord, key and section tracks) are absent. Journal, undo, recovery,
-project files, restart policy, hang detection and real audio remain later work.
-Failure runs
+lanes, chord, key and section tracks) are absent. The use of the journal, undo,
+recovery, project files, restart policy, hang detection and real audio remain later
+work. Failure runs
 (audio link and listener; the guardian's listener likewise) do not report
 repeats counted after their last line when the run ends or its code changes;
 the per-session counts of notification send errors and fan-out drops lose theirs

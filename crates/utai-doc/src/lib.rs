@@ -8,7 +8,7 @@ use utai_protocol::{constants::TEST_SAMPLE_RATE_HZ, types as wire};
 mod commands;
 mod replay;
 mod template;
-pub use commands::{absolute_windows_path, invalid_command, valid_uuid};
+pub use commands::{OPERATIONS, absolute_windows_path, invalid_command, valid_uuid};
 pub use replay::Replay;
 
 /// Document tick resolution (ADR-0007 item 16).

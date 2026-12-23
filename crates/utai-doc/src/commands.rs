@@ -122,6 +122,16 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Every operation of a document command.
+pub const OPERATIONS: [&str; 6] = [
+    "project.setFormat",
+    "track.add",
+    "track.remove",
+    "track.set",
+    "clip.add",
+    "clip.remove",
+];
+
 /// Whether a document has this id already.
 type Taken<'a> = &'a dyn Fn(&Document, &str) -> bool;
 
@@ -153,7 +163,9 @@ impl Document {
         taken: Taken,
     ) -> Result<DocCommand, ErrorObject> {
         let mut resolved = command.clone();
-        match command.op.as_str() {
+        // Looked up in the list, so that an operation that is missing there does not work at all.
+        let known = OPERATIONS.into_iter().find(|op| *op == command.op);
+        match known.unwrap_or_default() {
             "project.setFormat" => {
                 let f = Fields::new(command, &["sampleRateHz", "bpm"])?;
                 if command.target_id.is_some() {
