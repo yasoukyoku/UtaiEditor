@@ -209,8 +209,14 @@ impl retry::FirstStart for First<'_> {
             );
         }
     }
+    fn is_held(&mut self) -> bool {
+        engine::is_held(&self.folders.user_data)
+    }
     fn log(&mut self, event: &str, fields: Value) {
         start::log(event, fields, Some("engine"));
+    }
+    fn wait(&mut self, pause: Duration) {
+        retry::wait(pause);
     }
 }
 

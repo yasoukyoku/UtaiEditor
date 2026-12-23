@@ -2,6 +2,8 @@
 //! The WebView2 environment of every window, made from the bundled runtime only. The loader starts no other runtime
 //! when it gets an explicit folder: without one in that folder it fails with "file not found" (measured on 158).
 use crate::pins::{Engine, inside};
+use std::fs::OpenOptions;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -84,6 +86,16 @@ pub fn create(runtime: &Path, user_data: &Path) -> Result<ICoreWebView2Environme
         )?;
     }
     wait_with_pump(receiver).map_err(|_| Error::from(E_FAIL))?
+}
+
+/// Whether the browser process of some engine holds this data folder: it has a file open there as long as it runs
+/// (measured on 158). That the file is there says nothing: it is left behind when the machine loses its power.
+pub fn is_held(user_data: &Path) -> bool {
+    let file = user_data.join("EBWebView").join("lockfile");
+    // The engine lets others read the file, so only one who shares nothing finds it in use.
+    let opened = OpenOptions::new().read(true).share_mode(0).open(file);
+    let in_use = Some(ERROR_SHARING_VIOLATION.0 as i32);
+    opened.is_err_and(|error| error.raw_os_error() == in_use)
 }
 
 fn string(read: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<String> {
@@ -324,6 +336,24 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_data_folder_is_held_only_while_its_lock_file_is_open() {
+        let name = format!("utai-engine-held-{}", std::process::id());
+        let folder = Folder(std::env::temp_dir().join(name));
+        assert!(!is_held(&folder.0));
+        std::fs::create_dir_all(folder.0.join("EBWebView")).unwrap();
+        assert!(!is_held(&folder.0));
+        // As the browser process opens it: others may read it, which is FILE_SHARE_READ.
+        let mut lock = OpenOptions::new();
+        lock.write(true).create(true).truncate(true).share_mode(1);
+        let path = folder.0.join(r"EBWebView\lockfile");
+        let open = lock.open(&path).unwrap();
+        assert!(is_held(&folder.0));
+        drop(open);
+        assert!(path.exists());
+        assert!(!is_held(&folder.0));
     }
 
     #[test]

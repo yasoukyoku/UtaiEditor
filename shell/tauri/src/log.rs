@@ -111,6 +111,11 @@ fn describe(name: &str) -> (Level, &'static str) {
             Warn,
             "The web engine gave up its start, and the shell starts it again.",
         ),
+        "shell.engineBusy" => (
+            Warn,
+            "The web engine ended at once, as it does while another one, mostly that of the last run, holds the data \
+             folder. The shell starts it again.",
+        ),
         "shell.engineNotEnded" => (
             Warn,
             "A process of a web engine that was given up could not be ended.",
