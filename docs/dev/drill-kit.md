@@ -402,8 +402,10 @@ It writes two small files and a registry key into the profile and removes them a
 or names what it could not remove. When the kit ends with another code than 0, the
 findings count and a pass does not. Exit 2 is never a pass.
 
-Each start has an exclusive media folder and a 240-second deadline. Before
-starting, the root must have no live process. The harness starts core, audio
+Each start has an exclusive media folder and a 240-second deadline. First the journal
+that the start before it left is removed, unless no test made it or a core still has
+it; then the kit stops with a message ([harness.md](harness.md), "Library and
+ownership"). The root must have no live process either. The harness starts core, audio
 and shell in order. Shell uses `shell.policies` as its first log event and
 `core.connected` as readiness, with 45 seconds to outlast its own engine
 check. The test client creates the default noise project and receives notices;

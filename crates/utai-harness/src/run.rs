@@ -11,8 +11,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 use utai_ipc::RunId;
 use utai_protocol::constants::CRASH_SOCKET_MAX_BYTES;
@@ -27,6 +28,9 @@ const _: () = assert!(
     RUN_PARENT_MAX_BYTES + r"\h.01234567".len() + r"\data\temp\c-01234567.sock".len()
         == CRASH_SOCKET_MAX_BYTES as usize
 );
+/// How long the files of the last run may still be held, and more than the header of a journal has.
+const RECOVERY_LIMIT: Duration = Duration::from_secs(5);
+const HEADER_LIMIT: u64 = 1 << 20;
 
 /// The parent of the run folders of tests: the folder that UTAI_HARNESS_RUNS names, otherwise `target`, the
 /// CARGO_TARGET_TMPDIR of the test. A target folder can be too deep, and a test program takes no argument of ours.
@@ -95,8 +99,10 @@ impl RunFolder {
         let run = RunId::generate().map_err(|e| wait.os("BCryptGenRandom run id", e))?;
         Self::assembled_at(root, run, wait)
     }
+    /// Removes what a test left in `data\recovery` first, and refuses a root whose journal no test made.
     pub fn assembled_at(root: &Path, run: RunId, wait: &Deadline) -> Result<Self> {
         let root = fs::canonicalize(root).map_err(|e| wait.os("canonicalize assembled root", e))?;
+        remove_test_journal(&root.join(r"data\recovery"), wait)?;
         Self::with_root(root, run, false, wait)
     }
     fn with_root(root: PathBuf, run: RunId, owned: bool, wait: &Deadline) -> Result<Self> {
@@ -120,18 +126,77 @@ impl RunFolder {
         if marker != format!("utai-harness\n{}\n", self.run).as_bytes() {
             return Err(wait.fail("run marker differs; refusing cleanup"));
         }
-        loop {
-            match fs::remove_dir_all(&self.root) {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    if wait.check().is_err() {
-                        return Err(wait.os("RemoveDirectoryW passed run", error));
-                    }
-                    wait.pause()?;
+        remove_folder(&self.root, "RemoveDirectoryW passed run", wait)
+    }
+}
+fn remove_folder(folder: &Path, call: &str, wait: &Deadline) -> Result<()> {
+    loop {
+        match fs::remove_dir_all(folder) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if wait.check().is_err() {
+                    return Err(wait.os(call, error));
                 }
+                wait.pause()?;
             }
         }
     }
+}
+/// A run has to begin without the document of the one before it. But a user can have worked in this root too, so
+/// everything stays, and the run does not begin, unless a test made each journal there.
+fn remove_test_journal(folder: &Path, wait: &Deadline) -> Result<()> {
+    let wait = &wait.capped(
+        &wait.step,
+        "the recovery folder of the last run",
+        RECOVERY_LIMIT,
+    );
+    // A core holds the lock as long as it runs. The one of the last run may still be ending.
+    while let Err(error) = OpenOptions::new().write(true).open(folder.join("lock"))
+        && error.kind() != ErrorKind::NotFound
+    {
+        if wait.check().is_err() {
+            let call =
+                r"data\recovery\lock in the app root is held, so UtaiEditor may still be running";
+            return Err(wait.os(call, error));
+        }
+        let _ = wait.pause();
+    }
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(wait.os("FindFirstFileW recovery folder", error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| wait.os("FindNextFileW recovery folder", e))?;
+        let name = entry.file_name();
+        // The lock is empty, and an unfinished new journal has nothing that the old one does not have.
+        if name != "lock"
+            && !name.as_encoded_bytes().ends_with(b".utai-partial")
+            && !made_by_test(&entry.path(), wait)?
+        {
+            let name = name.to_string_lossy();
+            return Err(wait.fail(format!(
+                r"data\recovery\{name} in the app root is not the journal of a test and may be the work of a user; move data\recovery away first"
+            )));
+        }
+    }
+    remove_folder(folder, "RemoveDirectoryW recovery folder", wait)
+}
+/// Whether the header says that `doc.newTestProject` made the document. A release does not have that method, so it never
+/// writes this header (docs/dev/core.md, "The command journal").
+fn made_by_test(journal: &Path, wait: &Deadline) -> Result<bool> {
+    let read = |file: File| {
+        let mut line = Vec::new();
+        BufReader::new(file.take(HEADER_LIMIT)).read_until(b'\n', &mut line)?;
+        Ok(line)
+    };
+    let line = File::open(journal).and_then(read);
+    let line = line.map_err(|e| wait.os("ReadFile journal of the last run", e))?;
+    // The text of the checksum and a space come first.
+    let header: Option<Value> = line
+        .get(9..)
+        .and_then(|json| serde_json::from_slice(json).ok());
+    Ok(header.is_some_and(|header| header["utaiJournal"].is_u64() && header["test"] == true))
 }
 
 pub struct PreparedRun {
