@@ -97,9 +97,9 @@ The document also lists related checks that use the same tooling: the audio cloc
 
 ### 12. Runtime guard in the shell
 
-- Pattern: WebView2: `put_IsMuted(TRUE)` on every CoreWebView2, plus an `add_IsDocumentPlayingAudioChanged` handler that logs `UI_AUDIO_EMITTED` (ICoreWebView2_8, SDK 1.0.1072.54 or later). Electron: `webContents.setAudioMuted(true)` plus an `audio-state-changed` handler (behaviour under mute unverified). Permission handlers deny microphone, camera and speaker-selection requests.
+- Pattern: WebView2: `put_IsMuted(TRUE)` on every CoreWebView2, plus an `add_IsDocumentPlayingAudioChanged` handler that logs `UI_AUDIO_EMITTED` (ICoreWebView2_8, SDK 1.0.1072.54 or later). Electron: `webContents.setAudioMuted(true)` plus an `audio-state-changed` handler. Permission handlers deny microphone, camera and speaker-selection requests.
 - Scope: the shell main process, for every window, including pop-outs and component-contributed web UI, if it is ever allowed (open in ADR-0004; see ADR-0015 item 13). The UI package has no part of this rule; it lands with the shell.
-- Why: defence in depth for code that lint cannot see. IsDocumentPlayingAudio reports audio even while the webview is muted, so a leak becomes a logged, visible error instead of going unnoticed (https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_8). Whether Electron's `audio-state-changed` event and `isCurrentlyAudible` report audio while the webContents is muted is unverified (https://www.electronjs.org/docs/latest/api/web-contents); gate 11 of ADR-0015 checks it with a tone in a muted test window. The decision is ADR-0015 item 12.
+- Why: defence in depth for code that lint cannot see. IsDocumentPlayingAudio reports audio even while the webview is muted, so a leak becomes a logged, visible error instead of going unnoticed (https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_8). Electron 45.6.1 sends `audio-state-changed` (https://www.electronjs.org/docs/latest/api/web-contents) while the webContents is muted too (`tools/dev/electron_windows.py` plays a tone in a muted window). Gate 11 of ADR-0015 checks both engines again. The decision is ADR-0015 item 12.
 
 ### 13. Device crates stay in the audio engine, decode crates in the engine and the `utau` worker
 
