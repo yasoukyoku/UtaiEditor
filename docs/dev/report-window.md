@@ -101,8 +101,7 @@ The guardian cannot pass a Stop on, so its button is not there in any state, and
 *Try again* is missing in Closed, Keeps closing and Off if the last process of the interface may still run; the text of
 Closed then says to exit and to start UtaiEditor again.
 
-A window of the interface is open once a shell has said `shell.ready`, whatever the launch plan says of its link. Shell B
-never says it, so each start of it is slow after 10 s.
+A window of the interface is open once a shell has said `shell.ready`, whatever the launch plan says of its link.
 
 Closed, Keeps closing, Off, Refused and Not started last until the user does something; the others go by themselves. A
 window that goes stays until it was there for 3 s, so that it can be read. That playback and exports go on, and that an

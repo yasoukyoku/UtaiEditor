@@ -153,6 +153,7 @@ function open<S extends Duplex>(stream: S, hello: Partial<Hello> = {}) {
   const connection = new Connection(
     stream,
     { ...HELLO, ...hello },
+    "core",
     RUN,
     clock,
     (event) => {
@@ -180,8 +181,13 @@ const turn = () => new Promise<void>((resolve) => void setImmediate(resolve));
 async function turns(): Promise<void> {
   for (let i = 0; i < 5; i++) await turn();
 }
+/** Fails a test that waits in vain: the turns would go on after the limit of the test runner and keep the process alive. */
 async function until(condition: () => boolean): Promise<void> {
-  while (!condition()) await turn();
+  const deadline = process.hrtime.bigint() + 30_000_000_000n;
+  while (!condition()) {
+    assert.ok(process.hrtime.bigint() < deadline, `not within 30 s: ${condition}`);
+    await turn();
+  }
 }
 /** Time passes while the thread is free, so every timer runs when it is due. */
 function pass(ms: number): void {
@@ -279,7 +285,7 @@ test("immediate sends stats and matching", async (t) => {
   const answered = (id: number) => ({ kind: "response", id, result: { tasks: [] } });
   assert.deepEqual(
     events.splice(0),
-    [1, 2].map((id) => ({ kind: "core", event: { kind: "message", message: answered(id) } })),
+    [1, 2].map((id) => ({ kind: "received", event: { kind: "message", message: answered(id) } })),
   );
   assert.deepEqual(got.splice(0).map(about), [`${SESSION_HEARTBEAT} 1`, `1 ${TASK_LIST}`, `2 ${TASK_LIST}`]);
 
@@ -632,7 +638,7 @@ test("automatic oversized stats response becomes internal error", async () => {
   const error = stream.got[0]?.error;
   assert.deepEqual([error?.code, error?.data.code], [-32603, "IPC_MESSAGE_TOO_LARGE"]);
   assert.deepEqual([stream.got.length, error?.data.params.limit_bytes], [1, 512]);
-  assert.ok(events.every((event) => event.kind === "core" && event.event.kind === "unknownNotification"));
+  assert.ok(events.every((event) => event.kind === "received" && event.event.kind === "unknownNotification"));
   // If not even this error fits, nothing is sent and the host hears of it.
   const small = await up(1000, 100);
   small.stream.push(Buffer.concat([ask, beat(1)]));
@@ -865,7 +871,7 @@ test("automatic reply reserve exhaustion beats write timeout", async () => {
   await turns();
   const error = timeout(WRITE_TIMEOUT_MS, "automatic reply reserve exhausted: peer asks faster than it reads");
   assert.deepEqual(events, [
-    { kind: "core", event: { kind: "protocolError", error } },
+    { kind: "received", event: { kind: "protocolError", error } },
     { kind: "waited", ticket: 1, error: gone(`not sent: the connection to core has ended (${error.englishDetail})`) },
     { kind: "ended", reason: { name: "timeout", error } },
   ]);
@@ -1183,7 +1189,7 @@ test("simultaneous mixed size duplex traffic", async (t) => {
     if (sending.kind !== "waits") continue;
     await until(() => events.some((event) => event.kind === "waited" && event.ticket === sending.ticket));
   }
-  const core = () => events.flatMap((event) => (event.kind === "core" ? event.event : []));
+  const core = () => events.flatMap((event) => (event.kind === "received" ? event.event : []));
   await until(() => got.length === sizes.length + 1 && core().length === sizes.length);
   for (const [seq, size] of sizes.entries()) {
     const params = heartbeat(seq, size);
@@ -1269,6 +1275,65 @@ test("a close from an event is the last thing that is heard of the connection", 
   opened.stream.push(beats(0, 5));
   await turns();
   assert.deepEqual(told(opened.events), beatNames(0, 1));
+});
+
+test("what was sent leaves before a drained connection closes, and nothing more is taken", async () => {
+  const { stream, events, connection } = await up();
+  stream.reading = false;
+  for (const seq of [0, 1]) assert.deepEqual(send(connection, seq), { kind: "sent" });
+  let closed = 0;
+  connection.drain(() => (closed += 1));
+  assert.equal(refusal(send(connection, 2)).code, "IPC_PEER_GONE");
+  await turns();
+  assert.deepEqual([stream.got, closed, stream.destroyed], [[], 0, false]);
+  stream.readOne();
+  await turns();
+  assert.equal(closed, 0, "the second message is still on its way");
+  stream.readOne();
+  await turns();
+  assert.deepEqual([stream.got.map(about), closed, stream.destroyed], [beatNames(0, 2), 1, true]);
+  assert.deepEqual([events, connection.report().unsentFrames], [[], 0]);
+});
+
+test("a drain is over at once when nothing is on its way or the peer has gone", async () => {
+  const idle = await up();
+  let closed = 0;
+  idle.connection.drain(() => (closed += 1));
+  await turns();
+  assert.deepEqual([closed, idle.stream.destroyed, idle.events], [1, true, []]);
+
+  // The peer goes while a message is on its way to it.
+  const left = await up();
+  left.stream.reading = false;
+  send(left.connection, 0);
+  left.connection.drain(() => (closed += 1));
+  left.stream.push(null);
+  await turns();
+  assert.deepEqual([closed, left.events], [2, []]);
+
+  // It went before.
+  const gone = await up();
+  gone.stream.push(null);
+  await turns();
+  assert.ok(ended(gone.events));
+  gone.connection.drain(() => (closed += 1));
+  assert.equal(closed, 3);
+});
+
+test("a drained connection that core does not read closes by the limit of the write or by a close", async () => {
+  for (const isClosed of [false, true]) {
+    const { stream, events, connection } = await up();
+    stream.reading = false;
+    send(connection, 0);
+    let closed = 0;
+    connection.drain(() => (closed += 1));
+    await turns();
+    assert.equal(closed, 0);
+    if (isClosed) connection.close();
+    else pass(WRITE_TIMEOUT_MS);
+    await turns();
+    assert.deepEqual([closed, stream.destroyed, events], [1, true, []]);
+  }
 });
 
 test("a close while the pipe opens leaves core without a hello", async (t) => {
@@ -1369,5 +1434,5 @@ test("a notification of core is handed over as it is", async () => {
   stream.push(frame({ method: SETTINGS_CHANGED, params }));
   await turns();
   const message = { kind: "notification", method: SETTINGS_CHANGED, params };
-  assert.deepEqual(events, [{ kind: "core", event: { kind: "message", message } }]);
+  assert.deepEqual(events, [{ kind: "received", event: { kind: "message", message } }]);
 });

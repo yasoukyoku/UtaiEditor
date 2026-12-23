@@ -15,9 +15,11 @@ fn deadline() -> Option<Instant> {
 }
 /// A fresh run id and a listener of its core pipe, as core makes it.
 fn core_listener() -> (RunId, PipeListener) {
+    listener(CORE, PipeSuffix::Core)
+}
+fn listener(server: &str, suffix: PipeSuffix) -> (RunId, PipeListener) {
     let run = RunId::generate().unwrap();
-    let listener =
-        PipeListener::new(PipeName::new(&run, PipeSuffix::Core), CORE, Some(SHELL)).unwrap();
+    let listener = PipeListener::new(PipeName::new(&run, suffix), server, Some(SHELL)).unwrap();
     (run, listener)
 }
 fn never_opened(_: HANDLE) -> c_int {
@@ -49,15 +51,17 @@ fn success_and_error_have_their_json_shapes() {
     assert_eq!(back, error);
 }
 
+/// What an argument gives that is not one of those that `connect` takes.
+fn refused(detail: &str) -> Json {
+    json!({"error": {
+        "code": "IPC_FRAME_MALFORMED",
+        "params": {"component": "shell"},
+        "englishDetail": detail,
+    }})
+}
+
 #[test]
 fn a_run_id_that_does_not_parse_is_malformed_and_opens_nothing() {
-    let refused = |detail: &str| {
-        json!({"error": {
-            "code": "IPC_FRAME_MALFORMED",
-            "params": {"component": "shell"},
-            "englishDetail": detail,
-        }})
-    };
     let digits = "run id must be 32 lowercase hexadecimal digits";
     for text in [
         "",
@@ -66,28 +70,47 @@ fn a_run_id_that_does_not_parse_is_malformed_and_opens_nothing() {
         "0123456789abcdef0123456789abcdef0",
     ] {
         assert_eq!(
-            parsed(&connect_result(Some(text), never_opened)),
+            parsed(&connect_result(Some(text), Some(CORE), never_opened)),
             refused(digits),
             "{text:?}"
         );
     }
     assert_eq!(
-        parsed(&connect_result(None, never_opened)),
+        parsed(&connect_result(None, Some(CORE), never_opened)),
         refused("run id must be a string")
     );
+}
+
+/// The pipes of the audio process are there, but a shell has no business on them.
+#[test]
+fn only_the_pipes_of_core_and_of_the_guardian_have_a_name() {
+    let (run, _audio) = listener("audio", PipeSuffix::Audio);
+    for pipe in [None, Some(""), Some("audio"), Some("Core"), Some("core ")] {
+        assert_eq!(
+            parsed(&connect_result(Some(run.as_str()), pipe, never_opened)),
+            refused("the pipe must be core or guardian"),
+            "{pipe:?}"
+        );
+    }
 }
 
 #[test]
 fn a_missing_pipe_is_connection_failed_with_win32_2() {
     let run = RunId::generate().unwrap();
-    assert_eq!(
-        parsed(&connect_result(Some(run.as_str()), never_opened)),
-        json!({"error": {
-            "code": "IPC_CONNECTION_FAILED",
-            "params": {"component": "core", "os_error": 2},
-            "englishDetail": "CreateFileW: Win32 2",
-        }})
-    );
+    for peer in [CORE, GUARDIAN] {
+        assert_eq!(
+            parsed(&connect_result(
+                Some(run.as_str()),
+                Some(peer),
+                never_opened
+            )),
+            json!({"error": {
+                "code": "IPC_CONNECTION_FAILED",
+                "params": {"component": peer, "os_error": 2},
+                "englishDetail": "CreateFileW: Win32 2",
+            }})
+        );
+    }
 }
 
 /// The only instance of the pipe is taken, so the one attempt meets a busy pipe; the deadline is the attempt's start.
@@ -97,7 +120,11 @@ fn a_busy_pipe_is_a_timeout_at_once() {
     let name = PipeName::new(&run, PipeSuffix::Core);
     let _first = connect_handle(&name, SHELL, Some(CORE), deadline()).unwrap();
     assert_eq!(
-        parsed(&connect_result(Some(run.as_str()), never_opened)),
+        parsed(&connect_result(
+            Some(run.as_str()),
+            Some(CORE),
+            never_opened
+        )),
         json!({"error": {
             "code": "IPC_TIMEOUT",
             "params": {"component": "core", "timeout_ms": 0},
@@ -109,34 +136,37 @@ fn a_busy_pipe_is_a_timeout_at_once() {
 /// The descriptor and the server's pid come back, and the handle is left open for the descriptor's owner.
 #[test]
 fn an_open_pipe_gives_the_descriptor_and_the_server_pid() {
-    let (run, mut listener) = core_listener();
-    let mut given = None;
-    let text = connect_result(Some(run.as_str()), |handle| {
-        // SAFETY: Like the C runtime, the stand-in for uv_open_osfhandle takes over the handle it is given.
-        given = Some(unsafe { OwnedHandle::from_raw_handle(handle) });
-        5
-    });
-    assert_eq!(
-        parsed(&text),
-        json!({"fd": 5, "serverPid": std::process::id()})
-    );
-    let server = listener.accept(deadline()).unwrap().unwrap();
-    let (_, mut writer, _) = PipeStream::from_handle(given.unwrap(), false)
-        .unwrap()
-        .split();
-    writer.write_all(b"x", deadline()).unwrap();
-    let (mut reader, _, _) = server.split();
-    assert_eq!(reader.read(&mut [0], deadline()).unwrap(), 1);
+    for (peer, suffix) in [(CORE, PipeSuffix::Core), (GUARDIAN, PipeSuffix::Guardian)] {
+        let (run, mut listener) = listener(peer, suffix);
+        let mut given = None;
+        let text = connect_result(Some(run.as_str()), Some(peer), |handle| {
+            // SAFETY: Like the C runtime, the stand-in for uv_open_osfhandle takes over the handle it is given.
+            given = Some(unsafe { OwnedHandle::from_raw_handle(handle) });
+            5
+        });
+        assert_eq!(
+            parsed(&text),
+            json!({"fd": 5, "serverPid": std::process::id()}),
+            "{peer}"
+        );
+        let server = listener.accept(deadline()).unwrap().unwrap();
+        let (_, mut writer, _) = PipeStream::from_handle(given.unwrap(), false)
+            .unwrap()
+            .split();
+        writer.write_all(b"x", deadline()).unwrap();
+        let (mut reader, _, _) = server.split();
+        assert_eq!(reader.read(&mut [0], deadline()).unwrap(), 1);
+    }
 }
 
 #[test]
 fn a_failed_descriptor_closes_the_handle() {
-    let (run, mut listener) = core_listener();
+    let (run, mut listener) = listener(GUARDIAN, PipeSuffix::Guardian);
     assert_eq!(
-        parsed(&connect_result(Some(run.as_str()), |_| -1)),
+        parsed(&connect_result(Some(run.as_str()), Some(GUARDIAN), |_| -1)),
         json!({"error": {
             "code": "IPC_CONNECTION_FAILED",
-            "params": {"component": "core", "os_error": 995},
+            "params": {"component": "guardian", "os_error": 995},
             "englishDetail": "uv_open_osfhandle: -1",
         }})
     );
@@ -147,13 +177,13 @@ fn a_failed_descriptor_closes_the_handle() {
 fn a_panic_becomes_an_error_object_and_closes_the_handle() {
     let (run, mut listener) = core_listener();
     let text = guarded("connect", || {
-        connect_result(Some(run.as_str()), |_| panic!("a test panic"))
+        connect_result(Some(run.as_str()), Some(CORE), |_| panic!("a test panic"))
     });
     assert_eq!(
         parsed(&text),
         json!({"error": {
             "code": "IPC_CONNECTION_FAILED",
-            "params": {"component": "core", "os_error": 995},
+            "params": {"component": "shell", "os_error": 995},
             "englishDetail": "connect panicked: a test panic",
         }})
     );

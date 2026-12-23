@@ -13,11 +13,14 @@ import {
 } from "../../../../ui/src/generated/protocol/constants.ts";
 import type { ErrorObject, Hello, HelloResult } from "../../../../ui/src/generated/protocol/types.ts";
 import type { QpcClock } from "./clock.ts";
-import { Connection, CORE } from "./connection.ts";
-import type { ConnectionEvent, CoreEvent, CoreSender, EndReason, Sending } from "./connection.ts";
+import { Connection } from "./connection.ts";
+import type { ConnectionEvent, CoreSender, EndReason, Received, Sending } from "./connection.ts";
 import { errorObject } from "./errors.ts";
 import { panicFields } from "./log.ts";
 import type { PipeOpen } from "./pipeOpen.ts";
+
+/** What core is called in errors and log lines, and the role that it states in its hello. */
+const CORE = "core";
 
 /** What a message for core is told once the link has failed, in shell A's words. */
 export const LINK_FAILED_NOT_SENT = "not sent: the shell's link to core failed";
@@ -46,7 +49,7 @@ export type LinkEvent =
       readonly peer: object;
       readonly attempts: number;
     }
-  | { readonly kind: "core"; readonly generation: number; readonly event: CoreEvent }
+  | { readonly kind: "core"; readonly generation: number; readonly event: Received }
   /** What became of a message that had to wait; without an error it was sent after all. */
   | {
       readonly kind: "waited";
@@ -204,6 +207,7 @@ export class Link {
     const connection = new Connection(
       stream,
       hello,
+      CORE,
       this.#run,
       this.#clock,
       (event) => this.#take(connection, serverPid, event),
@@ -218,10 +222,12 @@ export class Link {
       case "ready":
         this.#ready(connection, serverPid, event.peer);
         break;
-      case "core":
-      case "waited":
+      case "received":
         // What is wrong with the messages of a peer that never came up is told by the end of the attempt.
-        if (this.#up !== undefined) this.#onEvent({ ...event, generation: this.#up.generation });
+        if (this.#up) this.#onEvent({ kind: "core", generation: this.#up.generation, event: event.event });
+        break;
+      case "waited":
+        if (this.#up) this.#onEvent({ ...event, generation: this.#up.generation });
         break;
       case "ended":
         this.#ended(event.reason);

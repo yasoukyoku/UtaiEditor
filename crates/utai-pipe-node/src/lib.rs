@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![deny(clippy::undocumented_unsafe_blocks)]
-//! A Node-API module with which the main process of shell B opens core's pipe.
+//! A Node-API module with which the main process of shell B opens the pipes of core and of the guardian.
 //!
 //! Why a module of our own: Node's `net.connect` opens a named pipe with `CreateFileW` and `FILE_FLAG_OVERLAPPED`
 //! only. A server may then impersonate the client at the default level, and nothing looks at who created the pipe,
@@ -20,8 +20,9 @@
 //! missing, registration exports nothing.
 //!
 //! The exports return strings:
-//! - `connect(runId)`: one attempt to open core's pipe of the run, as JSON: `{"fd": <descriptor>, "serverPid": <pid>}`,
-//!   or `{"error": <error object>}` with utai-ipc's error object (`code`, `params`, `englishDetail`).
+//! - `connect(runId, pipe)`: one attempt to open a pipe of the run, that of `"core"` or that of the `"guardian"`, as JSON:
+//!   `{"fd": <descriptor>, "serverPid": <pid>}`, or `{"error": <error object>}` with utai-ipc's error object (`code`,
+//!   `params`, `englishDetail`). No other pipe has a name here.
 //! - `processStartTime()`: this process's creation time, a FILETIME as a decimal string, or `"0"` when it cannot be
 //!   read.
 //!
@@ -53,6 +54,7 @@ use windows_sys::Win32::{
 
 const SHELL: &str = "shell";
 const CORE: &str = "core";
+const GUARDIAN: &str = "guardian";
 
 /// `napi_env`, `napi_value` and `napi_callback_info` of node_api.h: opaque pointers.
 type Env = *mut c_void;
@@ -178,7 +180,7 @@ fn register(env: Env, exports: Value) {
     }
 }
 
-/// `connect(runId)` of JavaScript.
+/// `connect(runId, pipe)` of JavaScript.
 ///
 /// # Safety
 ///
@@ -188,8 +190,8 @@ unsafe extern "C" fn connect(env: Env, info: CallbackInfo) -> Value {
         return ptr::null_mut();
     };
     let text = guarded("connect", || {
-        let run = first_string(api, env, info);
-        connect_result(run.as_deref(), |handle| {
+        let [run, pipe] = strings(api, env, info);
+        connect_result(run.as_deref(), pipe.as_deref(), |handle| {
             // SAFETY: The handle is a live pipe handle of this module; when the call succeeds, the C runtime of the
             // program owns it.
             unsafe { (api.uv_open_osfhandle)(handle) }
@@ -211,24 +213,30 @@ unsafe extern "C" fn process_start_time_callback(env: Env, _info: CallbackInfo) 
     string(api, env, &text)
 }
 
-/// The first argument of the call when it is a string, as UTF-8.
-fn first_string(api: &Api, env: Env, info: CallbackInfo) -> Option<String> {
-    let mut count = 1;
-    let mut argument = ptr::null_mut();
-    // SAFETY: There is room for the one argument that count allows; the receiver and the data are not asked for.
+/// The two arguments of the call, each when it is a string, as UTF-8.
+fn strings(api: &Api, env: Env, info: CallbackInfo) -> [Option<String>; 2] {
+    let mut arguments = [ptr::null_mut(); 2];
+    let mut count = arguments.len();
+    // SAFETY: There is room for the two arguments that count allows; the receiver and the data are not asked for. For
+    // an argument that the call does not have, Node writes `undefined`.
     let status = unsafe {
         (api.get_cb_info)(
             env,
             info,
             &mut count,
-            &mut argument,
+            arguments.as_mut_ptr(),
             ptr::null_mut(),
             ptr::null_mut(),
         )
     };
-    if status != NAPI_OK || count == 0 {
-        return None;
+    if status != NAPI_OK {
+        return [None, None];
     }
+    arguments.map(|argument| text_of(api, env, argument))
+}
+
+/// A value when it is a string, as UTF-8.
+fn text_of(api: &Api, env: Env, argument: Value) -> Option<String> {
     let mut length = 0;
     // SAFETY: Without a buffer the call only writes the length of a string in bytes; another value fails the call.
     let status =
@@ -281,32 +289,51 @@ fn panicked(call: &str, payload: &(dyn Any + Send)) -> ErrorObject {
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("no message");
-    // Shell B logs the error object.
+    // Shell B logs the error object. The fault is the module's own, whichever pipe it was asked for.
     let message = utai_log::without_system_text(message);
     connection_failed(
-        CORE,
+        SHELL,
         ERROR_OPERATION_ABORTED,
         format!("{call} panicked: {message}"),
     )
 }
 
-/// What `connect` gives for the run id. `open_descriptor` stands for `uv_open_osfhandle`, the last step that can fail.
-fn connect_result(run: Option<&str>, open_descriptor: impl FnOnce(HANDLE) -> c_int) -> String {
-    match open_core(run) {
-        Ok((handle, server)) => hand_over(handle, server, open_descriptor),
+/// What `connect` gives for its two arguments. `open_descriptor` stands for `uv_open_osfhandle`, the last step that can
+/// fail.
+fn connect_result(
+    run: Option<&str>,
+    pipe: Option<&str>,
+    open_descriptor: impl FnOnce(HANDLE) -> c_int,
+) -> String {
+    let opened = served_by(pipe).and_then(|(peer, suffix)| Ok((peer, open(run, peer, suffix)?)));
+    match opened {
+        Ok((peer, (handle, server))) => hand_over(handle, server, peer, open_descriptor),
         Err(error) => failure(&error),
     }
 }
 
-/// Parses the run id and opens core's pipe once, with utai-ipc's checks. The deadline is now: a busy pipe gives
-/// `IPC_TIMEOUT` at once, and the link's own pauses do the waiting.
-fn open_core(run: Option<&str>) -> Result<(OwnedHandle, u32), ErrorObject> {
+/// The process that serves the pipe of this name, for the two pipes of which a shell is a client.
+fn served_by(pipe: Option<&str>) -> Result<(&'static str, PipeSuffix), ErrorObject> {
+    match pipe {
+        Some(CORE) => Ok((CORE, PipeSuffix::Core)),
+        Some(GUARDIAN) => Ok((GUARDIAN, PipeSuffix::Guardian)),
+        _ => Err(malformed(SHELL, "the pipe must be core or guardian")),
+    }
+}
+
+/// Parses the run id and opens the pipe once, with utai-ipc's checks. The deadline is now: a busy pipe gives
+/// `IPC_TIMEOUT` at once, and the pauses of the shell's two links do the waiting.
+fn open(
+    run: Option<&str>,
+    peer: &'static str,
+    suffix: PipeSuffix,
+) -> Result<(OwnedHandle, u32), ErrorObject> {
     let text = run.ok_or_else(|| malformed(SHELL, "run id must be a string"))?;
     let run = RunId::parse(text).map_err(|error| malformed(SHELL, error))?;
     connect_handle(
-        &PipeName::new(&run, PipeSuffix::Core),
+        &PipeName::new(&run, suffix),
         SHELL,
-        Some(CORE),
+        Some(peer),
         Some(Instant::now()),
     )
 }
@@ -316,13 +343,14 @@ fn open_core(run: Option<&str>) -> Result<(OwnedHandle, u32), ErrorObject> {
 fn hand_over(
     handle: OwnedHandle,
     server: u32,
+    peer: &str,
     open_descriptor: impl FnOnce(HANDLE) -> c_int,
 ) -> String {
     let fd = open_descriptor(handle.as_raw_handle());
     if fd < 0 {
         drop(handle);
         return failure(&connection_failed(
-            CORE,
+            peer,
             ERROR_OPERATION_ABORTED,
             format!("uv_open_osfhandle: {fd}"),
         ));

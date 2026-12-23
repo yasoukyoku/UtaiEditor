@@ -316,8 +316,10 @@ show what they looked at:
    real core, which the real guardian starts from a plan that holds only core, in
    a temporary folder: core answers `task.list`, refuses `device.list` as unknown,
    and the `link.stats` line that core writes for the connection has the methods and
-   message counts of the shell's report, in and out swapped. Every process that a
-   test starts ends with the test.
+   message counts of the shell's report, in and out swapped. In another test the
+   real guardian starts a Node program with the shell's link to the guardian, and its
+   log then has the pin check, the readiness, the heartbeats and a clean end. Every
+   process that a test starts ends with the test.
 7. The build of `main.cjs` and `preload.cjs` with Vite into `<folder>/build`, with
    Vite's time and the names of the files.
 8. The assembly with `tools/dev/electron_package.py` into `<folder>/assembled`,

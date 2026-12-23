@@ -18,7 +18,10 @@ function pinRefusal(check: string, detail: string): Refusal {
   return { error: errorObject("SHELL_PIN_CHECK_FAILED", { check }, detail), exitCode: SHELL_PIN_REFUSED_EXIT };
 }
 
-/** A failure after the checks: the engine is the bundled one, but there is no window. */
+/**
+ * A failure that is no refusal, so the guardian may start the shell again: there is no window, the guardian is gone, or a
+ * fact that a check needs could not be read, and then nothing was found wrong.
+ */
 export function windowRefusal(detail: string): Refusal {
   return { error: errorObject("SHELL_WINDOW_FAILED", {}, detail), exitCode: 1 };
 }
@@ -73,7 +76,7 @@ const MODULE_NAME = "utai-pipe.node";
 /** The functions that main uses; a module without one of them is not ours. */
 const MODULE_FUNCTIONS = ["connect", "processStartTime"];
 
-/** The module is not loaded, and the shell does not start: `detail` says why, without an absolute path. */
+/** The module is not the one of this program: `detail` says why, without an absolute path. */
 export function moduleRefusal(detail: string): Refusal {
   return pinRefusal("module", `${MODULE}: ${detail}`);
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { config } from "../src/plain/settings.ts";
+import { windowRefusal } from "../src/plain/pins.ts";
+import { config, guardianConfig } from "../src/plain/settings.ts";
 import { PROTOCOL_MAJOR, PROTOCOL_MINOR } from "../../../ui/src/generated/protocol/constants.ts";
 import { project } from "../../../ui/src/generated/protocol/runtime.ts";
 
@@ -35,6 +36,26 @@ test("the pipe is named after the run, also when no variable names it", () => {
     const pipe = configOf(environment);
     assert.ok(pipe.kind === "pipe");
     assert.deepEqual([pipe.run, pipe.pipe, pipe.hello.instance], [RUN, PIPE, "shell"]);
+  }
+});
+
+test("the guardian is the one of the run, and a shell without its variable was started by hand", () => {
+  const guardian = `\\\\.\\pipe\\utai-${RUN}-guardian`;
+  assert.equal(guardianConfig({ UTAI_RUN_ID: RUN, UTAI_PIPE_CORE: PIPE }, OWN), null);
+  const found = guardianConfig({ UTAI_RUN_ID: RUN, UTAI_PIPE_GUARDIAN: guardian, UTAI_INSTANCE: "ui-1" }, OWN);
+  assert.ok(found !== null && "hello" in found);
+  assert.deepEqual([found.run, found.hello.role, found.hello.instance, found.hello.pid], [RUN, "shell", "ui-1", 4711]);
+  assert.deepEqual(project("Hello", found.hello), found.hello);
+  const other = RUN.replace("0", "f");
+  for (const environment of [
+    { UTAI_PIPE_GUARDIAN: guardian },
+    { UTAI_RUN_ID: other, UTAI_PIPE_GUARDIAN: guardian },
+    { UTAI_RUN_ID: "x", UTAI_PIPE_GUARDIAN: guardian.replace(RUN, "x") },
+    { UTAI_RUN_ID: RUN, UTAI_PIPE_GUARDIAN: PIPE },
+    { UTAI_RUN_ID: RUN, UTAI_PIPE_GUARDIAN: "" },
+  ]) {
+    const detail = "UTAI_PIPE_GUARDIAN does not name the guardian pipe of UTAI_RUN_ID";
+    assert.deepEqual(guardianConfig(environment, OWN), { refusal: windowRefusal(detail) });
   }
 });
 

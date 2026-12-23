@@ -29,8 +29,8 @@ RUN_AS_NODE, _, NODE_OPTIONS, INSPECT, INTEGRITY, ONLY_ASAR = range(6)
 # EnableEmbeddedAsarIntegrityValidation, OnlyLoadAppFromAsar; off LoadBrowserProcessSpecificV8Snapshot,
 # GrantFileProtocolExtraPrivileges; on WasmTrapHandlers.
 FUSES = b'000011001'
-# Seconds. A refused start takes less than one.
-LIMIT = 20
+# Seconds. A refused start takes less than one, but on a busy machine a window needed 53.
+LIMIT = 120
 # The drive of a path of no machine, which the log must not keep. It stands apart, as in the unit tests, so that the
 # privacy check of the repository does not take the line for a path of this machine.
 DRIVE = 'X:'

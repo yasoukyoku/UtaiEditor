@@ -239,8 +239,13 @@ const turn = () => new Promise<void>((resolve) => void setImmediate(resolve));
 async function turns(): Promise<void> {
   for (let i = 0; i < 5; i++) await turn();
 }
+/** Fails a test that waits in vain: the turns would go on after the limit of the test runner and keep the process alive. */
 async function until(condition: () => boolean): Promise<void> {
-  while (!condition()) await turn();
+  const deadline = process.hrtime.bigint() + 30_000_000_000n;
+  while (!condition()) {
+    assert.ok(process.hrtime.bigint() < deadline, `not within 30 s: ${condition}`);
+    await turn();
+  }
 }
 /** Time passes while the thread is free, so every timer runs when it is due. */
 async function pass(ms: number): Promise<void> {
