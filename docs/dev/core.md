@@ -175,9 +175,9 @@ value that a request does not change is kept byte for byte. Keys and fields that
 core does not know are kept too: an older version that runs after a newer one must
 not delete the settings of the newer one. Not kept are the spaces and line breaks
 around the values, a byte order mark at the start, and how a name was escaped:
-`"a\/b"` becomes `"a/b"`, which is the same name. An answer goes through
-`serde_json`'s numbers and can differ from the file in the last place of a double;
-nothing writes an answer back.
+`"a\/b"` becomes `"a/b"`, which is the same name. An answer has the value of each
+number as a double and not its text, `1.5` for `1.50`; nothing writes an answer
+back.
 
 | `config/settings.json` | `settings.get` | `settings.set` |
 | --- | --- | --- |

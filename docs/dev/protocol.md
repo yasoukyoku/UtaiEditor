@@ -147,8 +147,10 @@ All declared 64-bit JSON integers are numbers within -(2^53-1)..(2^53-1), with
 the additional unsigned bound where appropriate. Rust serde field adapters,
 generated wire validators, Python and TypeScript encoders and decoders reject
 values outside that range with IPC_FRAME_MALFORMED. Floating values must be
-finite; integral floating values also obey the safe range. Strings and object keys
-carry no unpaired surrogate. A free JSON value (JsonValue) has at most 100 nested containers, because the Rust
+finite; integral floating values also obey the safe range. A double arrives as the
+one that was sent: its text names no other double, and every reader takes the
+double nearest to it, which serde_json does only with its feature float_roundtrip.
+Strings and object keys carry no unpaired surrogate. A free JSON value (JsonValue) has at most 100 nested containers, because the Rust
 decoder stops at 128 for the whole message and then cannot name the request it belongs to. FILETIME fields are
 explicit decimal strings. Native binary clock i64 fields keep their full width.
 Optional fields decode null as absent and encode omission; required fields
@@ -222,10 +224,7 @@ Endpoint parses each received body once and decodes the parsed value without
 copying it. The encoder checks an envelope in place by the decoder's rules
 (number range, at most 127 nested containers including the envelope, method and
 direction, params, id length, error mapping), projects request and notification
-params and serializes the body once. The floats of params are sent as serde_json
-reads back the text it writes for them, which without its float_roundtrip
-feature can be one unit in the last place away from the value given; results and
-errors are sent exactly. Both run under the connection's lock, so the size and
+params and serializes the body once. Both run under the connection's lock, so the size and
 shape of a message decide how long the other senders and the event taker of that
 connection wait. A doc.getRange answer of about 1 MB with 14000 items took about
 35 ms to send and 30 ms to feed in a release build; most of it is the projection

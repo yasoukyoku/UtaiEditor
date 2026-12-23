@@ -249,31 +249,6 @@ fn nesting(v: &Value, limit: usize) -> usize {
     };
     1 + deepest.unwrap_or(0)
 }
-/// Replaces each float by what serde_json reads back from the text it writes for it. Without serde_json's
-/// float_roundtrip feature its reader can land one unit in the last place away from the value written, for about one
-/// in ten values of full precision. The params of requests and notifications have always been sent read back like
-/// this, so they keep their bytes; results and errors are sent exactly as given.
-fn read_back(v: &mut Value, component: &str) -> Result<(), ErrorObject> {
-    match v {
-        Value::Number(n) if n.is_f64() => {
-            let text = serde_json::to_vec(n).map_err(|e| malformed(component, e.to_string()))?;
-            *v = serde_json::from_slice(&text)
-                .map_err(|e| malformed(component, format!("JSON parse error: {e}")))?;
-        }
-        Value::Array(items) => {
-            for x in items {
-                read_back(x, component)?;
-            }
-        }
-        Value::Object(members) => {
-            for x in members.values_mut() {
-                read_back(x, component)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
 /// The JSON-RPC rules of an error response: a code of the mapping and the English detail as message.
 fn mapped(error: &RpcError, component: &str) -> Result<(), ErrorObject> {
     if error.message != error.data.english_detail {
@@ -303,9 +278,7 @@ fn mapped(error: &RpcError, component: &str) -> Result<(), ErrorObject> {
 /// containers are nested, the envelope included; a request or notification names a generated method of its
 /// direction and has valid params, which are projected, so that optional nulls and unknown fields never leave; a
 /// request id has at most MAX_REQUEST_ID_BYTES bytes; an error uses a code of the JSON-RPC mapping and its English
-/// detail as message. The body is serialized once, with the member order of serde_json's map. The floats of params
-/// go out as serde_json reads back the text it writes for them, which can be one unit in the last place away from
-/// the value given; results and errors go out exactly.
+/// detail as message. The body is serialized once, with the member order of serde_json's map.
 pub fn encode(envelope: &Envelope, component: &str) -> Result<Vec<u8>, ErrorObject> {
     let jsonrpc = ("jsonrpc", Value::from("2.0"));
     let error;
@@ -365,9 +338,7 @@ pub fn encode(envelope: &Envelope, component: &str) -> Result<Vec<u8>, ErrorObje
             if r.is_some() != matches!(envelope, Envelope::Request { .. }) {
                 return Err(malformed(component, "method direction mismatch"));
             }
-            let mut params = params.clone();
-            read_back(&mut params, component)?;
-            projected = project(p, params, component)?.0;
+            projected = project(p, params.clone(), component)?.0;
             if let Envelope::Request { id, .. } = envelope {
                 check_request_id(id, component)?;
             }
