@@ -1719,6 +1719,15 @@ fn execute_inner(
                             &overall,
                         )?);
                         stage(&mut phase, "close shell", &mut step_at, &mut seconds);
+                        // Before the goodbye of the shell, which ends core and audio too.
+                        let held = HeldMembers::capture(
+                            guardian,
+                            &[
+                                ExpectedProgram::new("utai-core.exe", 1),
+                                ExpectedProgram::new("audio.exe", 1),
+                            ],
+                            &overall,
+                        )?;
                         pre_end = processes::snapshot()
                             .map_err(|error| overall.fail(error.to_string()))?;
                         ending = epoch_ms();
@@ -1739,13 +1748,6 @@ fn execute_inner(
                                 Duration::from_secs(15),
                             ),
                         )?;
-                        if options.description.core_link {
-                            smoke::wait_link(
-                                &app,
-                                &verdict::ExpectedEnd::new("core", "shell", "core", shell.pid),
-                                &overall,
-                            )?;
-                        }
                         let engine_wait = overall.capped(
                             "engine end",
                             "earlier held engines",
@@ -1780,40 +1782,22 @@ fn execute_inner(
                             &json!({"seconds":engine_started.elapsed().as_secs_f64(),"stillAlive":remaining,"observations":observations}),
                             &overall,
                         )?;
-                        let held = HeldMembers::capture(
-                            guardian,
-                            &[
-                                ExpectedProgram::new("utai-core.exe", 1),
-                                ExpectedProgram::new("audio.exe", 1),
-                            ],
-                            &overall,
-                        )?;
-                        let core_pid = held
-                            .members
-                            .iter()
-                            .find(|member| member.image == "utai-core.exe")
-                            .ok_or_else(|| overall.fail("core not held"))?
-                            .pid;
-                        let audio_pid = held
-                            .members
-                            .iter()
-                            .find(|member| member.image == "audio.exe")
-                            .ok_or_else(|| overall.fail("audio not held"))?
-                            .pid;
-                        let expected = if options.description.core_link {
-                            page_links::expected_process_links(
-                                core_pid,
-                                audio_pid,
-                                shell.pid,
-                                std::process::id(),
-                            )
-                        } else {
-                            smoke::expected_links(core_pid, audio_pid)
-                        };
                         stage(&mut phase, "orderly end", &mut step_at, &mut seconds);
-                        let ended = smoke::orderly_end(
-                            &mut app, guardian, core, &held, &expected, &overall,
-                        )?;
+                        let ended = if options.description.core_link {
+                            smoke::closed_end(&app, &held, &overall)?
+                        } else {
+                            // The stand-in of the rehearsal says no goodbye.
+                            let pid = |image| {
+                                let member = held.members.iter().find(|it| it.image == image);
+                                let member = member.ok_or_else(|| overall.fail("not held"))?;
+                                Ok(member.pid)
+                            };
+                            let expected =
+                                smoke::expected_links(pid("utai-core.exe")?, pid("audio.exe")?);
+                            smoke::orderly_end(
+                                &mut app, guardian, core, &held, &expected, &overall,
+                            )?
+                        };
                         findings.extend(smoke::survivor_findings(&ended.survivors));
                         findings.extend(smoke::skipped_findings(&ended.skipped, 0));
                         skipped_ends.extend(ended.skipped.iter().map(smoke::SkippedEnd::json));

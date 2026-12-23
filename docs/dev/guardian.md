@@ -203,9 +203,10 @@ loop never waits for a creation:
   start waits for it; the restarts of other instances do not.
 - A dump holds up no creation, and no creation holds up a dump
   ([crash-capture.md](crash-capture.md#limits)).
-- When the program is told to end (`Event::Quit`, which only tests send so far), the
-  loop returns at once and starts nothing more. A process whose creation ends after
-  that ends without having run, and nothing is written about it.
+- When the end of the program begins ("The end of the program" below), the loop starts
+  nothing more. A process whose creation ends after that ends without having run. No line
+  says so, but `proc.creationDelayed` names each instance whose process is still being
+  created when the end begins, however long that has taken by then.
 - If the creation fails or its thread panics or cannot be started, there is no
   `proc.started`, only `proc.startFailed`. That line follows a `proc.started` if
   Windows does not let the created process run; it is ended then.
@@ -262,10 +263,10 @@ ends the child when it is still silent after its dump (its plan entry says
 `silentMs` when such a child beats again or becomes ready; from its readiness on,
 a new silence can be judged again. `proc.unwatched` says once per
 silence why a child is not judged, with the `reason` `debugger` or `suspended`. The watch
-ends with `session.done` and with the process; a link that breaks does not end
-it. `longestSilenceMs` in `proc.ended` is the longest silence since the child was
-ready, or since the start for a child that never was, in steps of about
-half a second, and shows how near a healthy child comes to its limit.
+ends with `session.done`, with the process and when the end of the program begins; a
+link that breaks does not end it. `longestSilenceMs` in `proc.ended` is the longest
+silence since the child was ready, or since the start for a child that never was, in
+steps of about half a second, and shows how near a healthy child comes to its limit.
 
 Shell A has a link to the guardian, shell B has none. The plans of the application
 say of the shell that it does not connect, so nobody watches it: it is Ready once
@@ -366,24 +367,25 @@ a process of its own, with its own pid, start time and stdio file. Under `never`
   so four quick failures are `spent`.
 
 The loop ends when no child runs, none waits for its restart and none is left to
-start.
+start, or when the end of the program is over (below).
 
 The processes below a shell. Each start of a shell has a job of its own inside the
 one of the guardian (`src/tree.rs`). The processes that a shell starts, such as those
 of its web engine, can go on after its end, and then they can hold what the next
 start needs for itself, such as the data folder of the engine. So the guardian ends
-all that is left in this job, with the code 1, as soon as the shell has exited with
-another code than 0. Neither the guardian nor another child is in it. No dump of a
+all that is left in this job, with the code 1, as soon as the shell has exited without
+having been closed. Neither the guardian nor another child is in it. No dump of a
 crash is lost, since that is read from the shell itself, which has ended by then. A
 dump of a hang needs the clone of the shell, which is in this job too: while one is
 being written, the job ends only with the last step of the end of the shell, which
 waits for that dump.
 
-After an exit with 0 that last step decides, because only then it is known whether the
-shell said goodbye. Without a goodbye the job ends then. After a clean exit no start
-follows, so nobody waits for the data folder, and the engine has the time to end in
-order: WebView2 was often gone within 3 s, but on a busy machine it also took 27 s. This
-job stays open until the guardian ends, and that ends what still runs.
+A shell was closed if it said goodbye and exited with 0. So after an exit with 0 the
+guardian first reads what the shell has sent, for 2 s at most (`DRAIN_GRACE`). No start
+follows then, and the engine gets time to end in order, because it still writes what the
+pages have stored: WebView2 was often gone within 3 s, but on a busy machine it also took
+27 s, and one that was ended at once lost up to 17 s of that. "The end of the program"
+below says how long this job stays open.
 
 The next start of that shell waits until those processes have ended, 5 s at most
 (`LEFT_WAIT`), and the loop goes on meanwhile. The job stops counting a process before
@@ -420,7 +422,7 @@ hears the last word about every other instance, in the order of the plan:
 `proc.started` of one whose process runs, `proc.restarting` of one that waits for
 its restart, the last `proc.ended` of one that stays off, and nothing of one whose
 first start has not come yet. It hears nothing about itself, and children of other
-roles hear nothing; the guardian keeps no link to them for it.
+roles hear nothing of this.
 
 `proc.ended` has the fields of its line except `processStartTime` and
 `longestSilenceMs`, and an `error` of its own, which is there whenever the instance
@@ -446,13 +448,61 @@ about), and `reason` (`noRoom` or `closed`), or `error` and its code. Such a mes
 is not sent again: a core that missed the `proc.ended` with an `error` of audio
 hears it only when it becomes ready once more.
 
-When all planned children have ended, or the program is told to end, the guardian closes
-the dump server and the pipe server and then ends everything in the job, with the code
-1; it does not wait for that. Closing the job alone would not do: a thread that still
+The end of the program (ADR-0002 item 3a) begins with the goodbye of a shell, its
+`session.done`, whatever the shell does after it. An end of a shell without a goodbye is
+an end like that of every other child. But while Windows signs the user out or shuts down
+(`SM_SHUTTINGDOWN`), it ends the processes in an order of its own, and the end of any
+child then begins the end of the program too. `quit.begun` (info) says it once, with the
+`source`: `shell` for the goodbye, `sessionEnd` for the sign-out.
+
+From then on nothing is started. A restart that waits does not come, no line says of an
+instance that it is started again or stays off, and no silence is judged. Then:
+
+- Core and audio get `session.shutdown` at the same time, with the reason `userQuit` and
+  4000 ms (`END_DEADLINE_MS`). If core went first, audio would play on for some seconds.
+  One that becomes ready later gets it then. Core confirms the changes that it has taken
+  before it ends ([core.md](core.md)), and audio cancels its exports and leaves no
+  unfinished file. If the message cannot be sent, that is a `session.notifyFailed`
+  without `about`.
+- The guardian waits until core and audio have ended, for 6 s at most (`END_WAIT`), and a
+  shell that said goodbye, for 15 s at most (`SHELL_WAIT`). The main process of shell B is
+  its web engine: half of its ends took less than 2 s, but one of 28 took 7 s. What still
+  runs after its time is ended by the guardian, with the code 1 and after a `proc.overdue`
+  (warn) with the fields of the child.
+- If the shell exited with 0, the guardian also waits until the processes of its web
+  engine are gone, for 15 s at most from the exit of the shell (`ENGINE_WAIT`), and looks
+  every 20 ms. `job.leftRunning` names those that still run after that. A window that one
+  of them still has is no reason to wait longer. The guardian does not wait for them
+  after another exit of the shell, nor when Windows signs the user out.
+
+Then the guardian ends. These end abruptly: core, audio or a shell that is overdue; every
+child that has no link to the guardian or plays another role, such as a worker; a web
+engine after its 15 s; and a dump that is still being written. Nobody asks the user before
+an export is cancelled.
+
+A guardian that dies takes everything with it at once, because the job closes with it. Only
+while Windows creates a process for it, that call keeps the process of the guardian and with
+it the job. So the children run on until the call returns, which can take minutes with a slow
+drive.
+
+While the guardian only waits for a shell that was closed or for its web engine, nothing of
+the program is to be seen, and the user can start it again at once. The second guardian
+has another run id, so its pipes, its logs and its dump server have names of their own,
+and what it tidies in the folders that both use belongs to no run that still lives. Its
+core opens the journal as soon as the old core is gone. That one was told to end at the
+goodbye and is ended 6 s later at the latest, but nothing holds a new core back until
+then. What keeps two cores off one journal is `recovery/lock`, which a core holds as long
+as it lives: another one waits for it for about a second, has no document then, and tries
+again every 5 s ([core.md](core.md)). The old web engine can still hold its data folder;
+the guardian does nothing about that, and the new shell has to deal with it.
+
+When all planned children have ended, or the end of the program is over, the guardian
+closes the dump server and the pipe server and then ends everything in the job, with the
+code 1; it does not wait for that. Closing the job alone would not do: a thread that still
 creates a process holds it open until Windows returns. The guardian does not wait for
-such a thread either. It then writes `guardian.exiting` as the last line of its log and exits 0,
-or 1 if a child waiter failed. A guardian that fails before its first child writes
-`guardian.failed` if its log is open, says so in a window where somebody can see
+such a thread either. It then writes `guardian.exiting` as the last line of its log and
+exits 0, or 1 if a child waiter failed. A guardian that fails before its first child
+writes `guardian.failed` if its log is open, says so in a window where somebody can see
 it ([report-window.md](report-window.md#a-guardian-that-could-not-start)), and
 exits 1 without that line.
 
@@ -540,7 +590,7 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `guardian.panic`, `crash.capture`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
-`proc.notRestarted`, `proc.errorModeRepaired`,
+`proc.notRestarted`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
 `session.reported`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
@@ -642,7 +692,8 @@ These additional modes are test-only and are not added to the contract:
 | `requestDump` | Ask the dump server of `UTAI_CRASH_SOCKET` for a dump without crashing, print `trigger <thread id> requestDump` and then `dump <outcome>` for each request, and exit zero. Without a server exit 1. |
 | `requestDump --trigger crashHandler\|panicHook`, `--pid <n>`, `--start <FILETIME>` | What the announcement says; by default `panicHook` and the truth about the process. |
 | `requestDump --count <n>`, `--silent`, `--exit-after-ms <n>`, `--exit <n>` | Ask that many times, leave the announcement out, stay for that time after the last request, exit with that code. |
-| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. Print `heard <method> <params>` for each notification that comes, with the parameters as JSON, such as those that a child in the role `core` hears. |
+| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. Print `heard <method> <params>` for each notification that comes, with the parameters as JSON, such as those that a child in the role `core` hears. After `session.shutdown` do the same as with `--done-after-ms 0`. |
+| `connect --after <file>` | Connect only once this file is there, however long that takes. |
 | `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
 | `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
 | `connect --done-after-ms <n>` | Send done, drain the connection for at least one second, then exit zero. |
@@ -673,6 +724,7 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `busy <ms>` | Send a heartbeat whose `busy` announces a step of this length, and none after it. |
 | `ready` | Send `shell.ready`, as a shell does when its main window is on the screen. |
 | `start <mode> [<argument>]` | Start `test-third-party` in this mode and print `started <pid>`. It goes on when `test-child` ends. The rest of the line is one argument. |
+| `goodbye` | Send done and go on, like a shell whose end hangs. |
 | `done` | Send done and exit zero, like `--done-after-ms`. |
 
 `test-third-party` of the same package stands in for a program that is not ours,
@@ -790,6 +842,6 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Shutdown and the packaged default plan remain outside this implementation. Starting again and the end of a child that
+The packaged default plan remains outside this implementation. Starting again and the end of a child that
 hangs are there, but no plan of the assembled application asks for them (`restart: never`); only a child stuck in its own
 crash is ended there too.

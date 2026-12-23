@@ -32,6 +32,7 @@ use utai_ipc::{
 };
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, methods::*, types::*};
+pub use window::signs_out;
 use window::{Event, Window};
 use windows_sys::Win32::System::{
     Performance::QueryPerformanceCounter,

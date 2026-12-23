@@ -787,4 +787,5 @@ panic-abort profile.
   while the dispatcher goes on is not seen.
 - Exit can exceed shutdown deadlineMs by up to 1.2 s for a committing export,
   plus the 200 ms minimum drains of session links and session.done and 100 ms
-  loader/render joins. Guardian shutdown handling still has to allow for this.
+  loader/render joins. The guardian allows for this: it gives audio 4 s and ends it
+  after 6 s ([guardian.md](guardian.md)).

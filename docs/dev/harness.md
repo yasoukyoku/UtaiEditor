@@ -201,13 +201,13 @@ largest message after subtracting path text. Bases are at most 2048 bytes, excep
 that of `proc.ended`, and do not depend on source duration. Each path-bearing method adds a JSON path
 allowance per path; the smoke uses the longest possible path in its media
 folder, including the temporary export suffix. `diag.jobMembers` uses base 128
-plus 320 bytes per member. Optional `session.done` has a source-derived 128-byte
-ceiling and was not observed in diagnostic-kill runs. The shell link uses the
-same-method test-client measurements and is explicitly not yet measured. Its
-`settings.get` and `doc.getSnapshot`, which no test client sends, have room for a
-coded error: the page asks at its start, and core may not be there yet. The snapshot
-also has room for a few tracks and for the two names of a file that core has kept,
-which lie below the data root and not in the media folder of the allowance.
+plus 320 bytes per member. Optional `session.done` and `session.shutdown` have a
+source-derived 128-byte ceiling and were not observed in diagnostic-kill runs. The
+shell link uses the same-method test-client measurements and is explicitly not yet
+measured. Its `settings.get` and `doc.getSnapshot`, which no test client sends, have
+room for a coded error: the page asks at its start, and core may not be there yet. The
+snapshot also has room for a few tracks and for the two names of a file that core has
+kept, which lie below the data root and not in the media folder of the allowance.
 
 On the links of the clients of core (test, shell and a page), `transport.command` and
 `export.start` have a base of 704 bytes: room for the coded error with which core
@@ -239,6 +239,7 @@ come from the source and are not measured.
 | session.hello | 295 | 600 | 0 |
 | session.heartbeat | 89 | 180 | 0 |
 | session.done | not observed | 128 | 0 |
+| session.shutdown | not observed | 128 | 0 |
 | diag.jobMembers | 354 for two members | 128 + 320/member | 0 |
 | diag.kill | 123 | 256 | 0 |
 | engine.loadProject | 728 (560 without path) | 1120 | 1 |
@@ -410,6 +411,13 @@ expect zero; the browser refusal case expects one for its shell. A skipped
 client's counted link still must appear. The observer snapshot callback only
 lists its small export directory and queues that evidence; writing it is done
 by the caller. Watch evidence records completedSnapshotSeconds.
+
+`smoke::closed_end` is for a run whose main window the user closed. The guardian
+ends core and audio by itself then ([guardian.md](guardian.md), "The end of the
+program"), so it ends nothing: it waits for the guardian's exit zero, takes the
+exit code of every planned program from the guardian's log and returns them as
+`skipped`, and waits for members captured before the close. A program without a
+`proc.ended`, such as one that was overdue, fails the step.
 
 The drill checks guardian.started diagnostics before App::wait_started:
 false is a build refusal with exit 3, with normal member cleanup and scan.

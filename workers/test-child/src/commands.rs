@@ -20,6 +20,8 @@ pub enum Command {
     Ready,
     /// Starts `test-third-party` with this mode and at most one argument for it. It goes on when this process ends.
     Start(Vec<String>),
+    /// Says goodbye and goes on, as if its end hung.
+    Goodbye,
     /// Ends in order.
     Done,
 }
@@ -29,6 +31,7 @@ fn parse(line: &str) -> Result<Command, String> {
         None if line == "silent" => Command::Silent,
         None if line == "beat" => Command::Beat,
         None if line == "ready" => Command::Ready,
+        None if line == "goodbye" => Command::Goodbye,
         None if line == "done" => Command::Done,
         Some(("busy", time)) => Command::Busy(crate::connect::timer(time)?),
         Some(("start", mode)) => Command::Start(mode.splitn(2, ' ').map(Into::into).collect()),
@@ -89,12 +92,17 @@ mod tests {
         assert_eq!(commands.next(), Ok(None));
         fs::write(
             &path,
-            "silent\nbusy 5000\nbeat\nready\nstart hold a file\ndone\nbusy\n",
+            "silent\nbusy 5000\nbeat\nready\nstart hold a file\ngoodbye\ndone\nbusy\n",
         )
         .unwrap();
-        let busy = Command::Busy(Duration::from_secs(5));
-        let start = Command::Start(vec!["hold".into(), "a file".into()]);
-        for command in [busy, Command::Beat, Command::Ready, start, Command::Done] {
+        for command in [
+            Command::Busy(Duration::from_secs(5)),
+            Command::Beat,
+            Command::Ready,
+            Command::Start(vec!["hold".into(), "a file".into()]),
+            Command::Goodbye,
+            Command::Done,
+        ] {
             assert_eq!(commands.next(), Ok(Some(command)));
         }
         assert_eq!(commands.next(), Err("unknown command busy".into()));

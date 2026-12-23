@@ -30,10 +30,12 @@ use std::{
 };
 use utai_crash::{AfterPanic, DUMP_WAIT_MS, PanicEvent, SOCKET_VARIABLE, StartReport};
 use utai_errors::ErrorCode;
+use utai_ipc::SendWait;
 use utai_log::{Level, Logger};
 use utai_protocol::{
     constants::*,
-    types::{EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, Role},
+    methods::{SESSION_SHUTDOWN, SessionShutdownMethod},
+    types::{EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, Role, Shutdown},
 };
 use utai_supervise::{
     Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped, Suspended,
@@ -48,8 +50,17 @@ const NOT_ENDING: Duration = Duration::from_secs(10);
 const SLOW_CREATION: Duration = Duration::from_secs(10);
 /// How long the next start of a shell waits for the processes that the last one left running to go.
 const LEFT_WAIT: Duration = Duration::from_secs(5);
-/// How often it looks whether they have gone.
+/// How often the loop looks whether they have gone.
 const LEFT_LOOK: Duration = Duration::from_millis(20);
+/// How long core and audio may take to end in order once the program ends. They get to know it.
+const END_DEADLINE_MS: u32 = 4000;
+/// How long the guardian waits for them. Audio can take most of two seconds longer than it is told (docs/dev/audio.md).
+const END_WAIT: Duration = Duration::from_secs(6);
+/// How long the guardian waits for a shell that has said goodbye. Its main process can be its web engine, which then still
+/// writes what the pages stored.
+const SHELL_WAIT: Duration = Duration::from_secs(15);
+/// The same for a web engine in processes below the shell, counted from the exit of the shell.
+const ENGINE_WAIT: Duration = Duration::from_secs(15);
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
     let params = params
@@ -96,9 +107,8 @@ pub enum Event {
     Ended(Arc<Record>, Box<Ended>),
     /// The dump of the process, which hung, is over.
     Dumped(Arc<Record>),
-    /// The program ends. The loop returns at once, and what still runs ends with the job.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only a test says it so far"))]
-    Quit,
+    /// The program is to end. The log names who asked for it.
+    Quit(&'static str),
 }
 #[derive(Default)]
 pub struct State {
@@ -120,7 +130,7 @@ pub struct Record {
     server: Option<Arc<Uptime>>,
     /// What the child asked the dump server for.
     pub requests: Arc<Requests>,
-    /// The link of its newest session that became ready, over which a core hears about the other processes.
+    /// The link of its newest session that became ready.
     link: Mutex<Option<utai_ipc::Sender>>,
 }
 impl Record {
@@ -146,11 +156,29 @@ impl Record {
             process_start_time: self.process.process_start_time(),
         }
     }
-    /// Before its readiness, which the loop then takes. Only core hears what becomes of the others, so the link of any
-    /// other child is not kept.
+    /// Before its readiness, which the loop then takes.
     pub fn linked(&self, sender: utai_ipc::Sender) {
-        if self.entry.role.0 == Role::CORE {
-            *self.link.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    }
+    /// The child has said goodbye. That of a shell ends the program, whatever the shell does afterwards. The loop is told
+    /// under the lock, so it hears of this before the end of the process, whose waiter asks whether it said goodbye.
+    pub fn said_goodbye(&self, shared: &Shared) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.done = true;
+        if self.entry.role.0 == Role::SHELL {
+            shared.tell(Event::Quit("shell"));
+        }
+    }
+    /// Whether the end of the program waits for it: for core and audio, which are told to end, and for a shell that ends by
+    /// itself.
+    fn is_awaited_at_the_end(&self) -> bool {
+        match self.entry.role.0.as_str() {
+            Role::CORE | Role::AUDIO => true,
+            Role::SHELL => {
+                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.done
+            }
+            _ => false,
         }
     }
     fn link(&self) -> Option<utai_ipc::Sender> {
@@ -539,7 +567,7 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
     shared.log(
         Level::Info,
         "guardian.exiting",
-        "Every planned child ended.",
+        "The guardian ends.",
         json!({}),
         None,
     );
@@ -555,6 +583,8 @@ type EndHung = fn(&Process) -> utai_supervise::Result<()>;
 type IsStopped = fn(&Process) -> Option<Stopped>;
 /// Ends what the processes of a shell left running. A test can take another one.
 type EndLeft = fn(&Job) -> utai_supervise::Result<()>;
+/// Whether Windows signs the user out or shuts down.
+type SignsOut = fn() -> bool;
 
 /// What a test can replace.
 struct Hooks {
@@ -575,6 +605,10 @@ struct Hooks {
     end_left: EndLeft,
     /// How long the next start of a shell waits for what the last one left running.
     left_wait: Duration,
+    signs_out: SignsOut,
+    end_wait: Duration,
+    shell_wait: Duration,
+    engine_wait: Duration,
     /// How many looks the loop has begun, so that a test can wait for some.
     looks: Arc<AtomicUsize>,
 }
@@ -604,6 +638,10 @@ impl Default for Hooks {
             restart_window: restart::WINDOW,
             end_left: |job| job.terminate(1),
             left_wait: LEFT_WAIT,
+            signs_out: crate::report::signs_out,
+            end_wait: END_WAIT,
+            shell_wait: SHELL_WAIT,
+            engine_wait: ENGINE_WAIT,
             looks: Arc::default(),
         }
     }
@@ -666,8 +704,12 @@ fn supervise(
         not_ending: hooks.not_ending,
         end_left: hooks.end_left,
         left_wait: hooks.left_wait,
+        signs_out: hooks.signs_out,
+        end_wait: hooks.end_wait,
+        shell_wait: hooks.shell_wait,
+        engine_wait: hooks.engine_wait,
         looks: hooks.looks,
-        quits: false,
+        ending: None,
         begun: Instant::now(),
         looked: Duration::ZERO,
     };
@@ -713,6 +755,10 @@ struct Running {
     given_up: bool,
     /// A core that has heard the state of the other instances, and so hears what becomes of them.
     told: bool,
+    /// It has been told to end with the program.
+    told_to_end: bool,
+    /// It did not end in time with the program, so the guardian has ended it and waits for it no longer.
+    overdue: bool,
 }
 
 /// What a shell that has ended left running, until all of it has ended.
@@ -720,8 +766,16 @@ struct Left {
     /// The place of the shell in the plan.
     place: usize,
     tree: Tree,
-    /// The next start of the shell waits until then at most.
+    /// The next start of the shell, or the end of the program, waits until then at most.
     until: Duration,
+}
+
+/// The end of the program (docs/dev/guardian.md, "The end of the program").
+struct TheEnd {
+    /// The processes that it waits for are ended then.
+    until: Duration,
+    /// The same for a shell.
+    shell_until: Duration,
 }
 
 /// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. Each start
@@ -743,9 +797,8 @@ struct Supervision<'a> {
     creations: Vec<Creation>,
     children: Vec<Running>,
     left: Vec<Left>,
-    /// The jobs of the shells that exited cleanly. What still runs in one ends when it is closed, so they are kept until the
-    /// loop ends.
-    let_go: Vec<Job>,
+    /// The same of a shell that was closed. The end of the program waits for its web engine, which is not ended before.
+    let_go: Vec<Left>,
     error_modes: Keeper,
     start_thread: StartThread,
     create: Create,
@@ -757,9 +810,13 @@ struct Supervision<'a> {
     not_ending: Duration,
     end_left: EndLeft,
     left_wait: Duration,
+    signs_out: SignsOut,
+    end_wait: Duration,
+    shell_wait: Duration,
+    engine_wait: Duration,
     looks: Arc<AtomicUsize>,
-    /// The program ends, so no process may begin to run any more.
-    quits: bool,
+    /// The program ends, so nothing is started and no process may begin to run any more.
+    ending: Option<TheEnd>,
     /// The times that `instances` gets count from here.
     begun: Instant,
     /// When the last look began.
@@ -775,24 +832,16 @@ impl Supervision<'_> {
             while let Ok(event) = events.try_recv() {
                 self.take(event);
             }
-            if self.quits {
-                return;
-            }
             if self.begun.elapsed() >= next_look {
                 self.look();
                 next_look = self.begun.elapsed() + LOOK_EVERY;
             }
-            if let Some(place) = self.instances.overdue(self.begun.elapsed()) {
-                self.not_ready_in_time(place);
-            }
-            // One time for both: what the first one moves is not due before the next turn, however long this one takes.
-            let now = self.begun.elapsed();
-            self.wait_for_what_is_left(now);
-            if let Some(place) = self.instances.due(now) {
-                self.start(place);
-            }
-            // Also right after the last end or a failed last start of this turn.
-            let Some(left) = self.instances.wait(self.begun.elapsed(), next_look) else {
+            let left = if self.ending.is_some() {
+                self.wait_to_end(self.begun.elapsed(), next_look)
+            } else {
+                self.wait_to_start(next_look)
+            };
+            let Some(left) = left else {
                 return;
             };
             if let Ok(event) = events.recv_timeout(left) {
@@ -801,17 +850,142 @@ impl Supervision<'_> {
         }
     }
 
+    /// Starts what is due. How long the loop may wait then, or `None` if nothing runs and nothing is left to start.
+    fn wait_to_start(&mut self, next_look: Duration) -> Option<Duration> {
+        if let Some(place) = self.instances.overdue(self.begun.elapsed()) {
+            self.not_ready_in_time(place);
+        }
+        // One time for both: what the first one moves is not due before the next turn, however long this one takes.
+        let now = self.begun.elapsed();
+        self.wait_for_what_is_left(now);
+        if let Some(place) = self.instances.due(now) {
+            self.start(place);
+        }
+        // Also right after the last end or a failed last start of this turn.
+        self.instances.wait(self.begun.elapsed(), next_look)
+    }
+
+    /// The program begins to end. Core and audio are told so at the same time: a core that ended first would leave a
+    /// playback on for some seconds.
+    fn begin_to_end(&mut self, source: &str) {
+        if self.ending.is_some() {
+            return;
+        }
+        let now = self.begun.elapsed();
+        self.ending = Some(TheEnd {
+            until: now + self.end_wait,
+            shell_until: now + self.shell_wait,
+        });
+        let msg = "The program begins to end.";
+        let fields = json!({"source": source});
+        self.shared
+            .log(Level::Info, "quit.begun", msg, fields, None);
+        // They never run now, and no other line would say what Windows was still busy with.
+        self.name_creations(Duration::ZERO);
+        for at in 0..self.children.len() {
+            self.tell_to_end(at);
+        }
+    }
+
+    /// Tells a core or an audio process that is linked to the guardian to end, once.
+    fn tell_to_end(&mut self, at: usize) {
+        let Running {
+            record,
+            told_to_end,
+            ..
+        } = &mut self.children[at];
+        if *told_to_end || ![Role::CORE, Role::AUDIO].contains(&record.entry.role.0.as_str()) {
+            return;
+        }
+        let Some(link) = record.link() else {
+            return;
+        };
+        *told_to_end = true;
+        let shutdown = Shutdown {
+            reason: "userQuit".into(),
+            deadline_ms: END_DEADLINE_MS,
+        };
+        if let Err(error) =
+            link.send_notification::<SessionShutdownMethod>(&shutdown, SendWait::NoWait)
+        {
+            not_sent(self.shared, record, SESSION_SHUTDOWN, None, error);
+        }
+    }
+
+    /// Ends what did not end in time. How long the loop may wait then, or `None` if the end of the program waits for nothing
+    /// any more: core, audio and a shell that has said goodbye have ended, and so has the web engine of a shell that was
+    /// closed. What still runs then ends with the job.
+    fn wait_to_end(&mut self, now: Duration, next_look: Duration) -> Option<Duration> {
+        let shared = self.shared;
+        let end = self.ending.as_ref()?;
+        let mut until: Option<Duration> = None;
+        for Running {
+            record,
+            exited,
+            overdue,
+            ..
+        } in &mut self.children
+        {
+            if *overdue || !record.is_awaited_at_the_end() {
+                continue;
+            }
+            let limit = match record.entry.role.0.as_str() {
+                Role::SHELL => end.shell_until,
+                _ => end.until,
+            };
+            if now < limit {
+                until = Some(until.map_or(limit, |until| until.min(limit)));
+                continue;
+            }
+            // Only the last step of its end is missing.
+            if *exited {
+                continue;
+            }
+            *overdue = true;
+            shared.log(
+                Level::Warn,
+                "proc.overdue",
+                "The child has not ended in time with the program, so the guardian ends it.",
+                record.fields(),
+                None,
+            );
+            if let Err(error) = record.process.terminate(1)
+                && record.process.is_running().unwrap_or(true)
+            {
+                shared.failed_call(call_error(error));
+            }
+        }
+        self.let_go.retain_mut(|Left { place, tree, until }| {
+            if tree.is_gone() {
+                return false;
+            }
+            if now < *until {
+                return true;
+            }
+            // Its job ends them now.
+            log_left_running(shared, &self.plan[*place].0, tree);
+            false
+        });
+        if !self.let_go.is_empty() {
+            until = Some(now + LEFT_LOOK);
+        }
+        until.map(|until| until.min(next_look).saturating_sub(self.begun.elapsed()))
+    }
+
     fn take(&mut self, event: Event) {
         match event {
             Event::AccessChecked(checked) => log_runtime_access(self.shared, &checked),
             Event::Created(place, created) => self.created(place, created),
-            Event::Quit => self.quits = true,
+            Event::Quit(source) => self.begin_to_end(source),
             Event::Ready(record) => {
                 let Some(at) = self.child_of(&record) else {
                     return;
                 };
                 self.instances.released(self.children[at].place);
                 self.tell_state(at);
+                if self.ending.is_some() {
+                    self.tell_to_end(at);
+                }
             }
             Event::Exited(record) => {
                 let Some(at) = self.child_of(&record) else {
@@ -820,16 +994,17 @@ impl Supervision<'_> {
                 let child = &mut self.children[at];
                 child.exited = true;
                 self.instances.released(child.place);
-                // After an exit with 0 it depends on whether the shell said goodbye, which only the last step of its end
-                // knows. That also does it after a dump that is written now, which needs a clone of the process in the same
-                // job.
-                let is_failure = !matches!(child.record.process.exit_code(), Ok(Some(0)));
-                if is_failure
-                    && !child.watched.as_ref().is_some_and(Watched::is_being_dumped)
+                // A dump that is written now needs a clone of the process in the same job, so then the last step of the end
+                // does this.
+                if !child.watched.as_ref().is_some_and(Watched::is_being_dumped)
                     && let Some(tree) = child.tree.take()
                 {
                     let (place, record) = (child.place, child.record.clone());
-                    self.take_what_is_left(place, &record, tree, true);
+                    let state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    let was_closed =
+                        state.done && matches!(record.process.exit_code(), Ok(Some(0)));
+                    drop(state);
+                    self.take_what_is_left(place, &record, tree, !was_closed);
                 }
             }
             Event::Ended(record, end) => {
@@ -870,6 +1045,8 @@ impl Supervision<'_> {
         // `Instant` only grows, but a panic here would end the supervision.
         let elapsed = now.saturating_sub(mem::replace(&mut self.looked, now));
         let is_stopped = self.is_stopped;
+        // Nothing is learned from a silence any more, and nothing is started for one that ends.
+        let is_judged = self.ending.is_none();
         self.looks.fetch_add(1, Ordering::Relaxed);
         self.error_modes
             .look(self.job, self.outside.is_dumping(), say);
@@ -891,7 +1068,8 @@ impl Supervision<'_> {
             ..
         } in self.children.iter_mut().filter(|child| !child.exited)
         {
-            if let Some(watched) = watched
+            if is_judged
+                && let Some(watched) = watched
                 && watched.look(record, elapsed, || is_stopped(&record.process), say)
             {
                 let (shared, dumped) = (shared.clone(), record.clone());
@@ -1038,7 +1216,7 @@ impl Supervision<'_> {
 
     /// Takes over the processes that a shell left running when it ended. `end`: they are ended, because they can hold what the
     /// next start needs for itself, such as the data folder of the web engine, and nobody uses them any more. Otherwise they
-    /// go on, and those that do not end by themselves go with the guardian.
+    /// get time to end by themselves, which a sign-out does not give.
     fn take_what_is_left(&mut self, place: usize, shell: &Record, mut tree: Tree, end: bool) {
         let shared = self.shared;
         let say: Say<'_> =
@@ -1046,19 +1224,18 @@ impl Supervision<'_> {
         // What has ended before this comes into the log now, and what runs is held, so that its end can be seen.
         tree.look(shell, false, say);
         if !end {
-            self.let_go.push(tree.job);
+            let wait = match (self.signs_out)() {
+                true => Duration::ZERO,
+                false => self.engine_wait,
+            };
+            self.let_go.push(Left {
+                place,
+                tree,
+                until: self.begun.elapsed() + wait,
+            });
             return;
         }
-        let running = tree.running();
-        if !running.is_empty() {
-            say(
-                Level::Info,
-                "job.leftRunning",
-                "These processes of the shell still run, and the guardian ends them now.",
-                json!({"role": shell.entry.role, "instance": shell.entry.instance, "processes": running}),
-                None,
-            );
-        }
+        log_left_running(shared, &shell.entry, &tree);
         if let Err(error) = (self.end_left)(&tree.job) {
             shared.failed_call(call_error(error));
         }
@@ -1163,7 +1340,7 @@ impl Supervision<'_> {
     /// Lets the process of a start run, which only this does, or finishes a start that failed.
     fn created(&mut self, place: usize, created: utai_supervise::Result<Box<Created>>) {
         self.creations.retain(|creation| creation.place != place);
-        if self.quits {
+        if self.ending.is_some() {
             // The process ends here, and never runs.
             return;
         }
@@ -1214,6 +1391,8 @@ impl Supervision<'_> {
             ending: None,
             given_up: false,
             told: false,
+            told_to_end: false,
+            overdue: false,
         });
         self.tell(place, &started);
     }
@@ -1238,6 +1417,13 @@ impl Supervision<'_> {
         ready: bool,
         own: Option<ErrorObject>,
     ) -> Next {
+        // Windows ends the processes one after the other then, and a shell may not come to its goodbye.
+        if self.ending.is_none() && (self.signs_out)() {
+            self.begin_to_end("sessionEnd");
+        }
+        if self.ending.is_some() {
+            return Next::Stay(None);
+        }
         let decision = self
             .instances
             .ended(place, entry.restart, end, ready, self.begun.elapsed());
@@ -1420,7 +1606,7 @@ impl Supervision<'_> {
         let own = given_up.then(|| not_ending_error(&record));
         let next = self.decide(place, &record.entry, &end, ready, own);
         if let Some(tree) = tree {
-            // No start follows a clean exit, so nobody waits for the web engine, and it can end in order.
+            // The dump of a hang needed it until now, or its waiter has failed.
             self.take_what_is_left(place, &record, tree, !end.is_clean());
         }
         let said = self.news.ended(place, ended, next);
@@ -1484,35 +1670,62 @@ fn tell(shared: &Shared, children: &[Running], place: usize, messages: &[Message
 /// Sends these messages to a core, and writes one line for each that cannot be sent.
 fn send(shared: &Shared, core: &Record, link: &utai_ipc::Sender, messages: &[Message]) {
     for message in messages {
-        let Err(error) = message.send(link) else {
-            continue;
-        };
-        let (role, instance) = message.about();
-        let mut fields = core.fields();
-        fields["method"] = message.method().into();
-        fields["about"] = json!({"role": role, "instance": instance});
-        let code = match error {
-            utai_ipc::SendError::Error(error) => {
-                let code = error.code.clone();
-                fields["error"] = json!(error);
-                Some(code)
-            }
-            utai_ipc::SendError::NoRoom => {
-                fields["reason"] = "noRoom".into();
-                None
-            }
-            utai_ipc::SendError::Closed => {
-                fields["reason"] = "closed".into();
-                None
-            }
-        };
-        let msg = "A notification to a child could not be sent.";
+        if let Err(error) = message.send(link) {
+            let (role, instance) = message.about();
+            let about = json!({"role": role, "instance": instance});
+            not_sent(shared, core, message.method(), Some(about), error);
+        }
+    }
+}
+
+/// Logs that a notification to a child could not be sent. `about`: the instance that it is about.
+fn not_sent(
+    shared: &Shared,
+    child: &Record,
+    method: &str,
+    about: Option<Value>,
+    error: utai_ipc::SendError,
+) {
+    let mut fields = child.fields();
+    fields["method"] = method.into();
+    if let Some(about) = about {
+        fields["about"] = about;
+    }
+    let code = match error {
+        utai_ipc::SendError::Error(error) => {
+            let code = error.code.clone();
+            fields["error"] = json!(error);
+            Some(code)
+        }
+        utai_ipc::SendError::NoRoom => {
+            fields["reason"] = "noRoom".into();
+            None
+        }
+        utai_ipc::SendError::Closed => {
+            fields["reason"] = "closed".into();
+            None
+        }
+    };
+    let msg = "A notification to a child could not be sent.";
+    shared.log(
+        Level::Warn,
+        "session.notifyFailed",
+        msg,
+        fields,
+        code.as_deref(),
+    );
+}
+
+/// Names the processes that a shell left running, right before they are ended.
+fn log_left_running(shared: &Shared, shell: &Entry, tree: &Tree) {
+    let running = tree.running();
+    if !running.is_empty() {
         shared.log(
-            Level::Warn,
-            "session.notifyFailed",
-            msg,
-            fields,
-            code.as_deref(),
+            Level::Info,
+            "job.leftRunning",
+            "These processes of the shell still run, and the guardian ends them now.",
+            json!({"role": shell.role, "instance": shell.instance, "processes": running}),
+            None,
         );
     }
 }
@@ -1629,6 +1842,11 @@ fn wait_for_end(child: &Child, record: &Arc<Record>, shared: &Shared) -> Ended {
         .server
         .as_ref()
         .is_some_and(|server| server.served(Instant::now()));
+    // Whether a shell that exited with 0 was closed or has failed is known only once everything that it said has been read.
+    // The loop acts on that before the output has come to an end, which a process below the shell can hold open.
+    if exit == Ok(0) && record.entry.role.0 == Role::SHELL {
+        record.session_done(Instant::now() + DRAIN_GRACE);
+    }
     // A wait that failed says nothing about the process, which may run on until its end is finished.
     if exit.is_ok() {
         shared.tell(Event::Exited(record.clone()));
@@ -1911,6 +2129,20 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
+    /// In the folder of the profile: this test program is in deps, or in build/<package>/<hash>/out.
+    fn test_child() -> PathBuf {
+        let this = std::env::current_exe().unwrap();
+        let folder_of = |name| {
+            this.ancestors()
+                .find(|folder| folder.file_name() == Some(name))
+        };
+        let deps = folder_of("deps".as_ref()).and_then(Path::parent);
+        let build = || folder_of("build".as_ref()).and_then(Path::parent);
+        let exe = deps.or_else(build).unwrap().join("test-child.exe");
+        assert!(exe.is_file(), "run cargo build -p utai-test-child");
+        exe
+    }
+
     /// A child of test-child that the loop supervises and that does what the test writes into its file of commands.
     struct Supervised {
         folder: PathBuf,
@@ -1929,35 +2161,45 @@ mod tests {
         }
         /// After it the loop starts each of `others`: this test program again, which only waits.
         fn before(hooks: Hooks, commands: &str, more: Value, others: &[&str]) -> Self {
+            let this = std::env::current_exe().unwrap();
+            let args = ["--exact", "crash::tests::waits_as_a_child", "--ignored"];
+            let others = others.iter().map(|instance| {
+                json!({"role": "test", "instance": instance, "exe": this, "args": args, "connects": false})
+            });
+            Self::plan(hooks, commands, more, others)
+        }
+        /// The child is a shell, and after it the loop starts a core and an audio process, which end when they are told to.
+        fn program(hooks: Hooks, commands: &str) -> Self {
+            let others = ["core", "audio"].map(|role| {
+                json!({"role": role, "instance": role, "exe": test_child(), "args": ["connect"], "connects": true})
+            });
+            let more = json!({"role": "shell", "restart": "onFailure"});
+            Self::plan(hooks, commands, more, others)
+        }
+        /// `others` are the entries of the plan after the child.
+        fn plan(
+            hooks: Hooks,
+            commands: &str,
+            more: Value,
+            others: impl IntoIterator<Item = Value>,
+        ) -> Self {
             let (folder, run, shared) = shared(LOG_ROTATION_BYTES);
             fs::create_dir(folder.join("logs")).unwrap();
             fs::create_dir_all(folder.join("data").join("temp")).unwrap();
             let path = folder.join("child.commands");
             fs::write(&path, commands).unwrap();
-            // In the folder of the profile: this test program is in deps, or in build/<package>/<hash>/out.
-            let this = std::env::current_exe().unwrap();
-            let folder_of = |name| {
-                this.ancestors()
-                    .find(|folder| folder.file_name() == Some(name))
-            };
-            let deps = folder_of("deps".as_ref()).and_then(std::path::Path::parent);
-            let build = || folder_of("build".as_ref()).and_then(std::path::Path::parent);
-            let profile = deps.or_else(build);
-            let exe = profile.unwrap().join("test-child.exe");
-            assert!(exe.is_file(), "run cargo build -p utai-test-child");
             let args = json!(["connect", "--commands", path]);
-            let mut entry = json!({"role": "test", "instance": "child", "exe": exe, "args": args, "connects": true,
-                "heartbeatTimeoutMs": 3000});
-            entry
+            let mut child = json!({"role": "test", "instance": "child", "exe": test_child(), "args": args,
+                "connects": true, "heartbeatTimeoutMs": 3000});
+            child
                 .as_object_mut()
                 .unwrap()
                 .extend(more.as_object().unwrap().clone());
-            let mut plan = vec![(serde_json::from_value(entry).unwrap(), exe)];
-            plan.extend(others.iter().map(|instance| {
-                let args = ["--exact", "crash::tests::waits_as_a_child", "--ignored"];
-                let entry = json!({"role": "test", "instance": instance, "exe": this, "args": args, "connects": false});
-                (serde_json::from_value(entry).unwrap(), this.clone())
-            }));
+            let entry = |entry: Value| {
+                let exe = PathBuf::from(entry["exe"].as_str().unwrap());
+                (serde_json::from_value(entry).unwrap(), exe)
+            };
+            let plan = [child].into_iter().chain(others).map(entry).collect();
             let options = Options {
                 plan: folder.join("plan.json"),
                 app_root: folder.clone(),
@@ -2254,7 +2496,7 @@ mod tests {
     #[test]
     fn a_child_stays_off_after_four_starts_that_were_never_ready_and_none_that_was_ready_counts() {
         static STARTS: AtomicUsize = AtomicUsize::new(0);
-        // Each process becomes ready, says goodbye and ends with a failure. A shell says itself when it is ready.
+        // Each process becomes ready and is ended then. A shell says itself when it is ready.
         for (role, commands) in [("test", ""), ("shell", "ready\n")] {
             STARTS.store(0, Ordering::Relaxed);
             let hooks = Hooks {
@@ -2265,11 +2507,16 @@ mod tests {
                     0..6 => start.on_a_thread(),
                     _ => Err(io::Error::from_raw_os_error(8)),
                 },
+                wait: |child, record, shared| {
+                    until("it is not ready", || {
+                        record.state.lock().unwrap().ready.then_some(())
+                    });
+                    record.process.terminate(1).unwrap();
+                    wait_for_end(child, record, shared)
+                },
                 ..Hooks::default()
             };
-            let args = "connect --commands child.commands --done-after-ms 0 --exit-code 1";
-            let args: Vec<_> = args.split(' ').collect();
-            let more = json!({"role": role, "restart": "onFailure", "args": args});
+            let more = json!({"role": role, "restart": "onFailure"});
             let child = Supervised::with(hooks, commands, more);
             let stays = until("it goes on", || {
                 child.all("proc.notRestarted").first().cloned()
@@ -2486,7 +2733,7 @@ mod tests {
         held.begun.recv_timeout(LONG).unwrap();
         // It has no link to the guardian whose end it could see.
         let running = child.record_of("other");
-        child.shared.tell(Event::Quit);
+        child.shared.tell(Event::Quit("test"));
         until("the loop goes on", || {
             child.supervising.is_finished().then_some(())
         });
@@ -2494,6 +2741,10 @@ mod tests {
         let deadline = Instant::now() + LONG;
         assert!(running.process.wait_until(deadline).unwrap());
         assert_eq!(running.process.exit_code().unwrap(), Some(1));
+        // The log names it as the end begins: no line of its end will come.
+        let named = child.all("proc.creationDelayed");
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0]["f"]["instance"], "late");
         let lines = child.lines().len();
         drop(held.release);
         match held.created.recv_timeout(LONG).unwrap() {
@@ -2531,7 +2782,7 @@ mod tests {
         let records = child.shared.records.lock().unwrap();
         first.process.terminate(7).unwrap();
         child.until("proc.ended");
-        child.shared.tell(Event::Quit);
+        child.shared.tell(Event::Quit("test"));
         drop(held.release);
         until("nothing is created", || {
             TOLD.load(Ordering::Acquire).then_some(())
@@ -3142,49 +3393,356 @@ mod tests {
     }
 
     #[test]
-    fn what_a_shell_that_failed_left_running_ends_before_the_end_of_the_shell_is_finished() {
+    fn what_becomes_of_the_processes_below_a_shell_does_not_wait_for_the_last_step_of_its_end() {
         static RELEASED: AtomicBool = AtomicBool::new(false);
-        let hooks = Hooks {
-            // As if its output did not come to an end, which one of those processes can hold open.
-            wait: |child, record, shared| {
-                let ended = wait_for_end(child, record, shared);
-                until("nothing releases the waiter", || {
-                    RELEASED.load(Ordering::Acquire).then_some(())
-                });
-                ended
-            },
-            ..Hooks::default()
-        };
-        let child = Supervised::with(hooks, "ready\nstart idle\n", json!({"role": "shell"}));
-        let below = child.below(1);
-        child.record().process.terminate(7).unwrap();
-        until("it goes on", || below.has_ended().then_some(()));
-        assert_eq!(child.all("proc.ended"), [json!(null); 0]);
-        RELEASED.store(true, Ordering::Release);
-        assert_eq!(child.until("proc.ended")["exitCode"], "0x00000007");
+        // Without a goodbye an exit with 0 is a failure too. The web engine of one that was closed gets its time from the
+        // exit.
+        for (command, code) in [(None, 7), (None, 0), (Some("done"), 0)] {
+            RELEASED.store(false, Ordering::Release);
+            let hooks = Hooks {
+                // As if its output did not come to an end, which one of those processes can hold open.
+                wait: |child, record, shared| {
+                    let ended = wait_for_end(child, record, shared);
+                    until("nothing releases the waiter", || {
+                        RELEASED.load(Ordering::Acquire).then_some(())
+                    });
+                    ended
+                },
+                shell_wait: LONG,
+                engine_wait: Duration::from_millis(100),
+                ..Hooks::default()
+            };
+            let child = Supervised::with(hooks, "ready\nstart idle\n", json!({"role": "shell"}));
+            let below = child.below(1);
+            match command {
+                Some(command) => child.command(command),
+                None => child.record().process.terminate(code).unwrap(),
+            }
+            until("it goes on", || below.has_ended().then_some(()));
+            assert_eq!(child.all("proc.ended"), [json!(null); 0]);
+            assert_eq!(child.all("job.leftRunning").len(), 1);
+            RELEASED.store(true, Ordering::Release);
+            let ended = child.until("proc.ended");
+            assert_eq!(ended["exitCode"], exit_code_text(code));
+            child.end();
+        }
+    }
+
+    #[test]
+    fn the_loop_hears_of_an_exit_of_a_shell_with_0_once_everything_that_it_said_has_been_read() {
+        let folder = crate::crash::tests::Folder::new();
+        let job = Job::new().unwrap();
+        let child = crate::crash::tests::idle_child(&job, &folder, "shell");
+        let entry = json!({"role": "shell", "instance": "shell", "exe": "shell.exe"});
+        let entry = serde_json::from_value(entry).unwrap();
+        let record = Arc::new(Record::new(entry, child.process.clone(), None));
+        let shared = folder.shared();
+        let (sender, events) = mpsc::channel();
+        assert!(shared.events.set(sender).is_ok());
+        record.state.lock().unwrap().active_sessions = 1;
+        thread::scope(|scope| {
+            scope.spawn(|| wait_for_end(&child, &record, &shared));
+            record.process.terminate(0).unwrap();
+            assert!(record.process.wait_until(Instant::now() + LONG).unwrap());
+            // Its goodbye is still on the way.
+            thread::sleep(Duration::from_millis(100));
+            let mut state = record.state.lock().unwrap();
+            assert!(events.try_recv().is_err());
+            state.active_sessions = 0;
+            drop(state);
+            record.changed.notify_all();
+            let told = events.recv_timeout(LONG).unwrap();
+            assert!(matches!(told, Event::Exited(_)));
+        });
+    }
+
+    impl Supervised {
+        /// The line of the first end of this instance, once there is one.
+        fn end_of(&self, instance: &str) -> Value {
+            until(&format!("{instance} has not ended"), || {
+                let mut ends = self.all("proc.ended").into_iter();
+                ends.find(|end| end["f"]["instance"] == instance)
+            })
+        }
+        /// Waits for the end of the loop. Core and audio were told once to end and did so, and after its first start nothing
+        /// was started.
+        fn ends_in_order(&self, source: &str) {
+            until("the loop goes on", || {
+                self.supervising.is_finished().then_some(())
+            });
+            let begun: Vec<_> = self.all("quit.begun").into_iter().collect();
+            assert_eq!(begun.len(), 1, "{begun:?}");
+            assert_eq!(begun[0]["f"], json!({"source": source}));
+            let told = self.said("heard session.shutdown", 2).into_iter();
+            let told: Vec<Value> = told.map(|word| word.parse().unwrap()).collect();
+            let shutdown = json!({"reason": "userQuit", "deadlineMs": 4000});
+            assert_eq!(told, [shutdown.clone(), shutdown]);
+            for instance in ["core", "audio"] {
+                assert_eq!(self.end_of(instance)["f"]["endClass"], "cleanExit");
+            }
+            assert_eq!(self.all("proc.overdue"), [json!(null); 0]);
+        }
+    }
+
+    #[test]
+    fn the_goodbye_of_a_shell_ends_core_audio_and_the_program_whatever_the_shell_does_then() {
+        for (crashes, class) in [(false, "cleanExit"), (true, "nativeCrash")] {
+            let hooks = Hooks {
+                end_wait: LONG,
+                ..Hooks::default()
+            };
+            let child = Supervised::program(hooks, "ready\n");
+            child.record_of("audio");
+            if crashes {
+                let shell = child.record_of("child");
+                child.command("goodbye");
+                child.until("quit.begun");
+                shell.process.terminate(0xC000_0005).unwrap();
+            } else {
+                child.command("done");
+            }
+            child.ends_in_order("shell");
+            assert_eq!(child.end_of("child")["f"]["endClass"], class);
+            // Its plan entry says `onFailure`.
+            assert_eq!(child.all("proc.restarting"), [json!(null); 0]);
+            assert_eq!(child.all("proc.started").len(), 3);
+            child.end();
+        }
+    }
+
+    #[test]
+    fn a_shell_that_ends_without_a_goodbye_does_not_end_the_program() {
+        let hooks = Hooks::default();
+        let looks = hooks.looks.clone();
+        let child = Supervised::program(hooks, "ready\n");
+        let audio = child.record_of("audio");
+        child.record_of("child").process.terminate(0).unwrap();
+        assert_eq!(child.end_of("child")["f"]["endClass"], "silentExit");
+        until("it does not start again", || {
+            (child.all("proc.started").len() == 4).then_some(())
+        });
+        looks_go_by(&looks, 2);
+        assert_eq!(child.all("quit.begun"), [json!(null); 0]);
+        assert!(audio.process.is_running().unwrap());
+        drop(audio);
+        child.command("done");
         child.end();
     }
 
     #[test]
-    fn what_a_shell_that_was_closed_left_running_goes_on_until_the_guardian_ends() {
-        let hooks = Hooks::default();
+    fn a_core_that_does_not_end_with_the_program_in_time_is_ended_once_while_a_shell_has_longer() {
+        static EXITED: AtomicBool = AtomicBool::new(false);
+        static RELEASED: AtomicBool = AtomicBool::new(false);
+        let hooks = Hooks {
+            end_wait: Duration::from_millis(100),
+            shell_wait: LONG,
+            wait: |child, record, shared| {
+                let released = || {
+                    until("nothing releases the waiter", || {
+                        RELEASED.load(Ordering::Acquire).then_some(())
+                    });
+                };
+                // The loop does not hear that core has gone, and only the last step of the end of audio is missing.
+                if record.entry.role.0 == Role::CORE {
+                    released();
+                }
+                let ended = wait_for_end(child, record, shared);
+                if record.entry.role.0 == Role::AUDIO {
+                    EXITED.store(true, Ordering::Release);
+                    released();
+                }
+                ended
+            },
+            ..Hooks::default()
+        };
         let looks = hooks.looks.clone();
-        let more = json!({"role": "shell", "restart": "onFailure"});
-        let child = Supervised::before(hooks, "ready\nstart idle\n", more, &["other"]);
-        let below = child.below(1);
-        let other = child.record_of("other");
-        child.command("done");
-        assert_eq!(child.until("proc.ended")["endClass"], "cleanExit");
-        assert_eq!(child.until("proc.notRestarted")["reason"], "clean");
-        looks_go_by(&looks, 2);
-        assert!(!below.has_ended());
-        assert_eq!(child.all("job.leftRunning"), [json!(null); 0]);
-        other.process.terminate(7).unwrap();
-        drop(other);
-        child.end();
-        until("it outlives the guardian", || {
-            below.has_ended().then_some(())
+        // Without a link to the guardian nothing tells them to end.
+        let others = ["core", "audio"].map(|role| {
+            json!({"role": role, "instance": role, "exe": test_child(), "args": ["idle"], "connects": false})
         });
+        let child = Supervised::plan(hooks, "ready\n", json!({"role": "shell"}), others);
+        let [shell, core, audio] =
+            ["child", "core", "audio"].map(|instance| child.record_of(instance));
+        audio.process.terminate(7).unwrap();
+        until("audio does not end", || {
+            EXITED.load(Ordering::Acquire).then_some(())
+        });
+        // The shell says goodbye and stays.
+        child.command("goodbye");
+        child.until("proc.overdue");
+        assert!(core.process.wait_until(Instant::now() + LONG).unwrap());
+        assert_eq!(core.process.exit_code().unwrap(), Some(1));
+        looks_go_by(&looks, 3);
+        assert!(shell.process.is_running().unwrap());
+        assert!(!child.supervising.is_finished());
+        RELEASED.store(true, Ordering::Release);
+        child.command("done");
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        let overdue = child.all("proc.overdue");
+        assert_eq!(overdue.len(), 1, "{overdue:?}");
+        assert_eq!(overdue[0]["lvl"], "warn");
+        assert_eq!(overdue[0]["f"]["instance"], "core");
+        assert_eq!(child.end_of("child")["f"]["endClass"], "cleanExit");
+        drop((shell, core, audio));
+        child.end();
+    }
+
+    #[test]
+    fn a_shell_that_stays_after_its_goodbye_is_ended() {
+        let product = Hooks::default();
+        let limits = [product.end_wait, product.shell_wait, product.engine_wait];
+        assert_eq!(limits.map(|limit| limit.as_secs()), [6, 15, 15]);
+        let hooks = Hooks {
+            end_wait: LONG,
+            shell_wait: Duration::from_millis(100),
+            ..product
+        };
+        let child = Supervised::with(hooks, "ready\n", json!({"role": "shell"}));
+        let shell = child.record_of("child");
+        child.command("goodbye");
+        until("the loop goes on", || {
+            child.supervising.is_finished().then_some(())
+        });
+        let overdue = child.all("proc.overdue");
+        assert_eq!(overdue.len(), 1, "{overdue:?}");
+        assert_eq!(overdue[0]["f"]["instance"], "child");
+        assert!(shell.process.wait_until(Instant::now() + LONG).unwrap());
+        assert_eq!(shell.process.exit_code().unwrap(), Some(1));
+        drop(shell);
+        child.end();
+    }
+
+    #[test]
+    fn a_child_that_connects_after_the_program_began_to_end_is_told_so() {
+        let hooks = Hooks {
+            end_wait: LONG,
+            ..Hooks::default()
+        };
+        let looks = hooks.looks.clone();
+        let mut others = [("core", None), ("audio", Some("now"))].map(|(role, after)| {
+            let mut args = vec!["connect"];
+            args.extend(after.iter().flat_map(|file| ["--after", *file]));
+            json!({"role": role, "instance": role, "exe": test_child(), "args": args, "connects": true})
+        });
+        others[1]["readyTimeoutMs"] = json!(3000);
+        let more = json!({"role": "shell", "restart": "onFailure"});
+        let child = Supervised::plan(hooks, "ready\n", more, others);
+        until("audio does not run", || {
+            (child.all("proc.started").len() == 3).then_some(())
+        });
+        child.command("done");
+        child.end_of("core");
+        // Longer than it may take until it is ready. But no silence is judged any more.
+        looks_go_by(&looks, 8);
+        assert!(!child.supervising.is_finished());
+        let mut events = child.events().into_iter();
+        assert!(events.any(|event| event == "quit.begun"));
+        assert!(!events.any(|event| event == "proc.hang"));
+        fs::write(child.folder.join("now"), "").unwrap();
+        child.ends_in_order("shell");
+        child.end();
+    }
+
+    #[test]
+    fn a_restart_that_waits_does_not_come_once_the_program_ends() {
+        let hooks = Hooks {
+            // It waits for what the shell left running, which the end of the program does not wait for.
+            end_left: |_| Ok(()),
+            left_wait: LONG,
+            end_wait: LONG,
+            ..Hooks::default()
+        };
+        let child = Supervised::program(hooks, "ready\nstart idle\n");
+        child.said("started", 1);
+        child.record_of("audio");
+        child.record_of("child").process.terminate(7).unwrap();
+        child.until("proc.restarting");
+        child.shared.tell(Event::Quit("test"));
+        child.ends_in_order("test");
+        assert_eq!(child.all("proc.started").len(), 3);
+        child.end();
+    }
+
+    #[test]
+    fn the_program_ends_when_the_web_engine_of_a_shell_that_was_closed_has_ended() {
+        let hooks = Hooks {
+            end_wait: LONG,
+            engine_wait: LONG,
+            ..Hooks::default()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::program(hooks, "ready\nstart idle\n");
+        let engine = child.below(1);
+        child.record_of("audio");
+        child.command("done");
+        // Nobody waits for the engine: neither core and audio, nor what the log says of them.
+        for instance in ["child", "core", "audio"] {
+            assert_eq!(child.end_of(instance)["f"]["endClass"], "cleanExit");
+        }
+        looks_go_by(&looks, 2);
+        assert!(!child.supervising.is_finished());
+        assert!(!engine.has_ended());
+        engine.end(0);
+        child.ends_in_order("shell");
+        assert_eq!(child.all("job.leftRunning"), [json!(null); 0]);
+        child.end();
+    }
+
+    #[test]
+    fn a_web_engine_that_does_not_end_is_ended_with_the_program() {
+        // How long it gets, and whether Windows signs the user out, which gives it no time.
+        let cases: [(_, SignsOut); 2] = [(Duration::from_millis(100), || false), (LONG, || true)];
+        for (engine_wait, signs_out) in cases {
+            let hooks = Hooks {
+                end_wait: LONG,
+                engine_wait,
+                signs_out,
+                ..Hooks::default()
+            };
+            let child = Supervised::program(hooks, "ready\nstart idle\n");
+            let idle: u32 = child.said("started", 1)[0].parse().unwrap();
+            let engine = child.below(1);
+            child.record_of("audio");
+            child.command("done");
+            child.ends_in_order("shell");
+            let left = &child.all("job.leftRunning")[0]["f"];
+            assert_eq!(left["instance"], "child");
+            let processes = left["processes"].as_array().unwrap();
+            assert!(
+                processes.iter().any(|process| process["pid"] == idle),
+                "{left}"
+            );
+            until("it outlives the guardian", || {
+                engine.has_ended().then_some(())
+            });
+            child.end();
+        }
+    }
+
+    #[test]
+    fn a_shell_that_windows_ends_at_a_sign_out_ends_the_program_without_a_goodbye() {
+        assert!(!crate::report::signs_out());
+        let hooks = Hooks {
+            end_wait: LONG,
+            signs_out: || true,
+            ..Hooks::default()
+        };
+        let child = Supervised::program(hooks, "ready\n");
+        child.record_of("audio");
+        child.record_of("child").process.terminate(1).unwrap();
+        child.ends_in_order("sessionEnd");
+        assert_eq!(child.all("proc.started").len(), 3);
+        child.end();
+        // So does the first end of any other child, however it ended.
+        let hooks = Hooks {
+            signs_out: || true,
+            ..Hooks::default()
+        };
+        let child = Supervised::start(hooks, "done\n");
+        assert_eq!(child.until("quit.begun")["source"], "sessionEnd");
+        child.end();
     }
 
     #[test]
@@ -3353,24 +3911,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_link_of_a_core_is_kept() {
-        let folder = crate::crash::tests::Folder::new();
-        let job = Job::new().unwrap();
-        for (role, kept) in [("core", true), ("audio", false), ("test", false)] {
-            let child = crate::crash::tests::idle_child(&job, &folder, role);
-            let entry = json!({"role": role, "instance": role, "exe": "idle.exe"});
-            let record = Record::new(
-                serde_json::from_value(entry).unwrap(),
-                child.process.clone(),
-                None,
-            );
-            let (connection, _far) = unready_link();
-            record.linked(connection.sender());
-            assert_eq!(record.link().is_some(), kept, "{role}");
-        }
-    }
-
-    #[test]
     fn only_a_core_that_has_heard_the_state_hears_what_becomes_of_the_others() {
         let folder = crate::crash::tests::Folder::new();
         let job = Job::new().unwrap();
@@ -3400,6 +3940,8 @@ mod tests {
                 ending: None,
                 given_up: false,
                 told,
+                told_to_end: false,
+                overdue: false,
             }
         };
         // One has heard the state, one is linked but has not heard it yet, and one is the instance that this is about.
@@ -3431,15 +3973,7 @@ mod tests {
         fs::create_dir_all(folder.join("data").join("temp")).unwrap();
         let commands = folder.join("core.commands");
         fs::write(&commands, "").unwrap();
-        let this = std::env::current_exe().unwrap();
-        let folder_of = |name| {
-            this.ancestors()
-                .find(|folder| folder.file_name() == Some(name))
-        };
-        let deps = folder_of("deps".as_ref()).and_then(std::path::Path::parent);
-        let build = || folder_of("build".as_ref()).and_then(std::path::Path::parent);
-        let exe = deps.or_else(build).unwrap().join("test-child.exe");
-        assert!(exe.is_file(), "run cargo build -p utai-test-child");
+        let exe = test_child();
         let core = json!({"role": "core", "instance": "core", "exe": exe,
             "args": ["connect", "--commands", commands], "connects": true, "heartbeatTimeoutMs": 3000});
         // The other two under `never`, the default.

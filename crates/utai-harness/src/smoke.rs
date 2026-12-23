@@ -482,6 +482,41 @@ pub fn orderly_end(
         skipped,
     })
 }
+/// Waits for the end of a program whose main window the user has closed: the guardian ends core and audio by itself then.
+/// `held` was captured before the window was closed. Returns the ends of all planned programs, which [`skipped_findings`]
+/// judges, and the held members that are still running after the guardian exited.
+pub fn closed_end(app: &App, held: &HeldMembers, wait: &Deadline) -> Result<OrderlyEnd> {
+    let code = app.guardian.process().wait(wait)?;
+    if code != 0 {
+        return Err(wait.fail(format!("guardian exitCode {code}, expected 0")));
+    }
+    let lines = app.logs("guardian", wait)?;
+    let mut ended = Vec::new();
+    for program in &app.programs {
+        let fields = lines
+            .iter()
+            .rfind(|line| {
+                line.value["evt"] == "proc.ended" && line.value["f"]["instance"] == program.instance
+            })
+            .map(|line| &line.value["f"])
+            .ok_or_else(|| wait.fail(format!("the end of {} is in no log", program.instance)))?;
+        let text = |key: &str| fields[key].as_str().unwrap_or("missing").to_owned();
+        ended.push(SkippedEnd {
+            instance: program.instance.clone(),
+            pid: fields["pid"].as_u64().unwrap_or(0) as u32,
+            start: text("processStartTime"),
+            exit_code: text("exitCode"),
+        });
+    }
+    Ok(OrderlyEnd {
+        survivors: held
+            .wait_ended(&HeldMembers::after_guardian_deadline(wait))?
+            .iter()
+            .map(|member| member.identity())
+            .collect(),
+        skipped: ended,
+    })
+}
 /// Windows may add a console host for a console program; any other image is a finding.
 pub fn unexpected_members(members: &[MemberIdentity]) -> Vec<Finding> {
     members

@@ -20,7 +20,7 @@ fn sibling(name: &str) -> std::path::PathBuf {
         .join(name);
     assert!(
         path.is_file(),
-        "missing {name}; run cargo build -p utai-guardian -p utai-stand-in-audio"
+        "missing {name}; run cargo build -p utai-guardian -p utai-stand-in-audio -p utai-test-child"
     );
     path
 }
@@ -281,6 +281,68 @@ fn a_core_that_the_guardian_starts_again_after_two_ends_in_the_replay_leaves_the
 }
 fn command_doc(op: &str, fields: Value) -> DocCommand {
     support::command(op, None, fields)
+}
+
+#[test]
+fn a_second_start_has_the_document_while_the_first_one_waits_for_the_web_engine_of_its_shell() {
+    let watchdog = Watchdog::new();
+    let runs = [(); 2].map(|()| RunId::generate().unwrap());
+    let folder = Folder::new(&runs[0], &watchdog);
+    let start = |run: &RunId, children: Value| {
+        let plan = folder.0.join(format!("plan-{run}.json"));
+        fs::write(&plan, json!({"children": children}).to_string()).unwrap();
+        let mut command = clean_command(sibling("UtaiEditor.exe"));
+        command.arg("--plan").arg(plan);
+        command.arg("--app-root").arg(&folder.0);
+        command.args(["--run-id", run.as_str()]);
+        watchdog.spawn(&mut command)
+    };
+    let ready = |run: &RunId| {
+        let log = format!("logs/guardian.{}.0.jsonl", &run.as_str()[..8]);
+        let is_ready = |line: &Value| line["evt"] == "proc.ready" && line["f"]["role"] == "core";
+        wait_until(|| lines(&folder.0.join(&log)).iter().any(is_ready), 20);
+        folder.0.join(log)
+    };
+    let core = json!({"role":"core","instance":"core","exe":env!("CARGO_BIN_EXE_utai-core")});
+    let shell = json!({"role":"shell","instance":"shell","exe":sibling("test-child.exe"),
+        "args":["connect","--commands","shell.commands"]});
+    let commands = folder.0.join("shell.commands");
+    fs::write(&commands, "ready\nstart idle\n").unwrap();
+    let first = start(&runs[0], json!([shell, core]));
+    let log = ready(&runs[0]);
+    let mut client = Client::connect(&runs[0], "shell", None).unwrap();
+    let track = command_doc("track.add", json!({"name":"Audio 1","kind":"audio"}));
+    let change = DocApply {
+        client_seq: 0,
+        command: track,
+    };
+    let revision = client.call::<DocApplyMethod>(&change).unwrap().revision;
+    fs::write(&commands, "ready\nstart idle\ndone\n").unwrap();
+    // The shell and core have ended in order, and the guardian stays for what the shell left running.
+    let ends = || {
+        let ends = lines(&log).into_iter();
+        let ends = ends.filter(|line| line["evt"] == "proc.ended");
+        ends.map(|line| line["f"]["endClass"].clone())
+            .collect::<Vec<_>>()
+    };
+    wait_until(|| ends().len() == 2, 10);
+    assert_eq!(ends(), ["cleanExit"; 2]);
+
+    let second = start(&runs[1], json!([core]));
+    ready(&runs[1]);
+    let mut client = Client::connect(&runs[1], "shell", None).unwrap();
+    let document = client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
+    assert_eq!((document.revision, document.tracks.len()), (revision, 1));
+    assert!(first.0.lock().unwrap().try_wait().unwrap().is_none());
+    // The guardian says this right before it ends what the shell left running.
+    let ends_them = |line: &Value| line["evt"] == "job.leftRunning";
+    assert!(!lines(&log).iter().any(ends_them));
+    drop(client);
+    for guardian in [first, second] {
+        guardian.kill().unwrap();
+    }
+    // Let the ended-process streams close before removing the marked test folder.
+    thread::sleep(Duration::from_millis(20));
 }
 
 #[test]

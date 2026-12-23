@@ -216,10 +216,10 @@ counts the compositions, the commits and the keys that the input method took. En
 track that the page makes, so core's line `core.docCommitted` shows each commit: `clientSeq` is the number of the attempt
 x 100 + the number of the commit in it, from 1. Escape empties the field and starts the next attempt. The page is English
 too. Then start everything with
-`ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to `ROOT/logs/`. Closing the window ends only the
-shell so far: the guardian, core and audio stay until the guardian is ended, which ends them too. The shell can also be
-started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables above. Start the root once through the guardian
-first: it gives the engine's helper processes the access to `webview2/` that Windows 10 asks for (docs/dev/guardian.md).
+`ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to `ROOT/logs/`. Closing the main window
+ends the whole program (docs/dev/guardian.md, "The end of the program"). The shell can also be started alone, as
+`ROOT/app/<version>/utai-ui.exe` with the variables above. Start the root once through the guardian first: it gives the
+engine's helper processes the access to `webview2/` that Windows 10 asks for (docs/dev/guardian.md).
 `shell/tauri/icons/icon.ico` is a placeholder until the application icon is drawn.
 
 The real core (`crates/utai-core`, docs/dev/core.md) answers play and stop only while an audio process is connected (the

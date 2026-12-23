@@ -11,7 +11,11 @@ use utai_ipc::{
     Connection, ConnectionEvent, ConnectionOptions, RunId, SendWait,
     pipe::{PipeListener, PipeName, PipeSuffix},
 };
-use utai_protocol::{constants::*, methods::ProcStartedMethod, types::*};
+use utai_protocol::{
+    constants::*,
+    methods::{ProcStartedMethod, SessionShutdownMethod},
+    types::*,
+};
 
 enum Peer {
     Refuse,
@@ -20,6 +24,8 @@ enum Peer {
     SilentAfterReady,
     /// Sends `proc.started` once it is ready, and then answers nothing.
     TellsAfterReady,
+    /// Sends `session.shutdown` once it is ready.
+    EndsAfterReady,
 }
 fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
     let run = RunId::generate().unwrap();
@@ -36,7 +42,8 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
             drop(stream);
         } else {
             let tells = matches!(peer, Peer::TellsAfterReady);
-            let silent = tells || matches!(peer, Peer::SilentAfterReady);
+            let ends = matches!(peer, Peer::EndsAfterReady);
+            let silent = tells || ends || matches!(peer, Peer::SilentAfterReady);
             let local = Hello {
                 protocol: ProtocolVersion {
                     major: PROTOCOL_MAJOR as u16,
@@ -88,6 +95,17 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
                 connection
                     .sender()
                     .send_notification::<ProcStartedMethod>(&started, wait)
+                    .unwrap();
+            }
+            if ends {
+                let shutdown = Shutdown {
+                    reason: "userQuit".into(),
+                    deadline_ms: 4000,
+                };
+                let wait = SendWait::Until(Instant::now() + Duration::from_secs(5));
+                connection
+                    .sender()
+                    .send_notification::<SessionShutdownMethod>(&shutdown, wait)
                     .unwrap();
             }
             if silent {
@@ -191,6 +209,19 @@ fn a_goodbye_and_a_timer_end_with_the_exit_code_that_was_asked_for() {
     ] {
         let ended = connect_case(Peer::SilentAfterReady, args);
         assert_eq!(ended, (code, String::new()), "{args:?}");
+    }
+}
+#[test]
+fn a_child_that_is_told_to_end_ends_with_the_exit_code_that_was_asked_for() {
+    for (args, code) in [(&[][..], 0), (&["--exit-code", "7"], 7)] {
+        let (ended, output) = connect_case(Peer::EndsAfterReady, args);
+        assert_eq!(ended, code, "{args:?}");
+        let told = output.strip_prefix("heard session.shutdown ").unwrap();
+        let told: serde_json::Value = serde_json::from_str(told).unwrap();
+        assert_eq!(
+            told,
+            serde_json::json!({"reason": "userQuit", "deadlineMs": 4000})
+        );
     }
 }
 #[test]

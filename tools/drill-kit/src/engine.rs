@@ -444,7 +444,11 @@ fn expected_links(
     }
     for end in &mut expected {
         let methods = if end.pair == verdict::Pair::new("guardian", "test") {
-            vec!["session.hello", "diag.jobMembers", "diag.kill"]
+            let mut methods = vec!["session.hello", "diag.jobMembers"];
+            if variant != Variant::Renderer {
+                methods.push("diag.kill");
+            }
+            methods
         } else if end.pair == verdict::Pair::new("core", "shell")
             || end.pair == verdict::Pair::new("core", "test")
         {
@@ -1071,30 +1075,39 @@ fn run_browser_inner(
             if let Some(limit) = &helper_limit {
                 helpers_left = wait_helpers(&held_sets[0], &helpers, limit)?;
             }
-            let held = HeldMembers::capture(
-                &mut guardian,
-                &[
-                    ExpectedProgram::new("utai-core.exe", 1),
-                    ExpectedProgram::new("audio.exe", 1),
-                ],
-                &overall,
-            )?;
             ending = unix_ms();
-            let ended = smoke::orderly_end(
-                &mut app,
-                &mut guardian,
-                &mut core,
-                &held,
-                &expected_links(core_pid, audio_pid, shell_pid, std::process::id(), variant),
-                &overall,
-            )?;
+            let ended = if renderer {
+                // The goodbye of the shell has ended core and audio too, so they are held since before the close.
+                let held = held_sets.last().expect("captured before the close");
+                smoke::closed_end(&app, held, &overall)?
+            } else {
+                let held = HeldMembers::capture(
+                    &mut guardian,
+                    &[
+                        ExpectedProgram::new("utai-core.exe", 1),
+                        ExpectedProgram::new("audio.exe", 1),
+                    ],
+                    &overall,
+                )?;
+                let test = std::process::id();
+                let links = expected_links(core_pid, audio_pid, shell_pid, test, variant);
+                let ended = smoke::orderly_end(
+                    &mut app,
+                    &mut guardian,
+                    &mut core,
+                    &held,
+                    &links,
+                    &overall,
+                )?;
+                held_sets.push(held);
+                ended
+            };
             findings.extend(smoke::survivor_findings(&ended.survivors));
             findings.extend(smoke::skipped_findings(
                 &ended.skipped,
                 if renderer { 0 } else { 1 },
             ));
             skipped_ends.extend(ended.skipped.iter().map(smoke::SkippedEnd::json));
-            held_sets.push(held);
             Ok(())
         },
     ));
@@ -1347,6 +1360,8 @@ mod tests {
                 ));
             }
             if variant == Variant::Renderer {
+                // The goodbye of the shell ends core and audio.
+                expected[4].3.pop();
                 for index in [0, 5, 6] {
                     expected[index]
                         .3

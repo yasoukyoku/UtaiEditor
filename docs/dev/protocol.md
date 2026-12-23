@@ -858,7 +858,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   "A child that hangs"). Shell A sends them too, but the plans of the
   application say that the shell does not connect, so nobody watches it; shell B
   sends none. Core checks no heartbeat deadline of its sessions. The guardian
-  sends no `session.shutdown` yet, and it only logs `shell.pinCheck`,
+  sends core and audio `session.shutdown`, always with the reason `userQuit`, when
+  the end of the program begins (docs/dev/guardian.md, "The end of the program"),
+  and no `app.prepareQuit` before it. It only logs `shell.pinCheck`,
   `shell.refused` and `shell.rendererGone`. Nobody sends `shell.uiAudioEmitted`.
   Of the `proc.*` notifications the guardian sends core `proc.started`,
   `proc.ended` and `proc.restarting`, and the last of them about each other
