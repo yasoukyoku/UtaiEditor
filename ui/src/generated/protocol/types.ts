@@ -237,8 +237,8 @@ export interface DocSnapshot {
   tracks: Array<TrackSummary>;
   setAside?: DocSetAside;
 }
-// Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. new: the user chose a new document. Settled by the first page of the product that opens a document.
-export type DocSetAsideReason = "damaged" | "altered" | "new";
+// Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. replaced: another document was in the place of the file, and that one is the document now; keptAs has the one from before. new: the user chose a new document. Settled by the first page of the product that opens a document.
+export type DocSetAsideReason = "damaged" | "altered" | "replaced" | "new";
 // Candidate: A file whose content is not the document, the name under which it was kept, and the reason in English. Settled by the first page of the product that opens a document.
 export interface DocSetAside {
   reason: DocSetAsideReason;

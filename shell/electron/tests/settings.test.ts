@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { config } from "../src/plain/settings.ts";
+import { PROTOCOL_MAJOR, PROTOCOL_MINOR } from "../../../ui/src/generated/protocol/constants.ts";
 import { project } from "../../../ui/src/generated/protocol/runtime.ts";
 
 const RUN = "0123456789abcdef0123456789abcdef";
@@ -41,7 +42,7 @@ test("the hello of the shell is valid and names this process with its exact star
   const pipe = configOf({ UTAI_RUN_ID: RUN, UTAI_INSTANCE: "ui-1" });
   assert.ok(pipe.kind === "pipe");
   assert.deepEqual(pipe.hello, {
-    protocol: { major: 0, minor: 16 },
+    protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
     role: "shell",
     instance: "ui-1",
     pid: 4711,

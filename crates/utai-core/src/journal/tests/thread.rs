@@ -53,7 +53,16 @@ impl Root {
         self.0.join(r"recovery\document.utai-journal")
     }
     pub fn kept(&self) -> PathBuf {
-        self.0.join(r"recovery\document.utai-journal.kept-1")
+        self.kept_as(1)
+    }
+    fn kept_as(&self, number: u32) -> PathBuf {
+        let name = format!("utai-journal.kept-{number}");
+        self.journal().with_extension(name)
+    }
+    /// The document in the file that was kept with this number.
+    fn kept_document(&self, number: u32) -> Document {
+        let kept = File::open(self.kept_as(number)).unwrap();
+        read_journal(kept).unwrap().document
     }
     /// What the user is told of the first file that was set aside, or of a damaged one that could not be.
     pub fn aside(
@@ -120,10 +129,7 @@ impl Root {
     }
     /// Holds the journal as a program does that does not let it be replaced.
     pub fn reader(&self) -> File {
-        const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
-        let mut options = OpenOptions::new();
-        options.read(true).share_mode(SHARE_READ_AND_WRITE);
-        options.open(self.journal()).unwrap()
+        reader(&self.journal())
     }
     /// Holds the journal as a program does that writes it. Core cannot open it then.
     pub fn writer(&self) -> File {
@@ -135,9 +141,13 @@ impl Root {
     /// Another program has the partial file of the next start anew open to delete it. The new journal then gets its name,
     /// but cannot be opened.
     fn deleter(&self) -> File {
+        self.deleter_of(&self.journal())
+    }
+    fn deleter_of(&self, file: &Path) -> File {
         const DELETE: u32 = 0x0001_0000;
         const SHARE_EVERYTHING: u32 = 0x7;
-        let partial = self.0.join(r"recovery\document.utai-journal.utai-partial");
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let partial = file.with_file_name(format!("{name}.utai-partial"));
         fs::write(&partial, "").unwrap();
         let mut options = OpenOptions::new();
         options.access_mode(DELETE).share_mode(SHARE_EVERYTHING);
@@ -163,6 +173,13 @@ impl Drop for Root {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+}
+
+fn reader(path: &Path) -> File {
+    const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+    let mut options = OpenOptions::new();
+    options.read(true).share_mode(SHARE_READ_AND_WRITE);
+    options.open(path).unwrap()
 }
 
 struct Thread {
@@ -240,6 +257,8 @@ pub(crate) struct Script {
     /// again and again, so a test that needs it in the file says [`STUCK`].
     pub cuts_fail: u32,
     flushes_fail: u32,
+    /// So many files beside the journal cannot be written.
+    pub keeps_fail: u32,
     /// From then on the cuts do not fail any more.
     pub meanwhile: Option<Meanwhile>,
     /// The next append says that it begins and waits until the test drops its end.
@@ -346,6 +365,19 @@ impl Store for Disk {
             return Err(self.fails(MAPPED));
         }
         self.0.cut(end)
+    }
+    fn keep(
+        &mut self,
+        name: &Path,
+        bytes: &[u8],
+        until: Instant,
+    ) -> Result<Option<Waited>, Failure> {
+        let fails = self.script().keeps_fail;
+        if fails > 0 {
+            self.script().keeps_fail -= 1;
+            return Err(self.fails(DISK_FULL));
+        }
+        self.0.keep(name, bytes, until)
     }
     fn start(
         &mut self,
@@ -650,12 +682,12 @@ fn a_group_that_was_refused_is_cut_off_before_core_ends() {
     root.read_only("document.utai-journal", false);
 
     // Another core has gone on behind it, so it stays, as the rest of the file does.
-    let (root, thread, _, _) = after_a_failed_append(another_core_goes_on);
-    let there = root.read();
+    let (root, thread, _, failed) = after_a_failed_append(another_core_goes_on);
+    let mut theirs = Editor(failed);
+    theirs.group(&[gain(-7.0)]);
     assert_eq!(thread.last(), Ok(()));
     thread.end();
-    assert!(root.read().starts_with(&there));
-    assert_eq!(root.document().revision(), 4);
+    assert_eq!(root.document(), theirs.0);
 
     // Without such a group the end does nothing.
     let root = Root::new();
@@ -676,17 +708,32 @@ fn a_group_that_was_refused_is_cut_off_before_core_ends() {
 fn a_file_that_has_something_else_wins_over_what_core_remembers() {
     // The other core took the group that was refused here for a good one and went on behind it.
     let (root, thread, mut editor, failed) = after_a_failed_append(another_core_goes_on);
+    let ours = editor.0.clone();
     let mut theirs = Editor(failed);
     theirs.group(&[gain(-7.0)]);
-    let there = root.read();
-    let refused = thread.change(editor.append(&[gain(-9.0)])).unwrap_err();
+    let answer = thread.ask(editor.append(&[gain(-9.0)]));
+    let Outcome::Recorded(Err(refused)) = answer.outcome else {
+        panic!("{answer:?}");
+    };
     assert!(matches!(
         refused.fault,
         Fault::CannotWrite { os_error: 112, .. }
     ));
     assert_eq!(refused.instead.as_deref(), Some(&theirs.0));
-    assert!(root.read().starts_with(&there), "a record is gone");
+    // What core had is kept, and the user is told.
+    let detail = "The journal has another document, at revision 4.";
+    let told = root.aside(DocSetAsideReason::Replaced, true, detail);
+    assert_eq!(answer.set_aside, told);
+    assert_eq!(root.kept_document(1), ours);
+    let line = json!({"path":root.journal(),"keptAs":root.kept(),"revision":2,"detail":detail});
+    assert_eq!(root.logged("journal.replaced"), [line]);
     thread.recorded(&mut theirs, &[gain(-8.0)]);
+    thread.end();
+    // The next core of this run tells it too.
+    let thread = root.start(RUN);
+    let (document, again) = thread.opened(Job::Open);
+    assert_eq!((*document.unwrap()).clone(), theirs.0);
+    assert_eq!(again, told);
     thread.end();
     assert_eq!(root.document(), theirs.0);
 
@@ -694,13 +741,15 @@ fn a_file_that_has_something_else_wins_over_what_core_remembers() {
     let other = Root::new();
     let theirs = with_records(&other);
     let bytes = other.read();
-    let expected = bytes.clone();
     let (root, thread, mut editor, _) =
         after_a_failed_append(move |path| fs::write(path, bytes).unwrap());
+    let ours = editor.0.clone();
     let refused = thread.change(editor.append(&[gain(-9.0)])).unwrap_err();
     assert_eq!(refused.instead.as_deref(), Some(&theirs.0));
     thread.end();
-    assert_eq!(root.read(), expected);
+    assert_eq!(root.header()["document"], other.header()["document"]);
+    assert_eq!(root.document(), theirs.0);
+    assert_eq!(root.kept_document(1), ours);
 
     // It has the same document at the same revision, but with another content.
     let mut theirs = Editor::default();
@@ -725,30 +774,250 @@ fn a_file_that_has_something_else_wins_over_what_core_remembers() {
     line[20] ^= 1;
     damaged.extend(line);
     let bytes = damaged.clone();
-    let (root, thread, mut editor, _) =
-        after_a_failed_append(move |path| fs::write(path, bytes).unwrap());
+    let holds = Arc::<Mutex<Option<File>>>::default();
+    let held = holds.clone();
+    let (root, thread, mut editor, _) = after_a_failed_append(move |path| {
+        fs::write(path, bytes).unwrap();
+        *held.lock().unwrap() = Some(reader(path));
+    });
+    let ours = editor.0.clone();
+    // As long as that file cannot be set aside, nothing takes the place of the document of core. That is on the disk by
+    // now, because core can end at any time, and it is written once.
+    for _ in 0..2 {
+        thread.refused(&mut editor, &[gain(-8.5)], &[5, 32]);
+        assert_eq!(root.names().len(), 2);
+        assert_eq!(root.kept_document(1), ours);
+    }
+    drop(holds.lock().unwrap().take());
     let answer = thread.ask(editor.append(&[gain(-9.0)]));
     let Outcome::Recorded(Err(refused)) = answer.outcome else {
         panic!("{answer:?}");
     };
     assert_eq!(refused.instead.as_deref(), Some(&theirs.0));
-    let detail = "Line 3 of the journal: the checksum is wrong.";
-    let told = root.aside(DocSetAsideReason::Damaged, true, detail);
-    assert_eq!(answer.set_aside, told);
-    assert_eq!(fs::read(root.kept()).unwrap(), damaged);
+    let set_aside = answer.set_aside.unwrap();
+    assert_eq!(set_aside.reason, DocSetAsideReason::Replaced);
+    assert_eq!(
+        set_aside.kept_as,
+        Some(root.kept().to_string_lossy().into())
+    );
+    let detail = format!(
+        "The journal has another document, at revision 3. A part of it was damaged, and that file is kept as {}. \
+        Line 3 of the journal: the checksum is wrong.",
+        root.kept_as(2).display()
+    );
+    assert_eq!(set_aside.detail, detail);
+    assert_eq!(fs::read(root.kept_as(2)).unwrap(), damaged);
     thread.end();
+    assert_eq!(root.names().len(), 3);
     assert_eq!(root.document(), theirs.0);
 
     // A test project does not take its place either.
     let (root, thread, _, failed) = after_a_failed_append(another_core_goes_on);
     let mut theirs = Editor(failed);
     theirs.group(&[gain(-7.0)]);
-    let there = root.read();
     let begin = Job::Begin(Arc::new(Document::default()));
     let refused = thread.change(begin).unwrap_err();
     assert_eq!(refused.instead.as_deref(), Some(&theirs.0));
     thread.end();
-    assert!(root.read().starts_with(&there), "a record is gone");
+    assert_eq!(root.document(), theirs.0);
+    assert_eq!(root.kept_document(1).revision(), 2);
+}
+
+#[test]
+fn as_long_as_core_cannot_keep_its_document_no_other_one_takes_the_place() {
+    let root = Root::new();
+    let (disk, script) = Disk::new(&root);
+    let mut editor = Editor::default();
+    let thread = root.start_with(RUN, disk);
+    thread.open().unwrap();
+    thread.recorded(&mut editor, &[set_format(), add_track()]);
+    {
+        let mut script = script.lock().unwrap();
+        script.append_fails_after = Some(usize::MAX);
+        script.cuts_fail = STUCK;
+        script.meanwhile = Some(Box::new(another_core_goes_on));
+        script.keeps_fail = 2;
+        // Nor can the file with the other one be flushed when it takes the place.
+        script.flushes_fail = 1;
+    }
+    let ours = editor.0.clone();
+    let full = [DISK_FULL as u32];
+    for _ in 0..3 {
+        // The first one fails at the append. The answers of the others have the document of core too.
+        thread.refused(&mut editor, &[gain(-1.0)], &full);
+        assert_eq!(root.names(), ["document.utai-journal"]);
+    }
+    let there = root.read();
+    let answer = thread.ask(editor.append(&[gain(-9.0)]));
+    let Outcome::Recorded(Err(refused)) = answer.outcome else {
+        panic!("{answer:?}");
+    };
+    let theirs = read_journal(std::io::Cursor::new(there)).unwrap();
+    assert_eq!(refused.instead.as_deref(), Some(&theirs.document));
+    let set_aside = answer.set_aside;
+    assert_eq!(
+        set_aside.as_ref().unwrap().reason,
+        DocSetAsideReason::Replaced
+    );
+    let mut theirs = Editor(theirs.document);
+    let answer = thread.ask(theirs.append(&[gain(-8.0)]));
+    assert!(matches!(answer.outcome, Outcome::Recorded(Ok(()))));
+    assert_eq!(answer.set_aside, set_aside);
+    thread.end();
+    let names = ["document.utai-journal", "document.utai-journal.kept-1"];
+    assert_eq!(root.names(), names);
+    assert_eq!(root.kept_document(1), ours);
+    // The file has what the user was told, and the next core of the run tells it again.
+    let thread = root.start(RUN);
+    let (document, again) = thread.opened(Job::Open);
+    assert_eq!((*document.unwrap()).clone(), theirs.0);
+    assert_eq!(again, set_aside);
+    thread.end();
+}
+
+/// A later version writes a journal.
+fn newer(path: &Path) {
+    let header = r#"{"utaiJournal":2,"document":"d","revision":0,"base":0}"#;
+    let line = format!("{:08x} {header}\n", crc32fast::hash(header.as_bytes()));
+    fs::write(path, line).unwrap();
+}
+/// Takes the records away.
+fn shorter(path: &Path) {
+    let bytes = fs::read(path).unwrap();
+    fs::write(path, &bytes[..header_end(&bytes)]).unwrap();
+}
+/// A reader that keeps a file from being replaced until it is taken out.
+type Holds = Arc<Mutex<Option<File>>>;
+
+#[test]
+fn what_only_core_has_is_on_the_disk_while_the_journal_cannot_have_it() {
+    // A newer version wrote the journal.
+    let (root, thread, mut editor, _) = after_a_failed_append(newer);
+    let ours = editor.0.clone();
+    for _ in 0..2 {
+        let refused = thread.change(editor.append(&[gain(-9.0)])).unwrap_err();
+        assert!(matches!(refused.fault, Fault::Newer { format: 2, .. }));
+        editor.0 = ours.clone();
+        assert_eq!(root.kept_document(1), ours);
+        assert_eq!(root.names().len(), 2);
+    }
+    thread.end();
+
+    // The journal has less, and a program keeps it from being replaced.
+    let holds = Holds::default();
+    let held = holds.clone();
+    let (root, thread, mut editor, _) = after_a_failed_append(move |path| {
+        shorter(path);
+        *held.lock().unwrap() = Some(reader(path));
+    });
+    // The kept file is there, but another program keeps core from opening it. It counts all the same.
+    let other = root.deleter_of(&root.kept());
+    let ours = editor.0.clone();
+    for _ in 0..2 {
+        thread.refused(&mut editor, &[gain(-9.0)], &[5, 32]);
+        assert_eq!(root.kept_document(1), ours);
+        assert_eq!(root.names().len(), 2);
+    }
+    drop(other);
+    drop(holds.lock().unwrap().take());
+    thread.recorded(&mut editor, &[gain(-9.0)]);
+    thread.end();
+    assert_eq!(root.document(), editor.0);
+}
+
+#[test]
+fn what_only_core_has_is_on_the_disk_before_it_ends() {
+    // Who has the document of core then, the journal or a file beside it, and what the next run tells the user.
+    let altered = "The journal ends at revision 0, not at 2. Core still had the whole document.";
+    let replaced = "The journal has another document, at revision 4.";
+    let cases: [(Meanwhile, bool, _); 4] = [
+        (Box::new(|path| fs::remove_file(path).unwrap()), true, None),
+        (
+            Box::new(shorter),
+            true,
+            Some((DocSetAsideReason::Altered, altered)),
+        ),
+        (
+            Box::new(another_core_goes_on),
+            false,
+            Some((DocSetAsideReason::Replaced, replaced)),
+        ),
+        (Box::new(newer), false, None),
+    ];
+    for (n, (meanwhile, journal, news)) in cases.into_iter().enumerate() {
+        let (root, thread, editor, _) = after_a_failed_append(meanwhile);
+        assert_eq!(thread.last(), Ok(()));
+        thread.end();
+        assert_eq!(root.names().len(), if n == 0 { 1 } else { 2 });
+        if !journal {
+            assert_eq!(root.kept_document(1), editor.0);
+        }
+        let told = news.and_then(|(reason, detail)| root.aside(reason, true, detail));
+        // Each core of the next run tells it, and those of a later run do not.
+        for (run, told) in [(OTHER_RUN, told.clone()), (OTHER_RUN, told), (RUN, None)] {
+            let thread = root.start(run);
+            let (document, now) = thread.opened(Job::Open);
+            assert_eq!(now, told);
+            if journal {
+                assert_eq!(*document.unwrap(), editor.0);
+            }
+            thread.end();
+        }
+    }
+
+    // The journal cannot be replaced.
+    let holds = Holds::default();
+    let held = holds.clone();
+    let (root, thread, editor, _) = after_a_failed_append(move |path| {
+        shorter(path);
+        *held.lock().unwrap() = Some(reader(path));
+    });
+    let ended = thread.last();
+    assert!(
+        matches!(
+            ended,
+            Err(Fault::CannotWrite {
+                os_error: 5 | 32,
+                ..
+            })
+        ),
+        "{ended:?}"
+    );
+    thread.end();
+    assert_eq!(root.kept_document(1), editor.0);
+    drop(holds);
+
+    // Core has no change that the file could lack, so the file stays as it is.
+    let root = Root::new();
+    let (disk, script) = Disk::new(&root);
+    let thread = root.start_with(RUN, disk);
+    thread.open().unwrap();
+    {
+        let mut script = script.lock().unwrap();
+        script.append_fails_after = Some(0);
+        script.cuts_fail = STUCK;
+        script.meanwhile = Some(Box::new(|path| fs::write(path, "of the user").unwrap()));
+    }
+    thread.refused(&mut Editor::default(), &[set_format()], &[DISK_FULL as u32]);
+    assert_eq!(thread.last(), Ok(()));
+    thread.end();
+    assert_eq!(root.names(), ["document.utai-journal"]);
+    assert_eq!(root.read(), b"of the user");
+
+    // Damage behind what core has is for the next core, which tells the user of it.
+    let (root, thread, _, _) = after_a_failed_append(|path| {
+        let mut bytes = fs::read(path).unwrap();
+        let place = bytes.len() - 5;
+        bytes[place] ^= 1;
+        fs::write(path, bytes).unwrap();
+    });
+    assert_eq!(thread.last(), Ok(()));
+    thread.end();
+    assert_eq!(root.names(), ["document.utai-journal"]);
+    let thread = root.start(OTHER_RUN);
+    let told = thread.opened(Job::Open).1.unwrap();
+    assert_eq!(told.reason, DocSetAsideReason::Damaged);
+    thread.end();
 }
 
 #[test]
@@ -773,6 +1042,42 @@ fn a_journal_that_was_put_where_there_was_none_wins_too() {
         thread.end();
         assert_eq!(root.document(), theirs.0);
         assert_eq!(root.names(), ["document.utai-journal"]);
+    }
+
+    // It comes after core has looked for one, and before core makes its own. Nothing replaces it unseen.
+    for recorded in [false, true] {
+        let root = Root::new();
+        let (disk, script) = Disk::new(&root);
+        let thread = root.start_with(RUN, disk);
+        thread.open().unwrap();
+        let mut editor = Editor::default();
+        if recorded {
+            thread.recorded(&mut editor, &[set_format()]);
+            let mut script = script.lock().unwrap();
+            script.append_fails_after = Some(0);
+            script.cuts_fail = STUCK;
+            script.meanwhile = Some(Box::new(|path| fs::remove_file(path).unwrap()));
+            drop(script);
+            thread.refused(&mut editor, &[add_track()], &[DISK_FULL as u32]);
+        }
+        let ours = editor.0.clone();
+        let (journal, bytes) = (root.journal(), other.read());
+        let comes = Box::new(move || fs::write(journal, bytes).unwrap());
+        script.lock().unwrap().before_starts.push_back(comes);
+        thread.refused(&mut editor, &[set_format()], &[80]);
+        assert_eq!(root.read(), other.read());
+        let answer = thread.ask(editor.append(&[set_format()]));
+        let Outcome::Recorded(Err(refused)) = answer.outcome else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(refused.instead.as_deref(), Some(&theirs.0));
+        assert_eq!(answer.set_aside.is_some(), recorded);
+        thread.end();
+        assert_eq!(root.document(), theirs.0);
+        if recorded {
+            assert_eq!(root.kept_document(1), ours);
+        }
+        assert_eq!(root.names().len(), if recorded { 2 } else { 1 });
     }
 }
 
@@ -843,15 +1148,25 @@ fn a_file_that_has_less_is_kept_and_core_goes_on_with_what_it_has() {
             assert_eq!(root.read(), harmed);
             drop(reader);
         }
+        // Without the beginning no file had the document of core, so that was kept first.
+        let kept = if n == 0 { 2 } else { 1 };
+        if kept == 2 {
+            assert_eq!(root.kept_document(1), editor.0);
+        }
         let answer = thread.ask(editor.append(&[gain(-9.0)]));
         assert!(
             matches!(answer.outcome, Outcome::Recorded(Ok(()))),
             "{answer:?}"
         );
         let detail = format!("{why} Core still had the whole document.");
-        let told = root.aside(DocSetAsideReason::Altered, true, &detail);
-        assert_eq!(answer.set_aside, told);
-        assert_eq!(fs::read(root.kept()).unwrap(), harmed);
+        let told = DocSetAside {
+            kept_as: Some(root.kept_as(kept).to_string_lossy().into()),
+            ..root
+                .aside(DocSetAsideReason::Altered, true, &detail)
+                .unwrap()
+        };
+        assert_eq!(answer.set_aside, Some(told));
+        assert_eq!(fs::read(root.kept_as(kept)).unwrap(), harmed);
         thread.recorded(&mut editor, &[gain(-10.0)]);
         thread.end();
         assert_eq!(root.header()["document"], id);
@@ -880,6 +1195,54 @@ fn a_change_of_the_file_during_a_start_anew_that_failed_is_told_with_the_next_ch
     thread.recorded(&mut theirs, &[gain(-8.0)]);
     thread.end();
     assert_eq!(root.document(), theirs.0);
+}
+
+#[test]
+fn a_file_that_goes_away_during_a_start_anew_that_failed_is_made_again_at_once() {
+    let root = Root::new();
+    let (disk, script) = Disk::new(&root);
+    let mut editor = Editor::default();
+    let thread = root.start_with(RUN, disk);
+    thread.open().unwrap();
+    thread.recorded(&mut editor, &[set_format(), add_track()]);
+    let reader = root.reader();
+    script.lock().unwrap().meanwhile = Some(Box::new(move |path| {
+        drop(reader);
+        fs::remove_file(path).unwrap();
+    }));
+    while (root.read().len() as u64) < GROWTH {
+        grow(&thread, &mut editor);
+    }
+    until(|| !root.logged("journal.notStartedAnew").is_empty());
+    // Core ends, and nobody has asked it for anything more.
+    thread.end();
+    assert_eq!(root.document(), editor.0);
+    assert_eq!(root.names(), ["document.utai-journal"]);
+}
+
+#[test]
+fn what_the_user_has_to_know_gets_into_the_journal_also_after_a_start_anew_that_failed() {
+    let holds = Holds::default();
+    let held = holds.clone();
+    let (root, thread, mut editor, failed) = after_a_failed_append(move |path| {
+        another_core_goes_on(path);
+        *held.lock().unwrap() = Some(reader(path));
+    });
+    let mut theirs = Editor(failed);
+    theirs.group(&[gain(-7.0)]);
+    let answer = thread.ask(editor.append(&[gain(-9.0)]));
+    let told = answer.set_aside;
+    assert_eq!(told.as_ref().unwrap().reason, DocSetAsideReason::Replaced);
+    thread.recorded(&mut theirs, &[gain(-8.0)]);
+    assert_eq!(root.header()["setAside"], Value::Null);
+    drop(holds.lock().unwrap().take());
+    thread.recorded(&mut theirs, &[gain(-8.5)]);
+    thread.end();
+    let thread = root.start(RUN);
+    let (document, again) = thread.opened(Job::Open);
+    assert_eq!(*document.unwrap(), theirs.0);
+    assert_eq!(again, told);
+    thread.end();
 }
 
 #[test]

@@ -1,4 +1,4 @@
-## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c and 10d).
+## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10e).
 
 document-opening = UtaiEditor is still opening your project.
     .action = This can take longer if the drive is slow. If this message stays, restart UtaiEditor.
@@ -27,6 +27,9 @@ document-damaged-held = A part of { $path } is damaged, so UtaiEditor could not 
 
 document-altered = { $path } was no longer as UtaiEditor had saved it. Nothing is missing from your project: UtaiEditor saved all of it again and kept the other file as { $kept_as }.
     .action = You do not need to do anything.
+
+document-replaced = { $path } had been replaced by another copy of your project, and UtaiEditor goes on with that copy. The project as you had it open before is kept as { $kept_as }.
+    .action = Check the project that is open now. If you need the one from before, close UtaiEditor, move { $path } to another folder and give the kept file the name of the one that you moved.
 
 document-new = UtaiEditor started a new project. The file with your earlier work is still there: { $kept_as }
     .action = If you still need that work, do not delete this file. To go back to it once the problem is solved, close UtaiEditor, move { $path } to another folder and give the kept file the name of the one that you moved.

@@ -1,4 +1,4 @@
-## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c and 10d).
+## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10e).
 
 document-opening = プロジェクトを開いています。もうしばらくお待ちください。
     .action = ドライブが遅い場合は、時間がかかることがあります。このメッセージが消えない場合は、UtaiEditor を再起動してください。
@@ -27,6 +27,9 @@ document-damaged-held = { $path } の一部が破損しているため、直近�
 
 document-altered = { $path } は、UtaiEditor が保存したときの内容と違っていました。プロジェクトから失われたものはありません。UtaiEditor はプロジェクト全体を保存し直し、違っていたファイルを { $kept_as } として残しました。
     .action = 何もする必要はありません。
+
+document-replaced = { $path } がプロジェクトの別のコピーに置き換わっていたため、UtaiEditor はそのコピーで作業を続けます。それまで開いていたプロジェクトは { $kept_as } として残しました。
+    .action = 今開いているプロジェクトを確認してください。それまでのプロジェクトが必要な場合は、UtaiEditor を終了し、{ $path } を別のフォルダーに移してから、残っているファイルを、移したファイルと同じ名前に変更してください。
 
 document-new = 新しいプロジェクトを作成しました。これまでの作業が入ったファイルは残っています：{ $kept_as }
     .action = その作業がまだ必要な場合は、このファイルを削除しないでください。問題が解決した後にその作業へ戻るには、UtaiEditor を終了し、{ $path } を別のフォルダーに移してから、残っているファイルを、移したファイルと同じ名前に変更してください。

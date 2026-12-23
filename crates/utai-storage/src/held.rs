@@ -2,7 +2,7 @@
 //! A file that one process keeps open and appends to, and the lock that says which process that is (docs/dev/storage.md,
 //! "A file that is appended to").
 use super::{
-    Failure, PATIENCE, Waited, beside, create_folders, failure, replace, retry, write_partial,
+    Failure, PATIENCE, Waited, beside, create_folders, failure, flush_name, retry, write_partial,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,6 +14,8 @@ use std::{
 
 /// FILE_SHARE_READ: others may read the file, but not write to it, rename it or delete it.
 const READERS: u32 = 0x1;
+/// ERROR_FILE_EXISTS.
+const EXISTS: i32 = 80;
 
 /// Opens `root/file` as a lock, which one handle at a time can have: everybody else gets error 32 after the deadline.
 /// Windows closes the handle, however the process ends. Missing folders below the root are made, never the root itself.
@@ -107,12 +109,15 @@ impl Held {
         Ok(())
     }
 
-    /// Puts a new file with `bytes` in the place of `path`, whatever that is, and opens it: a partial file, a flush, a
+    /// Puts a new file with `bytes` in the place of the one that is `held` and opens it: a partial file, a flush, a
     /// rename and another flush. With `keep`, which comes from [`kept_name`], the old file stays under that name.
     /// `path` always names a whole file, the old one or the new one.
     ///
-    /// `held` is what the caller has of the old file and then of the new one. The rename needs the old one closed. So
-    /// after an error `held` is either as it was, or `None`: then open the file again and read it before you write.
+    /// Without a file in `held` the new one is the first of its name. If there is one by then, nobody has read it, so it
+    /// stays, and the error is 80.
+    ///
+    /// Afterwards `held` is the new file. The rename needs the old one closed. So after an error `held` is either as it
+    /// was, or `None`: then open the file again and read it before you write.
     pub fn start(
         held: &mut Option<Held>,
         path: &Path,
@@ -153,13 +158,21 @@ pub(crate) fn put_in_place(
     if let Some(name) = keep {
         fs::hard_link(path, name).map_err(|error| failure(path, &error, None))?;
     }
-    *held = None;
-    replace(file, temp, path, until).inspect_err(|failure| {
-        // After the rename the second name is the only one that the old file has.
-        if let Some(name) = keep.filter(|_| !failure.replaced) {
+    let new = held.take().is_none();
+    let (renamed, waited) = retry(until, || {
+        if new && fs::symlink_metadata(path).is_ok() {
+            return Err(io::Error::from_raw_os_error(EXISTS));
+        }
+        fs::rename(temp, path)
+    });
+    renamed.map_err(|error| {
+        if let Some(name) = keep {
             let _ = fs::remove_file(name);
         }
-    })
+        failure(path, &error, waited)
+    })?;
+    // From here on the second name is the only one that the old file has.
+    flush_name(file, path, waited)
 }
 
 /// A part that another program has locked is waited for like a file that it holds. Each read has its own `PATIENCE`.

@@ -247,6 +247,29 @@ fn a_failed_last_flush_does_not_take_the_second_name_from_the_old_file() {
     assert_eq!(fs::read(&kept).unwrap(), b"old");
 }
 
+/// The partial file is held at first, so that the rename has to be repeated, and the other file comes in between.
+#[test]
+fn a_file_that_comes_to_a_free_name_meanwhile_is_not_replaced() {
+    bounded(|| {
+        let work = Work::new();
+        let (path, temp) = (work.path(NAME), work.path("temp"));
+        fs::write(&temp, "new").unwrap();
+        let file = hold(&temp, NO_DELETE);
+        let comes = thread::spawn({
+            let path = path.clone();
+            move || {
+                thread::sleep(Duration::from_millis(100));
+                fs::write(&path, "of another program").unwrap();
+            }
+        });
+        let put = crate::held::put_in_place(&mut None, &file, &temp, &path, None, patiently());
+        comes.join().unwrap();
+        let failure = put.unwrap_err();
+        assert!(failure.os_error == 80 && !failure.replaced, "{failure:?}");
+        assert_eq!(fs::read(&path).unwrap(), b"of another program");
+    });
+}
+
 /// Another program stands in the way of each step in turn. A flush that fails is missing, because no program can cause it;
 /// the test above has the last one.
 #[test]
@@ -335,7 +358,14 @@ fn a_start_anew_that_fails_at_any_step_leaves_a_whole_file_and_no_second_name() 
                 fs::remove_file(&kept).unwrap();
             }
 
+            // Nobody has read the file that is there now.
+            let failure = Held::start(&mut held, &path, b"old", None, soon()).unwrap_err();
+            assert!(failure.os_error == 80 && !failure.replaced, "{failure:?}");
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert_eq!(work.names(), [NAME]);
+
             // With nobody in the way the next one succeeds.
+            held = Some(open(&path));
             Held::start(&mut held, &path, b"old", None, patiently()).unwrap();
             assert_eq!(fs::read(&path).unwrap(), b"old");
             assert_eq!(work.names(), [NAME]);

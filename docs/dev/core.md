@@ -366,10 +366,11 @@ sender gets the same error:
 | `STORAGE_FORMAT_NEWER {path, format}` | A newer version has written the journal meanwhile. |
 
 Core keeps its document, and the next change tries everything again. Two values of
-`os_error` do not come from a disk that fails. 80 says that a file came to the place of
-the journal after an opening that had found none, for example a copy that the user put
-there: the file wins, as below. 183 says that somebody took the name `kept-<n>` in the
-moment in which core gave it to a file; the next change takes the next number.
+`os_error` do not come from a disk that fails. 80 with the path of the journal says that a
+file came to its place where core had found none, for example a copy that the user put
+there: the file wins, as below, with this change or with the next one. 183, or 80 with
+another path, says that somebody took the name `kept-<n>` in the moment in which core gave
+it to a file; the next change takes the next number.
 
 **Another document in the file.** If the journal has another document than core, that
 one becomes the recorded and the latest one, whatever its revision is
@@ -379,9 +380,19 @@ lower than the last one, or the same with other content, so a window fetches eve
 again and compares no numbers. Audio first gets the old project without its tracks, with
 the revision 0, because it plays what it has until it gets something else: the new
 document can have no format yet, or a file that cannot be loaded. The new project comes
-right after it, before any export or playback that core lets through afterwards. The
-document that core had is kept nowhere then, and only the refused change and the log tell
-the user of it.
+right after it, before any export or playback that core lets through afterwards.
+
+The document that core had was confirmed, so core first writes it to a file beside the
+journal, `document.utai-journal.kept-<n>`, which is a whole journal itself, and `setAside`
+says so with the reason `replaced`. Only a document of which no change was ever recorded is
+not kept. If that file cannot be written, core keeps its document, which can still be read,
+and the changes get `JOURNAL_WRITE_FAILED` until it can: the next change tries it once more.
+
+Core writes such a file, once, also where its document stays: if a newer version wrote the
+journal, if the other document is damaged and cannot be set aside yet, or if the journal has
+less than core and cannot be written again. Core can end at any time, and no other file has
+what it had confirmed. The log has the name. If the journal gets the document of core again
+later, the file stays beside it.
 
 **While the journal is opened**, core is ready and serves everything that needs no
 document. The other requests wait up to 10 s, in their order, and then get `IPC_TIMEOUT`
@@ -413,18 +424,21 @@ the place of the old one. During each of these tries the other requests wait as 
 try, and a `new` is carried out after it if there still is no document.
 
 **What the user has to know about the file** is in every snapshot as `setAside {reason,
-path, keptAs, detail}`, also after a restart of core in the same run:
+path, keptAs, detail}`, also after a restart of core in the same run. What comes about only
+while core ends is told by the next run:
 
 | `reason` | `keptAs` | Meaning |
 | --- | --- | --- |
 | `damaged` | present | The document lacks the changes from the damage on. The file was kept. |
 | `damaged` | absent | The same, and the file is still in its place, because it cannot be kept now. The document can be read, and each change gets `JOURNAL_WRITE_FAILED` until the file can be kept. Core has closed it, so the user can move it away too, and the next change then begins a new one. |
 | `altered` | present | The file was not as core had written it. It was kept, and core goes on with the document that it has. Nothing is missing. |
+| `replaced` | present | Another document was in the place of the journal, and that one is the document now. `keptAs` has the one that core had before. |
 | `new` | present | The user chose a new document. |
 
-There is one `setAside`, the newest. But an `altered` file never takes the place of a
-`damaged` or a `new` one of the same run, because the user misses nothing in it; the log
-has its new name. `detail` is English, for a log or a report. If a change makes another
+There is one `setAside`, the newest. But an `altered` file never takes the place of
+another one of the same run, because the user misses nothing in it; the log has its new
+name. If the file with the other document was damaged too, `detail` says where that one is
+kept. `detail` is English, for a log or a report. If a change makes another
 `setAside` of it, every window gets `doc.changed` with `refetch: true` after the notices
 of that change.
 
@@ -440,7 +454,7 @@ again, whatever the answer was. The product page has none of it yet.
 ## The command journal
 
 The journal records every change of the document, so that the next core can make
-the document again (ADR-0007 items 10a to 10d). Its format, its reader and the thread
+the document again (ADR-0007 items 10a to 10e). Its format, its reader and the thread
 that owns it are in `crates/utai-core/src/journal`. The next start opens with the
 document of the journal, because a project cannot be saved yet.
 
@@ -458,7 +472,8 @@ document of the journal, because a project cannot be saved yet.
   digits, a space, the JSON text and a line feed.
 - **The header** has the number of the format, the id of the document, the number of
   records that form the base, and the revision after the base. `setAside {run, path,
-  keptAs, reason, detail}` names a file that was kept, and the run in which that happened.
+  keptAs, reason, detail}` names a file that was kept, and the run that tells it. An empty
+  `run` stands for the next one, whose first core puts its own id there.
   `reason` is absent for `damaged`, and one that a build does not know counts as that.
   `test: true` marks a document of `doc.newTestProject`, also after later commands.
   Only a build with the Cargo feature `diag` has that method, so no release writes the
@@ -523,7 +538,7 @@ answer:
 | `Append`, a group and the document after it | the group is on the disk, or it is refused |
 | `Begin`, the document of `doc.newTestProject`; only with the Cargo feature `diag` | the journal starts anew with it, under a new document id, or it is refused |
 | `New` | an empty document. A journal that is there is kept as `kept-<n>`; if that fails, it stays, and there is no document |
-| `End`, the last job, after `session.shutdown` | a refused group that may still be in the file is cut off, or why that failed |
+| `End`, the last job, after `session.shutdown` | the disk has what was recorded, and no group that was refused, or why not |
 
 Every answer also has what the user has to know about the file: the one that was set
 aside in this run, even if a core before this one did it, or the damage of one that could
@@ -535,6 +550,10 @@ not be set aside yet.
   it once more, both with the file as it is open. If that did not help, `End` reads the file
   like a change does. A refused group that none of this could cut off before core ended stands
   in the file, and the next core has it in its document.
+- **`End`** reads the file only if there is a doubt about it. If core has a change that the
+  file lacks, the table below holds as for a change, and the header says what the next run
+  tells the user. For a newer format only the log has the name of the kept file. Whatever
+  else is wrong with the file stays for the next core.
 - **Reading the file again** gives the lock back and takes it again. It also happens
   after a flush or a start anew that failed. When there was no journal at the opening, the
   first change looks for one too, but keeps the lock. The file then decides:
@@ -544,25 +563,32 @@ not be set aside yet.
 | what was recorded, and behind it at most the refused group or a part of it | that is cut off, and the change is recorded |
 | no file | a new one begins with what was recorded, and the change is recorded |
 | fewer records of the same document, a damaged header or base, or damage behind what was recorded | the file is kept as `kept-<n>`, a new one begins with what was recorded, and the change is recorded |
-| a file that is held, cannot be read or has a newer format | the change is refused, and core keeps its document |
-| anything else | **the file wins**: the change is refused, and the answer has the document of the file |
+| a file that is held or cannot be read | the change is refused, and core keeps its document |
+| a newer format | what was recorded is kept as `kept-<n>`, the change is refused, and core keeps its document |
+| anything else | **the file wins**: what was recorded is kept as `kept-<n>`, the change is refused, and the answer has the document of the file. If that file is damaged, it is then set aside, as at an opening |
 
-If one of these steps fails, the change is refused, and the next one tries it again.
+If one of these steps fails, the change is refused, core keeps its document, and the next
+change tries it again. If a new journal cannot be made, what was recorded is kept as
+`kept-<n>`. After the file won, the thread starts the journal anew at once, so that a later
+core of the run finds in its header what the user has to know. If that fails, it tries it
+again after each change.
 
 - **Starting anew.** When the journal has grown by 4 MiB, or by its base if that is
   longer, the thread puts a new one in its place, after the answer. If that fails, for
-  example because a program is reading the file, nothing is lost: the thread goes on
-  with the old file and tries again after the same growth.
+  example because a program is reading the file, the thread reads the old file again. It goes
+  on with it and tries again after the same growth, or it makes the journal again if the file
+  is gone or has less by now.
 - **A new journal that is in its place but cannot be opened** counts. So `Begin` can be
   refused with its own document in the answer: the one before it is gone.
 
 The log has `journal.tailCut` with the number of bytes; `journal.damaged` with the
 reason, the revision of the document that core goes on with and `keptAs`, if the file
-could be kept; `journal.notStartedAnew`, where `replaced` says if the new file is in its
-place; `journal.waited` for a group that took more than a second; and `storage.held` for
-each wait. In no log are a wait for the lock that ended well, one of `New` for the
-journal, and one that ends like the failed opening before it, because core tries a held
-file every 5 s.
+could be kept; `journal.replaced` with the revision of the document that core had and
+`keptAs`, the file that it wrote beside the journal; `journal.notStartedAnew`, where
+`replaced` says if the new file is in its place; `journal.waited` for a group that took
+more than a second; and `storage.held` for each wait. In no log are a wait for the lock
+that ended well, one of `New` for the journal, and one that ends like the failed opening
+before it, because core tries a held file every 5 s.
 
 ## Audio, transport and exports
 
@@ -657,12 +683,12 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docOpened`,
 `core.noDocument`, `core.recover`, `core.docNotBegun`, `core.docCommitted` (debug),
 `core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
-`journal.damaged`, `journal.notStartedAnew`, `journal.waited`, `task.started`,
-`task.ended`, `core.forwardFailed`,
-`core.fanoutDropped`, `settings.changed`, `settings.setAside`, `settings.refused`,
-`storage.held`, `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
-`crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus
-received process lifecycle event names.
+`journal.damaged`, `journal.replaced`, `journal.notStartedAnew`, `journal.waited`,
+`task.started`, `task.ended`, `core.forwardFailed`, `core.fanoutDropped`,
+`settings.changed`, `settings.setAside`, `settings.refused`, `storage.held`,
+`listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
+`crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus received process
+lifecycle event names.
 
 - `core.docOpened {revision, setAside}`: the document is there. `setAside` is that of the
   snapshot.
@@ -674,9 +700,10 @@ received process lifecycle event names.
 - `core.docRefused {revision, replaced, requests, error}`: so many requests got this
   error. `revision` is that of the document that core goes on with, and `replaced` says
   whether that is another one.
-- `core.journalNotDone {error}`: core ends, and a change that was refused can still be in the
-  journal. `error` says why it could not be cut off. Without it the time was over, and changes
-  that core had taken can have no answer.
+- `core.journalNotDone {error}`: core ends, and the job `End` has failed: a change that was
+  refused can still be in the journal, or a document that only core had is not on the disk.
+  `error` says why. Without it the time was over, and changes that core had taken can have no
+  answer.
 
 Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8 (ADR-0013 item 17c). The first event is `core.started`,
