@@ -461,6 +461,8 @@ fn the_read_and_the_write_of_one_request_wait_one_second_together() {
 fn every_window_hears_of_a_change_after_its_answer_and_of_no_other() {
     let test = Fixture::new(false, None);
     let (mut one, mut two) = (test.client("shell"), test.client("shell"));
+    // Core tells a change only to the sessions that it counts as ready, and says the engine status when it does so.
+    two.notice::<EngineStatusMethod>(5);
     let path = put(&test, r#"{"format":2}"#);
     set(&mut one, "a", json!("refused")).unwrap_err();
     fs::remove_file(path).unwrap();
