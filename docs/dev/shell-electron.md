@@ -215,6 +215,8 @@ slice-e2e engine --shell electron --case held-close --app-root ROOT
 slice-e2e engine --shell electron --case stacked-reload --app-root ROOT
 ```
 
+The case `silence` needs another page in ROOT (see "Tone in a muted window" in [drill-kit.md](drill-kit.md)).
+
 `stacked-reload` lays w2 exactly over main and ends the renderers of both windows close together. It re-checks on every
 Electron upgrade the engine's defect that `disable-features=CalculateNativeWinOcclusion` avoids (see "Start"): of two
 windows stacked exactly, the one whose renderer is lost first, close to the other's loss, reloads without a UI

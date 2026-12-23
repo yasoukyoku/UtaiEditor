@@ -24,7 +24,11 @@ pub mod processes;
 pub mod readings;
 pub mod recorder;
 #[cfg(windows)]
+pub mod sessions;
+#[cfg(windows)]
 pub mod shell_layout;
+#[cfg(windows)]
+pub mod silence;
 pub mod sound;
 #[cfg(windows)]
 pub mod stacked;

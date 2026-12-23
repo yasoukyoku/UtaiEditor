@@ -9,6 +9,66 @@ fn loopback_ready_and_bounded_stop() {
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
 
+/// Compares the watch with a reading of this test's own, for each program that has a session at the moment. It makes no
+/// sound, and nothing is printed of the programs.
+#[test]
+fn a_watch_finds_the_sessions_of_the_process_that_it_is_asked_for() {
+    use std::collections::BTreeMap;
+    use utai_drill_kit::{
+        processes::{self, Identity},
+        sessions::{Seen, Watch},
+    };
+    use wasapi::{DeviceEnumerator, Direction, SessionState};
+    let watch = |shell| -> Seen {
+        let watch = Watch::start(shell).unwrap_or_else(|error| panic!("{error}"));
+        let seen = watch.finish().unwrap_or_else(|error| panic!("{error}"));
+        assert!(seen.looks > 0 && seen.failed == 0, "{:?}", seen.error);
+        seen
+    };
+    wasapi::initialize_mta().ok().unwrap();
+    // The pids that own a session, and whether one of theirs is active.
+    let sessions = || {
+        let mut owners = BTreeMap::<u32, bool>::new();
+        let all = DeviceEnumerator::new().unwrap();
+        for device in &all.get_device_collection(Direction::Render).unwrap() {
+            let manager = device.unwrap().get_iaudiosessionmanager().unwrap();
+            for session in &manager.get_audiosessionenumerator().unwrap() {
+                let session = session.unwrap();
+                let active = session.get_state().unwrap() == SessionState::Active;
+                *owners.entry(session.get_process_id().unwrap()).or_default() |= active;
+            }
+        }
+        owners
+    };
+    let now = sessions();
+    let mut compared = 0;
+    for process in processes::snapshot().unwrap_or_else(|error| panic!("{error}")) {
+        let Ok(start) = process.start else { continue };
+        let pid = process.pid;
+        let identity = Identity { pid, start };
+        if pid == std::process::id() {
+            assert!(watch(identity).owners.is_empty());
+        }
+        if pid == 0 || !now.contains_key(&pid) {
+            continue;
+        }
+        // A program may begin or end to play between two readings; then the watch is asked once more.
+        let agrees = (0..10).any(|_| {
+            let before = sessions().get(&pid).copied();
+            let seen = watch(identity).owners.get(&identity).copied();
+            let steady = before == sessions().get(&pid).copied();
+            assert!(!steady || seen == before, "{seen:?} is not {before:?}");
+            steady
+        });
+        assert!(agrees, "the session did not stay as it was during a watch");
+        compared += 1;
+    }
+    assert!(
+        compared > 0,
+        "no program has a session now; start one that plays something and run this again"
+    );
+}
+
 #[test]
 fn hidden_desktop_is_distinct_and_empty() {
     let run = utai_ipc::RunId::generate().unwrap();

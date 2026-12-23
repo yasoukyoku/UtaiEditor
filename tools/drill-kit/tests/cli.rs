@@ -154,6 +154,7 @@ fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_the_cases() {
         assert!(text.contains("could not begin"), "{text}");
         assert!(text.contains("stacked-reload"), "{text}");
         assert!(text.contains("renderer-crash"), "{text}");
+        assert!(text.contains("silence"), "{text}");
         assert!(!text.contains("app root"), "{text}");
         assert!(!text.contains(&absent_text));
         assert!(!text.contains(&absent_text.replace('\\', "/")));

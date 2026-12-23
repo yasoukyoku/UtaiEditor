@@ -122,9 +122,9 @@ mod windows {
         UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION},
     };
 
-    struct MtaGuard(PhantomData<*const ()>);
+    pub(crate) struct MtaGuard(PhantomData<*const ()>);
     impl MtaGuard {
-        fn join() -> Result<Self, Error> {
+        pub(crate) fn join() -> Result<Self, Error> {
             // SAFETY: Join this thread's MTA, balanced by this thread's guard.
             let result = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
             if result < 0 {
@@ -399,5 +399,7 @@ mod windows {
         Ok(finish_collection(recording, collected, stopped, reset))
     }
 }
+#[cfg(windows)]
+pub(crate) use windows::MtaGuard;
 #[cfg(windows)]
 pub use windows::Recorder;
