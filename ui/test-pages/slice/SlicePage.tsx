@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Play, stop and export through the whole chain of processes. The automated tests find the controls and the readings by
 // their ids, which UI Automation shows as automation ids. Not part of the product, so its text is not translated and says
-// that it is English, whatever the language of the window; only the choice of the language is (LanguageSetting.tsx).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// that it is English, whatever the language of the window; only the choice of the language (LanguageSetting.tsx) and the
+// notices about the settings and the document (DocumentPanel.tsx) are.
+import { useEffect, useRef, useState } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
 import type { ErrorObject, Task, TransportChanged, TransportOp } from "../../src/generated/protocol/types.ts";
+import { DocumentPanel } from "./DocumentPanel";
 import { LanguageSetting } from "./LanguageSetting";
-
-function Reading({ id, label, children }: { id: string; label: string; children: ReactNode }) {
-  return (
-    <div className="reading" lang="en">
-      <span>{label}</span>
-      <output id={id} aria-label={label}>
-        {children}
-      </output>
-    </div>
-  );
-}
+import { Reading } from "./Reading";
 
 const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetail}`;
 const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
@@ -52,7 +44,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   if (shell === null || bridge === undefined) return <main className="slice">This page runs in the shell only.</main>;
 
   // The number of requests of the controls below that have no answer yet: the drill waits for it before it ends a page
-  // that holds a request. The language setting does not count, so that the drill sees its own request alone.
+  // that holds a request. The language setting and the document do not count, so that the drill sees its own request alone.
   const run = (request: Promise<unknown>) => {
     setFailure("none");
     setInFlight((count) => count + 1);
@@ -74,7 +66,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
 
   return (
     <main className="slice">
-      <LanguageSetting bridge={bridge} />
+      <LanguageSetting bridge={bridge}>{(text) => <DocumentPanel bridge={bridge} text={text} />}</LanguageSetting>
       <div className="actions" lang="en">
         <button id="play" onClick={() => command("play")}>
           Play

@@ -159,8 +159,10 @@ python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNT
 ```
 
 `WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, stops, exports,
-opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). Only that choice and what the page
-says about the settings are translated; the rest of the page is English. `WORK/log-page` gives the log test page
+opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). It also shows whether there is a
+document, and has the buttons with which the user goes on without one (docs/dev/core.md, "The document at work"). Only
+the choice of the language and what the page says about the settings and the document are translated; the rest of the
+page is English. `WORK/log-page` gives the log test page
 (`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start
 ([logs.md](logs.md#reading)); it is English. `WORK/clock-page` gives the [clock test page](#the-clock-test-page).
 `WORK/lyric-page` gives the lyric test page (`ui/test-pages/lyric`), one field for lyrics typed with an input method. It
@@ -179,10 +181,11 @@ audio process of `crates/utai-audio-engine`, docs/dev/audio.md, or the test-only
 only when the document also has a format and clips. The slice page creates no project, so with audio connected and an
 absolute output path its export, which sends no range, gets `EXPORT_RANGE_EMPTY`. For hand runs of the shell alone,
 `workers/stand-in-core` (test builds only) still takes core's place: `stand-in-core --run-id RUN` serves the core pipe
-of that run, answers play, stop and export as the slice page expects, gives no value for any setting, and refuses every
-other request. Start it first and give the shell the same `UTAI_RUN_ID`. It never sends `engine.status`, so a page that
-had asked for the settings in vain before it started keeps its message. Its options `--answer-delay-ms`,
-`--close-after-ms`, `--role` and `--major` make it slow, drop the connection, or announce a peer that the shell refuses.
+of that run, answers play, stop and export as the slice page expects, gives no value for any setting, has an empty
+document, and refuses every other request. Start it first and give the shell the same `UTAI_RUN_ID`. It never sends
+`engine.status`, so a page that had asked for the settings or the document in vain before it started keeps its message.
+Its options `--answer-delay-ms`, `--close-after-ms`, `--role` and `--major` make it slow, drop the connection, or
+announce a peer that the shell refuses.
 
 ## The clock test page
 

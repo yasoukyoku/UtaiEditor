@@ -1,73 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The language setting of the slice test page, with the texts that users read. LanguageSetting.tsx only draws this state.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ShellError } from "../../src/bridge/rpcClient.ts";
 import { errorCodes } from "../../src/generated/error-codes.ts";
-import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import type { ErrorObject } from "../../src/generated/protocol/types.ts";
 import { DEFAULTS, followLanguage, LANGUAGES, languageOf, notice } from "../../test-pages/slice/language.ts";
-import type { Language, LanguageState } from "../../test-pages/slice/language.ts";
+import type { LanguageState } from "../../test-pages/slice/language.ts";
 import { readTexts } from "../../test-pages/slice/texts.ts";
-import type { Texts } from "../../test-pages/slice/texts.ts";
-
-const catalogue = (language: Language) =>
-  ["errors", "settings"]
-    .map((name) => readFileSync(new URL(`../../../locales/${language}/${name}.ftl`, import.meta.url), "utf8"))
-    .join("\n");
-const TEXTS = Object.fromEntries(LANGUAGES.map((each) => [each, readTexts(catalogue(each))])) as Record<Language, Texts>;
-
-const coded = (code: string, params: ErrorObject["params"] = {}): ErrorObject => ({ code, params, englishDetail: "why" });
+import { coded, fakeBridge, TEXTS } from "./bridge.ts";
 
 /** A bridge whose answers the test gives, and the states that the window has shown. */
 function start() {
-  const requests: { method: string; params: unknown; answer(result: unknown): void; fail(error: ErrorObject): void }[] = [];
-  const listeners = new Map<string, (params: never) => void>();
-  const bridge = {
-    request: (method: string, params: unknown) =>
-      new Promise((resolve, reject) => {
-        requests.push({ method, params, answer: resolve, fail: (error) => reject(new ShellError(error)) });
-      }),
-    onNotification: (name: string, listener: (params: never) => void) => {
-      listeners.set(name, listener);
-      return () => listeners.delete(name);
-    },
-  } as unknown as ShellBridge;
+  const fake = fakeBridge();
   let state: LanguageState = DEFAULTS;
   let shown = 0;
-  const setting = followLanguage(bridge, (next) => {
+  const setting = followLanguage(fake.bridge, (next) => {
     state = next;
     shown++;
   });
-  const settle = () => new Promise((resolve) => setImmediate(resolve));
-  /** The oldest request without an answer; the window must have sent it. */
-  const next = (method: string, params: unknown) => {
-    const request = requests.shift();
-    assert.deepEqual([request?.method, request?.params], [method, params]);
-    return request as NonNullable<typeof request>;
-  };
+  const get = { key: "ui.language" };
   return {
+    ...fake,
     ...setting,
     state: () => state,
     shown: () => shown,
-    waiting: () => requests.length,
-    listening: () => listeners.size,
-    async answerGet(result: unknown) {
-      next("settings.get", { key: "ui.language" }).answer(result);
-      await settle();
+    answerGet: (result: unknown) => fake.answer("settings.get", get, result),
+    failGet: (error: ErrorObject) => fake.fail("settings.get", get, error),
+    endSet(value: string, error?: ErrorObject) {
+      const set = { key: "ui.language", value };
+      return error === undefined ? fake.answer("settings.set", set, null) : fake.fail("settings.set", set, error);
     },
-    async failGet(error: ErrorObject) {
-      next("settings.get", { key: "ui.language" }).fail(error);
-      await settle();
-    },
-    async endSet(value: string, error?: ErrorObject) {
-      const request = next("settings.set", { key: "ui.language", value });
-      if (error === undefined) request.answer(null);
-      else request.fail(error);
-      await settle();
-    },
-    notify: (name: string, params: unknown) => listeners.get(name)?.(params as never),
   };
 }
 

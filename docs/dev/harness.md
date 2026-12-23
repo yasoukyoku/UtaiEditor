@@ -203,13 +203,16 @@ folder, including the temporary export suffix. `diag.jobMembers` uses base 128
 plus 320 bytes per member. Optional `session.done` has a source-derived 128-byte
 ceiling and was not observed in diagnostic-kill runs. The shell link uses the
 same-method test-client measurements and is explicitly not yet measured. Its
-`settings.get`, which no test client sends, has room for a coded error: the page
-asks at its start, and core may not be there yet. On the links of the clients of
-core (test, shell and a page), `transport.command` and `export.start` have a base
-of 704 bytes: room for the coded error with which core refuses a play or an
-export while audio stays off, for example 437 bytes with a `PROC_START_FAILED`
-whose cleanup failed too. Those rows are not measured. The link to audio keeps the
-measured 208 bytes, since core never sends that answer there.
+`settings.get` and `doc.getSnapshot`, which no test client sends, have room for a
+coded error: the page asks at its start, and core may not be there yet. The snapshot
+also has room for a few tracks and for the two names of a file that core has kept,
+which lie below the data root and not in the media folder of the allowance.
+
+On the links of the clients of core (test, shell and a page), `transport.command` and
+`export.start` have a base of 704 bytes: room for the coded error with which core
+refuses a play or an export while audio stays off, for example 437 bytes with a
+`PROC_START_FAILED` whose cleanup failed too. Those rows are not measured. The link
+to audio keeps the measured 208 bytes, since core never sends that answer there.
 
 The link of the guardian to core also carries what core hears of the other
 processes ([guardian.md](guardian.md), "What core hears"); that to audio does
@@ -242,6 +245,7 @@ JSON escapes can be longer, so an ordinary run should measure them.
 | export.start | 318 (150 without path); a coded error answer not measured | 304; 704 for a client | 1 |
 | task.updated | 291 | 592 | 0 |
 | settings.get | not measured | 1024 | 0 |
+| doc.getSnapshot | not measured | 1024 | 2 |
 | proc.started | not measured | 304 | 0 |
 | proc.restarting | not measured | 288 | 0 |
 | proc.ended | not measured | 167068 | 2 |

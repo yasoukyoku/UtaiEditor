@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The language of the interface, which core keeps with the settings (docs/dev/core.md, "Settings"): what a window shows
 // before, with and without an answer, and what it says when something is wrong with the settings.
-import { ShellError } from "../../src/bridge/rpcClient.ts";
-import { errorCodes } from "../../src/generated/error-codes.ts";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import type { ErrorObject, JsonValue, SettingsSetAside } from "../../src/generated/protocol/types.ts";
+import { coded, explain, ofConnection } from "./errors.ts";
 import type { Texts } from "./texts.ts";
 
 export const LANGUAGES = ["en", "ja", "zh"] as const;
@@ -51,11 +50,6 @@ export function languageOf(choice: Choice, system: string): Language {
 function chosen(value: JsonValue | undefined): Pick<LanguageState, "choice" | "known"> {
   const choice = (["system", ...LANGUAGES] as const).find((known) => known === value);
   return { choice: choice ?? "system", known: choice !== undefined };
-}
-
-function coded(error: unknown): ErrorObject {
-  if (error instanceof ShellError) return error.error;
-  throw error;
 }
 
 /**
@@ -106,7 +100,7 @@ export function followLanguage(
         (error: unknown) => {
           const why = coded(error);
           // With an error of the connection core may have written the choice all the same.
-          update({ ...answered(), ...(why.code.startsWith("IPC_") ? { error: why } : { refused: why }) });
+          update({ ...answered(), ...(ofConnection(why) ? { error: why } : { refused: why }) });
           // Tells which, and whether core found a bad file. If core is gone, engine.status leads to the next try.
           read();
         },
@@ -119,22 +113,14 @@ export function followLanguage(
   };
 }
 
-/** The text for an error, or undefined for a code of a later version. */
-function textOf({ code, params }: ErrorObject): string | undefined {
-  // The advice for a file that cannot be read or written would not help here.
-  if (/^STORAGE_CANNOT_(READ|WRITE)$/.test(code) && params.os_error === FILE_TOO_LARGE) return "settings-too-large";
-  return (errorCodes as Record<string, { fluentId: string } | undefined>)[code]?.fluentId;
-}
+/** The advice for a file that cannot be read or written would not help with one that is too large. */
+const isTooLarge = ({ code, params }: ErrorObject) =>
+  /^STORAGE_CANNOT_(READ|WRITE)$/.test(code) && params.os_error === FILE_TOO_LARGE;
 
 /** What the window says about the settings, one paragraph each; nothing while all is well. */
 export function notice({ error, refused, setAside, known }: LanguageState, text: Texts): string[] {
-  const lines: string[] = [];
   const wrong = error ?? refused;
-  if (wrong !== null) {
-    const id = textOf(wrong);
-    if (id === undefined) lines.push(`${wrong.code}: ${wrong.englishDetail}`);
-    else lines.push(text(id, wrong.params), text(`${id}.action`, wrong.params));
-  }
+  const lines = wrong === null ? [] : explain(wrong, text, isTooLarge(wrong) ? "settings-too-large" : undefined);
   if (setAside !== null) {
     lines.push(
       text("settings-set-aside", { path: setAside.path, kept_as: setAside.keptAs }),

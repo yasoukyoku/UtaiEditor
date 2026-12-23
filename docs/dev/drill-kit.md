@@ -277,14 +277,17 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    are rejected. Missing and extra ends are findings.
 3. The kit adds a shell-page rule to the existing table, derived from
    `shell/tauri/src/hop.rs`, `relay.rs` and the slice page. Page senders are
-   `shell.qpcSync`, `shell.openWindow`, `transport.command`, `export.start` and
-   `settings.get`. Core sends `transport.stateChanged`, `task.updated`,
-   `engine.status` and `doc.changed`. Pages send no `session.hello`. Ceilings are
+   `shell.qpcSync`, `shell.openWindow`, `transport.command`, `export.start`,
+   `settings.get` and `doc.getSnapshot`. The page sends `doc.recover` only for a
+   button that no drill presses, so it has no entry. Core sends
+   `transport.stateChanged`, `task.updated`, `engine.status` and `doc.changed`.
+   Pages send no `session.hello`. Ceilings are
    188 and 236 for `shell.qpcSync` and `shell.openWindow` and 234 for the state
-   notice, all from measured messages. `settings.get`, which a page sends at its
-   start, and `transport.command` and `export.start`, which core may refuse with a
-   coded error, have the ceilings of the core-shell table, `export.start` plus
-   JSON path text; its measured 334 is below them.
+   notice, all from measured messages. `settings.get` and `doc.getSnapshot`, which a
+   page sends at its start, and `transport.command` and `export.start`, which core may
+   refuse with a coded error, have the ceilings of the core-shell table,
+   `doc.getSnapshot` and `export.start` plus JSON path text; the measured 334 of
+   `export.start` is below them.
    The other entries reuse
    same-method test-link ceilings. All page entries remain unmeasured with a real project. The
    existing provisional core-shell table is preserved.

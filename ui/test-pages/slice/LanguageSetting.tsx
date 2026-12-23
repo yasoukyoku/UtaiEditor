@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The choice of the language, and what the user has to know about the settings. The rest of the page stays English.
+// The choice of the language, and what the user has to know about the settings. The children get the texts in this
+// language.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import enDocument from "../../../locales/en/document.ftl?raw";
 import enErrors from "../../../locales/en/errors.ftl?raw";
 import enSettings from "../../../locales/en/settings.ftl?raw";
+import jaDocument from "../../../locales/ja/document.ftl?raw";
 import jaErrors from "../../../locales/ja/errors.ftl?raw";
 import jaSettings from "../../../locales/ja/settings.ftl?raw";
+import zhDocument from "../../../locales/zh/document.ftl?raw";
 import zhErrors from "../../../locales/zh/errors.ftl?raw";
 import zhSettings from "../../../locales/zh/settings.ftl?raw";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
@@ -14,12 +19,12 @@ import { readTexts } from "./texts.ts";
 import type { Texts } from "./texts.ts";
 
 const TEXTS: Record<Language, Texts> = {
-  en: readTexts(`${enErrors}\n${enSettings}`),
-  ja: readTexts(`${jaErrors}\n${jaSettings}`),
-  zh: readTexts(`${zhErrors}\n${zhSettings}`),
+  en: readTexts([enErrors, enSettings, enDocument].join("\n")),
+  ja: readTexts([jaErrors, jaSettings, jaDocument].join("\n")),
+  zh: readTexts([zhErrors, zhSettings, zhDocument].join("\n")),
 };
 
-export function LanguageSetting({ bridge }: { bridge: ShellBridge }) {
+export function LanguageSetting({ bridge, children }: { bridge: ShellBridge; children?: (text: Texts) => ReactNode }) {
   const [state, setState] = useState(DEFAULTS);
   const choose = useRef<(choice: Choice) => void>(() => {});
   useEffect(() => {
@@ -58,6 +63,7 @@ export function LanguageSetting({ bridge }: { bridge: ShellBridge }) {
           <p key={line}>{line}</p>
         ))}
       </div>
+      {children?.(text)}
     </>
   );
 }
