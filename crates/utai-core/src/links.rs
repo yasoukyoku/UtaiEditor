@@ -424,7 +424,8 @@ pub fn audio(
                             up_at = Some(Instant::now());
                             // Each outage starts its own run of repeated failures.
                             failing = None;
-                            if send.send(Input::Audio(connection.clone())).is_err() {
+                            let input = Input::Audio(connection.clone(), ready.peer_process_id);
+                            if send.send(input).is_err() {
                                 break;
                             }
                         }

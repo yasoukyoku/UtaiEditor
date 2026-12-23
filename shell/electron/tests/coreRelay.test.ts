@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
+import { CORE_AWAY_MS } from "../../../ui/src/generated/protocol/constants.ts";
 import type { ErrorObject } from "../../../ui/src/generated/protocol/types.ts";
 import type { CoreSender, Sending } from "../src/plain/connection.ts";
 import { CoreRelay } from "../src/plain/coreRelay.ts";
@@ -186,6 +187,14 @@ test("notifications wait with requests and keep their order", () => {
   relay.onLink(0, down(1));
   relay.onLink(0, up(2, fake));
   assert.equal(fake.sent.length, 3);
+});
+
+// Core gives up what waits in it for its start after the same time.
+test("a message waits as long as the contract says", () => {
+  const relay = new CoreRelay(null);
+  relay.onPage(0, "main:1", "p1", note("preview.stop"));
+  assert.deepEqual(relay.onLink(CORE_AWAY_MS - 1, TICK), []);
+  assert.deepEqual(told(relay.onLink(CORE_AWAY_MS, TICK)), ["page.messageDropped"]);
 });
 
 test("a held notification is dropped when its time is up or the cause is permanent", () => {

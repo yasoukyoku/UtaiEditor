@@ -40,6 +40,7 @@ JOURNAL_NOT_REPLAYED	candidate	path,starts,before	Core ended so many times in a 
 EXPORT_PATH_INVALID	candidate	path	An export destination is not an absolute file path, or its file name is one that Windows does not take as it stands.
 EXPORT_RANGE_EMPTY	candidate	-	An export has nothing to render: the document has no format or no clips, or the requested range is empty.
 EXPORT_FAILED	candidate	-	The audio engine refused an export, or ended it as failed, without an error of its own.
+EXPORT_LOST	candidate	path	Core can no longer tell how an export ended, so the file of this name can be the new one, an old one or none.
 STORAGE_CANNOT_WRITE	candidate	path,os_error	Writing, flushing or renaming a file failed.
 EXPORT_FORMAT_UNSUPPORTED	candidate	format,bit_depth,sample_format	An export asked for a combination of file format, bit depth and sample format that this build does not write.
 EXPORT_TOO_LARGE	candidate	limit_bytes	An export would be larger than its file format allows.

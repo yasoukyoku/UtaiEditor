@@ -13,6 +13,7 @@ mod export;
 mod leak;
 mod links;
 mod loader;
+mod outcomes;
 pub mod platform;
 pub mod project;
 pub mod render;

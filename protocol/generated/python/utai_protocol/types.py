@@ -489,7 +489,7 @@ class EngineDescription(TypedDict):
     epoch: int
     loadedRevision: int
     transport: TransportChanged
-    exports: list[ExportProgress]
+    exports: list[ExportState]
     counters: Counters
 GlitchKind = Literal['underrun', 'starvation', 'clockDiscontinuity', 'rebuild', 'deviceStall', 'sessionMuted', 'volumeZero', 'ducked', 'redirected', 'btHandsFree', 'hold']
 # Candidate: Settled by the audio engine prototype and recovery measurements.
@@ -549,12 +549,17 @@ class ExportRun(TypedDict):
     sampleFormat: SampleFormat
     rangeFrames: FrameRange
     includeMetronome: bool
+    startedAt: str
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 Outcome = Literal['completed', 'failed', 'cancelled', 'lost']
 class ExportFinished(TypedDict):
     taskId: str
     outcome: Outcome
     error: NotRequired[ErrorObject]
+class ExportState(TypedDict):
+    run: ExportRun
+    renderedFrames: int
+    finished: NotRequired[ExportFinished]
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 class MixFormat(TypedDict):
     sampleRateHz: int

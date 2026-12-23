@@ -1295,7 +1295,7 @@ pub struct EngineDescription {
     #[serde(rename = "transport")]
     pub transport: TransportChanged,
     #[serde(rename = "exports")]
-    pub exports: Vec<ExportProgress>,
+    pub exports: Vec<ExportState>,
     #[serde(rename = "counters")]
     pub counters: Counters,
 }
@@ -1469,6 +1469,8 @@ pub struct ExportRun {
     pub range_frames: FrameRange,
     #[serde(rename = "includeMetronome")]
     pub include_metronome: bool,
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
 }
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1490,6 +1492,15 @@ pub struct ExportFinished {
     pub outcome: Outcome,
     #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportState {
+    #[serde(rename = "run")]
+    pub run: ExportRun,
+    #[serde(rename = "renderedFrames", with = "safe_u64")]
+    pub rendered_frames: u64,
+    #[serde(rename = "finished", default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<ExportFinished>,
 }
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

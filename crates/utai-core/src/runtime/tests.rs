@@ -13,6 +13,7 @@ use std::{collections::VecDeque, thread::JoinHandle};
 use utai_ipc::RunId;
 use utai_stand_in_audio::{Handle, Options, Received};
 
+mod audio;
 #[path = "../../tests/support/peers.rs"]
 mod peers;
 use peers::{Client, Guardian, is_done, send_shutdown};
@@ -31,6 +32,10 @@ struct Running {
 }
 impl Running {
     fn start(root: Root, change: impl FnOnce(&mut Script)) -> Self {
+        Self::beside(Options::default(), root, change)
+    }
+    /// Audio is there before core.
+    fn beside(audio: Options, root: Root, change: impl FnOnce(&mut Script)) -> Self {
         let run = RunId::generate().unwrap();
         let (disk, script) = Disk::new(&root);
         change(&mut script.lock().unwrap());
@@ -48,7 +53,7 @@ impl Running {
             diag: true,
         };
         let listener = Guardian::listen(&run);
-        let audio = utai_stand_in_audio::start(run.clone(), Options::default()).unwrap();
+        let audio = utai_stand_in_audio::start(run.clone(), audio).unwrap();
         let core = thread::spawn(move || serve(config, Arc::new(log), disk));
         Self {
             guardian: Guardian::accept(listener, &run),
@@ -74,6 +79,11 @@ impl Running {
         let mut client = Client::connect(&self.run, "shell", None).unwrap();
         while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
         client
+    }
+    /// What core says of audio now.
+    fn engine_status(&self) -> EngineStatus {
+        let mut client = Client::connect(&self.run, "shell", None).unwrap();
+        client.notice::<EngineStatusMethod>(5)
     }
     fn script(&self, change: impl FnOnce(&mut Script)) {
         change(&mut self.script.lock().unwrap());
@@ -107,6 +117,23 @@ impl Running {
             _ => None,
         });
         sent.collect()
+    }
+    /// All requests that audio got, in order, with the `seq` or the revision.
+    fn asked_of_audio(&self) -> Vec<String> {
+        let received = self.audio.received().into_iter();
+        let name = |request| match request {
+            Received::Describe => "describe".to_owned(),
+            Received::LoadProject(project) => format!("load {}", project.revision),
+            Received::Transport(command) => format!("{:?} {}", command.op, command.seq),
+            Received::Export(run) => format!("export {}", run.revision),
+            Received::Cancel(_) => "cancel".to_owned(),
+        };
+        received.map(name).collect()
+    }
+    /// Waits until audio got these requests, and only these.
+    fn asks(&self, requests: &[&str]) {
+        until(|| self.audio.received().len() >= requests.len());
+        assert_eq!(self.asked_of_audio(), requests);
     }
     /// Returns after so many new heartbeats. Core must not end before that.
     fn heartbeats(&self, count: usize) {
@@ -426,6 +453,10 @@ fn another_document_never_passes_as_the_one_before_whatever_its_revision_is() {
         let id = core.root.header()["document"].as_str().unwrap().to_owned();
         let id = if own_id { id } else { OTHER_DOCUMENT.into() };
         let bytes = journal_of(&id, &document);
+        let play = json!({"seq":0,"op":"play"});
+        client
+            .call::<TransportCommandMethod>(&decode(play))
+            .unwrap();
         in_doubt(&core, &mut client, move |path| {
             fs::write(path, bytes).unwrap()
         });
@@ -449,6 +480,7 @@ fn another_document_never_passes_as_the_one_before_whatever_its_revision_is() {
             until(|| core.sent_to_audio().len() == 5);
         }
         assert_eq!(core.sent_to_audio()[4..], sent);
+        assert_eq!(core.asked_of_audio()[5..8], ["Play 1", "Stop 2", "load 0"]);
         assert_eq!(core.end(), document);
     }
 }
@@ -461,11 +493,14 @@ fn opening_waits(script: &mut Script) -> (mpsc::Receiver<()>, mpsc::Sender<()>) 
 }
 /// A data root with this journal, and a core whose opening waits at a gate until the sender is dropped.
 fn opening(journal: &[u8]) -> (Running, mpsc::Sender<()>) {
+    opening_beside(Options::default(), journal)
+}
+fn opening_beside(audio: Options, journal: &[u8]) -> (Running, mpsc::Sender<()>) {
     let root = Root::new();
     fs::create_dir(root.0.join("recovery")).unwrap();
     fs::write(root.journal(), journal).unwrap();
     let mut gate = None;
-    let core = Running::start(root, |script| gate = Some(opening_waits(script)));
+    let core = Running::beside(audio, root, |script| gate = Some(opening_waits(script)));
     let (stands, open) = gate.unwrap();
     stands.recv_timeout(DEADLINE).unwrap();
     (core, open)
@@ -510,6 +545,23 @@ fn an_opening_that_does_not_end_keeps_no_request_waiting_and_not_the_end_of_core
     let (mut core, open) = opening(&journal_of(OTHER_DOCUMENT, &made_by(&[set_format()])));
     let mut client = core.client();
     let waits = client.send::<DocGetSnapshotMethod>(&Empty {});
+    let ask = |client: &Client, op: &str| {
+        let params = json!({"seq":0,"op":op});
+        client.send::<TransportCommandMethod>(&decode(params))
+    };
+    // Audio has nothing to play before there is a document, and nobody wants it to begin long after the user asked.
+    let early = ask(&client, "play");
+    let late = json!({"component":"audio","timeout_ms":CORE_AWAY_MS});
+    assert_eq!(
+        refusal_within(&mut client, &early, 15),
+        (IPC_TIMEOUT.into(), late)
+    );
+    let now = ask(&client, "play");
+    let opening = json!({"component":"core","timeout_ms":0});
+    assert_eq!(refusal(&mut client, &now), (IPC_TIMEOUT.into(), opening));
+    let stop = ask(&client, "stop");
+    client.result::<TransportCommandMethod>(&stop, 5).unwrap();
+    core.asks(&["describe", "Stop 1"]);
     assert_eq!(refusal_within(&mut client, &waits, 15), too_late());
     let asked = [
         client.send::<DocGetSnapshotMethod>(&Empty {}),

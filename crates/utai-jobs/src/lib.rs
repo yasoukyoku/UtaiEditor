@@ -38,11 +38,8 @@ impl TaskTable {
         unit: ProgressUnit,
         now_ms: u64,
     ) -> Result<TaskUpdated, TableError> {
-        if self.entries.contains_key(&task_id) {
-            return Err(TableError::DuplicateId);
-        }
         let task = Task {
-            task_id: task_id.clone(),
+            task_id,
             kind,
             state: TaskState::Running,
             progress: Progress {
@@ -55,14 +52,26 @@ impl TaskTable {
             error: None,
             diagnostic: None,
         };
+        self.adopt(task, now_ms)
+    }
+
+    /// Takes a task as it is, also one that has ended: another table created it. An update of it is due as after a
+    /// creation.
+    pub fn adopt(&mut self, task: Task, now_ms: u64) -> Result<TaskUpdated, TableError> {
+        if self.entries.contains_key(&task.task_id) {
+            return Err(TableError::DuplicateId);
+        }
         self.entries.insert(
-            task_id,
+            task.task_id.clone(),
             Entry {
                 task: task.clone(),
                 last_update_ms: now_ms,
                 dirty: false,
             },
         );
+        if task.state != TaskState::Running {
+            self.retain_ended(&task.task_id);
+        }
         Ok(TaskUpdated { task })
     }
 
@@ -124,13 +133,17 @@ impl TaskTable {
         let update = TaskUpdated {
             task: entry.task.clone(),
         };
+        self.retain_ended(task_id);
+        Ok(update)
+    }
+    /// The last task that has ended. The oldest ones go when there are too many.
+    fn retain_ended(&mut self, task_id: &str) {
         self.terminal_order.push_back(task_id.into());
         while self.terminal_order.len() > TERMINAL_TASK_LIMIT {
             if let Some(id) = self.terminal_order.pop_front() {
                 self.entries.remove(&id);
             }
         }
-        Ok(update)
     }
 
     /// Running tasks in id order, then retained terminal tasks in completion order.
@@ -286,6 +299,45 @@ mod tests {
         assert!(table.get("ended-043").is_none());
         assert_eq!(tasks[300].task_id, "ended-044");
         assert_eq!(tasks.last().unwrap().task_id, "ended-299");
+    }
+
+    #[test]
+    fn a_task_of_another_table_goes_on_here_or_stays_ended() {
+        let mut other = TaskTable::default();
+        create(&mut other, "a", 0);
+        create(&mut other, "b", 0);
+        other.progress("a", 300, Some(1000), 0).unwrap();
+        other
+            .finish("b", TaskState::Lost, "end".into(), None)
+            .unwrap();
+        let mut table = TaskTable::default();
+        for task in other.list().tasks {
+            let adopted = table.adopt(task.clone(), 5000).unwrap();
+            assert_eq!(adopted.task, task);
+            assert_eq!(table.adopt(task, 5000), Err(TableError::DuplicateId));
+        }
+        assert_eq!(table.list(), other.list());
+        assert!(
+            table
+                .progress("a", 400, Some(1000), 5099)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(table.due_updates(5100)[0].task.progress.done, 400);
+        assert_eq!(
+            table.finish("b", TaskState::Completed, "later".into(), None),
+            Err(TableError::AlreadyTerminal)
+        );
+        // It counts among the ended ones that are retained.
+        for n in 0..TERMINAL_TASK_LIMIT {
+            let id = format!("ended-{n:03}");
+            create(&mut table, &id, 0);
+            table
+                .finish(&id, TaskState::Completed, "end".into(), None)
+                .unwrap();
+        }
+        assert!(table.get("b").is_none());
+        assert!(table.get("a").is_some());
     }
 
     #[test]

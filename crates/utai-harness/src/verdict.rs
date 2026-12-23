@@ -43,9 +43,10 @@ pub struct LinkRule {
 }
 pub type Table = BTreeMap<Pair, LinkRule>;
 /// Methods whose ceilings come from their source and not from runs.
-const NOT_MEASURED: [&str; 5] = [
+const NOT_MEASURED: [&str; 6] = [
     "session.done",
     "session.shutdown",
+    "engine.describe",
     "proc.started",
     "proc.ended",
     "proc.restarting",
@@ -120,7 +121,8 @@ pub fn table() -> Table {
         rule(
             &[
                 ("session.hello", 0, 0), // core: Connection::client in core/links.rs::audio.
-                ("engine.loadProject", 1, 0), // core: runtime.rs::refresh.
+                ("engine.describe", 2, 0), // core: runtime.rs::audio_linked; the paths of one export that went on.
+                ("engine.loadProject", 1, 0), // core: runtime.rs::load.
                 ("transport.command", 0, 0), // core: runtime.rs::request and forward.
                 ("transport.stateChanged", 0, 0), // audio: Runtime::transport and output-loss handling.
                 ("export.run", 2, 0), // core: runtime.rs::start_export; target and temporary paths.
@@ -129,6 +131,7 @@ pub fn table() -> Table {
             ],
             &[
                 "session.hello",
+                "engine.describe",
                 "engine.loadProject",
                 "transport.command",
                 "transport.stateChanged",

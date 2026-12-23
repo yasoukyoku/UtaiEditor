@@ -129,7 +129,8 @@ seconds in the tests.
 The core session ending stops transport at its current position, changes the
 generation, finishes any active tap, and cancels exports without notifications,
 with the commit rule below.
-The project remains loaded, and another core session may connect. Late export
+The project remains loaded, and another core session may connect. It hears from
+`engine.describe` how the exports ended ("Tap and exports" below). Late export
 completions for removed tasks are discarded.
 
 Guardian's `session.shutdown {reason, deadlineMs}` stops transport, finishes an
@@ -156,7 +157,7 @@ no `session.done`, and exits 1; an explicit shutdown exits 0.
 | `transport.command` | Apply commands serially; answer then notify for accepted operations. |
 | `export.run` | Validate and accept immediately; render the named revision on a worker after earlier loads. |
 | `task.cancel` | Accept only before an export's commit arbitration point. |
-| `engine.describe` | Current epoch, revision, transport position, running exports and counters. |
+| `engine.describe` | Current epoch, revision, transport position, exports that run and the last ones that ended, and counters. |
 | `engine.counters` | Engine underruns and suspected device starvation; other contract counters are zero or empty. |
 
 Every other request on any link receives method-not-found (-32601), component
@@ -548,6 +549,15 @@ Retries never run on the real-time thread. Progress is monotonic, at most once p
 100 ms apart from its mandatory final update. Completed tasks send total frames
 before `export.finished {completed}`. An output commit never passes through a
 device or resampler.
+
+The dispatcher keeps how the last 16 exports ended, as long as the process lives and
+whether or not a core was there to hear it (`src/outcomes.rs`). The answer to
+`engine.describe` has them after the exports that run, the oldest first, so the next core
+can tell the user what became of an export that another one began. They get the room that
+the exports that run leave of one message: core does not limit the length of a path, and
+with an answer that is too long to be sent no core could take over. The oldest are dropped
+for that. Four running exports always fit, as no path that Windows takes is longer than
+32767 characters.
 
 ## Errors, logs and exits
 

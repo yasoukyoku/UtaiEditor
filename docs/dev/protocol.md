@@ -1,6 +1,6 @@
-# Protocol contract 0.18
+# Protocol contract 0.19
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 18.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 19.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -506,7 +506,12 @@ a window (Windows 11), and in the Details tab for one with a window (Windows 11)
 A program that closed on the request of the Processes tab ended with its own code.
 
 Core restart replays the recorded commands, describes audio and reconciles transport
-and exports. Whether exports continue under new ownership remains open. The answer to
+and exports ([core.md](core.md#taking-audio-over)). `engine.describe` lists each export
+that runs, and how the last ones ended, as an `ExportState`: the `export.run` that began
+it, the frames that it has, and the `export.finished` that ended it. So a new core can go
+on with an export, or tell its end, without having begun it. A request for transport or
+an export that comes before core has audio waits at most `coreAwayMs` from the start of
+core; the shells keep a request for a core that is away no longer either. The answer to
 `doc.apply` follows the flush of the journal; a command that cannot be recorded is not
 made and gets `JOURNAL_WRITE_FAILED`. How the journal looks, and what happens to an
 unfinished, damaged or unreadable one, are in
@@ -824,8 +829,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   for audio.
 - Restart: the guardian starts core again only under
   `restart: onFailure`, which the plans of the application do not set. The next
-  core has the document of the journal, but it does not describe audio and
-  reconcile transport and exports yet. `clientSeq` is only logged.
+  core has the document of the journal and takes over the state of audio, but audio
+  stops its transport and its exports when the link to core ends. `clientSeq` is only
+  logged.
 - Snapshots: of the document, `doc.getSnapshot` carries the revision and the tracks'
   ids and names only, which is all the candidate `DocSnapshot` type holds, so a rebuilt
   window cannot refetch track kinds, clips, mix settings, the format, the tempo
@@ -846,15 +852,16 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   notifications of audio, `device.changed` and the glitch notifications among
   them. Once a format is set, it sends the whole `engine.loadProject` after
   each recorded group of edits and whenever audio connects, and does not use
-  `engine.applyEdits` or `engine.describe`.
+  `engine.applyEdits`. Of the answer to `engine.describe` it does not use the counters.
 - Clock: the audio process publishes no clock record yet, so nobody but the test
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
-- Audio loss: core reports the engine down, fails running exports and pending
-  relayed requests with `IPC_PEER_GONE`, and reconnects. The guardian starts
+- Audio loss: core reports the engine down, fails pending
+  relayed requests with `IPC_PEER_GONE`, and reconnects. An export whose end audio did
+  not tell is lost once the guardian says that the process ended. The guardian starts
   audio again only if its plan entry says `restart: onFailure`, which the plans
   of the application do not; nothing restores the transport position, and a
-  failed task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
-  receive engine status alone until the current audio link sends a new state.
+  lost task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
+  receive engine status alone until the next audio link is described.
   After a `proc.ended` of audio with an `error`, which under the plans of the
   application comes with every end of audio but a clean exit, core lets go of a
   link to audio that it still has and looks for none any more, reports the engine

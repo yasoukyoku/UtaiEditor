@@ -4,7 +4,9 @@ use crate::{
     config::{Config, OutputKind},
     control, convert, crash, export,
     links::{self, Control},
-    loader, platform,
+    loader,
+    outcomes::Outcomes,
+    platform,
     project::Project,
     render, rt, unwind,
 };
@@ -177,6 +179,7 @@ struct Audio {
     loader: mpsc::Sender<loader::Work>,
     send: mpsc::SyncSender<Input>,
     exports: BTreeMap<String, export::Job>,
+    outcomes: Outcomes,
     next_export: u64,
     cleaned: bool,
 }
@@ -338,6 +341,7 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         loader: load_send,
         send,
         exports: BTreeMap::new(),
+        outcomes: Outcomes::default(),
         next_export: 0,
         cleaned: false,
     };
@@ -679,19 +683,13 @@ impl Audio {
                             Err(e) => {
                                 job.status.store(export::ENDED, Ordering::Release);
                                 export::remove_temp(&job.request.temp_path, &self.log);
+                                let job = self.exports.remove(&task).expect("the job");
                                 let finished = ExportFinished {
-                                    task_id: task.clone(),
+                                    task_id: task,
                                     outcome: Outcome::Failed,
                                     error: Some(export::thread_failed(&e)),
                                 };
-                                self.exports.remove(&task);
-                                self.log(
-                                    Level::Info,
-                                    "export.ended",
-                                    json!({"taskId":finished.task_id,"outcome":finished.outcome}),
-                                    Some("EXPORT_FAILED"),
-                                );
-                                self.notice::<ExportFinishedMethod>(&finished);
+                                self.export_ended(job, finished, true);
                             }
                         }
                     }
@@ -720,25 +718,7 @@ impl Audio {
                         if let Some(t) = job.thread.take() {
                             join_until(t, Instant::now() + Duration::from_millis(100));
                         }
-                        if f.outcome == Outcome::Completed {
-                            // Final progress belongs to the dispatcher: a full input
-                            // queue must not hold a committed worker before terminal.
-                            let total = (job.request.range_frames.end_frame
-                                - job.request.range_frames.start_frame)
-                                as u64;
-                            self.notice::<ExportProgressMethod>(&ExportProgress {
-                                task_id: f.task_id.clone(),
-                                rendered_frames: total,
-                                total_frames: total,
-                            });
-                        }
-                        self.log(
-                            Level::Info,
-                            "export.ended",
-                            json!({"taskId":f.task_id,"outcome":f.outcome}),
-                            f.error.as_ref().map(|e| e.code.as_str()),
-                        );
-                        self.notice::<ExportFinishedMethod>(&f);
+                        self.export_ended(job, f, true);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return 1,
@@ -864,41 +844,31 @@ impl Audio {
                 {
                     let job = self.exports.remove(&cancel.task_id).expect("waiting job");
                     export::remove_temp(&job.request.temp_path, &self.log);
-                    self.log(
-                        Level::Info,
-                        "export.ended",
-                        json!({"taskId":cancel.task_id,"outcome":"cancelled"}),
-                        None,
-                    );
-                    self.notice::<ExportFinishedMethod>(&ExportFinished {
+                    let finished = ExportFinished {
                         task_id: cancel.task_id,
                         outcome: Outcome::Cancelled,
                         error: None,
-                    });
+                    };
+                    self.export_ended(job, finished, true);
                 }
             }
             ENGINE_COUNTERS => self.reply::<EngineCountersMethod>(session, id, &self.counters()),
-            ENGINE_DESCRIBE => self.reply::<EngineDescribeMethod>(
-                session,
-                id,
-                &EngineDescription {
+            ENGINE_DESCRIBE => {
+                let running = self.exports.values().map(|job| ExportState {
+                    run: job.request.clone(),
+                    rendered_frames: job.progress,
+                    finished: None,
+                });
+                let mut answer = EngineDescription {
                     epoch: self.epoch,
                     loaded_revision: self.project.as_ref().map_or(0, |p| p.revision),
                     transport: self.changed(),
-                    exports: self
-                        .exports
-                        .values()
-                        .map(|j| ExportProgress {
-                            task_id: j.request.task_id.clone(),
-                            rendered_frames: j.progress,
-                            total_frames: (j.request.range_frames.end_frame
-                                - j.request.range_frames.start_frame)
-                                as u64,
-                        })
-                        .collect(),
+                    exports: running.collect(),
                     counters: self.counters(),
-                },
-            ),
+                };
+                self.outcomes.add_to(&mut answer);
+                self.reply::<EngineDescribeMethod>(session, id, &answer);
+            }
             _ => {
                 if let Some(s) = self.sessions.get(&session)
                     && let Envelope::Error { error, .. } =
@@ -1139,26 +1109,39 @@ impl Audio {
                     }
                 })
             };
-            self.log(
-                Level::Info,
-                "export.ended",
-                json!({"taskId":finished.task_id,"outcome":finished.outcome}),
-                finished.error.as_ref().map(|e| e.code.as_str()),
-            );
+            self.export_ended(job, finished, notify);
+        }
+    }
+    /// Every end of an export comes through here, so that `engine.describe` can still tell it.
+    fn export_ended(&mut self, job: export::Job, finished: ExportFinished, notify: bool) {
+        self.log(
+            Level::Info,
+            "export.ended",
+            json!({"taskId":finished.task_id,"outcome":finished.outcome}),
+            finished.error.as_ref().map(|e| e.code.as_str()),
+        );
+        let mut rendered = job.progress;
+        if finished.outcome == Outcome::Completed {
+            // Final progress belongs to the dispatcher: a full input
+            // queue must not hold a committed worker before terminal.
+            let range = &job.request.range_frames;
+            rendered = (range.end_frame - range.start_frame) as u64;
             if notify {
-                if finished.outcome == Outcome::Completed {
-                    let total = (job.request.range_frames.end_frame
-                        - job.request.range_frames.start_frame)
-                        as u64;
-                    self.notice::<ExportProgressMethod>(&ExportProgress {
-                        task_id: finished.task_id.clone(),
-                        rendered_frames: total,
-                        total_frames: total,
-                    });
-                }
-                self.notice::<ExportFinishedMethod>(&finished);
+                self.notice::<ExportProgressMethod>(&ExportProgress {
+                    task_id: finished.task_id.clone(),
+                    rendered_frames: rendered,
+                    total_frames: rendered,
+                });
             }
         }
+        if notify {
+            self.notice::<ExportFinishedMethod>(&finished);
+        }
+        self.outcomes.add(ExportState {
+            run: job.request,
+            rendered_frames: rendered,
+            finished: Some(finished),
+        });
     }
     fn cleanup(&mut self, _code: i32, limit: Duration, done: bool) {
         if self.cleaned {

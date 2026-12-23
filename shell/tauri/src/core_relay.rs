@@ -815,6 +815,12 @@ mod tests {
         );
     }
 
+    /// Core gives up what waits in it for its start after the same time.
+    #[test]
+    fn a_message_waits_as_long_as_the_contract_says() {
+        assert_eq!(HOLD_MS, CORE_AWAY_MS);
+    }
+
     #[test]
     fn requests_wait_for_the_link_and_go_when_it_is_up() {
         let now = Instant::now();

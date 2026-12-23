@@ -558,7 +558,8 @@ fn transport_sequences_are_shared_and_fanout_excludes_probe() {
         assert_eq!(answer.seq, seq_of[&frame]);
     }
     let mut last_state = None;
-    for n in 1..=sent.len() as u64 {
+    // The first one is what audio told when the link was there.
+    for n in 0..=sent.len() as u64 {
         let x = a.notice::<TransportStateChangedMethod>(5);
         let y = b.notice::<TransportStateChangedMethod>(5);
         assert_eq!(x, y);
@@ -906,15 +907,24 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
         frame: None,
         r#loop: None,
     };
-    for error in [
-        client.call::<TransportCommandMethod>(&command).unwrap_err(),
-        client
-            .call::<ExportStartMethod>(&test.export())
-            .unwrap_err(),
-    ] {
-        assert_eq!(error.data.code, IPC_PEER_GONE);
-        assert_eq!(error.data.params["component"], "audio");
-    }
+    let errors = |client: &mut Client| {
+        let waiting = [
+            client.send::<TransportCommandMethod>(&command),
+            client.send::<ExportStartMethod>(&test.export()),
+        ];
+        waiting.map(|id| match client.answer(&id, 10) {
+            Envelope::Error { error, .. } => {
+                (error.data.code.clone(), json!(error.data.params.clone()))
+            }
+            other => panic!("audio is not there: {other:?}"),
+        })
+    };
+    // While core starts, audio may still come. After that core knows at once.
+    let late = json!({"component":"audio","timeout_ms":CORE_AWAY_MS});
+    let late = (IPC_TIMEOUT.to_owned(), late);
+    assert_eq!(errors(&mut client), [late.clone(), late]);
+    let gone = (IPC_PEER_GONE.to_owned(), json!({"component":"audio"}));
+    assert_eq!(errors(&mut client), [gone.clone(), gone]);
     assert!(
         client
             .call::<TaskListMethod>(&Empty {})
@@ -937,6 +947,14 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     let status = test.running(&mut client);
     assert_eq!(status.epoch, Some(1));
     let task = client.call::<ExportStartMethod>(&test.export()).unwrap();
+    // Nothing of what waited has come with the link.
+    let audio = test.audio.as_ref().unwrap();
+    let sent_before = |received: &Received| match received {
+        Received::Transport(_) => true,
+        Received::Export(run) => run.task_id != task.task_id,
+        _ => false,
+    };
+    assert!(!audio.received().iter().any(sent_before));
     let held = client.send::<TransportCommandMethod>(&command);
     wait_until(
         || {
@@ -953,9 +971,9 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     let reconnect_deadline = Instant::now() + Duration::from_secs(3);
     let error = client.answer(&held, 3);
     assert!(matches!(error,Envelope::Error{error,..} if error.data.code==IPC_PEER_GONE));
+    // The lost link does not say what became of the export. Audio does, with the next one.
     let ended = client.terminal(&task.task_id);
-    assert_eq!(ended.state, TaskState::Failed);
-    assert_eq!(ended.error.unwrap().code, IPC_PEER_GONE);
+    assert_eq!((ended.state, ended.error), (TaskState::Cancelled, None));
     assert_eq!(
         client.notice::<EngineStatusMethod>(3).state,
         EngineState::Down
@@ -963,15 +981,12 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     let status = test.running_until(&mut client, reconnect_deadline);
     assert_eq!(status.epoch, Some(1));
     assert!(Instant::now() < reconnect_deadline);
-    assert!(
-        test.audio
-            .as_ref()
-            .unwrap()
-            .received()
-            .iter()
-            .filter(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
-            .count()
-            >= 2
+    let audio = test.audio.as_ref().unwrap();
+    let is_load =
+        |received: &Received| matches!(received, Received::LoadProject(p) if p.revision == 3);
+    wait_until(
+        || audio.received().into_iter().filter(|r| is_load(r)).count() == 2,
+        5,
     );
     test.shutdown();
 }
@@ -987,7 +1002,7 @@ fn assert_no_transport_before_barrier(client: &mut Client) {
 }
 
 #[test]
-fn audio_loss_forgets_transport_until_the_current_link_sends_a_new_state() {
+fn audio_loss_forgets_transport_until_audio_tells_its_state_again() {
     let mut test = Fixture::new(false, Some(Options::default()));
     let mut original = test.client("shell");
     test.running(&mut original);
@@ -1003,10 +1018,10 @@ fn audio_loss_forgets_transport_until_the_current_link_sends_a_new_state() {
             .unwrap()
             .accepted
     );
-    assert_eq!(
-        original.notice::<TransportStateChangedMethod>(5).state,
-        TransportState::Playing
-    );
+    for state in [TransportState::Stopped, TransportState::Playing] {
+        let changed = original.notice::<TransportStateChangedMethod>(5);
+        assert_eq!(changed.state, state);
+    }
     test.audio.take().unwrap().stop();
     assert_eq!(
         original.notice::<EngineStatusMethod>(5).state,
@@ -1024,14 +1039,18 @@ fn audio_loss_forgets_transport_until_the_current_link_sends_a_new_state() {
     test.audio = Some(utai_stand_in_audio::start(test.run.clone(), Options::default()).unwrap());
     test.running(&mut original);
     test.running(&mut while_down);
-    assert_no_transport_before_barrier(&mut while_down);
     let mut after_reconnect = test.client("shell");
     test.running(&mut after_reconnect);
-    assert_no_transport_before_barrier(&mut after_reconnect);
+    for client in [&mut original, &mut while_down, &mut after_reconnect] {
+        let told = client.notice::<TransportStateChangedMethod>(5);
+        assert_eq!((told.seq, told.state), (0, TransportState::Stopped));
+    }
     let answered = after_reconnect
         .call::<TransportCommandMethod>(&play)
         .unwrap();
     assert!(answered.accepted);
+    // Core goes on counting where it was, also with an audio process that is new.
+    assert_eq!(answered.seq, 2);
     let fresh = after_reconnect.notice::<TransportStateChangedMethod>(5);
     assert_eq!(fresh.seq, answered.seq);
     assert_eq!(fresh.state, TransportState::Playing);
@@ -1054,6 +1073,7 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
     );
     let mut client = test.client("shell");
     test.running(&mut client);
+    assert_eq!(client.notice::<TransportStateChangedMethod>(5).seq, 0);
     let sender = client.connection.sender();
     let (sent, ids) = mpsc::channel();
     let sending = thread::spawn(move || {

@@ -637,6 +637,7 @@ impl Fixture {
                 end_frame: frames,
             },
             include_metronome: false,
+            started_at: "2026-01-01T00:00:00.000+00:00".into(),
         }
     }
 }
