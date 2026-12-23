@@ -10,7 +10,7 @@ use std::{
     io::{PipeReader, Read, Write},
     os::windows::io::{FromRawHandle, OwnedHandle},
     ptr,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, atomic::AtomicU32},
 };
 use utai_supervise::{Child, Job, Stopped};
 use windows_sys::Win32::{
@@ -173,6 +173,9 @@ fn a_dump_shows_the_process_and_gets_its_name_with_the_time_of_the_hang() {
     let facts = read_dump(&mut File::open(path).unwrap()).unwrap();
     assert_eq!((facts.pid, facts.bytes), (Some(pid), *bytes));
     assert!(!facts.threads.is_empty());
+    // Nor does a cancel come any more that nobody would know of.
+    let allowed = *dump.cancels.0.allowed.read().unwrap();
+    assert!(matches!(allowed, Allowed::Never));
     assert_eq!(bench.files(), [file.as_str()]);
     let name = utai_crash_format::parse_stem(file.strip_suffix(".dmp").unwrap()).unwrap();
     // A name has the time to the millisecond.
@@ -404,6 +407,136 @@ fn a_dump_stopped_at_its_limit_removes_its_part_also_when_the_removal_waits() {
     until_idle(&bench.outside);
 }
 
+/// A thread that writes into a pipe that takes nothing, again as soon as a write ends, until it is told to stop. It counts its
+/// writes that were cancelled, and it says when it has stopped and no cancel is under way any more.
+struct Writer {
+    cancels: Cancels,
+    thread: Arc<JoinHandle<()>>,
+    ended: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
+    stopped: Receiver<()>,
+    _reader: PipeReader,
+}
+
+impl Writer {
+    /// It is in its first write already.
+    fn new(allowed: Allowed) -> Self {
+        let (mut reader, mut pipe) = std::io::pipe().unwrap();
+        let (tell, stopped) = mpsc::channel();
+        let (cancels, ended, stop) = (Cancels::default(), Arc::default(), Arc::default());
+        cancels.allow(allowed);
+        let thread = thread::spawn({
+            let (cancels, ended, stop) = (cancels.clone(), Arc::clone(&ended), Arc::clone(&stop));
+            move || {
+                while !AtomicBool::load(&stop, Ordering::Relaxed) {
+                    pipe.write_all(&[0; 1 << 20]).unwrap_err();
+                    AtomicU32::fetch_add(&ended, 1, Ordering::Relaxed);
+                }
+                cancels.allow(Allowed::Never);
+                let _ = tell.send(());
+            }
+        });
+        reader.read_exact(&mut [0]).unwrap();
+        Self {
+            cancels,
+            thread: Arc::new(thread),
+            ended,
+            stop,
+            stopped,
+            _reader: reader,
+        }
+    }
+
+    /// Cancels every few milliseconds until so many writes have ended.
+    fn until(&self, ended: u32, is_late: bool) {
+        while self.ended.load(Ordering::Relaxed) < ended {
+            self.cancels.cancel(&self.thread, is_late);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Without its reader the last write ends.
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Runs it on a thread of its own, because a cancel that does not return can hold up whoever asks for it.
+fn bounded(test: fn()) {
+    let running = thread::spawn(test);
+    let deadline = Instant::now() + LONG;
+    while !running.is_finished() {
+        assert!(Instant::now() < deadline, "a cancel holds up the test");
+        thread::sleep(Duration::from_millis(5));
+    }
+    running.join().unwrap();
+}
+
+#[test]
+fn a_cancel_that_does_not_return_holds_up_neither_the_loop_nor_the_end_of_the_dump() {
+    bounded(|| {
+        let writer = Writer::new(Allowed::Always);
+        // Mostly the first cancel meets a thread that is in its next write already.
+        writer.until(50, true);
+        writer.stop.store(true, Ordering::Relaxed);
+        // It may have begun one more write.
+        while writer.stopped.try_recv().is_err() {
+            writer.cancels.cancel(&writer.thread, true);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(writer.cancels.0.ended_one_late.load(Ordering::Acquire));
+    });
+}
+
+#[test]
+fn a_change_of_what_is_allowed_waits_for_a_cancel_that_does_not_return() {
+    bounded(|| {
+        let writer = Writer::new(Allowed::Always);
+        // As the thread of the dump would find it.
+        let has_to_wait = || writer.cancels.0.allowed.try_write().is_err();
+        loop {
+            writer.cancels.cancel(&writer.thread, false);
+            thread::sleep(Duration::from_millis(20));
+            // One that is still away after this is none that was only slow.
+            if has_to_wait() {
+                thread::sleep(Duration::from_millis(200));
+                if has_to_wait() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn after_the_turn_only_the_limit_cancels_and_at_the_end_nothing_does() {
+    bounded(|| {
+        for (allowed, is_late, ends) in [
+            (Allowed::Always, false, true),
+            (Allowed::Always, true, true),
+            (Allowed::AtTheLimit, false, false),
+            (Allowed::AtTheLimit, true, true),
+            (Allowed::Never, true, false),
+        ] {
+            let writer = Writer::new(allowed);
+            if ends {
+                writer.until(2, is_late);
+            } else {
+                for _ in 0..20 {
+                    writer.cancels.cancel(&writer.thread, is_late);
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(writer.ended.load(Ordering::Relaxed), 0);
+            }
+            let ended_one_late = writer.cancels.0.ended_one_late.load(Ordering::Acquire);
+            // The other way round nothing is certain: the cancels may still be under way.
+            assert!(!ended_one_late || ends && is_late);
+        }
+    });
+}
+
 /// How long the oplock of `hold_oplock` stays once it broke. The removal waits that long, and the loop looks meanwhile.
 const HELD: Duration = Duration::from_millis(200);
 /// FSCTL_REQUEST_OPLOCK of winioctl.h, and what its request says.
@@ -513,7 +646,20 @@ fn a_process_that_asks_ends_a_dump_that_waits_for_its_file_before_its_limit() {
 }
 
 #[test]
-fn a_dump_that_never_comes_back_is_left_to_itself_and_leaves_nothing() {
+fn a_dump_that_no_cancel_could_end_waited_for_its_file() {
+    let (bench, mut dump, release) = without_end();
+    // As the thread of a cancel has it that does not return.
+    let _under_way = dump.thread.clone();
+    let hang = bench.after(&mut dump, LOOK);
+    let detail = "the dump took more than 5000 ms; it did not stop when it was asked to";
+    assert_eq!(interrupted(&hang), (ERROR_TIMEOUT, detail));
+    assert!(dump.waited_for_its_file() && !dump.never_began());
+    drop(release);
+    until_idle(&bench.outside);
+}
+
+/// A dump that has begun and does not end until the sender is dropped.
+fn without_end() -> (Bench, HangDump, mpsc::Sender<()>) {
     let (release, released) = mpsc::channel::<()>();
     let (begins, begun) = mpsc::channel();
     let (released, begins) = (Mutex::new(released), Mutex::new(begins));
@@ -522,12 +668,22 @@ fn a_dump_that_never_comes_back_is_left_to_itself_and_leaves_nothing() {
         let _ = released.lock().unwrap().recv_timeout(LONG);
         Ok(DumpSource::Snapshot)
     });
-    let mut dump = bench.start();
+    let dump = bench.start();
     begun.recv_timeout(LONG).unwrap();
+    (bench, dump, release)
+}
+
+#[test]
+fn a_dump_that_never_comes_back_is_left_to_itself_and_leaves_nothing() {
+    let (bench, mut dump, release) = without_end();
     assert!(bench.outside.is_dumping());
     let say = bench.folder.say();
     let mut looks = 0;
     let hang = loop {
+        // The looks of the loop are far enough apart for a cancel that finds nothing.
+        while Arc::strong_count(dump.thread.as_ref().unwrap()) > 1 {
+            thread::sleep(Duration::from_millis(1));
+        }
         if let Some(hang) = bench.outside.look(&mut dump, &bench.record, LOOK, &say) {
             break hang;
         }
@@ -741,6 +897,9 @@ fn a_request_stops_only_what_needs_the_turn() {
     let mut dump = bench.start();
     calls.recv_timeout(LONG).unwrap();
     let turn = turns.urgent(LONG).unwrap();
+    // The turn was given back, so the request cancels nothing any more.
+    let allowed = *dump.cancels.0.allowed.read().unwrap();
+    assert!(!matches!(allowed, Allowed::Always));
     let hang = bench.over(&mut dump);
     let Outcome::Failed(failure) = &hang.outcome else {
         panic!("{:?}", hang.outcome);

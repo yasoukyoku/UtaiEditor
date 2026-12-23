@@ -427,7 +427,8 @@ mod tests {
         fn run(&mut self, seconds: u64, outside: &Outside, how: How<'_>) -> Vec<String> {
             let before = self.folder.own_lines().len();
             let say = self.folder.say();
-            let long = Duration::from_secs(60);
+            let looks_of_a_dump = u128::from(DUMP_WAIT_MS) / LOOK.as_millis();
+            let mut looks = 0;
             let mut started = false;
             for _ in 0..seconds * 2 {
                 if how.beating {
@@ -437,18 +438,24 @@ mod tests {
                     && self.watched.is_being_dumped()
                 {
                     if std::mem::take(&mut started) {
+                        let long = Duration::from_secs(60);
                         begun.recv_timeout(long).expect("the dump did not begin");
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                let deadline = Instant::now() + long;
-                while how.finishes && self.watched.is_being_dumped() {
-                    assert!(Instant::now() < deadline, "the dump goes on");
-                    self.watched
-                        .dumped(&self.record, Duration::ZERO, outside, &say);
-                    std::thread::sleep(Duration::from_millis(5));
+                if how.finishes {
+                    self.until_dumped(outside, &say);
                 }
                 self.watched.dumped(&self.record, LOOK, outside, &say);
+                looks = if self.watched.is_being_dumped() {
+                    looks + 1
+                } else {
+                    0
+                };
+                // It was stopped at its limit, and ends however late its threads run.
+                if how.begun.is_some() && looks >= looks_of_a_dump {
+                    self.until_dumped(outside, &say);
+                }
                 if self
                     .watched
                     .look(&self.record, LOOK, stopped(&self.record), &say)
@@ -461,6 +468,16 @@ mod tests {
             lines
                 .map(|line| line["evt"].as_str().unwrap().into())
                 .collect()
+        }
+        /// Waits for the end of the dump, in real time only.
+        fn until_dumped(&mut self, outside: &Outside, say: Say<'_>) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while self.watched.is_being_dumped() {
+                assert!(Instant::now() < deadline, "the dump goes on");
+                self.watched
+                    .dumped(&self.record, Duration::ZERO, outside, say);
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         fn outside(
             &self,
