@@ -681,6 +681,7 @@ step is a finding; a deadline is NOT RUN. Machine tests are never run here.
 results to packages, including binary targets whose name differs from their
 package. Missing results fail separately from zero results. Ignored and filtered
 tests are not executed tests. Python discovery must execute at least one test.
+A test program that fails does not stop the ones after it, so that one run shows every failure.
 
 The positive controls are checked-in fixture trees under `tests/fixtures/`,
 isolated workspaces with committed offline locks, and temporary external copies

@@ -73,7 +73,7 @@ def main():
                 aliases[alias] = package['name']
     allowed = {fields[0] for _, fields in entries(root / 'tools/ci/allow/no-tests.txt')}
     try:
-        cargo = subprocess.run(['cargo', 'test', '--locked', '--offline', '--workspace'], cwd=directory,
+        cargo = subprocess.run(['cargo', 'test', '--locked', '--offline', '--workspace', '--no-fail-fast'], cwd=directory,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
     except OSError as exc:
         raise CouldNotRun(f'cannot start cargo test: {exc.strerror}') from exc

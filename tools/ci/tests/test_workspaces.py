@@ -236,6 +236,15 @@ class WorkspaceTests(CheckTest):
         self.assertNotIn('TEST_ALLOW_STALE', result.stdout)
         self.assertNotIn('Python', result.stdout)
 
+    def test_programs_after_a_failed_one_still_run(self):
+        root = self.clean()
+        write(root, 'tools/drill-kit/tests/a_fails.rs', '#[test]\nfn first() {\n    panic!();\n}\n')
+        write(root, 'tools/drill-kit/tests/b_passes.rs', '#[test]\nfn second() {}\n')
+        result = self.cli('run_tests.py', '--workspace', 'tools/drill-kit', root=root)
+        self.assert_cli_finding(result, 'TEST_CARGO')
+        self.assertIn('test first ... FAILED', result.stdout)
+        self.assertIn('test second ... ok', result.stdout)
+
     def test_kana_in_powershell(self):
         root = self.clean()
         write(root, 'driver.ps1', '# ' + chr(0x3042) + '\n')
