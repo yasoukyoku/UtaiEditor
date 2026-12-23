@@ -1,8 +1,8 @@
 """Check the Content Security Policy of every UI window page (UI lint rule 9; ADR-0015 items 12, 13).
 
-Each HTML page under ui/ and shell/ (their top-level tests folders excepted), or every HTML file of a build output
-folder given with --tree, must carry a Content-Security-Policy meta element before any script, style sheet or style
-element. Browsers apply that meta element only as a child of <head>, so the parser follows the head phase of the HTML
+Each HTML page under ui/ and shell/ (their top-level tests folders excepted) and of the drill kit, or every HTML file of
+a build output folder given with --tree, must carry a Content-Security-Policy meta element before any script, style sheet
+or style element. Browsers apply that meta element only as a child of <head>, so the parser follows the head phase of the HTML
 parsing algorithm: an explicit <head> start tag must come before any other element or text, and the head ends at
 </head>, at any element that does not belong in head (an <img> or a <p>, for example), at an end tag </body>, </html>
 or </br> (in the head or before it), or at text other than ASCII white space outside title, script, style, noscript
@@ -51,7 +51,7 @@ SCHEME = re.compile(r'^[a-z][a-z0-9+.-]*:$')
 REMOTE_SCHEMES = {'http:', 'https:', 'ws:', 'wss:'}
 KEYWORD = re.compile(r"^'[^']*'$")
 ASCII_WHITESPACE = re.compile(r'[\t\n\f\r ]+')
-ROOTS = ('ui/', 'shell/')
+ROOTS = ('ui/', 'shell/', 'tools/drill-kit/pages/')
 # Elements without an end tag; they never enclose anything.
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'}
 # Elements that the "in head" insertion mode keeps in the head; any other start tag ends the head.

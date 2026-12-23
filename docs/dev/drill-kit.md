@@ -345,6 +345,20 @@ missing-window press, quit and EOF all passed in the sandbox, so those tests
 now run under `programs`. Real control invocation on a hidden application
 window still requires a machine with WebView2 or shell B.
 
+## Fixture page
+
+`pages/gates/` is the test fixture of the shell gates, a page that does on purpose what no page of the product may do
+([ui-audio-lint.md](ui-audio-lint.md#the-test-fixture-of-the-shell-gates)). `run_ui.py` builds it into `WORK/gates-page`,
+and `app_root.py --ui WORK/gates-page` puts it in the place of the UI's pages. `check_test_fixture.py` keeps it out of
+the product. It has two parts:
+
+- The control of the gate for input methods: the lyric test page of the UI ([shell.md](shell.md#running-it)) with another
+  key handler, which commits on every key down of the Enter key, so on the one that confirms a composition too.
+- A tone: the button `tone-on` plays 440 Hz at a gain of 0.01 for two seconds. The output `tone-state` shows the state of
+  the page's audio context, and `tone-peak` the highest sample since the press on the way to the page's output, 0.0100
+  for a whole tone. Both are needed: a context is `running` without any sound too. The context stays open after the tone
+  until `tone-off` closes it; without one the outputs show `none` and 0.0000.
+
 ## Application runs
 
 ```sh

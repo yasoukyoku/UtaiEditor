@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; media-src 'none'; worker-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="utai-test-fixture" content="For tests only. No release holds this page." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Test fixture of the shell gates</title>
+  </head>
+  <body>
+    <button id="tone-on" type="button">Tone on</button>
+    <button id="tone-off" type="button">Tone off</button>
+    <output id="tone-state" aria-label="State of the tone" aria-live="off">none</output>
+    <output id="tone-peak" aria-label="Peak of the tone" aria-live="off">0.0000</output>
+    <div id="root"></div>
+    <script type="module" src="./gates.ts"></script>
+  </body>
+</html>

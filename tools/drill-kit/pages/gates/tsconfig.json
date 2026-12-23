@@ -1,0 +1,7 @@
+{
+  "extends": "../../../../ui/tsconfig.json",
+  "compilerOptions": {
+    "types": ["../../../../ui/node_modules/vite/client"]
+  },
+  "include": ["."]
+}

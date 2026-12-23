@@ -87,6 +87,15 @@ class CspTests(CheckTest):
         # Every bad page fails; no page passes by accident.
         self.assertEqual({path for path, _ in found}, {'ui/' + page for page in expected})
 
+    def test_the_pages_of_the_drill_kit_are_checked(self):
+        root = self.scratch()
+        page = root / 'tools/drill-kit/pages/gates/index.html'
+        page.parent.mkdir(parents=True)
+        shutil.copy(FIXTURES / 'ui-csp-bad/ui/missing.html', page)
+        result = self.cli('check_ui_csp.py', root=root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(findings(result), {('tools/drill-kit/pages/gates/index.html', 'CSP_MISSING')})
+
     def test_build_output_tree(self):
         tree = self.scratch()
         shutil.copy(FIXTURES / 'ui-csp-good/ui/index.html', tree / 'index.html')

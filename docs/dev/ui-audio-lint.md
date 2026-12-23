@@ -135,6 +135,17 @@ The document also lists related checks that use the same tooling: the audio cloc
 - Scope: all UI TS and TSX, especially lyric and text entry in the piano roll.
 - Why: v2's lyric box committed the lyric on Enter without a composition check. WebKit enabled a fix for the order of the confirming Enter in 2026-04 (bug 311717), and a change filed in 2026-06 (bug 317127) turned it off again after regression reports. Current Safari therefore most likely still delivers the events out of order (see https://bugs.webkit.org/show_bug.cgi?id=165004, a duplicate of bug 311717). Bake-off gate 1 of ADR-0015 checks the behaviour.
 
+## The test fixture of the shell gates
+
+One page of the repository is excepted from rules 1, 11 and 17: the test fixture of the shell gates, `tools/drill-kit/pages/gates/` ([drill-kit.md](drill-kit.md#fixture-page)). ADR-0015 item 11 needs it. Gate 11 (UI silence) first plays a tone in a muted test window, to show that the engine reports sound under the mute at all, and gate 1 (input methods) is worth something only if it notices a handler that commits on the wrong Enter. The exception departs from the words of ADR-0023 item 3, which bans the audio APIs in UI code without an exception.
+
+The fixture is not part of the product, and no release holds it:
+
+- It lies in the drill kit, outside `ui/`, and a drill puts its build in the place of the UI's pages in an app root of its own.
+- Its page and its script hold the marker `utai-test-fixture`. `tools/ci/check_test_fixture.py` fails when a file outside `docs/`, `tools/ci/` and the drill kit names the fixture, when a file below `ui/`, `shell/` or `crates/` names the drill kit at all, and when the fixture gets a second page. With `--tree` it fails when a built UI or an app root holds the marker or the name of the fixture; `run_ui.py` runs that on the built UI, and whatever makes a release has to run it on the app root ([ci.md](ci.md#checks-and-their-decisions)). The build of the fixture itself is the control of that search.
+
+Every other rule applies to the fixture as to the UI, and `tools/ci/run_ui.py` lints, type checks and builds it with the UI's configuration. Rules 1 and 17 are switched off by a comment for each line that breaks them, and a comment that switches off nothing is a finding. For rule 11 the fixture only lacks the tripwire, which would replace the constructors of the tone; its checks of frames and workers stay on. Native buttons are allowed, as in the test pages of the UI.
+
 ## Implementation
 
 The rule data and local rules are in `ui/lint/`, the runtime tripwire in `ui/src/tripwire/`, and the positive controls in `ui/tests/lint-controls/`. The `no-restricted-syntax` selectors of these rules run in local copies of that ESLint rule (`utai/syntax-*`), one for each kind of check, so that a group of files can switch one kind off without dropping the others. `shell/electron/eslint.config.js` builds the rules that cover shell code (1, 2 and 5 to 8) from the same data, and `shell/electron/scripts/check-lint-controls.js` lints the same controls with it. [ci.md](ci.md) (sections "UI checks" and "Electron shell checks") describes how they run, the Python checks of rules 6, 9 and 11, and the controls that show each rule firing.
