@@ -91,6 +91,9 @@ drains audio for at most 500 ms or a third of the remaining deadline, and closes
 all session connections in parallel under one shared drain of at most one
 second or half the remaining deadline. It then sends `session.done`, drains
 the guardian for at most one second or the remaining deadline, and exits.
+Each of these two drains gets at least 200 ms, also when the deadline is over:
+the guardian counts an end without `session.done` as a failure. Core can
+therefore end up to 400 ms after the deadline when a peer does not read.
 A guardian disconnect without shutdown exits 1. Guardian requests, including
 `app.prepareQuit`, receive method-not-found.
 

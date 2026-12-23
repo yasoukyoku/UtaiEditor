@@ -712,7 +712,8 @@ fn a_shutdown_ends_without_an_answer_when_the_disk_gives_none() {
     let (stands, open) = core.gate();
     send(&client, &gain(-1.0));
     stands.recv_timeout(DEADLINE).unwrap();
-    send_shutdown(&core.guardian.connection, 1000);
+    // The time is over at once, and core still says that it is done.
+    send_shutdown(&core.guardian.connection, 1);
     core.ended();
     until_the_link_ends(&mut client);
     assert!(!told(&client), "{:?}", client.saved);
@@ -752,7 +753,7 @@ fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
             client.send::<DocGetSnapshotMethod>(&Empty {}),
         ];
         client.call::<TaskListMethod>(&Empty {}).unwrap();
-        let deadline = if in_time { 30_000 } else { 1000 };
+        let deadline = if in_time { 30_000 } else { 1 };
         send_shutdown(&core.guardian.connection, deadline);
         for id in &others {
             assert_eq!(refusal(&mut client, id), ending());

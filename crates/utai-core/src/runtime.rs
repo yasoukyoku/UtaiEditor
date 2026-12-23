@@ -41,6 +41,9 @@ const FANOUT_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const SHUTDOWN_AUDIO_DRAIN: Duration = Duration::from_millis(500);
 const SHUTDOWN_SESSION_DRAIN: Duration = Duration::from_secs(1);
 const SHUTDOWN_GUARDIAN_DRAIN: Duration = Duration::from_secs(1);
+/// What the last messages get when the time of the shutdown is over already. An end without `session.done` counts as a
+/// failure, so it must not depend on how long the disk took.
+const SHUTDOWN_DRAIN_MIN: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
@@ -1611,8 +1614,9 @@ impl Core {
         if let Some(connection) = self.audio_control.current.lock().unwrap().as_ref() {
             connection.close(Duration::ZERO);
         }
-        let drain =
-            SHUTDOWN_SESSION_DRAIN.min(deadline.saturating_duration_since(Instant::now()) / 2);
+        let drain = SHUTDOWN_SESSION_DRAIN
+            .min(deadline.saturating_duration_since(Instant::now()) / 2)
+            .max(SHUTDOWN_DRAIN_MIN);
         let session_deadline = Instant::now() + drain;
         let connections = self.accept_control.registry.sessions();
         thread::scope(|scope| {
@@ -1633,8 +1637,11 @@ impl Core {
             .guardian
             .sender()
             .send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait);
-        self.guardian
-            .close(SHUTDOWN_GUARDIAN_DRAIN.min(deadline.saturating_duration_since(Instant::now())));
+        self.guardian.close(
+            SHUTDOWN_GUARDIAN_DRAIN
+                .min(deadline.saturating_duration_since(Instant::now()))
+                .max(SHUTDOWN_DRAIN_MIN),
+        );
     }
 }
 fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
