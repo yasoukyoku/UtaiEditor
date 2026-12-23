@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod held;
+
 use super::*;
 use std::{
     os::windows::fs::symlink_file,
@@ -28,13 +30,19 @@ impl Work {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let parent = volume().unwrap_or_else(std::env::temp_dir);
-        let folder = parent.join(format!(
-            "storage-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&folder).unwrap();
-        Work(folder)
+        loop {
+            let folder = parent.join(format!(
+                "storage-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&folder) {
+                Ok(()) => return Work(folder),
+                // A red run leaves its folders, and Windows gives process ids out again.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error:?}", folder.display()),
+            }
+        }
     }
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
@@ -315,14 +323,9 @@ fn a_reader_never_sees_a_part_of_a_file_or_no_file() {
 
 const SMALL_VOLUME: &str = "started by tools/ci/run_storage_volumes.py, on a small volume";
 
-#[test]
-#[ignore = "needs a small volume of its own: tools/ci/run_storage_volumes.py"]
-fn a_full_disk_refuses_the_write_and_the_old_file_stays() {
-    volume().expect(SMALL_VOLUME);
-    let work = Work::new();
-    fs::write(work.path("a.json"), "old").unwrap();
+/// Fills the volume with the file `filler`, in ever smaller pieces, down to less than a cluster.
+fn fill(work: &Work) -> File {
     let mut filler = File::create(work.path("filler")).unwrap();
-    // Ever smaller pieces, down to less than a cluster.
     for piece in [1 << 20, 1 << 14, 1 << 9] {
         let full = loop {
             if let Err(error) = filler.write_all(&vec![1; piece]) {
@@ -333,6 +336,55 @@ fn a_full_disk_refuses_the_write_and_the_old_file_stays() {
         };
         assert_eq!(full.raw_os_error(), Some(112), "{full:?}");
     }
+    filler
+}
+
+#[test]
+#[ignore = "needs a small volume of its own: tools/ci/run_storage_volumes.py"]
+fn a_full_disk_refuses_an_append_and_a_cut_removes_what_was_written_of_it() {
+    volume().expect(SMALL_VOLUME);
+    let work = Work::new();
+    let path = work.path("a.journal");
+    let mut held = None;
+    Held::start(&mut held, &path, b"base\n", None, patiently()).unwrap();
+    let filler = fill(&work);
+    let record = vec![2; 1 << 20];
+    let journal = held.as_mut().unwrap();
+    let failure = journal.append(&record, soon()).unwrap_err();
+    let written = fs::metadata(&path).unwrap().len() - journal.end();
+    println!("a full disk: {failure:?}, {written} bytes of the append are in the file");
+    assert_eq!(failure.os_error, 112);
+    journal.cut(journal.end()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"base\n");
+    let failure = Held::start(&mut held, &path, &record, None, soon()).unwrap_err();
+    assert!(failure.os_error == 112 && !failure.replaced);
+    assert_eq!(fs::read(&path).unwrap(), b"base\n");
+    assert_eq!(work.names(), ["a.journal", "filler"]);
+    drop(filler);
+    fs::remove_file(work.path("filler")).unwrap();
+    let journal = held
+        .as_mut()
+        .expect("the old file did not have to be closed");
+    // As below, the space may come back a little later.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while let Err(failure) = journal.append(&record, patiently()) {
+        assert!(
+            failure.os_error == 112 && Instant::now() < deadline,
+            "{failure:?}"
+        );
+        journal.cut(journal.end()).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::read(&path).unwrap(), [b"base\n", &record[..]].concat());
+}
+
+#[test]
+#[ignore = "needs a small volume of its own: tools/ci/run_storage_volumes.py"]
+fn a_full_disk_refuses_the_write_and_the_old_file_stays() {
+    volume().expect(SMALL_VOLUME);
+    let work = Work::new();
+    fs::write(work.path("a.json"), "old").unwrap();
+    let filler = fill(&work);
     let new = vec![2; 1 << 20];
     let failure = failed(slot(&work, "a.json").write(&new, soon()));
     println!("a full disk: {failure:?}");

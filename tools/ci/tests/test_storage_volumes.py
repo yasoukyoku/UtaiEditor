@@ -32,7 +32,7 @@ class StorageVolumeTests(unittest.TestCase):
             left = sorted(path.suffix for path in Path(temporary).iterdir())
         return report, [step.removeprefix('exfat-') for step in steps], left
 
-    def test_all_tests_then_the_two_special_ones_and_no_disk_is_left(self):
+    def test_all_tests_then_the_special_ones_and_no_disk_is_left(self):
         report, steps, left = self.check({})
         self.assertEqual((report.findings, report.errors), ([], []))
         self.assertEqual(steps, ['attach', 'all', *(test.split('::')[-1] for test in volumes.SPECIAL), 'detach'])
@@ -42,7 +42,7 @@ class StorageVolumeTests(unittest.TestCase):
         for outcome in [(101, RED), (0, NONE), (0, 'no result')]:
             report, steps, left = self.check({'exfat-all': outcome})
             self.assertEqual([finding[2] for finding in report.findings], ['STORAGE_VOLUME'])
-            self.assertEqual((len(steps), steps[-1], left), (5, 'detach', ['.txt', '.txt']))
+            self.assertEqual((len(steps), steps[-1], left), (3 + len(volumes.SPECIAL), 'detach', ['.txt', '.txt']))
 
     def test_no_volume_means_not_run_and_the_disk_goes(self):
         report, steps, left = self.check({'exfat-attach': (1, '')})

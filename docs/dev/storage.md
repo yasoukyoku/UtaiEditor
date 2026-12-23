@@ -3,7 +3,8 @@
 `crates/utai-storage` holds the rules of ADR-0014, items 10 to 12, 14 and 16, for the files that UtaiEditor writes. It
 uses the standard library only, has no `unsafe` code and depends on no other crate. The audio engine commits exports with
 `replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. Core keeps the
-settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings").
+settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings"). `claim` and `Held` are for the
+command journal of core (ADR-0007 item 8); no program uses them yet.
 
 Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
 repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on
@@ -82,11 +83,14 @@ Other places:
 `tools/ci/run_storage_volumes.py` runs the tests of the crate on virtual disks with NTFS, FAT32 and exFAT in CI, fills
 each of them and detaches it between a read and a write ([ci.md](ci.md)). On every file system the tests ask that a write
 that fails leaves the old content and no partial file, and that a reader never meets a missing or half-written file. On
-FAT32 and exFAT they accept four things that they do not accept on NTFS, and print what happened:
+FAT32 and exFAT they accept five things that they do not accept on NTFS, and print what happened:
 
 - a target that is open and shared for deletion is refused;
 - a read-only target is refused with error 183 instead of 5;
-- no hard or symbolic link can be made, so that nothing is tested about links;
+- no hard or symbolic link can be made, so that nothing is tested about links, and a start anew that has to keep the old
+  file (below) fails and leaves it where it is (the second half is inferred from the first);
+- a start anew fails before its rename, not after it, when another program has opened the partial file for deletion
+  (inferred: no run on these file systems has shown it);
 - fewer than four writes get past a reader that opens the file again and again for half a second.
 
 Another test that fails there corrects the rows above; it is not loosened.
@@ -95,6 +99,66 @@ After a power loss: once `write` or `replace` has returned, content and name are
 (documented); a disk may ignore a flush (documented: `CreateFileW`). That a power loss *during* the rename leaves the old
 or the new file is believed, not promised by any page that we know. No test covers it, since only a drill that cuts the
 power could.
+
+## A file that is appended to
+
+`Held` is a file that one process keeps open and adds records to. An append does not go through a partial file and a
+rename: that would write the whole file again for each record. It does not need to, because it changes nothing that is
+there already. What can go wrong is only that a part of the new record stands behind the end. So:
+
+- `append` writes behind the end in one call and flushes. When it returns, the record is on the disk as far as Windows
+  controls it. A small append takes about 0.3 ms (measured on one fast drive: a median of 0.24 and 0.31 ms in two runs
+  of 2,000, 9 ms at worst). A file opened with `FILE_FLAG_WRITE_THROUGH` was four times as fast without a flush, but
+  Microsoft speaks of the cache of the drive only for that flag together with unbuffered writes (documented:
+  `CreateFileW`).
+- After an append that failed, a part of the record can be in the file, or all of it. The caller cuts the file back with
+  `cut(end())`, which flushes too. After an append that the end of the process or a power loss interrupted, whoever
+  reads the file finds the unfinished record and cuts it off. `append` does not cut by itself, because only the caller
+  can say what follows when the cut fails as well.
+- If a cut or its flush fails, nobody can tell what the file has. The file is opened again and read before anything more
+  is written.
+- A process can end between the write and the flush. The record can then be read like any other, but a power loss can
+  still take it away. So whoever opens the file calls `flush` before it counts what it read as recorded.
+
+That an append spares the bytes before it when it shares their sector and the power fails is assumed, as SQLite does. No
+test covers it. That `append` flushes is tested with a pipe, whose flush returns only when the other end has read
+everything; ending a process shows nothing, because what was written outlives it.
+
+What another program can do with the file while it is held (measured on NTFS):
+
+| It tries to | Result |
+| --- | --- |
+| read it | works if it lets others write; otherwise it gets error 32 |
+| write to it, rename it, delete it or replace it | error 5 or 32 |
+| rename or delete its folder | error 5 or 32 |
+| lock a part of it | works. An append or a read of that part gets error 33, and `Held` repeats it until the deadline, a read for up to `PATIENCE`. A flush and a cut go on |
+| map it into memory | works. An append goes on; a cut gets error 1224 until the mapping is gone |
+
+The file is never opened with `FILE_SHARE_DELETE`: another program could then delete it, and appends and flushes would go
+on without an error into a file that has no name any more (measured). `Held::open` gives nothing for a file that is not
+there, and a failure with error 3 when its folder or drive is not. `Held::open_to_read` is for a file that cannot be
+opened for writing, such as a read-only one.
+
+**The lock.** `claim(root, file, until)` opens a file of its own that one handle at a time can have, and makes missing
+folders below the root, as `Slot::write` does. A start anew closes the held file for some milliseconds, and in that time
+a second process could open it: it did in 6 of 405 starts (measured). So whoever writes in the folder has the lock first,
+and keeps it. The lock file is never renamed or deleted.
+
+**Starting anew.** `Held::start` puts a new file in the place of the old one, with the steps of an atomic write: partial
+file, flush, rename, flush. Then it opens the new file. The old one is closed only just before the rename, because
+Windows replaces no file that is open without `FILE_SHARE_DELETE`. The handle of the partial file has to share deletion
+for its own rename, so appends do not go through it. With a name from `kept_name`, `<name>.kept-<n>` with the first free
+number, the old file gets that name as a hard link before the rename and keeps it.
+
+| What fails | The name has | The caller has |
+| --- | --- | --- |
+| the partial file or its flush, or the second name | the old file | the old file, still open |
+| the rename | the old file, and the second name is removed again | nothing: opens the file again |
+| the last flush, or opening the new file; `Failure::replaced` is true | the new file; the old one has the second name, if one was asked for | the same |
+
+So the name always has a whole file. NTFS removes the second name also while a reader keeps the file from being replaced
+(measured). If the process ends between the link and the rename, the second name stays: it is one more name of the same
+file, and the next one gets the next number.
 
 ## Bad files
 
@@ -122,8 +186,9 @@ settings; after a wait in vain it tries only once per request for 5 seconds, so 
 Windows does not say who holds a file. The texts of `STORAGE_CANNOT_READ` and `STORAGE_CANNOT_WRITE` therefore name
 security software as one possible cause among others (ADR-0014 item 16). The caller logs each wait as `storage.held`, and
 a source file that is not there as `storage.missing` ([audio.md](audio.md)): this shows whether one second is enough on
-real machines, and whether error 2 should be repeated for files that must be there. A `read` that waited and then
-succeeded does not say so, so that such a wait is in no log.
+real machines, and whether error 2 should be repeated for files that must be there. A `Held` gives the last wait of its
+opening or of a read with `waited`. A `read` or a `claim` that waited and then succeeded does not say so, so that such a
+wait is in no log.
 
 ## What does not go through the crate
 

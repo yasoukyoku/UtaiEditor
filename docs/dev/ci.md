@@ -614,7 +614,7 @@ python -X utf8 -I -B tools/ci/run_storage_volumes.py --work ../storage-volumes-w
 ```
 
 It makes one virtual disk of 300 MB after the other with `diskpart`, formatted with NTFS, FAT32 and exFAT, and runs the
-tests of `utai-storage` on each. The two tests that the crate ignores otherwise follow: one fills the disk, the other
+tests of `utai-storage` on each. The three tests that the crate ignores otherwise follow: two fill the disk, the last one
 detaches it. A test that fails, or a run without a test, is a finding. Without administrator rights, or when a disk cannot
 be made, the result is NOT RUN with the reason (exit 2). The disk is detached and its image deleted in every case. The
 `baseline` job runs it, since the hosted runner has the rights; `run_all.py` does not. `--tests FILE` takes a built test

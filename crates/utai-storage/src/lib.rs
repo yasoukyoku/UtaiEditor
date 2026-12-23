@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! File storage: three-outcome reads, atomic writes, quarantine of bad files, bounded retries and the check of file
-//! names (ADR-0014 items 10 to 12, 14 and 16). docs/dev/storage.md says what holds on which file system.
+//! File storage: three-outcome reads, atomic writes, a file that is appended to, quarantine of bad files, bounded retries
+//! and the check of file names (ADR-0014 items 10 to 12, 14 and 16). docs/dev/storage.md says what holds on which file
+//! system.
+mod held;
+
+pub use held::{Held, claim, kept_name};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
@@ -34,8 +38,9 @@ pub struct Failure {
     /// 0 if the error did not come from Windows.
     pub os_error: i32,
     pub waited: Option<Waited>,
-    /// The file already has its new content and only the last flush failed, so that a power loss may undo the rename.
-    /// When it is false, the file is as it was.
+    /// The file already has its new content and only the last flush failed, so that a power loss may undo the rename, or
+    /// [`Held::start`] could not open it again. When it is false, the file is as it was, except after [`Held::append`]
+    /// and [`Held::cut`], which say what they leave.
     pub replaced: bool,
 }
 
@@ -168,11 +173,10 @@ impl Bad {
         let path = &self.0.path;
         let mut number = 1;
         let aside = loop {
-            let mut name = path.clone().into_os_string();
-            name.push(format!(".corrupt-{number}"));
+            let name = beside(path, &format!("corrupt-{number}"));
             // The empty file reserves the name, because a rename replaces whatever has it.
             match File::create_new(&name) {
-                Ok(_) => break PathBuf::from(name),
+                Ok(_) => break name,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists && number < 1000 => {
                     number += 1;
                 }
@@ -193,27 +197,11 @@ impl Slot {
     /// Writes the whole file, or nothing if it is no longer what was read: missing folders below the root, then
     /// `<name>.utai-partial`, a flush, a rename over the file and another flush.
     pub fn write(self, bytes: &[u8], until: Instant) -> Result<Option<Waited>, NotWritten> {
-        let failed = |error, waited| NotWritten::Failed(failure(&self.path, &error, waited));
-        self.create_folders().map_err(|error| failed(error, None))?;
-        // One fixed name: a crash leaves at most this file, and the next write overwrites it.
-        let mut temp = self.path.clone().into_os_string();
-        temp.push(".utai-partial");
-        let temp = PathBuf::from(temp);
-        let (file, held) = retry(until, || {
-            OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .share_mode(NO_WRITER)
-                .open(&temp)
-        });
-        let mut file = file.map_err(|error| failed(error, held))?;
-        let renamed = file
-            .write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| failed(error, held))
-            .and_then(|()| self.rename(&temp, &self.path, until));
-        match renamed {
+        create_folders(&self.root, &self.path)
+            .map_err(|error| NotWritten::Failed(failure(&self.path, &error, None)))?;
+        let (file, temp, held) =
+            write_partial(&self.path, bytes, until).map_err(NotWritten::Failed)?;
+        match self.rename(&temp, &self.path, until) {
             Ok(waited) => {
                 flush_name(&file, &self.path, waited.or(held)).map_err(NotWritten::Failed)
             }
@@ -223,20 +211,6 @@ impl Slot {
                 Err(error)
             }
         }
-    }
-
-    /// One by one and only below the root: a root that is gone is an error, never a new folder.
-    fn create_folders(&self) -> io::Result<()> {
-        let below = self.path.strip_prefix(&self.root).ok();
-        let mut folder = self.root.clone();
-        for part in below.and_then(Path::parent).into_iter().flatten() {
-            folder.push(part);
-            match fs::create_dir(&folder) {
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-                _ => {}
-            }
-        }
-        Ok(())
     }
 
     /// A rename from or to the file, if the file still is what was read. Every try looks again, because an edit fits
@@ -256,6 +230,55 @@ impl Slot {
             Ok(true) => Ok(waited),
             Ok(false) => Err(NotWritten::Changed),
             Err(error) => Err(NotWritten::Failed(failure(&self.path, &error, waited))),
+        }
+    }
+}
+
+/// `<name>.<end>`: the files that belong to a file lie beside it, so that a rename between them never copies.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(end);
+    name.into()
+}
+
+/// One by one and only below the root: a root that is gone is an error, never a new folder.
+fn create_folders(root: &Path, path: &Path) -> io::Result<()> {
+    let below = path.strip_prefix(root).ok();
+    let mut folder = root.to_owned();
+    for part in below.and_then(Path::parent).into_iter().flatten() {
+        folder.push(part);
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The first steps of an atomic write: opens `<name>.utai-partial`, writes and flushes the content and gives the open
+/// file, its path and the wait. When it fails, only the partial file of another program can be there.
+fn write_partial(
+    path: &Path,
+    bytes: &[u8],
+    until: Instant,
+) -> Result<(File, PathBuf, Option<Waited>), Failure> {
+    // One fixed name: a crash leaves at most this file, and the next write overwrites it.
+    let temp = beside(path, "utai-partial");
+    let (file, waited) = retry(until, || {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(NO_WRITER)
+            .open(&temp)
+    });
+    let mut file = file.map_err(|error| failure(path, &error, waited))?;
+    match file.write_all(bytes).and_then(|()| file.sync_all()) {
+        Ok(()) => Ok((file, temp, waited)),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(failure(path, &error, waited))
         }
     }
 }
