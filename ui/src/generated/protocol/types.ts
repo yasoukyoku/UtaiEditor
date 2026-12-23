@@ -445,6 +445,26 @@ export interface UiAudioEmitted {
 export interface QuitRequested {
   source: string;
 }
+// Candidate: What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements.
+export type ReportState = "away" | "hung" | "slow" | "closed" | "keepsClosing" | "off" | "refused" | "ending";
+// Candidate: Settled by process supervision and restart measurements.
+export interface ReportShow {
+  number: number;
+  state: ReportState;
+  tryAgain: boolean;
+  goesOn: boolean;
+  error?: ErrorObject;
+  restarts?: number;
+  minutes?: number;
+  starts?: number;
+}
+// Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
+export type ReportButton = "tryAgain" | "exit" | "close";
+// Candidate: Settled by process supervision and restart measurements.
+export interface ReportPressed {
+  number: number;
+  button: ReportButton;
+}
 export type TransportState = "stopped" | "playing" | "paused" | "held";
 export type TransportOp = "play" | "pause" | "stop" | "seek" | "setLoop";
 export interface FrameRange {

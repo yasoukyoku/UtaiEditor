@@ -7,10 +7,15 @@ report-away = The UtaiEditor window closed unexpectedly
     .detail = It is opening again.
 
 report-hung = The UtaiEditor window is not responding
-    .detail = If it does not recover, UtaiEditor opens it again.
+    .detail = Wait a moment. If it does not recover, exit UtaiEditor and start it again.
 
 report-slow = UtaiEditor is still opening its window
     .detail = This can take a few minutes the first time, or on a slow drive such as a USB stick.
+
+# "exit" stands in place of the detail if the window cannot be opened again in this run.
+report-closed = The UtaiEditor window closed unexpectedly
+    .detail = Choose "Try again" to open it again.
+    .exit = Exit UtaiEditor and start it again.
 
 report-keeps-closing = The UtaiEditor window keeps closing unexpectedly
     .detail = It was opened again { $restarts } times within { $minutes } minutes and closed each time. UtaiEditor has stopped trying.

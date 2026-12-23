@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Which instance of the launch plan starts next, and whether one that ended starts again (ADR-0029 item 1). This part knows
-//! no process and reads no clock: the loop in `runtime.rs` says what happened, and every time is the one since that loop began.
+//! no process and reads no clock: the loop in `runtime.rs` says what happened, and every time is the one since the guardian
+//! started.
 use serde::Deserialize;
 use std::time::Duration;
-use utai_protocol::constants::{NEVER_READY_STARTS, RESTART_MAX, RESTART_WINDOW_SEC};
+use utai_protocol::{
+    constants::{
+        NEVER_READY_STARTS, RESTART_MAX, RESTART_WINDOW_SEC, SHELL_PIN_REFUSED_EXIT,
+        SHELL_RUNTIME_MISSING_EXIT,
+    },
+    types::Role,
+};
 
 /// What the launch plan says about an instance whose process ended or could not start.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +29,8 @@ pub enum Restart {
 pub enum End {
     /// `done`: its end is a clean exit, so it said goodbye and nothing made its end a crash.
     Exited { code: u32, done: bool },
+    /// A shell has read that something is wrong or missing, which its next start would find again (ADR-0015 item 8).
+    Refused,
     /// The process could not be started.
     StartFailed,
     /// Nobody knows how it ended: its waiter failed, or the guardian no longer waits for a process that does not end. It may
@@ -30,6 +39,16 @@ pub enum End {
 }
 
 impl End {
+    /// The end of a process of this role. `code`: its exit code, if it is known.
+    pub fn of(role: &Role, code: Option<u32>, done: bool) -> Self {
+        const REFUSALS: [u64; 2] = [SHELL_PIN_REFUSED_EXIT, SHELL_RUNTIME_MISSING_EXIT];
+        match code {
+            Some(code) if role.0 == Role::SHELL && REFUSALS.contains(&code.into()) => Self::Refused,
+            Some(code) => Self::Exited { code, done },
+            None => Self::Unknown,
+        }
+    }
+
     pub fn is_clean(self) -> bool {
         let clean = Self::Exited {
             code: 0,
@@ -48,7 +67,7 @@ pub enum Decision {
         remaining: u32,
         wait: Duration,
     },
-    /// It stays off until UtaiEditor starts again.
+    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell.
     Stay(Why),
 }
 
@@ -59,6 +78,8 @@ pub enum Why {
     Policy,
     /// It exited cleanly.
     Clean,
+    /// It has refused its start.
+    Refused,
     /// Its end is not known, so the old process may still run.
     Unknown,
     /// It was started again as often as the budget allows within the window.
@@ -73,6 +94,7 @@ impl Why {
         match self {
             Self::Policy => "policy",
             Self::Clean => "clean",
+            Self::Refused => "refused",
             Self::Unknown => "unknown",
             Self::Spent => "spent",
             Self::NeverReady => "neverReady",
@@ -92,8 +114,9 @@ const WAITS: [Duration; 3] = [
 pub const WINDOW: Duration = Duration::from_secs(RESTART_WINDOW_SEC);
 
 /// Whether an instance that ended is started again. `earlier`: when it was decided before to start it again. `never_ready`:
-/// how many starts in a row, this one included, failed or ended before it was ready. `now`: the time since the loop began.
-/// The first answer that fits counts: the policy, a clean exit, an unknown end, the budget, the starts that were never ready.
+/// how many starts in a row, this one included, failed or ended before it was ready. `now`: when it ended.
+/// The first answer that fits counts: the policy, a clean exit, a refusal, an unknown end, the budget, the starts that were
+/// never ready.
 pub fn decide(
     restart: Restart,
     end: &End,
@@ -106,6 +129,7 @@ pub fn decide(
     }
     match end {
         End::Exited { .. } if end.is_clean() => return Decision::Stay(Why::Clean),
+        End::Refused => return Decision::Stay(Why::Refused),
         End::Unknown => return Decision::Stay(Why::Unknown),
         End::Exited { .. } | End::StartFailed => {}
     }
@@ -137,13 +161,26 @@ enum Slot {
     Running,
     /// It ended and starts again at this time.
     Waiting { due: Duration },
-    /// It has ended or could not start, and stays off.
-    Stopped,
+    /// It has ended or could not start, or nobody has asked for it yet, and stays off.
+    Stopped(Off),
+}
+
+/// An instance that stays off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Off {
+    /// Missing if it has not been started at all.
+    pub why: Option<Why>,
+    /// Nothing of its last process is left that a new one would meet.
+    pub can_start: bool,
 }
 
 /// The state of every instance, by its place in the plan.
 pub struct Instances {
     slots: Vec<Slot>,
+    /// How many of them the plan has. It is over without the others.
+    planned: usize,
+    /// Something is on the screen that waits for an answer of the user, so it is not over.
+    pub held: bool,
     /// When it was decided to start each one again.
     restarts: Vec<Vec<Duration>>,
     /// How many of its last starts in a row failed or ended before it was ready.
@@ -159,11 +196,47 @@ impl Instances {
     pub fn new(count: usize) -> Self {
         Self {
             slots: vec![Slot::Queued; count],
+            planned: count,
+            held: false,
             restarts: vec![Vec::new(); count],
             never_ready: vec![0; count],
             awaited: None,
             window: WINDOW,
         }
+    }
+
+    /// Adds an instance that no plan has, and gives its place. It starts only when [`Self::start_again`] asks for it.
+    pub fn add(&mut self) -> usize {
+        self.slots.push(Slot::Stopped(Off {
+            why: None,
+            can_start: true,
+        }));
+        self.restarts.push(Vec::new());
+        self.never_ready.push(0);
+        self.slots.len() - 1
+    }
+
+    /// Whether this instance stays off, and why.
+    pub fn off(&self, place: usize) -> Option<Off> {
+        match self.slots[place] {
+            Slot::Stopped(off) => Some(off),
+            _ => None,
+        }
+    }
+
+    /// Makes one more start of an instance that stays off due now, and says whether that is so. It is not where there could
+    /// be two of it: while a start is on its way or a process runs, and after an end that is not known. `forget`: what
+    /// happened before counts no more, neither its restarts nor its starts that were never ready.
+    pub fn start_again(&mut self, place: usize, forget: bool, now: Duration) -> bool {
+        if !self.off(place).is_some_and(|off| off.can_start) {
+            return false;
+        }
+        if forget {
+            self.restarts[place].clear();
+            self.never_ready[place] = 0;
+        }
+        self.slots[place] = Slot::Waiting { due: now };
+        true
     }
 
     /// The instance to start now: one whose wait for its restart is over, else the next one in the order of the plan. That
@@ -233,7 +306,10 @@ impl Instances {
                 self.restarts[place].push(now);
                 Slot::Waiting { due: now + wait }
             }
-            Decision::Stay(_) => Slot::Stopped,
+            Decision::Stay(why) => Slot::Stopped(Off {
+                why: Some(why),
+                can_start: *end != End::Unknown,
+            }),
         };
         decision
     }
@@ -263,9 +339,10 @@ impl Instances {
         Some(until.saturating_sub(now))
     }
 
-    /// Nothing runs, and nothing is to start any more.
+    /// Nothing of the plan runs, nothing of it is to start any more, and the user is asked nothing.
     pub fn over(&self) -> bool {
-        self.slots.iter().all(|slot| *slot == Slot::Stopped)
+        let mut planned = self.slots[..self.planned].iter();
+        !self.held && planned.all(|slot| matches!(slot, Slot::Stopped(_)))
     }
 }
 
@@ -412,6 +489,141 @@ mod tests {
             let decided = decide(restart, &end, earlier, never_ready, at(30));
             assert_eq!(decided, decision, "{end:?} {earlier:?} {never_ready}");
         }
+    }
+
+    #[test]
+    fn a_shell_that_refuses_its_start_is_not_started_again_and_nothing_else_can_refuse() {
+        let shell = Role(Role::SHELL.into());
+        let audio = Role(Role::AUDIO.into());
+        let decided = |role, code, done, restart| {
+            let end = End::of(role, Some(code), done);
+            decide(restart, &end, &[], 1, at(0))
+        };
+        let on = Restart::OnFailure;
+        for code in [0x2055_0001, 0x2055_0002] {
+            // Whether it said goodbye before does not matter.
+            for done in [false, true] {
+                let stays = decided(&shell, code, done, on);
+                assert_eq!(stays, Decision::Stay(Why::Refused), "{code:#x}");
+            }
+            assert_eq!(decided(&audio, code, false, on), again(1, 2, 0));
+            // Under this policy nothing starts again, and the user hears of a refusal all the same.
+            let never = decided(&shell, code, false, Restart::Never);
+            assert_eq!(never, Decision::Stay(Why::Policy));
+            assert_eq!(End::of(&shell, Some(code), false), End::Refused);
+        }
+        // What the shell could not read is no refusal, nor is any other failure.
+        for code in [1, 0x2055_0003, 0x2055_0010, 0xC000_0005] {
+            assert_eq!(decided(&shell, code, false, on), again(1, 2, 0));
+        }
+        assert_eq!(End::of(&shell, None, false), End::Unknown);
+        assert!(End::of(&shell, Some(0), true).is_clean());
+    }
+
+    #[test]
+    fn one_more_start_is_given_only_where_there_cannot_be_two() {
+        let on = Restart::OnFailure;
+        let clean = End::Exited {
+            code: 0,
+            done: true,
+        };
+        // Why it stays off, and whether it can start.
+        for (restart, end, can_start) in [
+            (Restart::Never, FAILED, true),
+            (on, End::Refused, true),
+            (on, clean, true),
+            // Its last process may still run: its waiter failed, or it was given up. The policy does not change that.
+            (on, End::Unknown, false),
+            (Restart::Never, End::Unknown, false),
+        ] {
+            let mut instances = Instances::new(1);
+            begin(&mut instances, 0, at(30));
+            instances.ended(0, restart, &end, true, at(1));
+            assert_eq!(instances.off(0).unwrap().can_start, can_start, "{end:?}");
+            assert_eq!(instances.start_again(0, true, at(9)), can_start);
+            let due = can_start.then_some(0);
+            assert_eq!(instances.due(at(9)), due, "{restart:?} {end:?}");
+            assert_eq!(instances.over(), !can_start);
+        }
+        // Before its first turn, while its process is created or runs, and while its restart waits.
+        let mut instances = Instances::new(1);
+        assert!(!instances.start_again(0, true, at(0)));
+        instances.creating(0);
+        assert!(!instances.start_again(0, true, at(0)));
+        instances.started(0, at(30));
+        assert!(!instances.start_again(0, true, at(0)));
+        for _ in 0..2 {
+            instances.ended(0, on, &FAILED, true, at(1));
+        }
+        assert!(!instances.start_again(0, true, at(1)));
+        assert_eq!(instances.due(at(1)), None);
+        assert_eq!(instances.due(at(2)), Some(0));
+    }
+
+    #[test]
+    fn one_more_start_forgets_what_was_before_only_when_it_is_told_to() {
+        for forget in [true, false] {
+            // Its restarts are used up.
+            let mut instances = Instances::new(1);
+            let on = Restart::OnFailure;
+            let fails = |instances: &mut Instances, ready, now| {
+                begin(instances, 0, at(30));
+                instances.ended(0, on, &FAILED, ready, at(now))
+            };
+            for _ in 0..3 {
+                fails(&mut instances, true, 0);
+            }
+            assert_eq!(
+                fails(&mut instances, true, 0),
+                Decision::Stay(Why::Spent),
+                "{forget}"
+            );
+            assert!(instances.start_again(0, forget, at(1)));
+            let expected = match forget {
+                true => again(1, 2, 0),
+                false => Decision::Stay(Why::Spent),
+            };
+            assert_eq!(fails(&mut instances, true, 1), expected);
+            // None of its starts was ready, however long they took.
+            let mut instances = Instances::new(1);
+            for start in 0..3 {
+                fails(&mut instances, false, 1000 * start);
+            }
+            let last = fails(&mut instances, false, 3000);
+            assert_eq!(last, Decision::Stay(Why::NeverReady));
+            assert!(instances.start_again(0, forget, at(4000)));
+            let expected = match forget {
+                true => again(1, 2, 0),
+                false => Decision::Stay(Why::NeverReady),
+            };
+            assert_eq!(fails(&mut instances, false, 4000), expected);
+        }
+    }
+
+    #[test]
+    fn an_instance_that_no_plan_has_starts_only_when_asked_and_does_not_keep_the_program() {
+        let mut instances = Instances::new(1);
+        assert_eq!(instances.add(), 1);
+        // Nobody waits for it, and it waits for nobody.
+        assert_eq!(instances.due(at(0)), Some(0));
+        instances.creating(0);
+        assert_eq!(instances.due(at(0)), None);
+        assert!(instances.start_again(1, false, at(0)));
+        assert_eq!(instances.due(at(0)), Some(1));
+        begin(&mut instances, 1, at(30));
+        assert_eq!(instances.overdue(at(1000)), None);
+        // The program is over although it runs, unless something on the screen waits for the user.
+        stop(&mut instances, 0);
+        assert!(instances.over());
+        instances.held = true;
+        assert!(!instances.over());
+        assert_eq!(instances.wait(at(1), LOOK), Some(at(99)));
+        // It starts again by the same rules.
+        let decision = instances.ended(1, Restart::OnFailure, &FAILED, true, at(1));
+        assert_eq!(decision, again(1, 2, 0));
+        assert_eq!(instances.due(at(1)), Some(1));
+        instances.held = false;
+        assert_eq!(instances.wait(at(1), LOOK), None);
     }
 
     #[test]

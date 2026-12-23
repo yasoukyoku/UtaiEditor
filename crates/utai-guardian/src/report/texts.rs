@@ -170,6 +170,7 @@ pub fn words(view: &View, language: Language) -> Words {
     let detail = match view.state {
         // The windows of the starts before had opened, so the number of the failed ones does not say what happened.
         State::Off { starts: 1 } => "report-off.once".into(),
+        State::Closed if !view.try_again => "report-closed.exit".into(),
         State::NotStarted { incomplete: true } => "report-refused.detail".into(),
         _ => format!("{id}.detail"),
     };
@@ -363,7 +364,7 @@ pub mod tests {
 
     #[test]
     fn a_stop_changes_what_is_said_about_the_playback() {
-        for (stop, audio_runs, expected) in [
+        for (stop, can_play, expected) in [
             (
                 Stop::Offered,
                 true,
@@ -384,7 +385,7 @@ pub mod tests {
                 true,
                 "Playback did not stop. To silence it, exit UtaiEditor.",
             ),
-            // The audio process has ended, so nothing sounds and nothing goes on.
+            // Core or audio has ended, so nothing sounds and nothing goes on.
             (Stop::Offered, false, ""),
             (Stop::Asked, false, ""),
             (Stop::Stopped, false, "Playback stopped."),
@@ -392,12 +393,12 @@ pub mod tests {
         ] {
             let facts = Facts {
                 stop,
-                audio_runs,
+                can_play,
                 ..fullest().remove(0)
             };
             let body = words(&state(&facts).unwrap(), Language::English).body;
             let told = body.strip_prefix("It is opening again.").unwrap();
-            assert_eq!(told.trim_start(), expected, "{stop:?} {audio_runs}");
+            assert_eq!(told.trim_start(), expected, "{stop:?} {can_play}");
         }
     }
 

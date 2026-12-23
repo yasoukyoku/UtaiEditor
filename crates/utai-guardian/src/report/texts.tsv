@@ -3,9 +3,12 @@ id	en	ja	zh
 report-away	The UtaiEditor window closed unexpectedly	UtaiEditor のウィンドウが予期せず閉じました	UtaiEditor 的窗口意外关闭了
 report-away.detail	It is opening again.	ウィンドウを開き直しています。	正在重新打开窗口。
 report-hung	The UtaiEditor window is not responding	UtaiEditor のウィンドウが応答していません	UtaiEditor 的窗口没有响应
-report-hung.detail	If it does not recover, UtaiEditor opens it again.	回復しない場合は、ウィンドウを開き直します。	如果它没有恢复，UtaiEditor 会重新打开窗口。
+report-hung.detail	Wait a moment. If it does not recover, exit UtaiEditor and start it again.	しばらくお待ちください。回復しない場合は、UtaiEditor を終了して、もう一度起動してください。	请稍等。如果它没有恢复，请退出 UtaiEditor，然后重新启动。
 report-slow	UtaiEditor is still opening its window	UtaiEditor はまだウィンドウを開いているところです	UtaiEditor 还在打开窗口
 report-slow.detail	This can take a few minutes the first time, or on a slow drive such as a USB stick.	初回の起動時や、USB メモリーなどの低速なドライブから起動した場合は、数分かかることがあります。	第一次启动时，或者从 U 盘等较慢的磁盘启动时，可能需要几分钟。
+report-closed	The UtaiEditor window closed unexpectedly	UtaiEditor のウィンドウが予期せず閉じました	UtaiEditor 的窗口意外关闭了
+report-closed.detail	Choose "Try again" to open it again.	「もう一度試す」を選ぶと、ウィンドウを開き直します。	选择“再试一次”可重新打开窗口。
+report-closed.exit	Exit UtaiEditor and start it again.	UtaiEditor を終了して、もう一度起動してください。	请退出 UtaiEditor，然后重新启动。
 report-keeps-closing	The UtaiEditor window keeps closing unexpectedly	UtaiEditor のウィンドウが繰り返し閉じてしまいます	UtaiEditor 的窗口反复意外关闭
 report-keeps-closing.detail	It was opened again {restarts} times within {minutes} minutes and closed each time. UtaiEditor has stopped trying.	{minutes} 分以内に {restarts} 回開き直しましたが、そのたびに閉じたため、自動で開くのをやめました。	{minutes} 分钟内重新打开了 {restarts} 次，但每次都再次关闭。UtaiEditor 不再自动打开窗口。
 report-off	UtaiEditor could not open its window	UtaiEditor のウィンドウを開けませんでした	UtaiEditor 无法打开窗口

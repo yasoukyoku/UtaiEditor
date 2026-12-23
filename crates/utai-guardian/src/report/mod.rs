@@ -6,14 +6,17 @@ mod texts;
 mod window;
 
 use crate::{
+    plan::Entry,
     runtime::{Shared, call_error, diagnostics, io_error, write_log},
     server,
 };
 use serde_json::{Value, json};
-use state::{Button, Facts, Shell, state};
+use state::Button;
+#[cfg(test)]
+pub use state::tests::refusal;
+pub use state::{Facts, Shell, State, View, state};
 use std::{
     cell::{Cell, OnceCell},
-    io,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -119,7 +122,7 @@ impl NotStarted {
                     }
                 });
             }
-            Event::Pressed(Button::Exit) => window.end(1),
+            Event::Pressed(Button::Exit) | Event::Closed => window.end(1),
             _ => {}
         };
         let language = Language::of_user(self.root.as_deref());
@@ -133,8 +136,18 @@ impl NotStarted {
     }
 }
 
+/// The report process as a child of the guardian: its entry and its program, this one. If nobody would see its window, the
+/// reason for the log.
+pub fn child() -> Result<(Entry, PathBuf), &'static str> {
+    if has_streams() {
+        return Err("streams");
+    }
+    let exe = std::env::current_exe().map_err(|_| "noProgram")?;
+    Ok((Entry::report(exe.clone()), exe))
+}
+
 const SHOWN: &str = "The report window says something new.";
-fn shown(window: &Window, state: state::State, language: Language) -> Value {
+fn shown(window: &Window, state: State, language: Language) -> Value {
     json!({"state": state.id(), "language": language.tag(), "announced": window.announced})
 }
 
@@ -291,13 +304,6 @@ fn log_capture(log: &Logger, capture: &StartReport) {
     }
 }
 
-/// What comes to the thread of the window from others.
-enum Input {
-    Link(ConnectionEvent),
-    /// From a test.
-    Facts(Facts),
-}
-
 fn serve(config: &Config, log: &Arc<Logger>) -> Result<i32, ErrorObject> {
     // The window first: a child that is ready can show it.
     window::load().map_err(call_error)?;
@@ -310,19 +316,20 @@ fn serve(config: &Config, log: &Arc<Logger>) -> Result<i32, ErrorObject> {
         inputs,
         link: OnceCell::new(),
         beats: Cell::new(0),
+        number: Cell::new(0),
     });
     let owner = report.clone();
     let owner = move |window: &Window, event| owner.on(window, event);
     let window = Window::new(language, Box::new(owner)).map_err(call_error)?;
     let link = Arc::new(connect(config)?);
     let _ = report.link.set(link.clone());
-    let (incoming, tell, waker) = (link.clone(), send.clone(), window.waker());
+    let (incoming, waker) = (link.clone(), window.waker());
     thread::Builder::new()
         .name("report link".into())
         .spawn(move || {
             while let Some(event) = incoming.next_event(None) {
                 let is_last = matches!(event, ConnectionEvent::Ended(_));
-                if tell.send(Input::Link(event)).is_err() {
+                if send.send(event).is_err() {
                     return;
                 }
                 waker.wake();
@@ -332,23 +339,6 @@ fn serve(config: &Config, log: &Arc<Logger>) -> Result<i32, ErrorObject> {
             }
         })
         .map_err(|e| io_error("start report link thread", e))?;
-    // A program for tests, with the switch for tests, shows what a test writes to it, one line of JSON for each change.
-    // The guardian gives its children an input that is empty.
-    if diagnostics() {
-        let waker = window.waker();
-        thread::Builder::new()
-            .name("report facts".into())
-            .spawn(move || {
-                for line in io::stdin().lines().map_while(Result::ok) {
-                    let facts = serde_json::from_str(&line).expect("a line of a test has facts");
-                    if send.send(Input::Facts(facts)).is_err() {
-                        return;
-                    }
-                    waker.wake();
-                }
-            })
-            .map_err(|e| io_error("start report facts thread", e))?;
-    }
     let code = window.run();
     link.close(CLOSE_LIMIT);
     if let Ok(ready) = link.wait_ready(Some(Instant::now())) {
@@ -397,9 +387,12 @@ struct Report {
     log: Arc<Logger>,
     logs: PathBuf,
     language: Language,
-    inputs: Receiver<Input>,
+    /// What comes from the guardian.
+    inputs: Receiver<ConnectionEvent>,
     link: OnceCell<Arc<Connection>>,
     beats: Cell<u64>,
+    /// That of the state that is shown.
+    number: Cell<u32>,
 }
 
 impl Report {
@@ -415,20 +408,36 @@ impl Report {
                     self.take(window, input);
                 }
             }
-            Event::Pressed(button) => {
-                let msg = "The user pressed a button of the report window.";
-                self.log(
-                    Level::Info,
-                    "report.pressed",
-                    msg,
-                    json!({"button": button}),
-                );
-                if button == Button::Logs {
-                    let log = self.log.clone();
-                    open_folder(Some(&self.logs), move |error| log_failure(&log, &error));
-                }
+            Event::Pressed(Button::Logs) => {
+                self.pressed(json!("logs"));
+                let log = self.log.clone();
+                open_folder(Some(&self.logs), move |error| log_failure(&log, &error));
             }
+            Event::Pressed(Button::TryAgain) => self.pass_on(ReportButton::TryAgain),
+            Event::Pressed(Button::Exit) => self.pass_on(ReportButton::Exit),
+            Event::Closed => self.pass_on(ReportButton::Close),
+            // The guardian cannot pass a Stop on yet, so there is no such button.
+            Event::Pressed(Button::Stop) => {}
         }
+    }
+
+    fn pressed(&self, button: Value) {
+        let msg = "The user pressed a button of the report window.";
+        let fields = json!({"number": self.number.get(), "button": button});
+        self.log(Level::Info, "report.pressed", msg, fields);
+    }
+
+    /// Only the guardian knows what comes of a button.
+    fn pass_on(&self, button: ReportButton) {
+        self.pressed(json!(button));
+        let Some(link) = self.link.get() else {
+            return;
+        };
+        let number = self.number.get();
+        let pressed = ReportPressed { number, button };
+        // A link that takes no more says so by its end.
+        let sender = link.sender();
+        let _ = sender.send_notification::<ReportPressedMethod>(&pressed, SendWait::NoWait);
     }
 
     /// From the thread of the window, so that a window that hangs does not beat.
@@ -450,30 +459,32 @@ impl Report {
         let _ = sender.send_notification::<SessionHeartbeatMethod>(&beat, SendWait::NoWait);
     }
 
-    fn take(&self, window: &Window, input: Input) {
+    fn take(&self, window: &Window, input: ConnectionEvent) {
         let message = match input {
-            Input::Facts(facts) => {
-                match state(&facts) {
-                    Some(view) => {
-                        let fields = shown(window, view.state, self.language);
-                        window.show(view);
-                        self.log(Level::Info, "report.shown", SHOWN, fields);
-                    }
-                    None => window.go(),
-                }
-                return;
-            }
-            Input::Link(ConnectionEvent::Ended(_)) => {
+            ConnectionEvent::Ended(_) => {
                 let msg = "The link to the guardian ended without a request to end.";
                 self.log(Level::Warn, "report.guardianEnded", msg, json!({}));
                 window.end(1);
                 return;
             }
-            Input::Link(ConnectionEvent::Event(Incoming::Message(message))) => message,
-            Input::Link(_) => return,
+            ConnectionEvent::Event(Incoming::Message(message)) => message,
+            _ => return,
         };
         let sender = self.link.get().expect("a message came over it").sender();
-        match message {
+        match &message {
+            Envelope::Notification { method, .. } if method == REPORT_SHOW => {
+                match envelope::typed_params::<ReportShowMethod>(&message, Role::REPORT) {
+                    Ok(show) => {
+                        self.number.set(show.number);
+                        let view = View::from(show);
+                        let fields = shown(window, view.state, self.language);
+                        window.show(view);
+                        self.log(Level::Info, "report.shown", SHOWN, fields);
+                    }
+                    Err(error) => log_failure(&self.log, &error),
+                }
+            }
+            Envelope::Notification { method, .. } if method == REPORT_HIDE => window.go(),
             Envelope::Notification { method, params } if method == SESSION_SHUTDOWN => {
                 let msg = "The guardian asked the report process to end.";
                 self.log(Level::Info, "report.shutdown", msg, json!(params));
@@ -481,9 +492,9 @@ impl Report {
                 window.end(0);
             }
             Envelope::Request { id, method, .. } => {
-                let answer = envelope::unknown_request(id.clone(), &method, Role::REPORT);
+                let answer = envelope::unknown_request(id.clone(), method, Role::REPORT);
                 if let Envelope::Error { error, .. } = answer {
-                    let _ = sender.send_error(id, error, SendWait::NoWait);
+                    let _ = sender.send_error(id.clone(), error, SendWait::NoWait);
                 }
             }
             _ => {}

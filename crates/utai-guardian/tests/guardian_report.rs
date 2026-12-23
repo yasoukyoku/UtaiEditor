@@ -8,14 +8,13 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, c_void},
-    fs,
-    io::{self, Write},
+    fs, io,
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
-    process::{self, ChildStdin, Command, Stdio},
+    process::{self, Command, Stdio},
     ptr, thread,
     time::{Duration, Instant},
 };
@@ -326,10 +325,11 @@ fn events(root: &Path, role: &str) -> Vec<Value> {
     let mut lines = vec![];
     for file in files.filter(|file| file.extension() == Some(OsStr::new("jsonl"))) {
         let text = fs::read_to_string(file).unwrap();
-        lines.extend(
-            text.lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap()),
-        );
+        // The last line can still be on its way.
+        let whole = text
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'));
+        lines.extend(whole.map(|line| serde_json::from_str::<Value>(line).unwrap()));
     }
     lines.retain(|line| line["role"] == role);
     lines
@@ -565,7 +565,6 @@ fn environment(root: &Path, run: &RunId) -> Vec<(&'static str, String)> {
 struct Reporting {
     root: PathBuf,
     process: Guard,
-    facts: ChildStdin,
     guardian: Connection,
 }
 impl Reporting {
@@ -581,11 +580,10 @@ impl Reporting {
         command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
         command.envs(environment(&root, &run));
         command
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let process = test.spawn(&mut command);
-        let facts = process.0.lock().unwrap().stdin.take().unwrap();
         let stream = listener.accept(Some(Instant::now() + LIMIT)).unwrap();
         let guardian = Connection::server(
             stream.expect("the report process does not connect"),
@@ -607,7 +605,6 @@ impl Reporting {
         Self {
             root,
             process,
-            facts,
             guardian,
         }
     }
@@ -615,8 +612,12 @@ impl Reporting {
     fn window(&self) -> Report {
         Report::of(self.process.pid())
     }
-    fn show(&mut self, facts: Value) {
-        writeln!(self.facts, "{facts}").unwrap();
+    /// Sends a notification with these parameters.
+    fn tells<M: Method>(&self, params: Value) {
+        let params = serde_json::from_value(params).unwrap();
+        let until = SendWait::Until(Instant::now() + LIMIT);
+        let sender = self.guardian.sender();
+        sender.send_notification::<M>(&params, until).unwrap();
     }
     /// Waits for the next notification with this method.
     fn hears(&self, wanted: &str) -> Value {
@@ -650,7 +651,7 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
         return;
     }
     let test = Test::new(60);
-    let mut reporting = Reporting::start(&test);
+    let reporting = Reporting::start(&test);
     let window = reporting.window();
     // Without a report nothing is on the screen, and it beats all the same.
     let beats = [0, 1].map(|_| reporting.hears(SESSION_HEARTBEAT)["seq"].as_u64().unwrap());
@@ -659,30 +660,35 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
     // It has nothing to answer, but says so.
     let refused = request::<JobProcessesMethod>(&reporting.guardian, &Empty {});
     assert_eq!(refused.unwrap_err().data.code, IPC_METHOD_NOT_FOUND);
-    reporting.show(
-        json!({"shell": {"is": "off", "starts": 4, "restarts": 3, "minutes": 5}, "wasOpen": true}),
-    );
+    reporting.tells::<ReportShowMethod>(json!({
+        "number": 7, "state": "keepsClosing", "restarts": 3, "minutes": 5, "tryAgain": true, "goesOn": true,
+    }));
     let window = window.shown();
     assert!(window.words().contains("3 times within 5 minutes"));
-    assert_eq!(window.buttons(), [STOP, TRY_AGAIN, LOGS, EXIT]);
+    assert_eq!(window.buttons(), [TRY_AGAIN, LOGS, EXIT]);
     // A button is for the guardian to act on, so nothing ends here.
+    window.press(TRY_AGAIN);
     window.press(EXIT);
-    until("the press is not in the log", || {
-        let lines = events(&reporting.root, "report");
-        let pressed = lines.iter().find(|line| line["evt"] == "report.pressed")?;
-        assert_eq!(pressed["f"], json!({"button": "exit"}));
-        Some(())
-    });
+    window.close();
+    for button in ["tryAgain", "exit", "close"] {
+        let pressed = json!({"number": 7, "button": button});
+        assert_eq!(reporting.hears(REPORT_PRESSED), pressed);
+    }
+    // The window goes when there is nothing to say any more, and the process stays for the next time.
+    reporting.tells::<ReportHideMethod>(json!({}));
+    until("the window stays", || (!window.is_visible()).then_some(()));
     reporting.hears(SESSION_HEARTBEAT);
+    reporting.tells::<ReportShowMethod>(
+        json!({"number": 8, "state": "slow", "tryAgain": false, "goesOn": false}),
+    );
+    let window = window.shown();
+    assert_eq!(window.buttons(), [EXIT]);
+    // Its end does not wait until the text could be read.
     let shutdown = Shutdown {
         reason: "a test".into(),
         deadline_ms: 5000,
     };
-    let until = SendWait::Until(Instant::now() + LIMIT);
-    let sender = reporting.guardian.sender();
-    sender
-        .send_notification::<SessionShutdownMethod>(&shutdown, until)
-        .unwrap();
+    reporting.tells::<SessionShutdownMethod>(json!(shutdown));
     reporting.hears(SESSION_DONE);
     let lines = reporting.ends_with(&test, 0);
     let names: Vec<_> = lines
@@ -694,6 +700,9 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
         "crash.capture",
         "report.shown",
         "report.pressed",
+        "report.pressed",
+        "report.pressed",
+        "report.shown",
         "report.shutdown",
         "link.stats",
         "report.exiting",
@@ -708,6 +717,77 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
     reporting.guardian.close(Duration::ZERO);
     one(&reporting.ends_with(&test, 1), "report.guardianEnded");
     remove_folder(&reporting.root);
+}
+
+/// The whole way, as a user has it: nobody reads the streams of the guardian, so it has a report process.
+#[test]
+fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
+    if runs_elsewhere("a_user_starts_the_interface_again_and_exits_in_the_report_window") {
+        return;
+    }
+    let root = new_folder();
+    choose(&root, "en");
+    let mut children = vec![
+        commanded("shell"),
+        entry("core", &["connect"], true),
+        entry("audio", &["connect"], true),
+    ];
+    for child in &mut children {
+        child["role"] = child["instance"].clone();
+    }
+    let plan = root.join("plan.json");
+    fs::write(&plan, json!({"children": children}).to_string()).unwrap();
+    // For each of its starts.
+    fs::write(root.join("shell.commands"), "ready\n").unwrap();
+    let args = [
+        "--plan",
+        plan.to_str().unwrap(),
+        "--app-root",
+        root.to_str().unwrap(),
+    ];
+    let program = Path::new(env!("CARGO_BIN_EXE_UtaiEditor"));
+    let guardian = Started::new(program, &args, &desktop(), Some(&[]), None);
+    // The fields of the last start of an instance, once there were so many and the last one is ready.
+    let ready = |instance: &str, count: usize| {
+        until(&format!("{instance} is not ready"), || {
+            let lines = events(&root, "guardian");
+            let of = |event| {
+                let lines = lines.iter().filter(move |line| line["evt"] == event);
+                lines.filter(|line| line["f"]["instance"] == instance)
+            };
+            let started = of("proc.started").nth(count - 1)?["f"].clone();
+            of("proc.ready").nth(count - 1).map(|_| started)
+        })
+    };
+    ready("audio", 1);
+    end(&ready("shell", 1), 7);
+    let report = ready("report", 1)["pid"].as_u64().unwrap();
+    let window = Report::of(report.try_into().unwrap()).shown();
+    let words = window.words();
+    let closed = ["report-closed", "report-closed.detail"].map(|id| text(id, "en"));
+    assert!(words.starts_with(&closed.join("\n")), "{words}");
+    assert_eq!(window.buttons(), [TRY_AGAIN, LOGS, EXIT]);
+    window.press(TRY_AGAIN);
+    let shell = ready("shell", 2);
+    until("the window stays", || (!window.is_visible()).then_some(()));
+    // The close box of a report that stays is an exit.
+    end(&shell, 7);
+    window.shown().close();
+    assert_eq!(guardian.code(LIMIT), 0);
+    let lines = events(&root, "guardian");
+    assert_eq!(one(&lines, "quit.begun")["f"]["source"], "report");
+    let ends = lines.iter().filter(|line| line["evt"] == "proc.ended");
+    let ends: Vec<_> = ends
+        .map(|line| [&line["f"]["instance"], &line["f"]["endClass"]].map(Value::to_string))
+        .collect();
+    assert_eq!(ends.len(), 5, "{ends:?}");
+    assert_eq!(ends[4], [r#""report""#, r#""cleanExit""#], "{ends:?}");
+    let lines = events(&root, "report");
+    one(&lines, "report.started");
+    let shown = lines.iter().filter(|line| line["evt"] == "report.shown");
+    let shown: Vec<_> = shown.map(|line| line["f"]["state"].clone()).collect();
+    assert_eq!(shown, ["closed", "away", "closed", "ending"]);
+    remove_folder(&root);
 }
 
 /// A user who has started it by hand gets nothing, and it does not stay.
@@ -831,7 +911,7 @@ fn a_screen_reader_hears_every_new_text() {
         return;
     }
     let test = Test::new(60);
-    let mut reporting = Reporting::start(&test);
+    let reporting = Reporting::start(&test);
     let window = reporting.window();
     let reader = reader::Reader::of(&window);
     let mut told = BTreeSet::new();
@@ -840,23 +920,25 @@ fn a_screen_reader_hears_every_new_text() {
         "params": {"path": r"Voices & more\webview2"},
         "englishDetail": "",
     });
-    let off = json!({"is": "off", "starts": 4, "restarts": 3, "minutes": 5});
-    for facts in [
-        json!({"shell": {"is": "waiting"}, "wasOpen": true, "audioRuns": true}),
-        json!({"shell": {"is": "open", "silentMs": 10_000}, "wasOpen": true, "audioRuns": true}),
-        json!({"shell": {"is": "starting", "forMs": 10_000}}),
-        json!({"shell": off, "wasOpen": true}),
-        json!({"shell": off, "startFailed": true}),
-        json!({"shell": {"is": "refused"}, "error": refusal}),
-        json!({"shell": {"is": "never", "logFolder": true, "incomplete": false}}),
-        json!({"shell": {"is": "waiting"}, "ending": true, "shown": true}),
+    for (state, goes_on, more) in [
+        ("away", true, json!({})),
+        ("hung", true, json!({})),
+        ("slow", false, json!({})),
+        ("closed", false, json!({"tryAgain": true})),
+        ("keepsClosing", false, json!({"restarts": 3, "minutes": 5})),
+        ("off", false, json!({"starts": 4})),
+        ("refused", false, json!({"error": refusal})),
+        ("ending", false, json!({})),
         // The state stays, and its text changes.
-        json!({"shell": {"is": "waiting"}, "wasOpen": true, "audioRuns": true}),
-        json!({"shell": {"is": "waiting"}, "wasOpen": true, "audioRuns": true, "stop": "failed"}),
+        ("away", true, json!({})),
+        ("away", false, json!({})),
     ] {
-        reporting.show(facts.clone());
-        let (text, setting) = reader.hears(&facts);
-        assert_eq!(text, window.words().replace("&&", "&"), "{facts}");
+        let mut show = json!({"number": 1, "state": state, "tryAgain": false, "goesOn": goes_on});
+        let more = more.as_object().unwrap().clone();
+        show.as_object_mut().unwrap().extend(more);
+        reporting.tells::<ReportShowMethod>(show.clone());
+        let (text, setting) = reader.hears(&show);
+        assert_eq!(text, window.words().replace("&&", "&"), "{show}");
         assert_eq!(setting, 2, "it is not told at once");
         told.insert(text);
     }
@@ -867,7 +949,7 @@ fn a_screen_reader_hears_every_new_text() {
     assert!(seen.contains(&(window.words(), reader::TEXT)), "{seen:?}");
     assert!(
         seen.iter()
-            .any(|(name, kind)| name == "Stop playback" && *kind == reader::BUTTON)
+            .any(|(name, kind)| name == "Exit UtaiEditor" && *kind == reader::BUTTON)
     );
     reporting.guardian.close(Duration::ZERO);
     reporting.ends_with(&test, 1);

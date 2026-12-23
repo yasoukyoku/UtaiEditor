@@ -7,9 +7,10 @@ use crate::{
     },
     error_mode::Keeper,
     hang::Watched,
+    interface::Interface,
     news::{Message, News, Next},
     plan::{Entry, Plan, REMOVED_NAMES, REMOVED_PREFIXES, Stdout},
-    report::NotStarted,
+    report::{self, NotStarted, View},
     restart::{self, Decision, Instances, Why},
     runtime_access,
     server::Server,
@@ -34,8 +35,14 @@ use utai_ipc::SendWait;
 use utai_log::{Level, Logger};
 use utai_protocol::{
     constants::*,
-    methods::{SESSION_SHUTDOWN, SessionShutdownMethod},
-    types::{EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, Role, Shutdown},
+    methods::{
+        REPORT_HIDE, REPORT_SHOW, ReportHideMethod, ReportShowMethod, SESSION_SHUTDOWN,
+        SessionShutdownMethod,
+    },
+    types::{
+        Empty, EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, ReportButton,
+        ReportPressed, Role, Shutdown,
+    },
 };
 use utai_supervise::{
     Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped, Suspended,
@@ -61,6 +68,10 @@ const END_WAIT: Duration = Duration::from_secs(6);
 const SHELL_WAIT: Duration = Duration::from_secs(15);
 /// The same for a web engine in processes below the shell, counted from the exit of the shell.
 const ENGINE_WAIT: Duration = Duration::from_secs(15);
+/// How long the interface may be silent, or a start of it last, before the user hears of it.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long a report that stays may have nobody who shows it, counted in looks. Then the program ends.
+const REPORT_WAIT: Duration = Duration::from_secs(30);
 
 pub fn error(code: ErrorCode, params: Value, detail: impl Into<String>) -> ErrorObject {
     let params = params
@@ -101,6 +112,10 @@ pub enum Event {
     Created(usize, utai_supervise::Result<Box<Created>>),
     /// The child is ready.
     Ready(Arc<Record>),
+    /// The main window of this shell is on the screen.
+    Shown(Arc<Record>),
+    /// The user has pressed a button of the report window.
+    Pressed(ReportPressed),
     /// The process has ended. What it left can still be on its way.
     Exited(Arc<Record>),
     /// Everything that belongs to its end is here.
@@ -120,6 +135,10 @@ pub struct State {
     pub done: bool,
     /// The newest heartbeat since the last look.
     pub beat: Option<Beat>,
+    /// The same for what the user hears of the interface: that has a limit of its own, also for a shell that is not watched.
+    pub report_beat: Option<Beat>,
+    /// Why a shell has refused its start.
+    pub refusal: Option<ErrorObject>,
 }
 pub struct Record {
     pub entry: Entry,
@@ -540,6 +559,8 @@ pub enum Failure {
     Child,
 }
 pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
+    // First: the user waits from here on.
+    let hooks = Hooks::default();
     let not_started = |error, incomplete, shared| {
         Failure::NotStarted(NotStarted {
             error: Some(error),
@@ -561,7 +582,7 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
     log_capture(&shared, capture);
     sweep_logs(&shared, &logs);
     let plan = read_plan(&options).map_err(|(error, incomplete)| failed(error, incomplete))?;
-    supervise(&options, &shared, plan, Hooks::default()).map_err(|error| failed(error, false))?;
+    supervise(&options, &shared, plan, hooks).map_err(|error| failed(error, false))?;
     // The threads of the pipe server have ended, and the child waiters write nothing into the log, so no line can follow
     // this one. Nor does a dump thread that was left to itself.
     shared.log(
@@ -611,6 +632,12 @@ struct Hooks {
     engine_wait: Duration,
     /// How many looks the loop has begun, so that a test can wait for some.
     looks: Arc<AtomicUsize>,
+    /// When the guardian started. Every time of the loop counts from here.
+    begun: Instant,
+    patience: Duration,
+    /// The report process, or why there is none.
+    report: Result<(Entry, PathBuf), &'static str>,
+    report_wait: Duration,
 }
 
 impl Default for Hooks {
@@ -638,11 +665,19 @@ impl Default for Hooks {
             restart_window: restart::WINDOW,
             end_left: |job| job.terminate(1),
             left_wait: LEFT_WAIT,
-            signs_out: crate::report::signs_out,
+            signs_out: report::signs_out,
             end_wait: END_WAIT,
             shell_wait: SHELL_WAIT,
             engine_wait: ENGINE_WAIT,
             looks: Arc::default(),
+            begun: Instant::now(),
+            patience: PATIENCE,
+            // A test names a program that opens no window.
+            report: match cfg!(test) {
+                true => Err("test"),
+                false => report::child(),
+            },
+            report_wait: REPORT_WAIT,
         }
     }
 }
@@ -653,7 +688,7 @@ impl Default for Hooks {
 fn supervise(
     options: &Options,
     shared: &Arc<Shared>,
-    plan: Vec<(Entry, PathBuf)>,
+    mut plan: Vec<(Entry, PathBuf)>,
     hooks: Hooks,
 ) -> Result<(), ErrorObject> {
     // Before the pipe server, whose threads already tell the loop something.
@@ -679,6 +714,22 @@ fn supervise(
         .iter()
         .map(|(entry, _)| (entry.role.clone(), entry.instance.clone()));
     let news = News::new(names);
+    let interface = plan
+        .iter()
+        .position(|(entry, _)| entry.role.0 == Role::SHELL);
+    // Behind those of the plan, whose places stay.
+    let reporting = interface.map(|place| Reporting {
+        interface: Interface::new(place, hooks.patience),
+        unseen: hooks.report.as_ref().err().copied(),
+        place: hooks.report.ok().map(|report| {
+            plan.push(report);
+            instances.add()
+        }),
+        view: None,
+        number: 0,
+        told: Told::No,
+        untold: Duration::ZERO,
+    });
     let supervision = Supervision {
         options,
         shared,
@@ -710,7 +761,9 @@ fn supervise(
         engine_wait: hooks.engine_wait,
         looks: hooks.looks,
         ending: None,
-        begun: Instant::now(),
+        reporting,
+        report_wait: hooks.report_wait,
+        begun: hooks.begun,
         looked: Duration::ZERO,
     };
     supervision.run(&events);
@@ -755,8 +808,8 @@ struct Running {
     given_up: bool,
     /// A core that has heard the state of the other instances, and so hears what becomes of them.
     told: bool,
-    /// It has been told to end with the program.
-    told_to_end: bool,
+    /// When it was told to end with the program.
+    told_to_end: Option<Duration>,
     /// It did not end in time with the program, so the guardian has ended it and waits for it no longer.
     overdue: bool,
 }
@@ -776,6 +829,50 @@ struct TheEnd {
     until: Duration,
     /// The same for a shell.
     shell_until: Duration,
+}
+
+/// What the user hears of the interface (docs/dev/report-window.md).
+struct Reporting {
+    interface: Interface,
+    /// The place of the report process, behind those of the plan. Missing if nobody would see its window.
+    place: Option<usize>,
+    /// Why there is no report process, until the log has it.
+    unseen: Option<&'static str>,
+    /// What there is to say.
+    view: Option<View>,
+    /// That of the state in it. It rises with every new one, so that a press for a state that is gone can be told.
+    number: u32,
+    told: Told,
+    /// How long there has been a report that stays and nobody who shows it.
+    untold: Duration,
+}
+/// Whether the report process that runs has heard of the view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    No,
+    /// It could not be sent, which the log has. Each turn tries again.
+    NotSent,
+    Yes,
+}
+impl Reporting {
+    /// A report is on the screen.
+    fn is_shown(&self) -> bool {
+        self.told == Told::Yes && self.view.is_some()
+    }
+
+    /// A report stays until the user answers.
+    fn waits(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| view.state.lasts())
+    }
+
+    /// One look, `elapsed` after the one before. As for every silence, only time in which the loop itself ran counts.
+    fn look(&mut self, elapsed: Duration) {
+        if !self.waits() || self.told == Told::Yes {
+            self.untold = Duration::ZERO;
+        } else if elapsed <= LATE {
+            self.untold += elapsed;
+        }
+    }
 }
 
 /// The one loop that starts the children, looks after them and finishes their ends. It runs on the main thread. Each start
@@ -817,7 +914,10 @@ struct Supervision<'a> {
     looks: Arc<AtomicUsize>,
     /// The program ends, so nothing is started and no process may begin to run any more.
     ending: Option<TheEnd>,
-    /// The times that `instances` gets count from here.
+    /// Missing if the plan has no shell.
+    reporting: Option<Reporting>,
+    report_wait: Duration,
+    /// The times of the loop count from here.
     begun: Instant,
     /// When the last look began.
     looked: Duration,
@@ -828,7 +928,7 @@ impl Supervision<'_> {
     fn run(mut self, events: &Receiver<Event>) {
         let mut next_look = LOOK_EVERY;
         loop {
-            // One turn: everything that happened, then a look, then one start at most.
+            // One turn: everything that happened, then a look, then one start at most, then what the user hears of it.
             while let Ok(event) = events.try_recv() {
                 self.take(event);
             }
@@ -836,10 +936,14 @@ impl Supervision<'_> {
                 self.look();
                 next_look = self.begun.elapsed() + LOOK_EVERY;
             }
-            let left = if self.ending.is_some() {
-                self.wait_to_end(self.begun.elapsed(), next_look)
-            } else {
-                self.wait_to_start(next_look)
+            if self.ending.is_none() {
+                self.start_what_is_due();
+            }
+            self.report();
+            // Also right after the last end or a failed last start of this turn.
+            let left = match self.ending {
+                Some(_) => self.wait_to_end(self.begun.elapsed(), next_look),
+                None => self.instances.wait(self.begun.elapsed(), next_look),
             };
             let Some(left) = left else {
                 return;
@@ -850,8 +954,7 @@ impl Supervision<'_> {
         }
     }
 
-    /// Starts what is due. How long the loop may wait then, or `None` if nothing runs and nothing is left to start.
-    fn wait_to_start(&mut self, next_look: Duration) -> Option<Duration> {
+    fn start_what_is_due(&mut self) {
         if let Some(place) = self.instances.overdue(self.begun.elapsed()) {
             self.not_ready_in_time(place);
         }
@@ -861,8 +964,134 @@ impl Supervision<'_> {
         if let Some(place) = self.instances.due(now) {
             self.start(place);
         }
-        // Also right after the last end or a failed last start of this turn.
-        self.instances.wait(self.begun.elapsed(), next_look)
+    }
+
+    /// Finds out what there is to say about the interface, and lets the report process say it. That is asked for with each
+    /// new state, in case it does not run. Once the program ends, nothing that is asked for starts any more.
+    fn report(&mut self) {
+        let runs = |role: &str| {
+            let mut children = self.children.iter();
+            children.any(|child| child.record.entry.role.0 == role && !child.exited)
+        };
+        let can_play = runs(Role::CORE) && runs(Role::AUDIO);
+        let now = self.begun.elapsed();
+        let Some(reporting) = &mut self.reporting else {
+            return;
+        };
+        let view = report::state(&report::Facts {
+            can_play,
+            ending: self.ending.is_some(),
+            shown: reporting.is_shown(),
+            ..reporting.interface.facts(now)
+        });
+        if view != reporting.view {
+            let state = |view: &Option<View>| view.as_ref().map(|view| view.state);
+            let is_new = state(&view) != state(&reporting.view);
+            reporting.number += u32::from(is_new);
+            reporting.view = view;
+            reporting.told = Told::No;
+            if is_new && reporting.view.is_some() {
+                if let Some(place) = reporting.place {
+                    self.instances.start_again(place, false, now);
+                } else if let Some(reason) = reporting.unseen.take() {
+                    let msg = "Nobody would see a report window, so there is none.";
+                    let fields = json!({"reason": reason});
+                    self.shared
+                        .log(Level::Info, "report.notShown", msg, fields, None);
+                }
+            }
+        }
+        let Some(place) = reporting.place else {
+            return;
+        };
+        let waits = reporting.waits();
+        self.instances.held = waits;
+        if let Some(child) = self.children.iter().find(|child| child.place == place)
+            && reporting.told != Told::Yes
+            && child.told_to_end.is_none()
+            && let Some(link) = child.record.link()
+        {
+            let message = (reporting.view.as_ref()).and_then(|view| view.message(reporting.number));
+            let (method, sent) = match message {
+                Some(show) => (
+                    REPORT_SHOW,
+                    link.send_notification::<ReportShowMethod>(&show, SendWait::NoWait),
+                ),
+                None => (
+                    REPORT_HIDE,
+                    link.send_notification::<ReportHideMethod>(&Empty {}, SendWait::NoWait),
+                ),
+            };
+            let before = reporting.told;
+            reporting.told = match sent {
+                Ok(()) => Told::Yes,
+                Err(error) => {
+                    if before == Told::No {
+                        not_sent(self.shared, &child.record, method, None, error);
+                    }
+                    Told::NotSent
+                }
+            };
+        }
+        // The interface does not come back, and nothing can say so: what still runs would be there without any window. The
+        // limit is for a report process that is never created or never answers, which does not stay off.
+        let stays_off = waits && self.instances.off(place).is_some();
+        if stays_off || reporting.untold >= self.report_wait {
+            self.begin_to_end("noWindow");
+        }
+    }
+
+    /// The user has pressed a button of the report window. *Exit* counts always, the others only for what is on the screen
+    /// now.
+    fn pressed(&mut self, pressed: ReportPressed) {
+        let Some(reporting) = &mut self.reporting else {
+            return;
+        };
+        let view = (reporting.view.as_ref()).filter(|_| pressed.number == reporting.number);
+        let begins_the_end = match pressed.button {
+            ReportButton::Exit => true,
+            ReportButton::Close => view.is_some_and(|view| view.state.lasts()),
+            ReportButton::TryAgain => false,
+        };
+        if begins_the_end {
+            return self.begin_to_end("report");
+        }
+        let place = reporting.interface.place;
+        let is_offered =
+            pressed.button == ReportButton::TryAgain && view.is_some() && self.ending.is_none();
+        if is_offered && (self.instances).start_again(place, true, self.begun.elapsed()) {
+            reporting.interface.start_again();
+            let entry = &self.plan[place].0;
+            let msg = "The user has asked for another start of the interface.";
+            let fields = json!({"role": entry.role, "instance": entry.instance});
+            self.shared
+                .log(Level::Info, "proc.startAgain", msg, fields, None);
+            return;
+        }
+        let msg = "A press in the report window was for something that is no longer there.";
+        let fields = json!({"button": pressed.button, "number": pressed.number});
+        self.shared
+            .log(Level::Info, "report.pressIgnored", msg, fields, None);
+    }
+
+    /// Keeps what an end or a failed start is to the user, if it is one of the interface. `shown`: its window was open before.
+    /// `error`: why its start failed. A report process that has ended shows nothing.
+    fn report_end(
+        &mut self,
+        place: usize,
+        end: &restart::End,
+        shown: bool,
+        error: Option<ErrorObject>,
+    ) {
+        let Some(reporting) = &mut self.reporting else {
+            return;
+        };
+        if reporting.interface.place == place {
+            let off = self.instances.off(place);
+            reporting.interface.ended(end, shown, off, error);
+        } else if reporting.place == Some(place) {
+            reporting.told = Told::No;
+        }
     }
 
     /// The program begins to end. Core and audio are told so at the same time: a core that ended first would leave a
@@ -887,20 +1116,29 @@ impl Supervision<'_> {
         }
     }
 
-    /// Tells a core or an audio process that is linked to the guardian to end, once.
+    /// Tells a core, an audio process or the report process that is linked to the guardian to end, once. The report process
+    /// says why nothing else happens, so it hears of it when there is nothing to say any more or nobody else is awaited.
     fn tell_to_end(&mut self, at: usize) {
+        let is_shown = self.reporting.as_ref().is_some_and(Reporting::is_shown);
+        let mut others = self.children.iter().map(|child| &child.record);
+        let is_needed = is_shown && others.any(|record| record.is_awaited_at_the_end());
         let Running {
             record,
             told_to_end,
             ..
         } = &mut self.children[at];
-        if *told_to_end || ![Role::CORE, Role::AUDIO].contains(&record.entry.role.0.as_str()) {
+        let is_told = match record.entry.role.0.as_str() {
+            Role::CORE | Role::AUDIO => true,
+            Role::REPORT => !is_needed,
+            _ => false,
+        };
+        if told_to_end.is_some() || !is_told {
             return;
         }
         let Some(link) = record.link() else {
             return;
         };
-        *told_to_end = true;
+        *told_to_end = Some(self.begun.elapsed());
         let shutdown = Shutdown {
             reason: "userQuit".into(),
             deadline_ms: END_DEADLINE_MS,
@@ -913,24 +1151,31 @@ impl Supervision<'_> {
     }
 
     /// Ends what did not end in time. How long the loop may wait then, or `None` if the end of the program waits for nothing
-    /// any more: core, audio and a shell that has said goodbye have ended, and so has the web engine of a shell that was
-    /// closed. What still runs then ends with the job.
+    /// any more: core, audio and a shell that has said goodbye have ended, then the report process, and so has the web engine
+    /// of a shell that was closed. What still runs then ends with the job.
     fn wait_to_end(&mut self, now: Duration, next_look: Duration) -> Option<Duration> {
         let shared = self.shared;
+        let is_report = |child: &Running| child.record.entry.role.0 == Role::REPORT;
+        if let Some(at) = self.children.iter().position(is_report) {
+            self.tell_to_end(at);
+        }
         let end = self.ending.as_ref()?;
         let mut until: Option<Duration> = None;
         for Running {
             record,
             exited,
+            told_to_end,
             overdue,
             ..
         } in &mut self.children
         {
-            if *overdue || !record.is_awaited_at_the_end() {
+            if *overdue || !(told_to_end.is_some() || record.is_awaited_at_the_end()) {
                 continue;
             }
-            let limit = match record.entry.role.0.as_str() {
-                Role::SHELL => end.shell_until,
+            let limit = match (record.entry.role.0.as_str(), *told_to_end) {
+                (Role::SHELL, _) => end.shell_until,
+                // It goes after the others, however long they take.
+                (Role::REPORT, Some(told)) => told + self.end_wait,
                 _ => end.until,
             };
             if now < limit {
@@ -987,6 +1232,15 @@ impl Supervision<'_> {
                     self.tell_to_end(at);
                 }
             }
+            Event::Shown(record) => {
+                if let Some(at) = self.child_of(&record)
+                    && let Some(Reporting { interface, .. }) = &mut self.reporting
+                    && interface.place == self.children[at].place
+                {
+                    interface.shown();
+                }
+            }
+            Event::Pressed(pressed) => self.pressed(pressed),
             Event::Exited(record) => {
                 let Some(at) = self.child_of(&record) else {
                     return;
@@ -1050,6 +1304,9 @@ impl Supervision<'_> {
         self.looks.fetch_add(1, Ordering::Relaxed);
         self.error_modes
             .look(self.job, self.outside.is_dumping(), say);
+        if let Some(reporting) = &mut self.reporting {
+            reporting.look(elapsed);
+        }
         for child in &mut self.children {
             let may_be_cloned = child.watched.as_ref().is_some_and(Watched::may_be_cloned);
             if let Some(tree) = &mut child.tree {
@@ -1061,6 +1318,7 @@ impl Supervision<'_> {
             self.dumped(at, elapsed);
         }
         for Running {
+            place,
             record,
             child,
             watched,
@@ -1068,6 +1326,20 @@ impl Supervision<'_> {
             ..
         } in self.children.iter_mut().filter(|child| !child.exited)
         {
+            if let Some(Reporting { interface, .. }) = &mut self.reporting
+                && interface.place == *place
+            {
+                let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let beat = state.report_beat.take();
+                drop(state);
+                // As in the watch: one that is stuck in its own crash can beat, and a dump of its own may hold it.
+                let beat = beat.filter(|_| !record.requests.has_crashed());
+                let by_its_dump = watched.as_ref().is_some_and(Watched::is_held_by_its_dump);
+                interface.look(elapsed, beat, || {
+                    is_stopped(&record.process)
+                        .filter(|why| *why == Stopped::Debugger || !by_its_dump)
+                });
+            }
             if is_judged
                 && let Some(watched) = watched
                 && watched.look(record, elapsed, || is_stopped(&record.process), say)
@@ -1317,6 +1589,11 @@ impl Supervision<'_> {
             exe,
         };
         self.instances.creating(place);
+        if let Some(Reporting { interface, .. }) = &mut self.reporting
+            && interface.place == place
+        {
+            interface.starting(self.begun.elapsed());
+        }
         let started = (self.start_thread)(Start {
             place,
             entry,
@@ -1391,7 +1668,7 @@ impl Supervision<'_> {
             ending: None,
             given_up: false,
             told: false,
-            told_to_end: false,
+            told_to_end: None,
             overdue: false,
         });
         self.tell(place, &started);
@@ -1400,8 +1677,10 @@ impl Supervision<'_> {
     fn not_started(&mut self, place: usize, error: &utai_supervise::Error) {
         let entry = self.plan[place].0.clone();
         self.shared.log(Level::Error,"proc.startFailed","The child could not be started.",json!({"role":entry.role,"instance":entry.instance,"call":error.call,"os_error":error.os_error,"detail":error.to_string()}),Some(ErrorCode::ProcStartFailed.as_str()));
-        let own = start_error(&entry, error);
-        let next = self.decide(place, &entry, &restart::End::StartFailed, false, Some(own));
+        let own = Some(start_error(&entry, error));
+        let end = restart::End::StartFailed;
+        let next = self.decide(place, &entry, &end, false, own.clone());
+        self.report_end(place, &end, false, own);
         let said = self.news.ended(place, None, next);
         self.tell(place, &said);
     }
@@ -1456,7 +1735,7 @@ impl Supervision<'_> {
                     Why::Policy => return Next::Stay((!end.is_clean()).then(off)),
                     Why::Spent => (Level::Error, Some(spent_error(entry))),
                     Why::NeverReady => (Level::Error, Some(never_ready_error(entry))),
-                    Why::Unknown => (Level::Error, Some(off())),
+                    Why::Refused | Why::Unknown => (Level::Error, Some(off())),
                     Why::Clean => (Level::Info, None),
                 };
                 fields["reason"] = why.name().into();
@@ -1598,13 +1877,14 @@ impl Supervision<'_> {
             shared.failed_call(call_error(error));
         }
         shared.forget(&record);
-        let end = match exit_code {
-            Some(code) => restart::End::Exited { code, done },
-            None => restart::End::Unknown,
-        };
+        let end = restart::End::of(&record.entry.role, exit_code, done);
         // One that did not go stays off for that reason, whatever its plan entry says.
         let own = given_up.then(|| not_ending_error(&record));
         let next = self.decide(place, &record.entry, &end, ready, own);
+        let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (shown, refusal) = (state.shown, state.refusal.take());
+        drop(state);
+        self.report_end(place, &end, shown, refusal);
         if let Some(tree) = tree {
             // The dump of a hang needed it until now, or its waiter has failed.
             self.take_what_is_left(place, &record, tree, !end.is_clean());
@@ -3614,6 +3894,15 @@ mod tests {
         child.end();
     }
 
+    /// Core, and an audio process that connects once the test has made the file `now`.
+    fn with_a_late_audio() -> [Value; 2] {
+        [("core", None), ("audio", Some("now"))].map(|(role, after)| {
+            let mut args = vec!["connect"];
+            args.extend(after.iter().flat_map(|file| ["--after", *file]));
+            json!({"role": role, "instance": role, "exe": test_child(), "args": args, "connects": true})
+        })
+    }
+
     #[test]
     fn a_child_that_connects_after_the_program_began_to_end_is_told_so() {
         let hooks = Hooks {
@@ -3621,13 +3910,9 @@ mod tests {
             ..Hooks::default()
         };
         let looks = hooks.looks.clone();
-        let mut others = [("core", None), ("audio", Some("now"))].map(|(role, after)| {
-            let mut args = vec!["connect"];
-            args.extend(after.iter().flat_map(|file| ["--after", *file]));
-            json!({"role": role, "instance": role, "exe": test_child(), "args": args, "connects": true})
-        });
-        others[1]["readyTimeoutMs"] = json!(3000);
         let more = json!({"role": "shell", "restart": "onFailure"});
+        let mut others = with_a_late_audio();
+        others[1]["readyTimeoutMs"] = json!(3000);
         let child = Supervised::plan(hooks, "ready\n", more, others);
         until("audio does not run", || {
             (child.all("proc.started").len() == 3).then_some(())
@@ -3742,6 +4027,522 @@ mod tests {
         };
         let child = Supervised::start(hooks, "done\n");
         assert_eq!(child.until("quit.begun")["source"], "sessionEnd");
+        child.end();
+    }
+
+    /// A report process without a window: a test child that says what it hears and presses what the test writes. Its
+    /// commands stand in the folder of the run, where the guardian starts its children.
+    fn report_child(args: &[&str]) -> Result<(Entry, PathBuf), &'static str> {
+        let entry = Entry {
+            args: args.iter().copied().map(Into::into).collect(),
+            ready_timeout_ms: LONG.as_millis() as u64,
+            ..Entry::report(test_child())
+        };
+        Ok((entry, test_child()))
+    }
+    fn with_a_report() -> Hooks {
+        Hooks {
+            end_wait: LONG,
+            // No start is slow and no report comes too late, however busy the machine is.
+            patience: LONG,
+            report_wait: LONG,
+            report: report_child(&["connect", "--commands", "report.commands"]),
+            ..Hooks::default()
+        }
+    }
+    impl Supervised {
+        /// As [`Self::program`], with the policy and the link of the shell as the plan of the product has them.
+        fn product(hooks: Hooks, commands: &str) -> Self {
+            let others = ["core", "audio"].map(|role| {
+                json!({"role": role, "instance": role, "exe": test_child(), "args": ["connect"], "connects": true})
+            });
+            let more = json!({"role": "shell", "restart": "never", "connects": false});
+            Self::plan(hooks, commands, more, others)
+        }
+        /// The shell, once its window is open. One without a link in its plan entry is ready before that.
+        fn open(&self) -> Arc<Record> {
+            let record = self.record_of("child");
+            until("no window is open", || {
+                record.state.lock().unwrap().shown.then_some(())
+            });
+            record
+        }
+        /// What the report processes were told to show, once that is so much.
+        fn shows(&self, count: usize) -> Vec<Value> {
+            let said = self.said("heard report.show", count).into_iter();
+            said.map(|show| show.parse().unwrap()).collect()
+        }
+        /// The number and the state of each.
+        fn states(&self, count: usize) -> Vec<(u64, String)> {
+            let state = |show: Value| {
+                let state = show["state"].as_str().unwrap();
+                (show["number"].as_u64().unwrap(), state.to_owned())
+            };
+            self.shows(count).into_iter().map(state).collect()
+        }
+        fn press(&self, button: &str, number: u32) {
+            let commands = self.folder.join("report.commands");
+            let mut commands = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(commands)
+                .unwrap();
+            let line = format!("press {}\n", json!({"button": button, "number": number}));
+            io::Write::write_all(&mut commands, line.as_bytes()).unwrap();
+        }
+        fn waits_for(&self, event: &str, count: usize) -> Vec<Value> {
+            until(&format!("not {count} {event}"), || {
+                Some(self.all(event)).filter(|lines| lines.len() >= count)
+            })
+        }
+        /// The instances whose processes have started, in this order.
+        fn started(&self) -> Vec<Value> {
+            let started = self.all("proc.started").into_iter();
+            started.map(|line| line["f"]["instance"].clone()).collect()
+        }
+        /// The instances whose processes have ended, in this order, and how.
+        fn ends(&self) -> Vec<(Value, Value)> {
+            let ends = self.all("proc.ended").into_iter();
+            ends.map(|end| (end["f"]["instance"].clone(), end["f"]["endClass"].clone()))
+                .collect()
+        }
+        fn waits_for_its_end(&self) {
+            until("the loop goes on", || {
+                self.supervising.is_finished().then_some(())
+            });
+        }
+        /// Waits until this is in the last thing that the children heard.
+        fn hears(&self, word: &str) {
+            until(&format!("the last word is not {word}"), || {
+                let last = self.said("heard", 1).pop();
+                last.filter(|last| last.contains(word))
+            });
+        }
+    }
+    fn said_state(number: u64, state: &str) -> (u64, String) {
+        (number, state.into())
+    }
+
+    #[test]
+    fn the_report_follows_the_interface_and_a_press_counts_only_for_what_it_shows() {
+        let hooks = with_a_report();
+        let looks = hooks.looks.clone();
+        let child = Supervised::product(hooks, "ready\n");
+        child.record_of("audio");
+        // While the interface is well there is no report process at all.
+        looks_go_by(&looks, 2);
+        assert_eq!(child.started(), ["child", "core", "audio"]);
+        child.open().process.terminate(7).unwrap();
+        let closed = json!({"number": 1, "state": "closed", "tryAgain": true, "goesOn": true});
+        assert_eq!(child.shows(1), [closed]);
+        // A press for something else does nothing.
+        child.press("tryAgain", 0);
+        child.press("close", 0);
+        let ignored = child.waits_for("report.pressIgnored", 2);
+        assert_eq!(
+            ignored[0]["f"],
+            json!({"button": "tryAgain", "number": 0}),
+            "{ignored:?}"
+        );
+        assert_eq!(child.started(), ["child", "core", "audio", "report"]);
+        assert_eq!(child.all("quit.begun"), [json!(null); 0]);
+        // One for what is there starts the interface, once.
+        child.press("tryAgain", 1);
+        child.press("tryAgain", 1);
+        child.waits_for("report.pressIgnored", 3);
+        child.said("heard report.hide", 1);
+        let states = child.states(2);
+        assert_eq!(states, [said_state(1, "closed"), said_state(2, "away")]);
+        let started = ["child", "core", "audio", "report", "child"];
+        assert_eq!(child.started(), started);
+        assert_eq!(child.all("proc.startAgain").len(), 1);
+        // Core hears of the interface and nothing of the report process.
+        let heard = child.said("heard proc.started", 2).join("");
+        assert!(heard.contains("child") && !heard.contains("report"));
+        // Exit counts whatever was on the screen. The report process has nothing to say, so it ends with the others.
+        child.press("exit", 2);
+        child.waits_for_its_end();
+        assert_eq!(child.until("quit.begun")["source"], "report");
+        assert_eq!(child.shows(2).len(), 2);
+        let mut ends = child.ends().split_off(1);
+        ends.sort_by_key(|(instance, _)| instance.to_string());
+        let clean = |instance| (json!(instance), json!("cleanExit"));
+        assert_eq!(ends, ["audio", "core", "report"].map(clean));
+        child.end();
+    }
+
+    #[test]
+    fn a_report_that_is_on_the_screen_says_that_the_program_ends_and_goes_last() {
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        // The end waits for audio until this test lets it connect.
+        let child = Supervised::plan(with_a_report(), "ready\n", more, with_a_late_audio());
+        let shell = child.open();
+        child.waits_for("proc.started", 3);
+        shell.process.terminate(7).unwrap();
+        child.shows(1);
+        child.press("exit", 1);
+        // The user can press nothing any more, and nothing is told of exports that would go on.
+        let ending = json!({"number": 2, "state": "ending", "tryAgain": false, "goesOn": false});
+        assert_eq!(child.shows(2)[1], ending);
+        // A press for it starts nothing.
+        child.press("tryAgain", 2);
+        child.waits_for("report.pressIgnored", 1);
+        assert_eq!(child.all("proc.startAgain"), [json!(null); 0]);
+        fs::write(child.folder.join("now"), "").unwrap();
+        child.waits_for_its_end();
+        let ends = child.ends();
+        assert_eq!(ends.len(), 4, "{ends:?}");
+        assert_eq!(ends[3], (json!("report"), json!("cleanExit")));
+        assert_eq!(child.all("proc.overdue"), [json!(null); 0]);
+        drop(shell);
+        child.end();
+    }
+
+    #[test]
+    fn a_report_on_the_screen_has_its_time_to_end_also_after_a_shell_that_took_long() {
+        let hooks = Hooks {
+            patience: Duration::from_secs(3),
+            end_wait: Duration::from_secs(3),
+            shell_wait: LONG,
+            ..with_a_report()
+        };
+        let looks = hooks.looks.clone();
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::with(hooks, "ready\nsilent\n", more);
+        child.hears("hung");
+        let shell = child.open();
+        // It says goodbye and stays, longer than any other child may.
+        child.command("goodbye");
+        child.hears("ending");
+        looks_go_by(&looks, 8);
+        shell.process.terminate(0).unwrap();
+        child.waits_for_its_end();
+        assert_eq!(child.all("proc.overdue"), [json!(null); 0]);
+        let clean = |instance| (json!(instance), json!("cleanExit"));
+        assert_eq!(child.ends(), ["child", "report"].map(clean));
+        drop(shell);
+        child.end();
+    }
+
+    #[test]
+    fn a_state_that_could_not_be_sent_is_sent_later_and_the_log_says_so_once() {
+        let hooks = with_a_report();
+        let looks = hooks.looks.clone();
+        let child = Supervised::product(hooks, "ready\n");
+        child.record_of("audio");
+        let core = child.record_of("core");
+        child.open().process.terminate(7).unwrap();
+        assert_eq!(child.shows(1)[0]["goesOn"], true);
+        let report = child.record_of("report");
+        let works = report.link().unwrap();
+        let (full, _far) = unready_link();
+        report.linked(full.sender());
+        // Without core audio plays and exports nothing, so there is something new to say.
+        core.process.terminate(7).unwrap();
+        child.until("session.notifyFailed");
+        looks_go_by(&looks, 3);
+        let failed = child.all("session.notifyFailed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["f"]["method"], "report.show");
+        assert_eq!(failed[0]["f"]["instance"], "report");
+        assert_eq!(child.shows(1).len(), 1);
+        report.linked(works);
+        let closed = json!({"number": 1, "state": "closed", "tryAgain": true, "goesOn": false});
+        assert_eq!(child.shows(2)[1], closed);
+        child.press("close", 1);
+        child.waits_for_its_end();
+        drop((core, report));
+        child.end();
+    }
+
+    #[test]
+    fn a_report_that_stays_keeps_the_program_until_the_user_answers() {
+        let hooks = with_a_report();
+        let looks = hooks.looks.clone();
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::with(hooks, "ready\n", more);
+        child.open().process.terminate(7).unwrap();
+        child.shows(1);
+        // Nothing of the plan runs. A report process that ends is started again and shows the same.
+        child.record_of("report").process.terminate(1).unwrap();
+        let shown = child.shows(2);
+        assert_eq!(shown[0], shown[1]);
+        assert_eq!(shown[0]["state"], "closed");
+        assert_eq!(shown[0]["goesOn"], false);
+        looks_go_by(&looks, 3);
+        assert!(!child.supervising.is_finished());
+        child.press("close", 1);
+        child.waits_for_its_end();
+        assert_eq!(child.until("quit.begun")["source"], "report");
+        child.end();
+    }
+
+    #[test]
+    fn a_start_is_slow_counted_from_the_start_of_the_guardian_also_while_its_process_is_created() {
+        assert_eq!(Hooks::default().patience, Duration::from_secs(10));
+        let hooks = Hooks {
+            // As long ago as its patience, which is longer than this test waits.
+            begun: Instant::now().checked_sub(LONG).unwrap(),
+            start_thread: |start| match start.entry.instance.as_str() {
+                // Its creation never comes back.
+                "child" => Ok(()),
+                _ => start.on_a_thread(),
+            },
+            ..with_a_report()
+        };
+        let child = Supervised::product(hooks, "");
+        let slow = json!({"number": 1, "state": "slow", "tryAgain": false, "goesOn": false});
+        assert_eq!(child.shows(1), [slow]);
+        assert_eq!(child.started(), ["report"]);
+        // The close box only puts such a report away.
+        child.press("close", 1);
+        child.waits_for("report.pressIgnored", 1);
+        // The end waits for nobody, so the window goes at once.
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        child.said("heard session.shutdown", 1);
+        // Nothing follows that, whether the process still hears it or not.
+        let mut links = child.all("link.stats").into_iter();
+        let link = links.find(|link| link["f"]["peer"] == "report").unwrap();
+        let shows = &link["f"]["stats"]["byMethod"]["report.show"];
+        assert_eq!(shows["msgsOut"], 1, "{link}");
+        assert_eq!(child.ends(), [(json!("report"), json!("cleanExit"))]);
+        child.end();
+    }
+
+    #[test]
+    fn a_window_that_does_not_beat_hangs_until_it_beats_again_also_without_a_watch() {
+        let hooks = Hooks {
+            patience: Duration::from_secs(3),
+            ..with_a_report()
+        };
+        let child = Supervised::product(hooks, "ready\nsilent\n");
+        // On a slow machine its start can be slow as well.
+        child.hears("hung");
+        // Its plan entry says that it does not connect, so nothing else becomes of it.
+        assert_eq!(child.all("proc.hang"), [json!(null); 0]);
+        child.command("beat");
+        child.hears("report.hide");
+        child.command("done");
+        child.waits_for_its_end();
+        assert_eq!(child.until("quit.begun")["source"], "shell");
+        child.end();
+    }
+
+    #[test]
+    fn a_window_whose_process_is_stuck_in_its_own_crash_hangs_although_it_beats() {
+        let hooks = Hooks {
+            patience: Duration::from_secs(3),
+            // The dump server has given up the dump of its crash, and the process does not end.
+            wait: |child, record, shared| {
+                if record.entry.role.0 == Role::SHELL {
+                    no_dump(record, &crashed(record));
+                }
+                wait_for_end(child, record, shared)
+            },
+            ..with_a_report()
+        };
+        let child = Supervised::product(hooks, "ready\n");
+        child.hears("hung");
+        child.shared.tell(Event::Quit("test"));
+        child.waits_for_its_end();
+        child.end();
+    }
+
+    #[test]
+    fn a_refused_start_is_final_and_the_report_says_why() {
+        let hooks = Hooks {
+            wait: |child, record, shared| {
+                if record.entry.role.0 == Role::SHELL {
+                    let params = json!({"check": "module"});
+                    let refusal = error(ErrorCode::ShellPinCheckFailed, params, "A test.");
+                    record.state.lock().unwrap().refusal = Some(refusal);
+                    let code = SHELL_PIN_REFUSED_EXIT as u32;
+                    record.process.terminate(code).unwrap();
+                }
+                wait_for_end(child, record, shared)
+            },
+            ..with_a_report()
+        };
+        let child = Supervised::program(hooks, "");
+        let show = &child.shows(1)[0];
+        assert_eq!(show["state"], "refused");
+        assert_eq!(show["error"]["code"], "SHELL_PIN_CHECK_FAILED");
+        assert_eq!(show["tryAgain"], true);
+        let stays = &child.waits_for("proc.notRestarted", 1)[0];
+        assert_eq!(stays["lvl"], "error");
+        assert_eq!(stays["code"], "PROC_STAYS_OFF");
+        assert_eq!(stays["f"]["reason"], "refused");
+        // Its plan entry says `onFailure`.
+        assert_eq!(child.all("proc.restarting"), [json!(null); 0]);
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        child.end();
+    }
+
+    #[test]
+    fn a_start_that_fails_says_why_and_the_user_can_try_it_again() {
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+        let hooks = Hooks {
+            start_thread: |start| match start.entry.role.0.as_str() {
+                Role::SHELL if STARTS.fetch_add(1, Ordering::Relaxed) == 0 => {
+                    Err(io::Error::from_raw_os_error(8))
+                }
+                _ => start.on_a_thread(),
+            },
+            ..with_a_report()
+        };
+        let child = Supervised::product(hooks, "ready\n");
+        let show = &child.shows(1)[0];
+        assert_eq!(show["state"], "off");
+        assert_eq!(show["starts"], 1);
+        assert_eq!(show["error"]["code"], "PROC_START_FAILED");
+        child.press("tryAgain", 1);
+        // No window was open before, so its next start is slow at once.
+        child.said("heard report.hide", 1);
+        let states = child.states(2);
+        assert_eq!(states, [said_state(1, "off"), said_state(2, "slow")]);
+        child.open();
+        child.command("done");
+        child.waits_for_its_end();
+        child.end();
+    }
+
+    #[test]
+    fn another_try_of_the_user_has_all_its_starts_again() {
+        let hooks = Hooks {
+            start_thread: |start| match start.entry.role.0.as_str() {
+                Role::SHELL => Err(io::Error::from_raw_os_error(8)),
+                _ => start.on_a_thread(),
+            },
+            // No restart counts against the budget, as if every start had taken long.
+            restart_window: Duration::ZERO,
+            ..with_a_report()
+        };
+        let child = Supervised::program(hooks, "");
+        child.waits_for("proc.notRestarted", 1);
+        // The first state was that the start is slow.
+        child.press("tryAgain", 2);
+        let stays = child.waits_for("proc.notRestarted", 2);
+        assert_eq!(stays[1]["f"]["reason"], "neverReady");
+        assert_eq!(child.all("proc.startFailed").len(), 8);
+        let off = until("the report does not say that it stays off", || {
+            let mut shows = child.shows(1).into_iter();
+            shows.find(|show| show["number"] == 4)
+        });
+        assert_eq!((&off["state"], &off["starts"]), (&json!("off"), &json!(4)));
+        child.press("exit", 4);
+        child.waits_for_its_end();
+        child.end();
+    }
+
+    #[test]
+    fn the_program_ends_in_order_when_neither_the_interface_nor_the_report_can_come_back() {
+        let hooks = Hooks {
+            // Each of its processes ends with a fault before it is there.
+            report: report_child(&["exitCode", "1"]),
+            // No restart counts against the budget, as if every start had taken long.
+            restart_window: Duration::ZERO,
+            ..with_a_report()
+        };
+        let child = Supervised::product(hooks, "ready\n");
+        child.record_of("audio");
+        child.open().process.terminate(7).unwrap();
+        child.ends_in_order("noWindow");
+        // Core and audio go on until the report process has had all its starts.
+        let mut expected = vec![(json!("child"), json!("errorExit"))];
+        expected.extend(vec![(json!("report"), json!("errorExit")); 4]);
+        assert_eq!(child.ends()[..5], expected);
+        let events = child.events();
+        let at = |event| events.iter().position(|seen| seen == event).unwrap();
+        assert!(at("proc.notRestarted") < at("quit.begun"), "{events:?}");
+        assert_eq!(child.until("proc.notRestarted")["reason"], "neverReady");
+        child.end();
+    }
+
+    #[test]
+    fn the_program_ends_in_order_when_nobody_shows_for_a_while_that_the_interface_is_gone() {
+        assert_eq!(Hooks::default().report_wait, Duration::from_secs(30));
+        assert_eq!(Entry::report(test_child()).ready_timeout_ms, 10_000);
+        let never_created: StartThread = |start| match start.entry.role.0.as_str() {
+            Role::REPORT => Ok(()),
+            _ => start.on_a_thread(),
+        };
+        // The other one runs and never answers.
+        for start_thread in [never_created, Start::on_a_thread] {
+            let hooks = Hooks {
+                start_thread,
+                report: report_child(&["idle"]),
+                report_wait: Duration::from_secs(1),
+                ..with_a_report()
+            };
+            let child = Supervised::product(hooks, "ready\n");
+            child.record_of("audio");
+            child.open().process.terminate(7).unwrap();
+            child.ends_in_order("noWindow");
+            child.end();
+        }
+    }
+
+    #[test]
+    fn a_report_process_that_never_answers_ends_nothing_while_the_interface_may_still_come() {
+        let hooks = Hooks {
+            // The start is slow at once, and its window never opens.
+            patience: Duration::ZERO,
+            report: report_child(&["idle"]),
+            report_wait: Duration::from_secs(1),
+            ..with_a_report()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::product(hooks, "");
+        child.record_of("audio");
+        child.waits_for("proc.started", 4);
+        // Longer than a report that stays would have.
+        looks_go_by(&looks, 5);
+        assert_eq!(child.all("quit.begun"), [json!(null); 0]);
+        // The end of the program does not wait for it either.
+        child.shared.tell(Event::Quit("test"));
+        child.ends_in_order("test");
+        assert_eq!(child.ends().len(), 2);
+        child.end();
+    }
+
+    #[test]
+    fn no_report_comes_once_the_program_ends() {
+        let hooks = with_a_report();
+        let looks = hooks.looks.clone();
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        // The end waits for audio until this test lets it connect.
+        let child = Supervised::plan(hooks, "ready\n", more, with_a_late_audio());
+        let shell = child.open();
+        child.waits_for("proc.started", 3);
+        child.command("goodbye");
+        child.until("quit.begun");
+        shell.process.terminate(7).unwrap();
+        child.end_of("child");
+        looks_go_by(&looks, 3);
+        assert_eq!(child.started(), ["child", "core", "audio"]);
+        fs::write(child.folder.join("now"), "").unwrap();
+        child.ends_in_order("shell");
+        child.end();
+    }
+
+    #[test]
+    fn without_anybody_to_see_a_report_the_log_says_so_once_and_nothing_waits_for_an_answer() {
+        let hooks = Hooks {
+            patience: Duration::ZERO,
+            ..Hooks::default()
+        };
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::with(hooks, "", more);
+        // It is slow at once, and then its start has failed.
+        child.until("report.notShown");
+        child.record_of("child").process.terminate(7).unwrap();
+        child.waits_for_its_end();
+        let unseen = child.all("report.notShown");
+        assert_eq!(unseen.len(), 1, "{unseen:?}");
+        assert_eq!(unseen[0]["f"], json!({"reason": "test"}));
+        assert_eq!(child.all("quit.begun"), [json!(null); 0]);
         child.end();
     }
 
@@ -3940,7 +4741,7 @@ mod tests {
                 ending: None,
                 given_up: false,
                 told,
-                told_to_end: false,
+                told_to_end: None,
                 overdue: false,
             }
         };

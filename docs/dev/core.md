@@ -103,7 +103,8 @@ The guardian tells core what becomes of the other processes: `proc.started`,
 about each other instance ([guardian.md](guardian.md), "What core hears"). Core
 logs each under its method name with its parameters as fields: at info, and an
 end with an `error` at warn with the code of that error. Such an end means that
-the instance stays off until UtaiEditor starts again: `PROC_STAYS_OFF`,
+the instance stays off until UtaiEditor starts again, or until the user asks for
+another start of the shell in the report window: `PROC_STAYS_OFF`,
 `PROC_START_FAILED`, `PROC_NOT_ENDING`, `PROC_RESTART_BUDGET_SPENT` or
 `PROC_NEVER_READY`. It has no `pid` if no start of the instance succeeded.
 For audio core keeps that error for the rest of its run and no longer looks for an

@@ -1,6 +1,6 @@
-# Protocol contract 0.17
+# Protocol contract 0.18
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 17.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 18.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -548,8 +548,15 @@ bundled versions, module paths where available, user-data and crash folders,
 policies and errors. Refusal never falls back to an installed runtime. Renderer
 failure is distinct from main-shell failure. A main-shell failure leaves audio
 and export running while guardian reports it and restarts UI. Runtime environment
-cleanup, ACL checks, fatal refusal classification, report-window presentation,
+cleanup, ACL checks, fatal refusal classification,
 dump placement and shutdown ordering remain shell integration responsibilities.
+
+`report.show`, `report.hide` and `report.pressed` go between the guardian and its report
+process, which shows a window of Windows while there is no interface or while it hangs.
+The guardian sends the whole content with every change and a `number` that rises with
+every new state, and `report.pressed` brings the number back, so that a press for what
+is no longer there does nothing. What the window says, and what the guardian does with
+each button, is in [report-window.md](report-window.md).
 
 `shell.rendererGone` (`RendererGone`) names the window, the kind and the
 action; reason, pid and exit code are optional. Shell A names the window whose
@@ -858,15 +865,17 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   "A child that hangs"). Shell A sends them too, but the plans of the
   application say that the shell does not connect, so nobody watches it; shell B
   sends none. Core checks no heartbeat deadline of its sessions. The guardian
-  sends core and audio `session.shutdown`, always with the reason `userQuit`, when
-  the end of the program begins (docs/dev/guardian.md, "The end of the program"),
-  and no `app.prepareQuit` before it. It only logs `shell.pinCheck`,
-  `shell.refused` and `shell.rendererGone`. Nobody sends `shell.uiAudioEmitted`.
+  sends core, audio and its report process `session.shutdown`, always with the reason
+  `userQuit`, when the end of the program begins (docs/dev/guardian.md, "The end of the program"),
+  and no `app.prepareQuit` before it. It logs `shell.pinCheck`,
+  `shell.refused` and `shell.rendererGone`, and the report window shows the error of
+  `shell.refused`. Nobody sends `shell.uiAudioEmitted`.
   Of the `proc.*` notifications the guardian sends core `proc.started`,
   `proc.ended` and `proc.restarting`, and the last of them about each other
   instance when core becomes ready (docs/dev/guardian.md, "What core hears").
 - Elsewhere: the guardian starts a process again only under `restart:
-  onFailure`, which no plan of the application sets, the shell included, answers
+  onFailure`, which no plan of the application sets, the shell included, or a shell
+  when the user asks for it in the report window, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
   does not infer the Python-error end class. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
   has a WASAPI output that opens at the first Play and a null output for

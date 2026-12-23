@@ -7,10 +7,15 @@ report-away = UtaiEditor 的窗口意外关闭了
     .detail = 正在重新打开窗口。
 
 report-hung = UtaiEditor 的窗口没有响应
-    .detail = 如果它没有恢复，UtaiEditor 会重新打开窗口。
+    .detail = 请稍等。如果它没有恢复，请退出 UtaiEditor，然后重新启动。
 
 report-slow = UtaiEditor 还在打开窗口
     .detail = 第一次启动时，或者从 U 盘等较慢的磁盘启动时，可能需要几分钟。
+
+# "exit" stands in place of the detail if the window cannot be opened again in this run.
+report-closed = UtaiEditor 的窗口意外关闭了
+    .detail = 选择“再试一次”可重新打开窗口。
+    .exit = 请退出 UtaiEditor，然后重新启动。
 
 report-keeps-closing = UtaiEditor 的窗口反复意外关闭
     .detail = { $minutes } 分钟内重新打开了 { $restarts } 次，但每次都再次关闭。UtaiEditor 不再自动打开窗口。

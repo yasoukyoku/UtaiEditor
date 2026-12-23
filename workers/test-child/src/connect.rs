@@ -349,6 +349,13 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             Some(Command::Start(args)) => {
                 crate::start_another(&args).map_err(|error| runtime(&error.to_string()))?
             }
+            Some(Command::Press(pressed)) => {
+                if let Err(error) =
+                    sender.send_notification::<ReportPressedMethod>(&pressed, SendWait::NoWait)
+                {
+                    return send_failure(&connection, &sender, error);
+                }
+            }
             Some(Command::Goodbye) => {
                 if let Err(error) =
                     sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait)

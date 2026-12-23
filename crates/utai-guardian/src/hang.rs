@@ -153,7 +153,7 @@ impl Watched {
     }
 
     /// Whether a dump of its own holds it: the thread of its newest dump is still in the call that writes it.
-    fn is_held_by_its_dump(&self) -> bool {
+    pub fn is_held_by_its_dump(&self) -> bool {
         self.holding.as_ref().is_some_and(Holding::holds)
     }
 

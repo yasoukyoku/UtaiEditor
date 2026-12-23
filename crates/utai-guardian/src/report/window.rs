@@ -172,8 +172,10 @@ pub fn open(folder: &Path) -> Result<()> {
 /// What the owner of the window hears from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The user has pressed a button, or the close box where it is an exit.
+    /// The user has pressed a button.
     Pressed(Button),
+    /// The user has pressed the close box of a state that lasts, where it is an exit.
+    Closed,
     /// Another second has passed, and this thread still comes round.
     Second,
     /// [`Waker::wake`] was called.
@@ -695,7 +697,7 @@ impl Window {
     fn close(&self) {
         let lasts = (self.shown.borrow().as_ref()).is_some_and(|shown| shown.view.state.lasts());
         if lasts {
-            (self.owner)(self, Event::Pressed(Button::Exit));
+            (self.owner)(self, Event::Closed);
         } else {
             // Its taskbar button stays until there is nothing left to say.
             // SAFETY: The window belongs to this thread.

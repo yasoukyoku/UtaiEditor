@@ -30,8 +30,9 @@ be absolute and have a parent folder, or the plan is `STORAGE_CORRUPT`.
 Arguments and environment
 values may contain spaces and Unicode. Roles preserve the contract's extensible
 string values. Instance names are case-insensitively unique, 1-32 ASCII
-letters, digits, underscores or hyphens, excluding Windows device names and
-`guardian`, whose log files are those of the guardian.
+letters, digits, underscores or hyphens, excluding Windows device names, `guardian`
+and `report`: the log files of these names are those of the guardian and of its report
+process.
 Unknown fields, reserved environment names and invalid values make a plan
 corrupt (`STORAGE_CORRUPT`); unreadable plans use `STORAGE_CANNOT_READ`.
 `args` and `env` default to empty, `connects` to true, `readyTimeoutMs` to
@@ -199,8 +200,9 @@ loop never waits for a creation:
   guardian waits for.
 - An instance whose process is being created counts as one that runs. It has no limit
   and is not started again before its creation is over, so there are never two of it,
-  and at most as many creations are under way as the plan has entries. The next first
-  start waits for it; the restarts of other instances do not.
+  and at most as many creations are under way as the plan has entries, and one more for
+  the report process. The next first start waits for it; the restarts of other instances
+  do not.
 - A dump holds up no creation, and no creation holds up a dump
   ([crash-capture.md](crash-capture.md#limits)).
 - When the end of the program begins ("The end of the program" below), the loop starts
@@ -339,10 +341,15 @@ that can end it. This sets no failure of the guardian.
 
 Starting again (ADR-0029 item 1). An entry with `restart: onFailure` is started
 again after a failed start and after every end except a clean exit (code 0 with
-`session.done`, and no crash): an error exit, a silent exit, a crash and a hang all
-count. At most `restartMax` (3) times in any `restartWindowSec` (300 s): a restart
+`session.done`, and no crash) and a refusal: an error exit, a silent exit, a crash
+and a hang all count. A refusal is the end of a shell with `shellPinRefusedExit`
+(0x20550001) or `shellRuntimeMissingExit` (0x20550002): it has read that something is
+wrong or missing, and its next start would read the same (ADR-0015 item 8). A shell
+that could not read what it checks exits with 1, which is no refusal.
+At most `restartMax` (3) times in any `restartWindowSec` (300 s): a restart
 counts while less than the window has passed since it was decided, as in the
-budget of the Tauri shell, and only time resets the count. The first restart in a
+budget of the Tauri shell, and only time resets the count, or the user (`proc.startAgain`
+below). The first restart in a
 window comes at once, the second after 1 s and the third after 5 s. An end without
 a code (a waiter that failed, or a process that was given up) is not started again.
 An instance also stays off after `neverReadyStarts` (4) starts in a row that failed
@@ -352,22 +359,28 @@ sets this count back.
 Each instance has a budget and a count of its own. A restart waits for no other
 start, and no first start waits for it; it has no `proc.readyTimeout`. Each start is
 a process of its own, with its own pid, start time and stdio file. Under `never`
-(the default) no instance is started again. No line says so, but core hears why
+(the default) no instance is started again by itself. No line says so, but core hears why
 (ADR-0029 item 2).
 
 - `proc.restarting` (info): `role`, `instance`, `attempt` (the restarts in the
   window, this one included), `budgetRemaining` (those that are left in it; an
   instance that is never ready can stay off before they are used up) and `backoffMs`.
 - `proc.notRestarted`: `role`, `instance` and `reason`, only under `onFailure`.
-  `clean` is info; the others are error, with a code and an `error`: `unknown` has
+  `clean` is info; the others are error, with a code and an `error`: `refused` has
+  `PROC_STAYS_OFF` with the parameter `component` (the role); `unknown` has
   `PROC_NOT_ENDING` if the process was given up and otherwise `PROC_STAYS_OFF`, both
-  with the parameter `component` (the role); `spent` has `PROC_RESTART_BUDGET_SPENT`
+  with `component`; `spent` has `PROC_RESTART_BUDGET_SPENT`
   with `component`, `restarts` and `minutes`; `neverReady` has `PROC_NEVER_READY`
   with `component` and `starts`. The first reason that fits counts, in this order,
   so four quick failures are `spent`.
+- `proc.startAgain` (info): `role` and `instance` of the shell, of which the user has
+  asked for one more start in the report window. That is due at once, under either
+  value and after every end but one without a code, after which there could be two of
+  it. Its restarts and its starts that were never ready count no more.
 
-The loop ends when no child runs, none waits for its restart and none is left to
-start, or when the end of the program is over (below).
+The loop ends when no child of the plan runs, none waits for its restart, none is
+left to start and no report waits for an answer of the user, or when the end of the
+program is over (both below).
 
 The processes below a shell. Each start of a shell has a job of its own inside the
 one of the guardian (`src/tree.rs`). The processes that a shell starts, such as those
@@ -426,7 +439,8 @@ roles hear nothing of this.
 
 `proc.ended` has the fields of its line except `processStartTime` and
 `longestSilenceMs`, and an `error` of its own, which is there whenever the instance
-stays off until UtaiEditor starts again, except after a clean exit. Under
+stays off, except after a clean exit: until UtaiEditor starts again, or, for the shell,
+until the user asks for another start in the report window. Under
 `onFailure` it is that of `proc.notRestarted`. Under `never` it is `PROC_NOT_ENDING`
 if the guardian gave the process up, `PROC_START_FAILED` (`role`, `call`,
 `os_error`) if the start failed, and `PROC_STAYS_OFF` after any other end. A child
@@ -448,15 +462,51 @@ about), and `reason` (`noRoom` or `closed`), or `error` and its code. Such a mes
 is not sent again: a core that missed the `proc.ended` with an `error` of audio
 hears it only when it becomes ready once more.
 
+What the user hears of the interface (ADR-0002 item 3). The interface is the first shell
+of the plan. After each event and each look the loop finds out from what it knows what
+there is to say about it (`src/interface.rs`), and the report process says it:
+[report-window.md](report-window.md) has the states, the messages and the window. Two
+times count:
+
+- A start is slow after 10 s, and the first one counts from the start of the guardian. So
+  the time until the turn of the shell counts, and the creation of its process, in which
+  Windows can read the whole program from a slow drive.
+- An open window hangs once the shell has been silent for 10 s, counted in looks as for
+  the watch, but without its patience for a process that computes. That is a message and
+  nothing else: only the watch ends a shell, after its own limit. A shell that the watch
+  does not know, because its plan entry says that it does not connect, has this report
+  too if it beats.
+
+The report process is `UtaiEditor.exe --report`, with the role and the instance `report`,
+which no plan can give to a child of its own. It is no part of the plan: core hears
+nothing of it, and the loop does not go on for it alone. It is started when there is
+something to say for the first time, stays for the rest of the run, and is watched and
+started again as a child with `onFailure`; the next one shows what the last one did. It has
+10 s to become ready. If it stays off, each new state starts it once more, but nothing sets
+its counts back. A state that cannot be sent to it is sent again with each turn of the loop,
+and `session.notifyFailed` says so once for each.
+
+A report that stays until the user answers holds the loop, also when nothing of the plan
+runs any more. If nobody shows such a report, the interface does not come back and nobody
+can say so, and core and audio would go on without any window. So the guardian begins the
+end of the program once the report process stays off, or once it has not been told of the
+state for 30 s (`REPORT_WAIT`), counted in looks: Windows may not have created it, or it
+never answers. A report of an interface that may still come back ends nothing. A guardian
+that somebody started with standard streams has no report process, `report.notShown` (info)
+says so once, and it goes on without one.
+
 The end of the program (ADR-0002 item 3a) begins with the goodbye of a shell, its
 `session.done`, whatever the shell does after it. An end of a shell without a goodbye is
 an end like that of every other child. But while Windows signs the user out or shuts down
 (`SM_SHUTTINGDOWN`), it ends the processes in an order of its own, and the end of any
-child then begins the end of the program too. `quit.begun` (info) says it once, with the
-`source`: `shell` for the goodbye, `sessionEnd` for the sign-out.
+child then begins the end of the program too. It also begins with an exit in
+the report window. `quit.begun` (info) says it once, with the `source`: `shell` for the
+goodbye, `sessionEnd` for the sign-out, `report` for the exit in the report window, and
+`noWindow` if neither the interface nor a report can be there any more.
 
 From then on nothing is started. A restart that waits does not come, no line says of an
-instance that it is started again or stays off, and no silence is judged. Then:
+instance that it is started again or stays off, no silence is judged, and no report comes
+up. Then:
 
 - Core and audio get `session.shutdown` at the same time, with the reason `userQuit` and
   4000 ms (`END_DEADLINE_MS`). If core went first, audio would play on for some seconds.
@@ -469,6 +519,10 @@ instance that it is started again or stays off, and no silence is judged. Then:
   its web engine: half of its ends took less than 2 s, but one of 28 took 7 s. What still
   runs after its time is ended by the guardian, with the code 1 and after a `proc.overdue`
   (warn) with the fields of the child.
+- A report that is on the screen says meanwhile that the program ends. The report process
+  gets the same `session.shutdown` once all the others have ended, or at once if its
+  window is not there, and has 6 s from then on. If the last of the others was overdue,
+  the guardian waits for nobody any more, and the report process ends abruptly.
 - If the shell exited with 0, the guardian also waits until the processes of its web
   engine are gone, for 15 s at most from the exit of the shell (`ENGINE_WAIT`), and looks
   every 20 ms. `job.leftRunning` names those that still run after that. A window that one
@@ -477,8 +531,10 @@ instance that it is started again or stays off, and no silence is judged. Then:
 
 Then the guardian ends. These end abruptly: core, audio or a shell that is overdue; every
 child that has no link to the guardian or plays another role, such as a worker; a web
-engine after its 15 s; and a dump that is still being written. Nobody asks the user before
-an export is cancelled.
+engine after its 15 s; and a dump that is still being written. So does a shell that has not
+said goodbye, together with its web engine: after an exit in the report window while the
+interface hangs or its start is slow, both end as soon as core and audio have gone, and what
+the pages stored last can be lost. Nobody asks the user before an export is cancelled.
 
 A guardian that dies takes everything with it at once, because the job closes with it. Only
 while Windows creates a process for it, that call keeps the process of the guardian and with
@@ -590,19 +646,19 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `guardian.panic`, `crash.capture`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
-`proc.notRestarted`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,
+`proc.notRestarted`, `proc.startAgain`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
 `session.reported`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
-`job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, those of the dump server, and
-`report.shown`, `report.notShown` and `report.failed` of a guardian that could not start
-([report-window.md](report-window.md#events)). The two events of the error
+`job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, those of the dump server,
+`report.notShown` and `report.pressIgnored`, and `report.shown` and `report.failed` of a
+guardian that could not start ([report-window.md](report-window.md#events)). The two events of the error
 mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events (`proc.*`) contain role,
 instance, PID and `processStartTime`; start failures instead contain role,
-instance, call and OS error, and `proc.creationDelayed`, `proc.restarting` and
-`proc.notRestarted`, which are about an instance and not one of its processes,
+instance, call and OS error, and `proc.creationDelayed`, `proc.restarting`, `proc.notRestarted` and
+`proc.startAgain`, which are about an instance and not one of its processes,
 role, instance and their own fields. End events add `exitCode`, `exitCodeName`,
 `stdioLogPath` and `lastLogLines`, optional `endClass`, `dumpPath` and
 `noDumpReason` ([crash-capture.md](crash-capture.md#the-record)), and
@@ -724,6 +780,7 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `busy <ms>` | Send a heartbeat whose `busy` announces a step of this length, and none after it. |
 | `ready` | Send `shell.ready`, as a shell does when its main window is on the screen. |
 | `start <mode> [<argument>]` | Start `test-third-party` in this mode and print `started <pid>`. It goes on when `test-child` ends. The rest of the line is one argument. |
+| `press <JSON>` | Send `report.pressed` with these parameters, as the report process does when the user presses a button. |
 | `goodbye` | Send done and go on, like a shell whose end hangs. |
 | `done` | Send done and exit zero, like `--done-after-ms`. |
 

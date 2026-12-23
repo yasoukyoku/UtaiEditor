@@ -55,7 +55,8 @@ impl Message {
 pub enum Next {
     /// The instance is started again.
     Again(ProcRestarting),
-    /// It stays off until UtaiEditor starts again. The error tells the user why; after a clean exit there is none.
+    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell. The error tells the
+    /// user why; after a clean exit there is none.
     Stay(Option<ErrorObject>),
 }
 
@@ -90,10 +91,14 @@ impl News {
         }
     }
 
-    /// A process of the instance has started.
+    /// A process of the instance has started. Core hears nothing of one that is not in the plan: here and in
+    /// [`Self::ended`] there is no message about it.
     pub fn started(&mut self, place: usize, started: ProcStarted) -> Vec<Message> {
+        let Some(last) = self.last.get_mut(place) else {
+            return Vec::new();
+        };
         let message = Message::Started(started);
-        self.last[place] = Some(message.clone());
+        *last = Some(message.clone());
         vec![message]
     }
 
@@ -102,6 +107,9 @@ impl News {
     /// it, the last end of the instance is said again with the error, or, if none of its starts succeeded, an end that names
     /// no process.
     pub fn ended(&mut self, place: usize, ended: Option<ProcEnded>, next: Next) -> Vec<Message> {
+        if place >= self.last.len() {
+            return Vec::new();
+        }
         let fresh = ended.is_some();
         if let Some(mut ended) = ended {
             ended.error = None;
@@ -266,6 +274,16 @@ mod tests {
         // Before a restart the end has none either.
         let said = news.ended(AUDIO, Some(given_up), Next::Again(restarting(1)));
         assert_eq!(said[0], Message::Ended(Box::new(ended(10))));
+    }
+
+    #[test]
+    fn core_hears_nothing_of_an_instance_that_is_not_in_the_plan() {
+        let mut news = news();
+        let report = SHELL + 1;
+        assert_eq!(news.started(report, started(10)), []);
+        let said = news.ended(report, Some(ended(10)), Next::Again(restarting(1)));
+        assert_eq!(said, []);
+        assert_eq!(news.state(CORE), []);
     }
 
     #[test]

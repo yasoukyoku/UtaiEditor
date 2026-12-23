@@ -1002,6 +1002,64 @@ pub struct QuitRequested {
     #[serde(rename = "source")]
     pub source: String,
 }
+/// Candidate: What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportState {
+    #[serde(rename = "away")]
+    Away,
+    #[serde(rename = "hung")]
+    Hung,
+    #[serde(rename = "slow")]
+    Slow,
+    #[serde(rename = "closed")]
+    Closed,
+    #[serde(rename = "keepsClosing")]
+    KeepsClosing,
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "ending")]
+    Ending,
+}
+/// Candidate: Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReportShow {
+    #[serde(rename = "number")]
+    pub number: u32,
+    #[serde(rename = "state")]
+    pub state: ReportState,
+    #[serde(rename = "tryAgain")]
+    pub try_again: bool,
+    #[serde(rename = "goesOn")]
+    pub goes_on: bool,
+    #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorObject>,
+    #[serde(rename = "restarts", default, skip_serializing_if = "Option::is_none")]
+    pub restarts: Option<u32>,
+    #[serde(rename = "minutes", default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    #[serde(rename = "starts", default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<u32>,
+}
+/// Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportButton {
+    #[serde(rename = "tryAgain")]
+    TryAgain,
+    #[serde(rename = "exit")]
+    Exit,
+    #[serde(rename = "close")]
+    Close,
+}
+/// Candidate: Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReportPressed {
+    #[serde(rename = "number")]
+    pub number: u32,
+    #[serde(rename = "button")]
+    pub button: ReportButton,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransportState {
     #[serde(rename = "stopped")]
