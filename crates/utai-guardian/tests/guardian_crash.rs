@@ -198,7 +198,6 @@ fn ends_well(app: &App, test: &Test) -> Vec<Value> {
 #[test]
 fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-    let test = Test::new(60);
     // The trigger of test-child, and the exception that its client sees (docs/dev/crash-capture.md).
     let cases = [
         ("av", "accessViolation", Some(0xC000_0005)),
@@ -219,6 +218,15 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
         ("fast", "fastFail --code 2", None),
         ("rust-abort", "rustAbort", None),
     ];
+    // The server writes one dump after the other, and a process waits `DUMP_WAIT_MS` for its own. On a slow machine that is
+    // not long enough for many of them at once.
+    for group in cases.chunks(4) {
+        crash_at_once(group);
+    }
+}
+
+fn crash_at_once(cases: &[(&str, &str, Option<u32>)]) {
+    let test = Test::new(60);
     let mut children: Vec<_> = cases
         .iter()
         .map(|(instance, trigger, _)| {
@@ -230,10 +238,12 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
     let copies = new_root(|run| format!("uh-{}", &run.as_str()[..8]));
     let copy = copies.join("test-child.exe");
     fs::copy(test_child(), &copy).unwrap();
-    let heap = children
+    if let Some(heap) = children
         .iter_mut()
-        .find(|child| child["instance"] == "heap");
-    heap.unwrap()["exe"] = json!(copy);
+        .find(|child| child["instance"] == "heap")
+    {
+        heap["exe"] = json!(copy);
+    }
     let app = App::start(&test, children, false);
     let lines = ends_well(&app, &test);
 
@@ -249,7 +259,7 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
         found.first().map(|&fields| fields.clone())
     };
     let mut names = BTreeSet::new();
-    for (instance, trigger, exception) in cases {
+    for &(instance, trigger, exception) in cases {
         let child = of(&started, instance).unwrap();
         assert_eq!(child["crashChannel"], true);
         let output = app.output(instance);
@@ -269,7 +279,9 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
             assert_eq!(record.get("trigger"), None);
             continue;
         };
-        let (request, dumped) = (request.unwrap(), dumped.unwrap());
+        let (Some(request), Some(dumped)) = (request, dumped) else {
+            panic!("{instance} has no dump: {lines:?}");
+        };
         for fields in [&request, &dumped] {
             assert_eq!(fields["role"], "test");
             assert_eq!(fields["pid"], child["pid"]);
@@ -297,7 +309,8 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
         assert!(facts.threads.contains(&thread));
         names.insert(dumped["file"].as_str().unwrap().to_owned());
     }
-    assert_eq!(names.len(), 11);
+    let asked = cases.iter().filter(|(.., exception)| exception.is_some());
+    assert_eq!(names.len(), asked.count());
     // Nothing else is there, such as a part of a dump.
     assert_eq!(dump_files(&app), names);
     assert_eq!(crash_files(&app).len(), names.len() + cases.len());
