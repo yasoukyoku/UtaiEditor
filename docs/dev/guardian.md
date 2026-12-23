@@ -270,8 +270,8 @@ link that breaks does not end it. `longestSilenceMs` in `proc.ended` is the long
 silence since the child was ready, or since the start for a child that never was, in
 steps of about half a second, and shows how near a healthy child comes to its limit.
 
-Shell A has a link to the guardian, shell B has none. The plans of the application
-say of the shell that it does not connect, so nobody watches it: it is Ready once
+Both shells have a link to the guardian. The plans of the application say of the
+shell that it does not connect all the same, so nobody watches it: it is Ready once
 it runs, no limit of its start and no silence of it counts, and its beats are only
 measured. `session.beats` (info) says at the goodbye of a shell that was ready, or
 at the end of its link without one, how many heartbeats came since `shell.ready`
@@ -420,9 +420,8 @@ the clone is new too. It logs `job.memberEnded` (info) for those that have ended
 `role` and `instance` of the shell, and `imageName`, `pid`, `processStartTime`,
 `exitCode` and `exitCodeName` of the process. Until the shell has said `shell.ready`
 that is every one, because a start that fails may have failed for it, and from then on
-only one whose code is not 0. Shell B never says it, so there it is every one for as
-long as the shell runs. What counts is when the guardian looks: a process that ended
-with 0 between the last look and `shell.ready` has no line. A process that lives
+only one whose code is not 0. What counts is when the guardian looks: a process that
+ended with 0 between the last look and `shell.ready` has no line. A process that lives
 shorter than the time between two looks (500 ms) can be missed altogether, and one
 that the guardian cannot open always is. One that ends after the shell has no line.
 

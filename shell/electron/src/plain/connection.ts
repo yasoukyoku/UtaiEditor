@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One connection to core, from a stream that is still opening to its end: the hello, the queue in front of the stream,
-// the limits of time, and the reason why it ended. What happens is told as an event; nothing here waits or logs.
+// One connection to core or to the guardian, from a stream that is still opening to its end: the hello, the queue in front
+// of the stream, the limits of time, and the reason why it ended. What happens is told as an event; nothing here waits or
+// logs.
 import type { Duplex } from "node:stream";
 import {
   HANDSHAKE_TIMEOUT_MS,
@@ -17,9 +18,6 @@ import type { Encoded, EndpointEvent, Reply } from "./endpoint.ts";
 import type { Envelope, Id, RpcError } from "./envelope.ts";
 import { errorObject } from "./errors.ts";
 import { encodeFrame } from "./framing.ts";
-
-/** What core is called in errors and log lines, and the role that it states in its hello. */
-export const CORE = "core";
 
 /**
  * How long the stream may take to say that it is open. The pipe is opened before the stream is made, in one attempt that
@@ -49,7 +47,7 @@ export type Sending =
   /** It is not sent and never will be. */
   | { readonly kind: "refused"; readonly error: ErrorObject };
 
-/** The part of a connection that sends. It may be used once the connection is ready, also after its end. */
+/** The part of the connection to core that sends. It may be used once the connection is ready, also after its end. */
 export interface CoreSender {
   request(method: string, params: unknown): { readonly id: Id; readonly sending: Sending };
   notify(method: string, params: unknown): Sending;
@@ -57,8 +55,8 @@ export interface CoreSender {
   refuse(id: Id, error: RpcError): Sending;
 }
 
-/** What core's messages led to. Automatic answers are sent by the connection and not passed on. */
-export type CoreEvent = Exclude<EndpointEvent, { kind: "reply" }>;
+/** What the peer's messages led to. Automatic answers are sent by the connection and not passed on. */
+export type Received = Exclude<EndpointEvent, { kind: "reply" }>;
 
 /** Why a connection ended by itself. */
 export interface EndReason {
@@ -67,9 +65,9 @@ export interface EndReason {
 }
 
 export type ConnectionEvent =
-  /** Core has answered our hello. Before this only diagnostics come, as `core`. */
+  /** The peer has answered our hello. Before this only diagnostics come, as `received`. */
   | { readonly kind: "ready"; readonly peer: HelloResult }
-  | { readonly kind: "core"; readonly event: CoreEvent }
+  | { readonly kind: "received"; readonly event: Received }
   /** What became of a message that had to wait; without an error it was sent after all. */
   | { readonly kind: "waited"; readonly ticket: number; readonly error: ErrorObject | null }
   /** The last event. The stream is closed. */
@@ -91,6 +89,7 @@ interface Waiting {
 export class Connection implements CoreSender {
   readonly #stream: Duplex;
   readonly #hello: Hello;
+  readonly #peer: string;
   readonly #run: string;
   readonly #onEvent: (event: ConnectionEvent) => void;
   readonly #enter: (run: () => void) => void;
@@ -98,7 +97,7 @@ export class Connection implements CoreSender {
   #state: "opening" | "hello" | "up" = "opening";
   /** Set once nothing more may be sent. The stream can still be open then, for our last notice. */
   #end: EndReason | "localClose" | undefined;
-  /** The largest message that core takes. */
+  /** The largest message that the peer takes. */
   #sendLimit: number;
   /** Cancels the limit for opening, for the hello or for the last notice; there is only one of them at a time. */
   #cancelLimit: () => void;
@@ -126,14 +125,15 @@ export class Connection implements CoreSender {
   /**
    * `stream` is a stream to a pipe that is open, which emits "connect" when it may be written to, as the socket that
    * pipeOpen.ts makes of the module's descriptor does on the next turn; it must not use its buffers again, as a socket
-   * with `onread` does. `run` is the run that core must belong to. The clock dates the start of the connection in its
-   * counts. `enter` runs each call into this code that does not come from a call of its owner: the stream's events, the
-   * callbacks of its writes, and its timers. The link passes its guard, so that what this code throws fails the link
-   * (link.ts).
+   * with `onread` does. `peer` is what the process at the other end is called in errors until its hello says it, and `run`
+   * is the run that it must belong to. The clock dates the start of the connection in its counts. `enter` runs each call
+   * into this code that does not come from a call of its owner: the stream's events, the callbacks of its writes, and its
+   * timers. The link to core passes its guard, so that what this code throws fails the link (link.ts).
    */
   constructor(
     stream: Duplex,
     hello: Hello,
+    peer: string,
     run: string,
     clock: QpcClock,
     onEvent: (event: ConnectionEvent) => void,
@@ -141,11 +141,12 @@ export class Connection implements CoreSender {
   ) {
     this.#stream = stream;
     this.#hello = hello;
+    this.#peer = peer;
     this.#run = run;
     this.#onEvent = onEvent;
     this.#enter = enter;
     this.#sendLimit = hello.maxMessageBytes;
-    this.#endpoint = new Endpoint(hello.maxMessageBytes, clock.since(), hello.role, CORE);
+    this.#endpoint = new Endpoint(hello.maxMessageBytes, clock.since(), hello.role, peer);
     this.#cancelLimit = this.#limit(OPEN_TIMEOUT_MS, "pipe connect deadline exceeded");
     stream.on("connect", () => enter(() => this.#opened()));
     stream.on("data", (chunk: Buffer) => enter(() => this.#read(chunk)));
@@ -197,6 +198,18 @@ export class Connection implements CoreSender {
     }
   }
 
+  /**
+   * Takes nothing more to send, and closes the connection once everything that was sent has left. `closed` is called when
+   * the stream is closed, whatever closed it; no event comes meanwhile. A peer that reads nothing can hold this up to the
+   * limit of a write.
+   */
+  drain(closed: () => void): void {
+    if (this.#stream.closed) return closed();
+    this.#stream.once("close", () => this.#enter(closed));
+    this.#decide("localClose");
+    if (!this.#stream.destroyed) this.#writeNext();
+  }
+
   /** The fields of link.stats that a connection knows. They are final once it has ended or was closed. */
   report() {
     const { frames, bytes } = this.#endpoint.uncounted();
@@ -221,7 +234,7 @@ export class Connection implements CoreSender {
   }
 
   #read(chunk: Buffer): void {
-    // The stream runs on for our last notice, and what core sends meanwhile is dropped.
+    // The stream runs on for our last messages, and what the peer sends meanwhile is dropped.
     if (this.#end !== undefined) return;
     this.#events.push(...this.#endpoint.feed(chunk));
     const { fatal } = this.#endpoint;
@@ -267,7 +280,7 @@ export class Connection implements CoreSender {
   }
 
   /**
-   * Gives the stream up; a frame that it is still taking counts as unsent. Not end(), which waits for core. The stream
+   * Gives the stream up; a frame that it is still taking counts as unsent. Not end(), which waits for the peer. The stream
    * is destroyed also when a step before it throws, which the caller still gets.
    */
   #shut(): void {
@@ -286,14 +299,14 @@ export class Connection implements CoreSender {
       const error = this.#push(message);
       return error === undefined ? { kind: "sent" } : { kind: "refused", error };
     }
-    // An endpoint of its own finds what core would never take, without counting a message that may not leave.
-    const trial = new Endpoint(this.#sendLimit, () => 0, this.#hello.role, CORE).send(message);
+    // An endpoint of its own finds what the peer would never take, without counting a message that may not leave.
+    const trial = new Endpoint(this.#sendLimit, () => 0, this.#hello.role, this.#peer).send(message);
     if ("error" in trial) return { kind: "refused", error: trial.error };
     const ticket = this.#nextTicket++;
     const giveUp = () => {
       // All wait equally long, so the first in the line is the first to give up.
       this.#line.shift();
-      const error = this.#timeout(SEND_WAIT_MS, "not sent: the queue to core had no room");
+      const error = this.#timeout(SEND_WAIT_MS, `not sent: the queue to ${this.#peer} had no room`);
       this.#tell({ kind: "waited", ticket, error });
     };
     this.#line.push({ ticket, message, cancelLimit: limit(this.#enter, SEND_WAIT_MS, giveUp, SEND_WAIT_STEPS) });
@@ -421,13 +434,13 @@ export class Connection implements CoreSender {
     } else if (event.kind === "reply") {
       if (this.#end === undefined) this.#answer(event.reply);
     } else if (this.#state === "up" || event.kind === "protocolError") {
-      this.#onEvent({ kind: "core", event });
+      this.#onEvent({ kind: "received", event });
     } else {
       this.#discardedEvents += 1;
     }
   }
 
-  /** The first message of core has to be the answer to our hello. */
+  /** The first message of the peer has to be the answer to our hello. */
   #takeHello(event: EndpointEvent): void {
     const message = event.kind === "message" ? event.message : undefined;
     if (message?.kind === "response") {
@@ -465,7 +478,7 @@ export class Connection implements CoreSender {
 
   #notSent(): ErrorObject {
     const cause = typeof this.#end === "object" ? ` (${this.#end.error.englishDetail})` : "";
-    return this.#peerGone(`not sent: the connection to core has ended${cause}`);
+    return this.#peerGone(`not sent: the connection to ${this.#peer} has ended${cause}`);
   }
 
   #timeout(ms: number, detail: string): ErrorObject {

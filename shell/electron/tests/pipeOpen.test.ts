@@ -103,7 +103,7 @@ function wired(...answers: string[]) {
     }
   };
   const link = new Link(
-    () => pipeOpen(module.connect(core.run), makeSocket),
+    () => pipeOpen(module.connect(core.run, "core"), makeSocket),
     core.hello,
     core.run,
     clock,

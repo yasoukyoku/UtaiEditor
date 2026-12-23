@@ -64,11 +64,11 @@ test("every event of the shell is described", () => {
   const names = new Set<string>([SHELL_PIN_CHECK, SHELL_REFUSED, SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED]);
   for (const name of sources) {
     const text = fs.readFileSync(new URL(name.replaceAll("\\", "/"), folder), "utf8");
-    for (const [, event = ""] of text.matchAll(/["'`]((?:shell|window|page|core|link)\.[a-z][A-Za-z]*)["'`]/g)) {
+    for (const [, event = ""] of text.matchAll(/["'`]((?:shell|window|page|guardian|core|link)\.[a-z][A-Za-z]*)["'`]/g)) {
       if (!Object.hasOwn(METHOD_TYPES, event)) names.add(event);
     }
   }
-  assert.ok(names.size >= 31, [...names].join(" "));
+  assert.ok(names.size >= 35, [...names].join(" "));
   for (const name of names) {
     const { msg } = JSON.parse(line(HEAD, name as EventName, {}));
     assert.match(msg, /^[A-Z][\x20-\x7e]+\.$/, name);
@@ -89,6 +89,7 @@ test("every event has the level of its weight", () => {
       "page.messageDropped",
       "page.heldDropped",
       "page.notReached",
+      "guardian.notSent",
       "core.disabled",
       "core.unreachable",
       "core.lost",
@@ -104,8 +105,11 @@ test("every event has the level of its weight", () => {
       "shell.pinCheck",
       "shell.engineFeatures",
       "shell.accessibility",
+      "shell.engineMade",
       "window.opened",
+      "window.shown",
       "window.closed",
+      "page.loaded",
       "page.replaced",
       "page.notificationsMissed",
       "page.answerDropped",

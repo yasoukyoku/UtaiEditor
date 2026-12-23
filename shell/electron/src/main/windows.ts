@@ -3,9 +3,11 @@
 import { app, BrowserWindow } from "electron";
 import path from "node:path";
 import {
+  SHELL_READY,
   SHELL_RENDERER_GONE,
   SHELL_UI_AUDIO_EMITTED,
 } from "../../../../ui/src/generated/protocol/methods.ts";
+import type { RendererGone } from "../../../../ui/src/generated/protocol/types.ts";
 import { closedWindowFields } from "../plain/accessibility.ts";
 import type { Channel } from "../plain/channel.ts";
 import { loadPage, postText, setUpContents } from "../plain/contents.ts";
@@ -16,7 +18,7 @@ import type { Effect, Hop } from "../plain/hop.ts";
 import { english } from "../plain/log.ts";
 import { helperGone, RendererLosses, rendererUnresponsive } from "../plain/losses.ts";
 import { windowRefusal } from "../plain/pins.ts";
-import { later, log, refuse } from "./ending.ts";
+import { guardian, later, log, logStep, refuse, start } from "./ending.ts";
 
 export const CHANNEL: Channel = "utai";
 const MAIN: WindowSpec = { number: 1, kind: "main", params: "{}" };
@@ -27,15 +29,21 @@ interface View {
   readonly spec: WindowSpec;
 }
 
+/** A process of the engine ended or stopped: a line in the log, and the same for the guardian. */
+function reportGone(gone: RendererGone): void {
+  log(SHELL_RENDERER_GONE, gone);
+  guardian.tell(SHELL_RENDERER_GONE, gone);
+}
+
 /**
- * Logs the loss of a helper process, such as the GPU process. main.ts calls it before the engine is ready, and not with
- * the windows, which are made only after the pipe module was checked, so that a loss while the module is read and
- * checked is logged too.
+ * Reports the loss of a helper process, such as the GPU process. main.ts calls it before the engine is ready, and not
+ * with the windows, which are made only after the pipe module was checked, so that a loss while the module is read and
+ * checked is reported too.
  */
 export function watchHelpers(): void {
   app.on("child-process-gone", (_event, { type, reason, exitCode, serviceName, name }) => {
     const gone = helperGone(type, reason, exitCode, { serviceName, name });
-    if (gone) log(SHELL_RENDERER_GONE, gone);
+    if (gone) reportGone(gone);
   });
 }
 
@@ -56,24 +64,26 @@ export class Windows {
     app.on("window-all-closed", () => {});
   }
 
-  /** `shown` is called when the page has loaded for the first time. */
-  openMain(shown: () => void): void {
-    const { webContents } = this.#open(MAIN);
+  /** The start is over when this window is on the screen. */
+  openMain(): void {
+    const { webContents } = this.#open(MAIN, (window) => {
+      logStep("page.loaded", {}, "show");
+      window.show();
+      logStep("window.shown", {}, null);
+      guardian.tell(SHELL_READY, {});
+    });
     const failed = (_event: Electron.Event, code: number, name: string, _url: string, isMainFrame: boolean) => {
       // A page that loads itself again breaks off the load before, which is no failure.
       if (isMainFrame && name !== "ERR_ABORTED") refuse(windowRefusal(`page: ${name} (${code})`));
     };
     webContents.on("did-fail-load", failed);
-    webContents.once("did-finish-load", () => {
-      webContents.off("did-fail-load", failed);
-      shown();
-    });
+    webContents.once("did-finish-load", () => webContents.off("did-fail-load", failed));
   }
 
   /** Opens another window and gives its id. */
   openNew(shows: Pick<WindowSpec, "kind" | "params">): string {
     const spec = { ...shows, number: ++this.#opened };
-    this.#open(spec);
+    this.#open(spec, (window) => window.show());
     return windowId(spec.number);
   }
 
@@ -93,7 +103,8 @@ export class Windows {
     return undefined;
   }
 
-  #open(spec: WindowSpec): BrowserWindow {
+  /** `show` is called when the page has loaded for the first time. */
+  #open(spec: WindowSpec, show: (window: BrowserWindow) => void): BrowserWindow {
     const id = windowId(spec.number);
     const label = `${id}:1`;
     const window = new BrowserWindow({
@@ -117,8 +128,8 @@ export class Windows {
     window.on("closed", () => this.#closed(label));
     this.#connect(window, label, id);
     // Last, because it loads the first page.
-    setUpContents(window.webContents, windowAddress(spec), () => window.show(), log);
-    log("window.opened", { window: id, kind: spec.kind, engine: 1 });
+    setUpContents(window.webContents, windowAddress(spec), () => show(window), log);
+    logStep("window.opened", { window: id, kind: spec.kind, engine: 1 }, "page");
     return window;
   }
 
@@ -139,10 +150,16 @@ export class Windows {
     contents.on("render-process-gone", (_event, { reason, exitCode }) => {
       this.#act(this.#hop.rendererGone(label));
       const gone = losses.add(reason, exitCode, performance.now());
-      log(SHELL_RENDERER_GONE, gone);
-      if (gone.action === "reload") later(() => this.load(label));
+      reportGone(gone);
+      if (gone.action === "reload") {
+        later(() => this.load(label));
+      } else if (id === windowId(MAIN.number) && start.open !== null) {
+        // The main window would never come on the screen. One that is there stays, without a page, and the user can
+        // close it.
+        refuse(windowRefusal("the renderer of the first page ended again and again"));
+      }
     });
-    window.on("unresponsive", () => log(SHELL_RENDERER_GONE, rendererUnresponsive(id)));
+    window.on("unresponsive", () => reportGone(rendererUnresponsive(id)));
   }
 
   /** The other windows end with the main one. */

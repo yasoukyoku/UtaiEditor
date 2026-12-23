@@ -19,7 +19,7 @@ export interface Opening {
 /** Opens the main window, and only then lets the link say hello to core. */
 export async function open({ find, ended, openMain, startLink, refuse }: Opening): Promise<void> {
   const found = await find();
-  // The start limit can end main while the page is read; then there is no window, and core hears nothing.
+  // The loss of the guardian can end main while the page is read; then there is no window, and core hears nothing.
   if (ended()) return;
   if (!found) return refuse(windowRefusal("the pages of the UI are missing"));
   try {

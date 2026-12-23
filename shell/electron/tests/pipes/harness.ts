@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -28,7 +29,7 @@ export { sleep };
 /** The variable that names the folder of the programs; tools/ci/run_shell_electron.py sets it from --programs. */
 export const PROGRAMS = "UTAI_TEST_PROGRAMS";
 /** The pipe module as cargo names it. */
-const MODULE = "utai_pipe_node.dll";
+export const MODULE = "utai_pipe_node.dll";
 /** How long anything is waited for: far longer than it takes. */
 const LIMIT_MS = 20_000;
 /** The window and the page that the requests come from. */
@@ -121,6 +122,59 @@ export async function start(end: ReturnType<typeof atEnd>, file: string, args: r
   return { pid, lines, logged };
 }
 
+/** A line of a JSON log. */
+interface LogLine {
+  readonly evt?: string;
+  readonly f?: unknown;
+}
+
+/** The run of a guardian that supervises one child. */
+export interface Supervised {
+  readonly run: string;
+  /** The lines that this instance, or the guardian itself, has written to its log so far, in their order. */
+  logged(instance: string): LogLine[];
+}
+
+/**
+ * Starts the real guardian with a plan of this child alone (docs/dev/guardian.md), in an app root of its own. Both end
+ * with the test.
+ */
+export async function underGuardian(end: ReturnType<typeof atEnd>, child: object): Promise<Supervised> {
+  const guardian = program("UtaiEditor.exe");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "utai-pipes-"));
+  // Last, once every process has ended; Windows may hold the files a little longer.
+  end(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 }));
+  const run = newRun();
+  const logged = (instance: string) => logLines(path.join(root, "logs"), `${instance}.${run.slice(0, 8)}.`);
+  const plan = path.join(root, "plan.json");
+  fs.writeFileSync(plan, JSON.stringify({ children: [child] }));
+  // The child is in the guardian's job, which ends it with the guardian; the test checks that it is gone.
+  end(async () => {
+    const pids = logged("guardian").flatMap(({ evt, f }) => {
+      const { pid } = (f ?? {}) as { pid?: number };
+      return evt === "proc.started" && pid !== undefined ? [pid] : [];
+    });
+    const deadline = performance.now() + 10_000;
+    while (pids.some(alive) && performance.now() < deadline) await sleep(10);
+    const left = pids.filter(alive);
+    for (const pid of left) process.kill(pid);
+    assert.deepEqual(left, [], "the child outlived the guardian");
+  });
+  await start(end, guardian, ["--plan", plan, "--app-root", root, "--run-id", run]);
+  return { run, logged };
+}
+
+/** The lines of the JSON logs in this folder whose names start so, in the order of their files. */
+function logLines(folder: string, prefix: string): LogLine[] {
+  const names = fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+  const number = (name: string) => Number(name.split(".").at(-2));
+  return names
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".jsonl"))
+    .sort((a, b) => number(a) - number(b))
+    .flatMap((name) => fs.readFileSync(path.join(folder, name), "utf8").split("\n"))
+    .flatMap((text) => parsed(text) ?? []);
+}
+
 /** The fields of link.stats that the link reports, with the number of the connection. */
 export type Report = {
   readonly stats: SessionStatsResult;
@@ -178,7 +232,7 @@ export function linkTo(end: ReturnType<typeof atEnd>, run: string): Shell {
     }
   };
   const link = new Link(
-    () => pipeOpen(pipe.connect(core.run), makeSocket),
+    () => pipeOpen(pipe.connect(core.run, "core"), makeSocket),
     core.hello,
     core.run,
     clock,
@@ -225,16 +279,16 @@ export function counts({ byMethod }: SessionStatsResult): Record<string, [number
 }
 
 /** A line of a JSON log, or undefined for one that is not JSON, such as the start of a panic. */
-export function parsed(text: string): { evt?: string; f?: unknown } | undefined {
+function parsed(text: string): LogLine | undefined {
   try {
-    return JSON.parse(text) as { evt?: string; f?: unknown };
+    return JSON.parse(text) as LogLine;
   } catch {
     return undefined;
   }
 }
 
 /** Whether the process with this id still runs. */
-export function alive(pid: number): boolean {
+function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

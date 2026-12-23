@@ -454,8 +454,8 @@ objects of creators at medium or higher carry no label; the detail is then "pipe
 integrity is below this process". A sandbox at low integrity, an AppContainer
 included, cannot stand in for a server of a client outside it. A process of the
 same user at the same level, also one with a restricted token, passes both checks
-(measured for a restricted token). Shell B (docs/dev/shell-electron.md) opens the
-pipe through its Node-API module (crates/utai-pipe-node), which uses the same
+(measured for a restricted token). Shell B (docs/dev/shell-electron.md) opens its
+pipes through its Node-API module (crates/utai-pipe-node), which uses the same
 open: SECURITY_IDENTIFICATION, the owner check and the label check, with the same
 errors. Node then reads and writes the handle that the module gives it.
 
@@ -818,8 +818,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   handshake completes, a child of the role shell when it sends `shell.ready`,
   and any child once it runs if the launch plan says it does not connect. The
   plans of the application say so of the shell, so its pin checks and primary
-  window play no part there. Shell A sends `shell.ready` and shell B has no
-  guardian connection. Core reaches Ready after reading its environment,
+  window play no part there, although both shells send `shell.ready`. Core
+  reaches Ready after reading its environment,
   opening its log and creating its listener; it does not wait for the journal or
   for audio.
 - Restart: the guardian starts core again only under
@@ -862,9 +862,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,
-  "A child that hangs"). Shell A sends them too, but the plans of the
-  application say that the shell does not connect, so nobody watches it; shell B
-  sends none. Core checks no heartbeat deadline of its sessions. The guardian
+  "A child that hangs"). Both shells send them too, but the plans of the
+  application say that the shell does not connect, so nobody watches it.
+  Core checks no heartbeat deadline of its sessions. The guardian
   sends core, audio and its report process `session.shutdown`, always with the reason
   `userQuit`, when the end of the program begins (docs/dev/guardian.md, "The end of the program"),
   and no `app.prepareQuit` before it. It logs `shell.pinCheck`,

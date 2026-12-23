@@ -297,8 +297,8 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    same without hello and with clock sync. Guardian and core-audio keep the
    harness's requirements (ADR-0003), but the guardian needs no `diag.kill` from
    the test: the goodbye of the shell ends the run. The final check of an
-   application run with shell A also expects the guardian's end of its link: hello,
-   heartbeats, the pin check, readiness and the goodbye. Shell B has no such link.
+   application run also expects the guardian's end of its link to the shell:
+   hello, heartbeats, the pin check, readiness and the goodbye.
 5. A successful leaking control must yield exactly one `LINK_CEILING` for
    `transport.stateChanged` at core's audio, test and shell ends, shell's core
    end, and shell's page end. Budgets on those links may also fail. Missing,

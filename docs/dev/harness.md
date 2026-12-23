@@ -227,8 +227,8 @@ its prefix, both marks, quotes and comma, and the allowance of two paths for
 not under the media folder of the allowance, and a line that is no UTF-8 or that
 JSON escapes can be longer, so an ordinary run should measure them.
 
-Shell A has a link to the guardian, shell B has none, so no run requires the
-guardian's report of it. If there is one, it may carry the hello, the heartbeats
+The harness requires no report of the guardian on its link to a shell; the
+[drill kit](drill-kit.md) does. If there is one, it may carry the hello, the heartbeats
 and the goodbye of the shell and its four reports: `shell.ready`,
 `shell.pinCheck` with six paths, `shell.refused` with one and
 `shell.rendererGone`. Their ceilings of 2048 bytes and the allowance for the paths

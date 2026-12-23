@@ -206,10 +206,6 @@ class Run:
     def count(self, event, **fields):
         return sum(matches(line, event, fields) for line in list(self.lines))
 
-    def where(self, event, **fields):
-        """The place of the first line of an event with these fields among all lines; None if there is none."""
-        return next((index for index, line in enumerate(list(self.lines)) if matches(line, event, fields)), None)
-
     def helper(self, kind):
         return next((pid for line, pid in children(self.process.pid).items() if f'--type={kind}' in line), None)
 
@@ -338,9 +334,14 @@ class WindowChecks(Checks):
                       run.wait('core.disabled') and run.saw('clock true'))
             self.case('a window is visible and has our title', run,
                       [(kind, title) for kind, title, _ in run.shown()] == [('Chrome_WidgetWin_1', TITLE)])
-            self.case('the first lines', run, [line['evt'] for line in run.lines[:6]]
-                      == ['shell.policies', 'shell.pinCheck', 'shell.engineFeatures', 'shell.accessibility',
-                          'core.disabled', 'window.opened'])
+            self.case('the first lines', run, [line['evt'] for line in run.lines[:7]]
+                      == ['shell.policies', 'shell.pinCheck', 'shell.engineFeatures', 'shell.engineMade',
+                          'shell.accessibility', 'core.disabled', 'window.opened'])
+            run.wait('window.shown')
+            steps = [(line['evt'], line['f']['sinceFirstLineMs']) for line in run.lines if 'sinceFirstLineMs' in line['f']]
+            times = [time for _, time in steps]
+            self.case('the steps of the start have their times', run, [event for event, _ in steps]
+                      == ['shell.engineMade', 'window.opened', 'page.loaded', 'window.shown'] and times == sorted(times))
             # The features of the basic tree, as the engine reports them at the start; the platform may have turned on
             # more. Whether a page's tree is there is for a client of UI Automation or MSAA to find.
             basic = {'nativeAPIs', 'webContents'}
@@ -492,6 +493,20 @@ say(`load ${times}`);
             print(f'  a reload took at most {max(reloads):.2f} s; after the fourth loss, within {waited:.1f} s: '
                   f'{len(started)} new renderers')
             self.case('a fourth time it does not', run, gone and not loaded and not started)
+        # The script never ends, so the page never loads, and the window never comes on the screen.
+        with Run(self, self.shell, 'for (;;);\n') as run:
+            seen = set()
+            for times in (1, 2, 3, 4):
+                until = time.monotonic() + LIMIT
+                while not run.helpers('renderer') - seen and time.monotonic() < until:
+                    time.sleep(0.05)
+                seen |= run.helpers('renderer')
+                run.end_helper('renderer')
+                run.wait('shell.rendererGone', times)
+            code, _ = run.ended()
+            failed = run.wait('shell.failed', limit=0, step='page')
+            self.case('lost as often before the first page has loaded, it ends the shell', run, code == 1 and failed
+                      and run.failure() == 'the renderer of the first page ended again and again')
         # A new word on each tick, since the shell tells each name of a page once, and at most 32 of them.
         page = """say("there");
 let ticks = 0;
@@ -499,16 +514,16 @@ const ticking = setInterval(async () => {
   const tick = ++ticks;
   if (tick === 30) clearInterval(ticking);
   say(`tick ${tick} ${await clock()}`);
-}, 100);
+}, 1000);
 """
         with Run(self, self.shell, page) as run:
             run.saw('there')
             run.end_helper('gpu-process')
             gone = run.wait('shell.rendererGone', kind='gpuProcessExited', action='none')
-            # The page's last tick comes after the line of the lost process. A page loaded again until then would have
-            # said its first words once more, after a page.replaced line.
-            went_on = gone and run.saw('tick 30 true') and (run.where('page.messageDropped', **told('tick 30 true'))
-                                                            > run.where('shell.rendererGone', kind='gpuProcessExited'))
+            # The page ticks for much longer than the line of the lost process takes, so its next tick is one after that.
+            # A page loaded again until then would have said its first words once more, after a page.replaced line.
+            ticks = sum(run.count('page.messageDropped', **told(f'tick {tick} true')) for tick in range(1, 31))
+            went_on = gone and run.saw(f'tick {ticks + 1} true')
             self.case('the GPU process ended: a line, and the page goes on', run, went_on
                       and run.count('page.replaced') == 0 and run.count('page.messageDropped', **told('there')) == 1)
             # Electron gives every helper the name of its service; main passes it on, and a name only when there is one.

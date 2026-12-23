@@ -109,7 +109,7 @@ for (const [options, code, reported] of REFUSED) {
     // A page's request is not held for a link that will meet the same cause again.
     shell.ask(ASKED, TRANSPORT_COMMAND, PLAY);
     const answer = shell.answers.get(ASKED);
-    assert.ok(answer?.kind === "error", JSON.stringify(answer));
+    assert.ok(answer?.kind === "error", JSON.stringify([shell.heard, shell.events]));
     assert.equal(answer.error.data.code, code);
     // A cause that was not permanent would bring the next attempt after 100 ms; a permanent one after 5 s.
     await sleep(1000);

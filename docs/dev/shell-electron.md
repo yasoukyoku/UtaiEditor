@@ -8,15 +8,16 @@ what differs from shell A; everything that it does not mention is as `docs/dev/s
 
 | Folder | Task |
 | --- | --- |
-| `src/plain` | Everything that decides something: frames, messages, the connection to core and the link, what the pipe module's answer gives the link (`pipeOpen.ts`), the relay between pages and core, the pages of a window, the checks of the start, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
-| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers, the accessibility call), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages and the link) |
+| `src/plain` | Everything that decides something: frames, messages, a connection, the link to core and the one to the guardian (`guardian.ts`), what the pipe module's answer gives a link (`pipeOpen.ts`), the relay between pages and core, the pages of a window, the checks of the start and its steps, the order of the end, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
+| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners, the log, the link to the guardian and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers, the accessibility call), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages and the link to core) |
 | `src/preload.ts` | Gives a page one object, `utaiShell`, with `send` and `receive`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
 | `scripts/pack.js` | The steps of the assembly that need Node: the archive with `native.json`, its integrity entry, the resources and the fuses |
 
 The Node-API module of shell B is the Rust crate `crates/utai-pipe-node`, which Cargo builds as `utai_pipe_node.dll`.
 The assembly puts it beside the archive as `resources/utai-pipe.node`, and `native.json` in the archive holds its
-SHA-256. Main opens core's pipe through it: the module opens the pipe with the checks of `utai_ipc::pipe` and gives the
-handle to the program's C runtime, and a `net.Socket` of that descriptor does all reading and writing.
+SHA-256. Main opens the pipes of core and of the guardian through it: the module opens the pipe with the checks of
+`utai_ipc::pipe` and gives the handle to the program's C runtime, and a `net.Socket` of that descriptor does all reading
+and writing.
 
 Lint keeps the split: an import of `electron` in `src/plain` is an error, and so are `fs`, `original-fs`,
 `child_process`, `autoUpdater` and `setAudioMuted` with anything but `true` anywhere in `src`. Native code is an error
@@ -34,10 +35,6 @@ The guardian starts `app/<version>/electron/utai-ui.exe`, Electron renamed, whos
 `resources/utai-pipe.node`. `ui/` lies next to `electron/`, as for shell A. The variables are those of shell A; the
 guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not read. The plan sets `stdout` to
 `jsonLines` for this child (`docs/dev/guardian.md`).
-
-Shell B has no link to the guardian and does not read `UTAI_PIPE_GUARDIAN`. So nothing of the section "Guardian" of
-`docs/dev/shell.md` holds for it: it sends no heartbeat, never says that it is ready, reports neither its pin check nor a
-lost process, gives no reason and no goodbye when it ends, and does not notice the end of the guardian.
 
 - **Variables that move the engine** are removed by the guardian for every child and refused in a plan; shell B refuses
   to start if one is still there: `ELECTRON_*`, `NODE_*`, `CHROME_*`, `GOOGLE_*`, `BREAKPAD_DUMP_LOCATION`,
@@ -61,20 +58,22 @@ lost process, gives no reason and no goodbye when it ends, and does not notice t
   whose renderer was lost first, close to the other's loss, reloaded a page that worked and talked to main, but UI
   Automation found only empty panes in it, the covered window and the one above alike. A second shell on the same data
   folder ends with code 1. The main window opens once `index.html` could be read; the link to core starts after its
-  `window.opened`. The start has 30 s (`READINESS_TIMEOUT_MS`) until the first page has loaded.
-- **The pipe module**: once the engine is ready, on every start, also one without a link to core, and before the pages
-  are looked for, `src/main/native.ts` reads `native.json` from the archive and `resources/utai-pipe.node` with
-  `net.fetch`, as the engine reads the pages, and loads the module with `process.dlopen` only when its SHA-256 is the
-  one in `native.json`; it must then have `connect` and `processStartTime`. Anything else, a file that is missing or
-  cannot be read, another hash, a module that does not load or lacks a function, is a pin refusal of the check `module`,
-  whose detail names `resources/utai-pipe.node` and no path of the machine. A module that does not load is named only as
-  `Error ERR_DLOPEN_FAILED`: the log keeps no text of the system, and Node gives no number. To see why, load the same
-  file with `process.dlopen` in plain Node and run `tools/ci/check_crt_imports.py` on it. There is no other way to
-  core's pipe. The windows and the link are made only after the check, so nothing uses the module before it, and a
-  refused module opens no window; the loss of a helper process is logged from before the engine is ready, during the
-  check as well. The hello's `processStartTime` is the module's `processStartTime()`, the exact FILETIME, as shell A
-  sends it.
-- **Accessibility**: after the module's check, and before the first window opens, the shell turns on the engine's
+  `window.opened`. The shell sets no limit of its own to its start, whatever it takes.
+- **The pipe module**: once the engine is ready, on every start, also one without a link, and before the pages are looked
+  for, the shell reads `native.json` from the archive and `resources/utai-pipe.node` with `net.fetch`, as the engine
+  reads the pages, and loads the module with `process.dlopen` only when its SHA-256 is the one in `native.json`; it must
+  then have `connect` and `processStartTime`. Another hash, a `native.json` without one and a module that lacks a function
+  are a pin refusal of the check `module`. A file that cannot be read, also because it is missing, and a module that does
+  not load although its hash is right were not found wrong, so the shell ends with code 1 and another start may work. In
+  both cases the detail names `resources/utai-pipe.node` and no path of the machine. A module that does not load is named
+  only as `Error ERR_DLOPEN_FAILED`: the log keeps no text of the system, and Node gives no number. To see why, load the
+  same file with `process.dlopen` in plain Node and run `tools/ci/check_crt_imports.py` on it. There is no other way to a
+  pipe. The windows and the links are made only after the check, so nothing uses the module before it, and a refused
+  module opens no window; the loss of a helper process is logged from before the engine is ready, during the check as
+  well. The hello's `processStartTime` is the module's `processStartTime()`, the exact FILETIME, as shell A sends it.
+- **The guardian**: the shell connects to it after the module's check, and waits for its answer before it looks for the
+  pages (see "The guardian" below).
+- **Accessibility**: once the guardian has answered, and before the first window opens, the shell turns on the engine's
   accessibility features `nativeAPIs` and `webContents` with `app.setAccessibilitySupportFeatures` and logs
   `shell.accessibility` with what the engine then has on (`src/plain/accessibility.ts`). Without the call the engine
   builds a page's tree only when the platform asks for it: a UI Automation property read (Name, AutomationId),
@@ -93,15 +92,29 @@ lost process, gives no reason and no goodbye when it ends, and does not notice t
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
 | `0` | The main window was closed | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed` |
-| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, the start limit, a second shell, a preload that throws | `shell.failed`, `link.stats` |
+| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a second shell, a preload that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
 | `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
 | `9` | Node refused a variable before our script ran | stderr only |
 | a status code | A missing library, a changed archive (`0x80000003`), a GPU that fails in every mode, a crash | stderr, and a dump after a crash |
 
 `link.stats` stands there only if a connection was up. A missing program is the guardian's `PROC_START_FAILED`, so
-`0x20550002` never occurs. Exit code 1 after an uncaught error is new: shell A's panic hook sets none. Shell A ends with
-`1` when a check cannot read a fact; here a pipe module that cannot be read is a refusal, `0x20550001`, like a wrong one.
+`0x20550002` never occurs. Exit code 1 after an uncaught error is shell B's own: shell A's panic hook sets none.
+
+## The guardian
+
+The section "Guardian" of `docs/dev/shell.md` holds, with the same messages, times and exit codes, and with these
+differences:
+
+- The link needs the pipe module, so the shell connects only after the module's check. What it reports before, its pin
+  check and the loss of a helper process, waits and goes out first. A start that ends before the link is up tells the
+  guardian nothing but its exit code: so it is with every refusal of a variable, an argument, the version, the data folder
+  or the module. Shell B therefore never sends `shell.refused`.
+- The heartbeats come from `setInterval` of main, whose thread serves the windows. Node's timers and Electron's windows
+  share that thread, so a heartbeat says that both run.
+- At the end the last words are the last step, after the lines of the log and the link to core, and the process ends
+  once they have left, or after 1 s. That limit does not use the code of the link, so a fault in it cannot keep the
+  process alive either.
 
 ## The log
 
@@ -116,14 +129,16 @@ end arrives; the price is that main waits when the guardian does not read.
   window, and lists in `features` the accessibility features that the engine has on after the shell's call, in
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
-  `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Seventeen of shell A's events do
+  `shell.engineMade`, `shell.accessibility`, `core.disabled` and `window.opened`.
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Thirteen of shell A's events do
   not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `page.batchesLost`, `relay.missing`,
   `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, `crash.capture`, `crash.channelFailed`,
-  `crash.panicDump`, `shell.engineMade`, `page.loaded`, `window.shown`, `page.notLoaded`, `page.fileNotRead` and
-  `guardian.notSent`. Electron itself closes a window whose page calls `window.close()`. The three `crash.*` events belong
-  to the crash client of our Rust programs, which this shell does not have; Electron has a crash reporter of its own.
-- The start has no steps: no line has `sinceFirstLineMs`, and `shell.failed` has no `step`.
+  `crash.panicDump`, `page.notLoaded` and `page.fileNotRead`. Electron itself closes a window whose page calls
+  `window.close()`. The three `crash.*` events belong to the crash client of our Rust programs, which this shell does not
+  have; Electron has a crash reporter of its own.
+- The steps of the start are those of shell A. `shell.engineMade` comes when Electron says that it is ready, which is
+  after `shell.pinCheck`, because the pin needs no running engine. The step `window` therefore holds the check of the pipe
+  module, the connection to the guardian and the look for the pages.
 - `core.linkFailed` (error) says that the link's own code threw: the connection, its frames and messages, and the
   link, run from the stream's events, the callbacks of its writes, its timers, each attempt with the pipe module's open,
   and the calls with which the relay sends to core. Besides `message` it has `location`, the file, line and column
@@ -237,7 +252,8 @@ and core ([ci.md](ci.md)), and the assembly and the refused starts take the modu
 
 The pipe tests (`tests/pipes`) run the link to core and the relay of `src/plain`, wired as `src/main/messages.ts` wires
 them, over real pipes, in plain Node and with real time: with `stand-in-core` and its options, and with the real core
-that the real guardian starts. They open each pipe through the module `utai_pipe_node.dll` of the same folder, which
+that the real guardian starts. In one of them the real guardian starts a program that has only the link to the guardian,
+as its shell. They open each pipe through the module `utai_pipe_node.dll` of the same folder, which
 `tests/pipes/native.ts` loads without a hash. In the copy of the package, `npm run test:pipes` runs them with the folder
 of the programs in `UTAI_TEST_PROGRAMS`; without it each test fails at once.
 
@@ -268,7 +284,6 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   server can impersonate the shell only at identification level. A process of the same user at the same label still
   passes, as it does for shell A. `native.json` catches a wrong or damaged module, not someone who can write the
   program's folder: such a person can change the archive and the program as well.
-- Main has no watch over itself: the start limit is a timer of the thread that may hang.
 - Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
   the shell again.
 - It does not end as shell A does on a fault in a call with which the relay sends to core: here such a fault fails
