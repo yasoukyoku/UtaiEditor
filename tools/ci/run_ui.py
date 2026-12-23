@@ -5,7 +5,9 @@ into WORK/tree; installs the locked packages there with lifecycle scripts disabl
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
 the whole output for media, rule 10), the CSP check of the built pages, the builds of the slice, log, clock and lyric
 test pages into WORK/slice-page, WORK/log-page, WORK/clock-page and WORK/lyric-page with their CSP checks, the lint
-controls, the tripwire tests, the bridge tests and the tests of the slice, clock and lyric test pages.
+controls, the tripwire tests, the bridge tests and the tests of the slice, clock and lyric test pages. The test fixture
+of the shell gates gets ESLint, the type check, a build into WORK/gates-page and the CSP check too, and
+check_test_fixture.py must find it there and must not find it in WORK/dist.
 Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it. A step
 that does not end within its time limit is ended with all its processes and counts as failed.
 
@@ -27,6 +29,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import CouldNotRun, Report, files, parser, read, run
+from check_test_fixture import FIXTURE
 
 MARKER = '.utai-ui-work'
 # Characters that cmd.exe interprets in an unquoted argument.
@@ -36,10 +39,10 @@ STAMP = 'node_modules.stamp'
 STEP_LIMIT = 900
 # What the UI checks read, as the starts of paths. Outside ui/: the design kit is linted with the UI style sheets, the
 # lint controls compare the rule lists of the documentation with the implementation, the bridge tests and those of the
-# clock test page read vectors that the Rust writer produced, and the slice test page and its tests read the texts for
-# users.
+# clock test page read vectors that the Rust writer produced, the slice test page and its tests read the texts for
+# users, and the test fixture of the shell gates uses the UI's configuration and its lyric test page.
 INPUTS = ('ui/', 'docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version', 'protocol/vectors/clock-',
-          'protocol/vectors/pattern.', 'locales/')
+          'protocol/vectors/pattern.', 'locales/', FIXTURE)
 # What node --test prints at its end; its lines start with a symbol. It exits 0 when it finds no test file.
 NODE_TESTS = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
 
@@ -211,8 +214,9 @@ def main():
     log_page = work / 'log-page'
     clock_page = work / 'clock-page'
     lyric_page = work / 'lyric-page'
+    gates_page = work / 'gates-page'
     controls = work / 'controls'
-    for folder in (dist, slice_page, log_page, clock_page, lyric_page, controls):
+    for folder in (dist, slice_page, log_page, clock_page, lyric_page, gates_page, controls):
         clear(folder)
     # Each step passes only on exit status 0, and the steps whose tools can exit 0 without checking anything (a test
     # runner that finds no test file, a controls run that loads no case) must also print what they checked. ESLint,
@@ -220,20 +224,28 @@ def main():
     # that every source file and page gets the UI rules. The build and the controls take a path and run with node
     # directly, not through npm.cmd and cmd.exe; they run the same commands as the package's build and lint:controls
     # scripts.
-    vite = str(ui / 'node_modules' / 'vite' / 'bin' / 'vite.js')
-    csp_check = str(Path(__file__).resolve().parent / 'check_ui_csp.py')
+    modules = ui / 'node_modules'
+    vite = str(modules / 'vite' / 'bin' / 'vite.js')
+
+    def python_check(script, option, tree):
+        return [sys.executable, '-I', '-B', str(Path(__file__).resolve().parent / script), '--root', str(root), option,
+                str(tree)]
 
     def csp(tree):
-        return [sys.executable, '-I', '-B', csp_check, '--root', str(root), '--tree', str(tree)]
+        return python_check('check_ui_csp.py', '--tree', tree)
 
     csp_seen = (r'^ui-csp: checked [1-9]\d* pages in the build output$',)
-    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page, 'UI_CLOCK_CSP': clock_page,
-               'UI_LYRIC_CSP': lyric_page}
+    outputs = {'UI_DIST_CSP': dist, 'UI_DIST_FIXTURE': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page,
+               'UI_CLOCK_CSP': clock_page, 'UI_LYRIC_CSP': lyric_page, 'UI_FIXTURE_CSP': gates_page,
+               'UI_FIXTURE_CONTROL': gates_page}
 
-    def test_page(name, out):
+    def test_page(folder, out):
         # A test page takes the place of the UI's pages in a test, so it is built like them, as its own root.
-        return [node, vite, 'build', f'test-pages/{name}', '--config', 'vite.config.ts', '--outDir', str(out),
-                '--emptyOutDir']
+        return [node, vite, 'build', folder, '--config', 'vite.config.ts', '--outDir', str(out), '--emptyOutDir']
+
+    # The test fixture of the shell gates lies outside the package, whose scripts may not name it
+    # (check_test_fixture.py), so its lint and its type check are steps of their own.
+    fixture = f'../{FIXTURE}'
 
     steps = [
         ('UI_ESLINT', 'ESLint', [npm, 'run', 'lint'], ()),
@@ -241,14 +253,25 @@ def main():
         ('UI_TYPECHECK', 'type check', [npm, 'run', 'typecheck'], ()),
         ('UI_BUILD', 'build', [node, vite, 'build', '--outDir', str(dist), '--emptyOutDir'], (r'built in ',)),
         ('UI_DIST_CSP', 'CSP of the built pages', csp(dist), csp_seen),
-        ('UI_SLICE_BUILD', 'build of the slice test page', test_page('slice', slice_page), (r'built in ',)),
+        ('UI_DIST_FIXTURE', 'no test fixture in the built pages', python_check('check_test_fixture.py', '--tree', dist),
+         (r'^test-fixture: checked [1-9]\d* files of the output$',)),
+        ('UI_SLICE_BUILD', 'build of the slice test page', test_page('test-pages/slice', slice_page), (r'built in ',)),
         ('UI_SLICE_CSP', 'CSP of the slice test page', csp(slice_page), csp_seen),
-        ('UI_LOG_BUILD', 'build of the log test page', test_page('log', log_page), (r'built in ',)),
+        ('UI_LOG_BUILD', 'build of the log test page', test_page('test-pages/log', log_page), (r'built in ',)),
         ('UI_LOG_CSP', 'CSP of the log test page', csp(log_page), csp_seen),
-        ('UI_CLOCK_BUILD', 'build of the clock test page', test_page('clock', clock_page), (r'built in ',)),
+        ('UI_CLOCK_BUILD', 'build of the clock test page', test_page('test-pages/clock', clock_page), (r'built in ',)),
         ('UI_CLOCK_CSP', 'CSP of the clock test page', csp(clock_page), csp_seen),
-        ('UI_LYRIC_BUILD', 'build of the lyric test page', test_page('lyric', lyric_page), (r'built in ',)),
+        ('UI_LYRIC_BUILD', 'build of the lyric test page', test_page('test-pages/lyric', lyric_page), (r'built in ',)),
         ('UI_LYRIC_CSP', 'CSP of the lyric test page', csp(lyric_page), csp_seen),
+        ('UI_FIXTURE_ESLINT', 'ESLint of the test fixture',
+         [node, str(modules / 'eslint' / 'bin' / 'eslint.js'), '--max-warnings', '0', fixture], ()),
+        ('UI_FIXTURE_TYPECHECK', 'type check of the test fixture',
+         [node, str(modules / 'typescript' / 'bin' / 'tsc'), '-p', fixture], ()),
+        ('UI_FIXTURE_BUILD', 'build of the test fixture', test_page(fixture, gates_page), (r'built in ',)),
+        ('UI_FIXTURE_CSP', 'CSP of the test fixture', csp(gates_page), csp_seen),
+        ('UI_FIXTURE_CONTROL', 'the check finds the test fixture in its own build',
+         python_check('check_test_fixture.py', '--control', gates_page),
+         (r'^test-fixture: found the marker in [1-9]\d* files of the fixture$',)),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], NODE_TESTS),

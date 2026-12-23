@@ -34,6 +34,7 @@ def jobs(root, notices_out, revision, history_range=None):
         ('ui-tokens', ['gen_ui_tokens.py', '--check']),
         ('ui-csp', ['check_ui_csp.py']),
         ('ui-tripwire', ['check_ui_tripwire.py']),
+        ('test-fixture', ['check_test_fixture.py']),
         ('realtime', ['check_realtime.py']),
         ('process-end', ['check_process_end.py']),
         ('tests', ['run_tests.py']),

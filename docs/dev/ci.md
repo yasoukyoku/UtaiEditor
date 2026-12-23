@@ -60,7 +60,8 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
 | `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.12 |
 | `gen_ui_tokens.py --check` | `ui/src/generated/tokens.css` equals the output of the design kit's own variable generator for the current tokens | ADR-0016 item 2; ADR-0023 item 3 |
-| `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside their top-level `tests` folders, or every page of a build output, carries the Content Security Policy of UI lint rule 9 as a direct child of `<head>`, before anything that ends the head and before any script, style or link, with only the directives of that policy; a page that the parser cannot read as browsers do (tags in svg or math content, CDATA) fails | UI audio lint rule 9; ADR-0015 items 12, 13 |
+| `check_test_fixture.py [--tree DIR]` | The test fixture of the shell gates, a page that makes a sound on purpose, stays out of the product: no file outside `docs/`, `tools/ci/` and `tools/drill-kit/` names it, no file below `ui/`, `shell/` or `crates/` names the drill kit (its document `drill-kit.md` excepted), and the drill kit has no second page. With `--tree`, no file of a built UI or an app root holds the marker `utai-test-fixture`, as UTF-8 or UTF-16, and none has the name of the fixture; compressed files are not unpacked. `run_ui.py` runs `--tree` on the built UI. Nothing in the repository makes a release yet; what does must run `--tree` on the finished app root before it packs it. `--control DIR` must find the marker in the page and in a script of the fixture's own build | ADR-0015 item 11 gate 11; ADR-0023 item 3 |
+| `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside their top-level `tests` folders and every page of the drill kit, or every page of a build output, carries the Content Security Policy of UI lint rule 9 as a direct child of `<head>`, before anything that ends the head and before any script, style or link, with only the directives of that policy; a page that the parser cannot read as browsers do (tags in svg or math content, CDATA) fails | UI audio lint rule 9; ADR-0015 items 12, 13 |
 | `check_ui_tripwire.py` | The first statement of every module entry of a UI page and of every worker imports the tripwire module, and no entry uses `import.meta`; classic scripts, worker paths that do not resolve to exactly one file, and pages that the parser cannot read as browsers do fail here. Other ways of starting a worker are rejected by `utai/worker-form` in `run_ui.py` | UI audio lint rule 11 |
 | `check_crt_imports.py --programs DIR [FILE...]` | The shipped Rust programs of a cargo build, named as in `tools/dev/app_root.py`, and any named file import and delay-load no DLL of the Visual C++ runtime (`CRT_IMPORT`, `CRT_DELAY_IMPORT`). It needs built programs, so `run_all.py` does not run it and CI runs it in a step of its own (see "C runtime imports" below) | ADR-0025 |
 | `check_outside_writes.py --inside DIR -- COMMAND ...` | The command writes nothing outside the given folders: no file, folder or registry key of the user is new, gone or changed (`OUTSIDE_WRITE`), apart from the noise of the machine and the reviewed list. It runs a program, so `run_all.py` does not run it (see "Writes outside the app root" below) | ADR-0014 items 5, 18a, 19, 19a |
@@ -115,8 +116,8 @@ Node.js 26.14.0 (the version in `.node-version`) and the packages of
 python -I -B tools/ci/run_ui.py --work <folder outside the repository>
 ```
 
-It copies the tracked files of `ui/` and `locales/`, the clock and pattern vectors of `protocol/vectors/`,
-`docs/design/mockups/kit.css`, `docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
+It copies the tracked files of `ui/`, `locales/` and `tools/drill-kit/pages/gates/`, the clock and pattern vectors of
+`protocol/vectors/`, `docs/design/mockups/kit.css`, `docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
 with `npm ci --ignore-scripts` (add `--offline` to use only the npm cache), and
 then runs, continuing after a failure so that one run lists every problem:
 
@@ -154,7 +155,7 @@ then runs, continuing after a failure so that one run lists every problem:
 3. the type check of the sources, the build configuration and the Node tests;
 4. the production build into `<folder>/dist`, whose last step scans the whole
    output folder for media files and audio or video `data:` URLs (rule 10);
-5. `check_ui_csp.py --tree` on the built pages;
+5. `check_ui_csp.py --tree` and `check_test_fixture.py --tree` on the built pages;
 6. the build of the slice test page (`ui/test-pages/slice`) into `<folder>/slice-page`, and
    `check_ui_csp.py --tree` on it;
 7. the build of the log test page (`ui/test-pages/log`) into `<folder>/log-page`, and
@@ -163,16 +164,19 @@ then runs, continuing after a failure so that one run lists every problem:
    `check_ui_csp.py --tree` on it;
 9. the build of the lyric test page (`ui/test-pages/lyric`) into `<folder>/lyric-page`, and
    `check_ui_csp.py --tree` on it;
-10. the lint controls (`ui/scripts/check-lint-controls.js`);
-11. the tripwire tests (`node --test`);
-12. the bridge tests (`node --test`), which read the clock vectors of
+10. ESLint and the type check over the test fixture of the shell gates (`tools/drill-kit/pages/gates`, see
+   [ui-audio-lint.md](ui-audio-lint.md#the-test-fixture-of-the-shell-gates)), its build into `<folder>/gates-page`,
+   `check_ui_csp.py --tree` on it, and `check_test_fixture.py --control` on it, which must find the fixture there;
+11. the lint controls (`ui/scripts/check-lint-controls.js`);
+12. the tripwire tests (`node --test`);
+13. the bridge tests (`node --test`), which read the clock vectors of
     `protocol/vectors/`, and test the reading of the log page against a fake core;
-13. the tests of the slice test page (`node --test`), which read the texts of
+14. the tests of the slice test page (`node --test`), which read the texts of
     `locales/`;
-14. the tests of the clock test page (`node --test`), which read the pattern vectors
+15. the tests of the clock test page (`node --test`), which read the pattern vectors
     of `protocol/vectors/`;
-15. the tests of the lyric test page and of the key handler that it uses (`node --test`);
-16. the lint controls once more with a scratch folder inside the package, which
+16. the tests of the lyric test page and of the key handler that it uses (`node --test`);
+17. the lint controls once more with a scratch folder inside the package, which
     they must refuse before writing anything.
 
 A step that does not end within 15 minutes is ended with everything it started and counts as failed.
@@ -188,9 +192,10 @@ the controls take a path argument, so they run with `node` directly instead of t
 npm's `.cmd` launcher, whose `cmd.exe` would rewrite characters such as `&`
 and `%`; a work path holding such a character is refused.
 
-The Python checks of the UI (`gen_ui_tokens.py --check`, `check_ui_csp.py`
-and `check_ui_tripwire.py`) need no Node.js and run in `run_all.py`;
-`run_ui.py` runs `check_ui_csp.py --tree` again on the build output.
+The Python checks of the UI (`gen_ui_tokens.py --check`, `check_ui_csp.py`,
+`check_ui_tripwire.py` and `check_test_fixture.py`) need no Node.js and run in
+`run_all.py`; `run_ui.py` runs `check_ui_csp.py` and `check_test_fixture.py`
+again on the build output.
 
 The lists of the ESLint and Stylelint rules live in `ui/lint/`, one source
 each: `media-globals.json` (rule 1, also guarded by the runtime tripwire),
@@ -204,9 +209,11 @@ the local rules. The package bans of rule 7 are in `check_locks.py` (npm) and
 `deny.toml` (Cargo). Each kind of selector check is its
 own local rule (`utai/syntax-*`), because a later ESLint configuration object
 replaces a rule's options instead of merging them; a group of files can then
-switch one kind off without dropping the others. Exemptions are named lists in
-`rules.js`, empty until the module they name exists, except the control kit
-folder for form controls. Shell rules (rule 8's beep, `setAudioMuted` and
+switch one kind off without dropping the others. Exemptions of the package are
+named lists in `rules.js`, empty until the module they name exists; those for
+form controls name the control kit folder and the test pages. The test fixture
+of the shell gates, outside the package, has its exemptions in comments and in
+its own `eslint.config.js`. Shell rules (rule 8's beep, `setAudioMuted` and
 `child_process` bans) apply under any `shell/` folder; the notification rules
 of rule 8 apply to all UI code. The Electron shell has a configuration of its
 own from the same lists (next section).
