@@ -14,6 +14,7 @@
     "test:tripwire": "node --test --test-timeout=60000 \"tests/tripwire/*.test.ts\"",
     "test:bridge": "node --test --test-timeout=60000 \"tests/bridge/*.test.ts\"",
     "test:slice": "node --test --test-timeout=60000 \"tests/slice/*.test.ts\"",
+    "test:clock": "node --test --test-timeout=60000 \"tests/clock/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",
     "build": "vite build",
     "dev": "vite"

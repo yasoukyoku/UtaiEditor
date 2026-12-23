@@ -162,7 +162,8 @@ python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNT
 opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). Only that choice and what the page
 says about the settings are translated; the rest of the page is English. `WORK/log-page` gives the log test page
 (`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start
-([logs.md](logs.md#reading)); it is English. Then start everything with
+([logs.md](logs.md#reading)); it is English. `WORK/clock-page` gives the [clock test page](#the-clock-test-page). Then start
+everything with
 `ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to `ROOT/logs/`. Closing the window ends only the
 shell so far: the guardian, core and audio stay until the guardian is ended, which ends them too. The shell can also be
 started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables above. Start the root once through the guardian
@@ -178,6 +179,41 @@ of that run, answers play, stop and export as the slice page expects, gives no v
 other request. Start it first and give the shell the same `UTAI_RUN_ID`. It never sends `engine.status`, so a page that
 had asked for the settings in vain before it started keeps its message. Its options `--answer-delay-ms`,
 `--close-after-ms`, `--role` and `--major` make it slow, drop the connection, or announce a peer that the shell refuses.
+
+## The clock test page
+
+`ui/test-pages/clock` shows how the clock record ([protocol.md](protocol.md)) reaches a window, for a person and for UI
+Automation. No shell hands the record over yet, so its sources stay empty.
+
+Each button has its answer beside it, in the element `<button>-answer`: `none` before the first press, then
+`<number of the press>: ` and `waiting`, the answer, or `failed: ` with the error. The numbers begin at 1 again when the
+page is loaded again.
+
+| Button | Does and answers |
+| --- | --- |
+| `open-window` | Opens a window of the page: its id |
+| `map` | Asks the shell to let the writer map the shared buffer (`diag.clockMapping`): the result as JSON |
+| `channel` | Opens a Tauri channel for the records (`diag.clockChannel`): the result as JSON |
+| `stress-copy` | For 30 s compares what the window gets with the pattern whose number is its `epoch`: in shell A the first 128 bytes of the buffer, read again and again; in shell B each message that is an `ArrayBuffer` of 128 bytes. The answer has `attempts`, `accepted`, `different` (accepted records with another number than the one before), `badSequence`, `badChecksum`, `badOther` (a wrong magic, version, size or reserved field), and `misfits` (accepted records with a field that the pattern does not have) |
+| `stress-mapped` | The same for the record that the writer itself keeps in the bytes 128 to 255 of the buffer; the number of its pattern is its sequence number |
+| `read` | The record and the counter of the page at the press: `anchorTimelineFrame`, `anchorQpc`, `qpcFrequency`, `rate`, `counter`, `playhead`, and `roundTripUs` of the page's clock mapping |
+| `release` | Releases the shared buffer |
+| `write-byte` | Writes into the shared buffer the byte that is there already. The buffer is read-only for the page, so this should end the renderer; `written` means that it was not |
+| `reload` | Loads the page again |
+
+No shell has the two methods of `map` and `channel`, so both answers are `IPC_METHOD_NOT_FOUND`.
+
+The readings `clock-*` are those of the window's own reader, `mapped-*` those of the writer's record in the buffer, and
+`channel-*` those of the channel. Each has `records`, `last` (sequence and epoch), `steps-back`, the counts of the reader
+(`reads`, `retries`, `bad-sequence`, `bad-checksum`, `kept`, `last-good-age`) and `values`: the type and the length of the
+shared buffer, which is 0 after its release, or of each kind of message with their number. The reader never goes back
+within an epoch, so `steps-back` comes from a look of the page's own at what it was given. The page also shows `window`,
+`sync`, `visibility`, `visibility-changes`, `frames`, and `gone`: the windows whose page said through a `BroadcastChannel`
+that it goes away, which nothing promises.
+
+In shell A the page looks at the shared buffer once per animation frame. A step back that ends before the next frame is
+not seen, and a hidden window gets no frames: `clock-*` and `mapped-*` then stand still, except `last-good-age`. The
+button `read` is one more read of the buffer, so its answer can be from a newer record than `clock-last`.
 
 ## Driving the windows in tests
 

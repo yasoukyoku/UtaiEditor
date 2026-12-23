@@ -3,9 +3,9 @@
 The script copies the tracked files of ui/, and the files of the rest of the repository that the UI checks read,
 into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
-the whole output for media, rule 10), the CSP check of the built pages, the builds of the slice test page into
-WORK/slice-page and of the log test page into WORK/log-page with their CSP checks, the lint controls, the tripwire
-tests, the bridge tests and the tests of the slice test page.
+the whole output for media, rule 10), the CSP check of the built pages, the builds of the slice, log and clock test
+pages into WORK/slice-page, WORK/log-page and WORK/clock-page with their CSP checks, the lint controls, the tripwire
+tests, the bridge tests and the tests of the slice and clock test pages.
 Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it. A step
 that does not end within its time limit is ended with all its processes and counts as failed.
 
@@ -35,10 +35,11 @@ STAMP = 'node_modules.stamp'
 # Seconds for one step. The slowest takes about a minute; an install over a slow line may take longer.
 STEP_LIMIT = 900
 # What the UI checks read, as the starts of paths. Outside ui/: the design kit is linted with the UI style sheets, the
-# lint controls compare the rule lists of the documentation with the implementation, the bridge tests read the clock
-# vectors that the Rust writer produced, and the slice test page and its tests read the texts for users.
+# lint controls compare the rule lists of the documentation with the implementation, the bridge tests and those of the
+# clock test page read vectors that the Rust writer produced, and the slice test page and its tests read the texts for
+# users.
 INPUTS = ('ui/', 'docs/design/mockups/kit.css', 'docs/dev/ui-audio-lint.md', '.node-version', 'protocol/vectors/clock-',
-          'locales/')
+          'protocol/vectors/pattern.', 'locales/')
 # What node --test prints at its end; its lines start with a symbol. It exits 0 when it finds no test file.
 NODE_TESTS = (r'^\S*\s*tests [1-9]\d*\s*$', r'^\S*\s*fail 0\s*$')
 
@@ -208,8 +209,9 @@ def main():
     dist = work / 'dist'
     slice_page = work / 'slice-page'
     log_page = work / 'log-page'
+    clock_page = work / 'clock-page'
     controls = work / 'controls'
-    for folder in (dist, slice_page, log_page, controls):
+    for folder in (dist, slice_page, log_page, clock_page, controls):
         clear(folder)
     # Each step passes only on exit status 0, and the steps whose tools can exit 0 without checking anything (a test
     # runner that finds no test file, a controls run that loads no case) must also print what they checked. ESLint,
@@ -224,7 +226,7 @@ def main():
         return [sys.executable, '-I', '-B', csp_check, '--root', str(root), '--tree', str(tree)]
 
     csp_seen = (r'^ui-csp: checked [1-9]\d* pages in the build output$',)
-    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page}
+    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page, 'UI_CLOCK_CSP': clock_page}
 
     def test_page(name, out):
         # A test page takes the place of the UI's pages in a test, so it is built like them, as its own root.
@@ -241,11 +243,14 @@ def main():
         ('UI_SLICE_CSP', 'CSP of the slice test page', csp(slice_page), csp_seen),
         ('UI_LOG_BUILD', 'build of the log test page', test_page('log', log_page), (r'built in ',)),
         ('UI_LOG_CSP', 'CSP of the log test page', csp(log_page), csp_seen),
+        ('UI_CLOCK_BUILD', 'build of the clock test page', test_page('clock', clock_page), (r'built in ',)),
+        ('UI_CLOCK_CSP', 'CSP of the clock test page', csp(clock_page), csp_seen),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], NODE_TESTS),
         ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], NODE_TESTS),
         ('UI_SLICE_TESTS', 'tests of the slice test page', [npm, 'run', 'test:slice'], NODE_TESTS),
+        ('UI_CLOCK_TESTS', 'tests of the clock test page', [npm, 'run', 'test:clock'], NODE_TESTS),
     ]
     for code, label, command, expected in steps:
         if code in outputs and not outputs[code].is_dir():
