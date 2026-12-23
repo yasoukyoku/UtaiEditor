@@ -53,6 +53,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `check_privacy.py` | Local paths, private words and roots, contact addresses, token shapes, internal identifiers in documentation and Markdown/TOML, tracked tool configuration, and optional Git identities | ADR-0018 items 23, 24, 24a, 26 |
 | `check_fluent.py` | Every catalogue exists in all three languages with matching messages, attributes and per-field variable sets | ADR-0016 item 15 |
 | `gen_error_codes.py --check` | The checked-in TypeScript catalogue equals the two error tables | ADR-0013 items 14-16; ADR-0016 item 15 |
+| `gen_report_texts.py --check` | The checked-in texts of the launcher's report window equal its catalogue, `report.ftl`, and the messages of `errors.ftl` that it can show (`REPORT_TEXTS_STALE`); each of them exists in all three languages (`REPORT_TEXT_MISSING`) and is one line of text with plain variables, without a selector or another expression (`REPORT_TEXT_FORM`) | ADR-0013 item 14a; ADR-0016 item 15 |
 | `check_realtime.py` | List-based tripwire for listed logs, panics, locks, allocation and I/O in audio `src/rt/`; rejects renamed/glob imports (after any attribute), extern crates, owning/locking aliases, path/include escapes (also through `cfg_attr`) and workspace paths that do not enter `rt` directly below a crate root (self/super resolved per file) except per-crate plain data; lexes literals, precise captures and qualified calls; requires engine/device root modules when their crates exist and fails if no real-time file exists | ADR-0008 item 7 |
 | `check_process_end.py` | The code that drives real processes from outside (the folders and files in its `SCOPE`) ends a process only through a handle it holds: calls that end one stand only in the files of `allow/process-end.txt`, ways that name a process by number or name and job handles stand nowhere, comments included, and `OpenProcess` gets its rights by name at the call, none of which can end a process. The exception is the one file of `allow/process-crash.txt`, which crashes a process from outside: only there may a call start a thread in another process (`CreateRemoteThread`, `CreateRemoteThreadEx`, `NtCreateThreadEx`, `ZwCreateThreadEx`, `RtlCreateUserThread`) and may `OpenProcess` also ask for `PROCESS_CREATE_THREAD`, `PROCESS_VM_OPERATION` and `PROCESS_VM_WRITE`. The names of these calls are searched as well as the rights, because a handle with query rights can be enough for them. It reads text, so it does not see a call that is put together at run time | A pid can belong to another program by the time it is used |
 | `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
@@ -481,11 +482,12 @@ The unit tests (`tests/test_outside_writes.py`) set the variables of all the pla
 folders of their own and put a registry file of their own in place of
 `HKEY_CURRENT_USER`. They look at nothing of the user.
 
-## Version and error code generation
+## Version, error code and report text generation
 
 ```sh
 python -I -B tools/ci/check_version.py --write
 python -I -B tools/ci/gen_error_codes.py
+python -I -B tools/ci/gen_report_texts.py
 ```
 
 Version repair changes only JSON copies with two-space indentation, retained key

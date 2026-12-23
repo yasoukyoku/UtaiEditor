@@ -1,0 +1,44 @@
+# Generated from report.ftl and errors.ftl in locales/. Run tools/ci/gen_report_texts.py; do not edit.
+id	en	ja	zh
+report-away	The UtaiEditor window closed unexpectedly	UtaiEditor のウィンドウが予期せず閉じました	UtaiEditor 的窗口意外关闭了
+report-away.detail	It is opening again.	ウィンドウを開き直しています。	正在重新打开窗口。
+report-hung	The UtaiEditor window is not responding	UtaiEditor のウィンドウが応答していません	UtaiEditor 的窗口没有响应
+report-hung.detail	If it does not recover, UtaiEditor opens it again.	回復しない場合は、ウィンドウを開き直します。	如果它没有恢复，UtaiEditor 会重新打开窗口。
+report-slow	UtaiEditor is still opening its window	UtaiEditor はまだウィンドウを開いているところです	UtaiEditor 还在打开窗口
+report-slow.detail	This can take a few minutes the first time, or on a slow drive such as a USB stick.	初回の起動時や、USB メモリーなどの低速なドライブから起動した場合は、数分かかることがあります。	第一次启动时，或者从 U 盘等较慢的磁盘启动时，可能需要几分钟。
+report-keeps-closing	The UtaiEditor window keeps closing unexpectedly	UtaiEditor のウィンドウが繰り返し閉じてしまいます	UtaiEditor 的窗口反复意外关闭
+report-keeps-closing.detail	It was opened again {restarts} times within {minutes} minutes and closed each time. UtaiEditor has stopped trying.	{minutes} 分以内に {restarts} 回開き直しましたが、そのたびに閉じたため、自動で開くのをやめました。	{minutes} 分钟内重新打开了 {restarts} 次，但每次都再次关闭。UtaiEditor 不再自动打开窗口。
+report-off	UtaiEditor could not open its window	UtaiEditor のウィンドウを開けませんでした	UtaiEditor 无法打开窗口
+report-off.detail	It tried {starts} times and has stopped trying.	{starts} 回試しましたが開けなかったため、自動で開くのをやめました。	已经试了 {starts} 次，不再自动重试。
+report-off.once	UtaiEditor has stopped trying.	ウィンドウを自動で開くのをやめました。	UtaiEditor 不再自动打开窗口。
+report-refused	UtaiEditor could not open its window	UtaiEditor のウィンドウを開けませんでした	UtaiEditor 无法打开窗口
+report-refused.detail	A part of UtaiEditor is missing or was changed. Install or unpack UtaiEditor again. Your projects and settings are not affected.	UtaiEditor の一部が見つからないか、変更されています。UtaiEditor をインストールし直すか、展開し直してください。プロジェクトと設定には影響ありません。	UtaiEditor 的一部分缺失或被更改。请重新安装或重新解压 UtaiEditor。您的工程和设置不受影响。
+report-not-started	UtaiEditor could not start	UtaiEditor を起動できませんでした	UtaiEditor 无法启动
+report-not-started.detail	Start UtaiEditor again. If it keeps happening, report the problem with the log files.	UtaiEditor をもう一度起動してください。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。	请重新启动 UtaiEditor。如果反复出现，请附上日志文件报告问题。
+report-ending	UtaiEditor is closing	UtaiEditor を終了しています	UtaiEditor 正在退出
+report-goes-on	Playback and exports that are running go on.	再生中の音と実行中の書き出しは、そのまま続きます。	正在播放的声音和正在进行的导出会继续。
+report-goes-on.exports	Exports that are running go on.	実行中の書き出しは、そのまま続きます。	正在进行的导出会继续。
+report-exit-note	Exiting also stops playback and cancels exports that are running.	終了すると、再生中の音は止まり、実行中の書き出しは取り消されます。	退出后，播放会停止，正在进行的导出会取消。
+report-stop	&Stop playback	再生を停止(&S)	停止播放(&S)
+report-stopped	Playback stopped	再生を停止しました	播放已停止
+report-stopped.detail	Playback stopped.	再生を停止しました。	播放已停止。
+report-stop-failed	Playback did not stop. To silence it, exit UtaiEditor.	再生を停止できませんでした。音を止めるには、UtaiEditor を終了してください。	播放没有停下来。要让声音停止，请退出 UtaiEditor。
+report-try-again	&Try again	もう一度試す(&T)	再试一次(&T)
+report-logs	Open the &log folder	ログのフォルダーを開く(&L)	打开日志文件夹(&L)
+report-exit	E&xit UtaiEditor	UtaiEditor を終了(&X)	退出 UtaiEditor(&X)
+error-shell-pin-check-failed	UtaiEditor did not start its window because the web engine is not set up the way UtaiEditor ships it ({check}).	Web エンジンの設定が UtaiEditor に付属する状態と異なるため、ウィンドウを起動しませんでした（{check}）。	网页引擎的设置与 UtaiEditor 自带的不一致（{check}），因此没有启动窗口。
+error-shell-pin-check-failed.action	Start UtaiEditor again. If the message comes back, install or unpack UtaiEditor again. If that does not help, report the problem with the log files. Your projects and settings are not affected.	UtaiEditor をもう一度起動してください。同じメッセージが出る場合は、UtaiEditor をインストールし直すか、展開し直してください。それでも直らない場合は、ログファイルを添えて問題を報告してください。プロジェクトと設定には影響ありません。	请重新启动 UtaiEditor。如果仍然出现这条信息，请重新安装或重新解压 UtaiEditor。如果还是不行，请附上日志文件报告问题。您的工程和设置不受影响。
+error-shell-runtime-missing	UtaiEditor did not start its window because the web engine that belongs to it is missing or incomplete: {path}	UtaiEditor に付属する Web エンジンが見つからないか、不完全なため、ウィンドウを起動しませんでした：{path}	UtaiEditor 自带的网页引擎缺失或不完整，因此没有启动窗口：{path}
+error-shell-runtime-missing.action	Install or unpack UtaiEditor again. Your projects and settings are not affected.	UtaiEditor をインストールし直すか、展開し直してください。プロジェクトと設定には影響ありません。	请重新安装或重新解压 UtaiEditor。您的工程和设置不受影响。
+error-shell-runtime-acl-failed	UtaiEditor could not give its web engine access to {path} (system error {os_error}). Windows may not let the window open.	UtaiEditor は付属の Web エンジンに {path} へのアクセスを許可できませんでした（システムエラー {os_error}）。このため、Windows がウィンドウを開かせない可能性があります。	UtaiEditor 无法让自带的网页引擎访问 {path}（系统错误 {os_error}）。Windows 可能因此不让窗口打开。
+error-shell-runtime-acl-failed.action	If no window opens, close UtaiEditor, copy its whole folder into a folder that belongs to you and start the copy. Your settings and voicebanks are inside that folder, so copy all of it.	ウィンドウが開かない場合は、UtaiEditor を終了し、そのフォルダー全体をご自身のフォルダーにコピーして、コピーした方を起動してください。設定と音源もそのフォルダーに入っているため、必ず全体をコピーしてください。	如果窗口没有打开，请关闭 UtaiEditor，把它的整个文件夹复制到属于您自己的文件夹里，再从复制出来的那份启动。您的设置和声库都在这个文件夹里，请完整复制。
+error-shell-window-failed	UtaiEditor could not open a window.	ウィンドウを開けませんでした。	无法打开窗口。
+error-shell-window-failed.action	Try again. If it keeps happening, save your work, restart UtaiEditor and report the problem with the log files.	もう一度試してください。繰り返し起こる場合は、作業を保存して UtaiEditor を再起動し、ログファイルを添えて問題を報告してください。	请再试一次。如果反复出现，请保存工作、重新启动 UtaiEditor，并附上日志文件报告问题。
+error-proc-start-failed	UtaiEditor could not start its {role} part ({call} failed with system error {os_error}).	UtaiEditor の構成要素「{role}」を起動できませんでした（{call} がシステムエラー {os_error} で失敗しました）。	无法启动 UtaiEditor 的组成部分“{role}”（{call} 失败，系统错误 {os_error}）。
+error-proc-start-failed.action	If you can still save your work, save it. Then restart UtaiEditor. If it keeps happening, check whether security software blocks UtaiEditor, and report the problem with the log files.	作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。繰り返し起こる場合は、セキュリティソフトが UtaiEditor をブロックしていないか確認し、ログファイルを添えて問題を報告してください。	如果还能保存工作，请先保存，然后重新启动 UtaiEditor。如果反复出现，请检查安全软件是否拦截了 UtaiEditor，并附上日志文件报告问题。
+error-storage-corrupt	{path} is damaged and cannot be loaded.	{path} は破損しているため、読み込めません。	{path} 已损坏，无法载入。
+error-storage-corrupt.action	Restore the file from a backup if you have one. The details are in the log files.	バックアップがあれば、そこからファイルを復元してください。詳しい情報はログファイルにあります。	如果有备份，请从备份恢复该文件。详细信息在日志文件中。
+error-storage-cannot-read	UtaiEditor cannot read {path} (system error {os_error}). Another program may be using the file, security software may block it, or you may lack permission.	{path} を読み込めません（システムエラー {os_error}）。他のプログラムがファイルを使用しているか、セキュリティソフトがブロックしているか、アクセス権がない可能性があります。	无法读取 {path}（系统错误 {os_error}）。该文件可能正被其他程序使用、被安全软件拦截，或者您没有访问权限。
+error-storage-cannot-read.action	Close programs that may be using the file, check its permissions and try again.	ファイルを使用している可能性のあるプログラムを閉じ、アクセス権を確認してから、もう一度試してください。	请关闭可能正在使用该文件的程序，检查访问权限，然后再试一次。
+error-storage-cannot-write	UtaiEditor cannot write {path} (system error {os_error}). The folder may not exist, the disk may be full, another program may be using the file, security software may block it, or you may lack permission.	{path} に書き込めません（システムエラー {os_error}）。フォルダーが存在しないか、ディスクがいっぱいか、他のプログラムがファイルを使用しているか、セキュリティソフトがブロックしているか、アクセス権がない可能性があります。	无法写入 {path}（系统错误 {os_error}）。文件夹可能不存在、磁盘可能已满、该文件可能正被其他程序使用、被安全软件拦截，或者您没有访问权限。
+error-storage-cannot-write.action	Check that the folder exists and the disk has free space, close programs that may be using the file, check its permissions and try again.	フォルダーがあり、ディスクに空きがあるか確認し、ファイルを使用している可能性のあるプログラムを閉じ、アクセス権を確認してから、もう一度試してください。	请确认文件夹存在、磁盘有剩余空间，关闭可能正在使用该文件的程序，检查访问权限，然后再试一次。
