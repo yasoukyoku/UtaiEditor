@@ -736,11 +736,6 @@ impl Process {
     pub fn terminate(&self, code: u32) -> Result<()> {
         terminate(&self.handle, code)
     }
-    /// Ends the process because its start cannot be completed, and waits for that for up to five seconds. The error says why,
-    /// and then also what failed here.
-    pub fn undo_start(&self, error: Error) -> Error {
-        cleanup_start(&self.handle, error)
-    }
     pub fn wait_until(&self, deadline: Instant) -> Result<bool> {
         let millis = deadline
             .saturating_duration_since(Instant::now())

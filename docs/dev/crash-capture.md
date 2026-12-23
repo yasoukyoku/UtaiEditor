@@ -551,8 +551,7 @@ changes between the two calls is lost.
 
 A child of the guardian has the flag before it runs ([above](#limits)), and so has what it starts, until one of them
 changes its own mode. After such a change a crash is safe only from the next look on. Until then, for about half a second,
-and longer while the loop starts a child or finishes an end, the process is without the flag, and a fast-fail leaves a
-record of Windows.
+and longer while the loop finishes an end, the process is without the flag, and a fast-fail leaves a record of Windows.
 
 While the [dump of a process that hangs](#the-dump-of-a-process-that-hangs) is being written, its clone is in the list as
 well. In a test the clone had the mode of its process; when that lacked the flag, a pass gave it to both, and no pass

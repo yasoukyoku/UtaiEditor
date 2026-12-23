@@ -169,7 +169,7 @@ pub fn table() -> Table {
         ];
         if peer == "core" {
             methods.extend([
-                ("proc.started", 0, 0), // guardian: runtime.rs::start, and the state when core is ready.
+                ("proc.started", 0, 0), // guardian: runtime.rs::created, and the state when core is ready.
                 ("proc.ended", 2, 0),   // guardian: runtime.rs::end; dumpPath and stdioLogPath.
                 ("proc.restarting", 0, 0), // guardian: runtime.rs::decide.
             ]);
