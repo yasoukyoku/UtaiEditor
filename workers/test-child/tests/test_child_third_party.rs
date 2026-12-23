@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The third program of the package. Its trees are started only by the tests of the guardian, whose job ends them.
+#[path = "support/debug_privilege.rs"]
+mod debug_privilege;
 mod support;
 use std::{
     fs,
@@ -41,6 +43,7 @@ fn it_ends_as_it_is_told() {
 
 #[test]
 fn it_can_refuse_everybody_who_opens_it() {
+    debug_privilege::give_up();
     let child = support::Guard::spawn(
         Command::new(env!("CARGO_BIN_EXE_test-third-party"))
             .arg("refuse")
