@@ -217,14 +217,6 @@ impl Turns {
         !began
     }
 
-    /// Calls `f` if the dump with this stop has the turn now, and gives what it says. The turn stays meanwhile, so the dump
-    /// cannot go on to something else.
-    pub fn while_held(&self, stop: &Arc<Stop>, f: impl FnOnce() -> bool) -> bool {
-        let state = self.lock();
-        let holder = state.gives_way.as_ref();
-        holder.is_some_and(|holder| Arc::ptr_eq(holder, stop)) && f()
-    }
-
     /// The dump with this stop was given up, and its thread is left to itself. If that thread has the turn, it may never give
     /// it back, and DbgHelp may never be free again. Until it does, every dump fails at once instead of waiting for nothing.
     pub fn left_behind(&self, stop: &Arc<Stop>) {
@@ -337,29 +329,6 @@ mod tests {
             assert!(tells.recv_timeout(SHORT).is_err());
         }
         assert_eq!(next.reason(), None);
-    }
-
-    #[test]
-    fn only_the_dump_that_has_the_turn_is_reached_while_it_has_it() {
-        let turns = Arc::new(Turns::default());
-        let [stop, other] = [Arc::new(Stop::default()), Arc::new(Stop::default())];
-        let reached = |stop| {
-            let mut reached = false;
-            let said = turns.while_held(stop, || {
-                reached = true;
-                true
-            });
-            assert_eq!(said, reached);
-            reached
-        };
-        assert!(!reached(&stop));
-        let turn = turns.patient(&stop).unwrap();
-        assert!(reached(&stop));
-        assert!(!reached(&other));
-        drop(turn);
-        // Once it has given the turn back, it goes on with its file, which is no longer cancelled.
-        assert!(!reached(&stop));
-        assert_eq!(stop.reason(), None);
     }
 
     #[test]

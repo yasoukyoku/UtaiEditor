@@ -16,7 +16,7 @@ use std::{
     os::windows::io::AsRawHandle,
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -63,9 +63,10 @@ pub struct HangDump {
     spent: Duration,
     stop: Arc<Stop>,
     result: Receiver<Result<Whole, Unwritten>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<Arc<JoinHandle<()>>>,
     cancels: Cancels,
-    waited_for_its_file: bool,
+    /// It was given up while a cancel was still under way.
+    no_cancel_ended_it: bool,
     never_began: bool,
     gave_way: bool,
     holding: Holding,
@@ -199,9 +200,9 @@ impl Outside {
             spent: Duration::ZERO,
             stop,
             result,
-            thread: thread.ok(),
+            thread: thread.ok().map(Arc::new),
             cancels,
-            waited_for_its_file: false,
+            no_cancel_ended_it: false,
             never_began: false,
             gave_way: false,
             holding,
@@ -284,7 +285,7 @@ impl Outside {
 impl HangDump {
     /// Whether it waited for its file when its limit was over, so that the disk may be to blame and not the process.
     pub fn waited_for_its_file(&self) -> bool {
-        self.waited_for_its_file
+        self.no_cancel_ended_it || self.cancels.0.ended_one_late.load(Ordering::Acquire)
     }
 
     /// Whether it had not begun when its limit was over: it waited for its turn behind another dump, or for its file to be
@@ -325,19 +326,16 @@ impl HangDump {
             self.never_began |= turns.stop_at_limit(&self.stop);
         }
         let reason = self.stop.reason()?;
-        // The question whether to go on reaches only a dump that computes, and this call only one that waits for its file.
-        let cancel = || {
-            let thread = self.thread.as_ref();
-            thread.is_some_and(|thread| self.cancels.cancel(thread))
-        };
-        // A request needs DbgHelp, and nothing else: a dump that has given the turn back flushes and reads its file in peace.
-        let waited = if is_late {
-            cancel()
-        } else {
-            turns.while_held(&self.stop, cancel)
-        };
-        self.waited_for_its_file |= waited && is_late;
-        if self.spent < self.limit + GRACE {
+        let is_given_up = self.spent >= self.limit + GRACE;
+        // The question whether to go on reaches only a dump that computes, and this only one that waits for its file.
+        if let Some(thread) = &self.thread {
+            // Each cancel has the handle until it returns. One of an earlier look that is still away waits, almost always, for
+            // an operation that it cannot end. There is one, because a look counts for `LATE` at most and so never for more
+            // than `GRACE`: the look that gives up is not the first one after the limit.
+            self.no_cancel_ended_it = is_given_up && Arc::strong_count(thread) > 1;
+            self.cancels.cancel(thread, is_late);
+        }
+        if !is_given_up {
             return None;
         }
         turns.left_behind(&self.stop);
@@ -347,27 +345,75 @@ impl HangDump {
     }
 }
 
-/// Whether the loop may still cancel the file operations of the thread of a dump. The thread ends the cancels before it
-/// removes its part: a cancel could end that removal as well, and the part would stay.
+/// Cancels the file operation that the thread of a dump waits for.
+///
+/// Each cancel has a thread of its own, because `CancelSynchronousIo` may never return (measured; its documentation says
+/// that it does not wait). It returns only once it finds the thread in no file operation. So it waits for one that no cancel
+/// can end, for one that began just as the call came, and for the next one if that begins at once. The end of the operation
+/// or of the thread lets it return, and mostly another cancel does. So the loop must not make the call, and only the thread
+/// of the dump may wait for it, between two operations. A cancel does not begin while that thread holds the lock of the
+/// loader, which each new thread needs.
 #[derive(Clone, Default)]
-struct Cancels(Arc<Mutex<bool>>);
+struct Cancels(Arc<Cancelling>);
+
+#[derive(Default)]
+struct Cancelling {
+    /// Held for reading during each cancel, so that a change waits for those that are under way.
+    allowed: RwLock<Allowed>,
+    /// A cancel at the limit has ended an operation.
+    ended_one_late: AtomicBool,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Allowed {
+    #[default]
+    Always,
+    AtTheLimit,
+    Never,
+}
 
 impl Cancels {
-    /// Cancels the file operation that the thread waits for, unless the thread has ended the cancels. Whether there was one.
-    fn cancel<T>(&self, thread: &JoinHandle<T>) -> bool {
-        // Held through the cancel, so that the thread cannot end the cancels meanwhile and go on to its removal.
-        let ended = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // SAFETY: The handle is that of the thread, which nobody joins, and it has every right.
-        !*ended && unsafe { CancelSynchronousIo(thread.as_raw_handle()) != 0 }
+    /// `is_late`: the limit of the dump is over. Without a thread for the cancel nothing happens, and the next look tries it
+    /// again.
+    fn cancel(&self, thread: &Arc<JoinHandle<()>>, is_late: bool) {
+        let (cancels, thread) = (self.0.clone(), thread.clone());
+        let cancel = move || {
+            let allowed = cancels
+                .allowed
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let is_allowed = match *allowed {
+                Allowed::Always => true,
+                Allowed::AtTheLimit => is_late,
+                Allowed::Never => false,
+            };
+            // SAFETY: The handle is that of the thread, which nobody joins, and it has every right.
+            if is_allowed && unsafe { CancelSynchronousIo(thread.as_raw_handle()) != 0 } && is_late
+            {
+                cancels.ended_one_late.store(true, Ordering::Release);
+            }
+            // Until here, so that a change waits for this cancel and knows what it did.
+            drop(allowed);
+        };
+        let _ = thread::Builder::new()
+            .name("hang dump cancel".into())
+            .spawn(cancel);
     }
 
-    /// No cancel reaches the thread any more.
-    fn end(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    /// Only for the thread of the dump: what it does from now on is cancelled only as this allows. It waits for the cancels
+    /// that are under way, which return because the thread is in no file operation.
+    fn allow(&self, allowed: Allowed) {
+        *self
+            .0
+            .allowed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = allowed;
     }
 }
 
-/// Removes the part of a dump that is not handed on, also when the writer panics. No cancel ends that removal.
+/// Removes the part of a dump that is not handed on, also when the writer panics. No cancel ends that removal. When the
+/// thread of the dump is done with it, no cancel is under way any more, so whoever then hears of the dump knows whether a
+/// cancel ended an operation at the limit.
 struct Part {
     path: Option<PathBuf>,
     cancels: Cancels,
@@ -375,6 +421,7 @@ struct Part {
 
 impl Part {
     fn hand_on(mut self) -> PathBuf {
+        self.cancels.allow(Allowed::Never);
         self.path.take().unwrap_or_default()
     }
 }
@@ -382,7 +429,7 @@ impl Part {
 impl Drop for Part {
     fn drop(&mut self) {
         if let Some(part) = self.path.take() {
-            self.cancels.end();
+            self.cancels.allow(Allowed::Never);
             let _ = fs::remove_file(part);
         }
     }
@@ -447,6 +494,8 @@ impl Work {
         let in_the_call = InTheCall::new(&self.holding);
         let written = (self.write)(&self.process, file, choice.kind, &is_stopped);
         drop(in_the_call);
+        // A request needs DbgHelp and nothing else, so the dump flushes and reads its file in peace.
+        self.cancels.allow(Allowed::AtTheLimit);
         drop(turn);
         let source = written.map_err(|failed| {
             let error = failed.error;

@@ -409,23 +409,32 @@ removes a `.part` that does not become a whole dump, also when the writer panics
 `crash.dumpFailed` tell of it with `trigger` `hangWatchdog`.
 
 A dump has `DUMP_WAIT_MS` (5 s), counted in looks of the loop like every silence. Then the loop asks it to stop, which
-reaches a dump that computes at the next question of DbgHelp, and calls `CancelSynchronousIo` for the thread at each
-look, which ends a dump that waits for its file. Every failure after that counts as the stop. If there is still no
-result one second later, the dump is `interrupted`
-with a `noDumpDetail` that ends in "it did not stop when it was asked to", and the thread is left to itself. What it
-finishes after that stays as `.part` until the next start. If that thread has the turn (below), DbgHelp may never be free
-again: until the thread gives the turn back, every other dump fails at once with `CRASH_DUMP_FAILED` and the Windows error
-170, the dumps that processes ask for as well, which then get `writeFailed`.
+reaches a dump that computes at the next question of DbgHelp, and at each look it has `CancelSynchronousIo` called for the
+thread, which ends a dump that waits for its file. Every failure after that counts as the stop. If there is still no
+result one second later, the dump is `interrupted` with a `noDumpDetail` that ends in "it did not stop when it was asked
+to", and the thread is left to itself. What it finishes after that stays as `.part` until the next start. If that thread
+has the turn (below), DbgHelp may never be free again: until the thread gives the turn back, every other dump fails at
+once with `CRASH_DUMP_FAILED` and the Windows error 170, the dumps that processes ask for as well, which then get
+`writeFailed`.
+
+Each of these calls has a thread of its own, because `CancelSynchronousIo` may never return. Its documentation says that
+it does not wait, but it returns only once it finds the thread of the dump in no file operation. So it waits for an
+operation that no cancel can end, such as a flush, for one that began just as the call came, and for the next one if that
+begins at once (measured on Windows 11, where `CancelIoEx` for the handle did the same). If the loop made the call, it
+would look after no process meanwhile. The end of the operation lets the call return, and mostly another cancel does. The
+thread of the dump waits for the cancels that are under way before it gives the turn back and when it is done with its
+file. It is in no file operation then, so they return. A dump that is given up while a cancel is still under way counts as
+one that waited for its file.
 
 DbgHelp does one thing at a time, so the two kinds of dumps take turns (`crash/turns.rs`). The panic hook of the standard
 library is a third user, but only with `RUST_BACKTRACE`, when it writes the backtrace of a panic; it does not take a turn.
 
 - A dump that a process asked for goes first, because the process stands still until it has it. The server asks a dump of
-  a hang that is being written to stop and waits at most `TURN_LIMIT` (3 s) for it. The loop then calls
-  `CancelSynchronousIo` for that dump only while it still has the turn: once it has given the turn back, it flushes and
-  reads its file undisturbed, and only its limit stops that. A dump that the request stopped is `interrupted`. If it does
-  not end in time, the request fails with `CRASH_DUMP_FAILED` and the Windows error 1460, and the process gets
-  `writeFailed`. The wait is part of the `DUMP_LIMIT` of the dump that waits.
+  a hang that is being written to stop and waits at most `TURN_LIMIT` (3 s) for it. Its file operations are then
+  cancelled only while it still has the turn: once it has given the turn back, it flushes and reads its file
+  undisturbed, and only its limit stops that. A dump that the request stopped is `interrupted`. If it does not end in
+  time, the request fails with `CRASH_DUMP_FAILED` and the Windows error 1460, and the process gets `writeFailed`. The
+  wait is part of the `DUMP_LIMIT` of the dump that waits.
 - The dump of a hang waits while the server writes a dump or waits for its turn. Its limit goes on meanwhile. If the limit
   comes first, the dump never began: it is `interrupted`, and its detail says that it waited for its turn.
 - A process that crashes while it is being dumped for its hang therefore has the dump of its crash. That of the hang is
