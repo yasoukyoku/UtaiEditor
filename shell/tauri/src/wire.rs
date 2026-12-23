@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The engine's settings and events for one window.
 use crate::views::{self, with_view, within_budget};
-use crate::{coded, log, pages, pins::Refusal, relay};
+use crate::{coded, guardian, log, pages, pins::Refusal, relay};
 use serde_json::json;
 use std::time::Instant;
 use tauri::Url;
-use utai_protocol::methods::{SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED};
+use utai_protocol::methods::{
+    SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED, ShellRendererGoneMethod,
+};
 use utai_protocol::types::{RendererAction, RendererGone, UiAudioEmitted};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
@@ -32,6 +34,7 @@ pub fn connect(label: &str, webview: &ICoreWebView2) -> Result<()> {
             .SetIsReputationCheckingRequired(false)?;
     }
     keep_on_our_page(label, webview)?;
+    watch_loads(label, webview)?;
     guard_audio(label, webview)?;
     let (of_failure, of_close) = (label.to_string(), label.to_string());
     let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| match args {
@@ -91,6 +94,48 @@ fn keep_on_our_page(label: &str, webview: &ICoreWebView2) -> Result<()> {
             .cast::<ICoreWebView2_27>()?
             .add_ScreenCaptureStarting(&capture, &mut token)
     }
+}
+
+/// Hears how each load of the window ended. This is not Tauri's on_page_load, for which a load that failed has finished too.
+fn watch_loads(label: &str, webview: &ICoreWebView2) -> Result<()> {
+    let label = label.to_string();
+    let completed = NavigationCompletedEventHandler::create(Box::new(move |view, args| {
+        let (Some(view), Some(args)) = (view, args) else {
+            return Ok(());
+        };
+        let mut address = PWSTR::null();
+        let (mut is_success, mut status, mut http) = Default::default();
+        // SAFETY: the live webview and arguments of the event and valid out pointers; take_pwstr frees the string.
+        let address = unsafe {
+            args.IsSuccess(&mut is_success)?;
+            args.WebErrorStatus(&mut status)?;
+            args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?
+                .HttpStatusCode(&mut http)?;
+            view.Source(&mut address)?;
+            take_pwstr(address)
+        };
+        if let Some(result) = load_result(&address, is_success.as_bool(), status, http) {
+            views::page_loaded(&label, result);
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live webview of this thread; the handler owns its label.
+    unsafe { webview.add_NavigationCompleted(&completed, &mut token) }
+}
+/// Whether the page of a window has loaded, or why it has not. The empty page that a window starts with is none of ours,
+/// and a load that was cancelled, because another took its place or because its address was refused, says nothing.
+fn load_result(
+    address: &str,
+    is_success: bool,
+    status: COREWEBVIEW2_WEB_ERROR_STATUS,
+    http: i32,
+) -> Option<std::result::Result<(), String>> {
+    if address.starts_with("about:") || status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+        return None;
+    }
+    let failure = || format!("HTTP status {http}, WebView2 error status {}", status.0);
+    Some(if is_success { Ok(()) } else { Err(failure()) })
 }
 
 /// ADR-0015 item 12: every window is muted, and a page that plays sound anyway is an error.
@@ -193,8 +238,16 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
         name: None,
     };
     log::event(SHELL_RENDERER_GONE, json!(report));
+    guardian::tell::<ShellRendererGoneMethod>(&report);
     if browser && !recreated {
         Refusal::window("the browser process ended").exit();
+    }
+    // The main window would never come on the screen. One that is there stays, without a page, and the user can close it.
+    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+        && page.is_none()
+        && views::is_awaited(label)
+    {
+        Refusal::window("the renderer of the first page ended again and again").exit();
     }
     if let Some((webview, address)) = page {
         // Not Reload, which would repeat the empty first page if the renderer ended before ours was there.
@@ -207,6 +260,29 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_page_of_ours_that_the_engine_shows_has_loaded() {
+        let page = pages::address(&[]);
+        let page = page.as_str();
+        let (unknown, aborted, cancelled) = (
+            COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+            COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+        );
+        assert_eq!(load_result(page, true, unknown, 200), Some(Ok(())));
+        // What the engine reported for a file that could not be read, and for a page that stopped its own load.
+        for (status, http, reason) in [
+            (unknown, 404, "HTTP status 404, WebView2 error status 0"),
+            (aborted, 200, "HTTP status 200, WebView2 error status 9"),
+        ] {
+            let result = load_result(page, false, status, http);
+            assert_eq!(result, Some(Err(reason.into())));
+        }
+        assert_eq!(load_result(page, false, cancelled, 0), None);
+        assert_eq!(load_result("about:blank", true, unknown, 0), None);
+        assert_eq!(load_result("about:blank", false, aborted, 0), None);
+    }
 
     #[test]
     fn every_failure_has_the_name_of_its_constant() {

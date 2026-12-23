@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
     crash::Say,
-    hang::beat,
+    hang::{beat, between},
     runtime::{Record, Shared, call_error, error, io_error},
 };
 use serde_json::json;
@@ -375,7 +375,10 @@ fn serve(
                     told.frequency = hello.qpc_frequency;
                     // Before the loop hears of its readiness, so that a core then hears the state over it.
                     record.linked(sender.clone());
-                    record.ready(&shared);
+                    // A shell says itself when the user can see it.
+                    if record.entry.role.0 != Role::SHELL {
+                        record.ready(&shared);
+                    }
                 }
             }
             Some(ConnectionEvent::Event(Event::Message(
@@ -385,8 +388,9 @@ fn serve(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
+                    && told.notified(record, &message, Instant::now(), say)
                 {
-                    told.notified(record, &message, say);
+                    record.ready(&shared);
                 }
             }
             Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
@@ -413,6 +417,7 @@ fn serve(
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
     {
+        told.ended(record, Instant::now(), say);
         let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.active_sessions -= 1;
         record.changed.notify_all();
@@ -428,19 +433,76 @@ struct Told {
     frequency: i64,
     /// A heartbeat could not be read. This is logged once for each session.
     invalid_beat: bool,
+    /// The heartbeats of a shell since it said that it is ready, until its goodbye.
+    beats: Option<Beats>,
+}
+struct Beats {
+    count: u64,
+    /// When the last one was sent, by the clock of the shell.
+    last: Option<i64>,
+    /// When the last one came or, before the first one, when the shell was ready.
+    came: Instant,
+    largest_gap: Duration,
 }
 impl Told {
-    /// Keeps what a child tells about itself for the supervision loop.
-    fn notified(&mut self, record: &Record, message: &Envelope, say: Say<'_>) {
-        let Envelope::Notification { method, .. } = message else {
-            return;
+    /// Keeps what a child tells about itself for the supervision loop, and logs what a shell reports. `now` is when the
+    /// message came. Returns whether a shell says that it is ready.
+    fn notified(
+        &mut self,
+        record: &Record,
+        message: &Envelope,
+        now: Instant,
+        say: Say<'_>,
+    ) -> bool {
+        let Envelope::Notification { method, params } = message else {
+            return false;
         };
+        let is_shell = record.entry.role.0 == Role::SHELL;
         let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
         if method == SESSION_DONE {
             state.done = true;
+            drop(state);
+            self.ended(record, now, say);
+        } else if method == SHELL_READY && is_shell {
+            self.beats.get_or_insert(Beats {
+                count: 0,
+                last: None,
+                came: now,
+                largest_gap: Duration::ZERO,
+            });
+            return true;
+        } else if [SHELL_PIN_CHECK, SHELL_REFUSED, SHELL_RENDERER_GONE].contains(&method.as_str())
+            && is_shell
+        {
+            drop(state);
+            let mut fields = record.fields();
+            fields["method"] = json!(method);
+            fields["report"] = params.clone();
+            // The shell writes a line of its own about each of these, with its level.
+            say(
+                Level::Info,
+                "session.reported",
+                "The shell reported something about itself.",
+                fields,
+                None,
+            );
         } else if method == SESSION_HEARTBEAT {
             match envelope::typed_params::<SessionHeartbeatMethod>(message, "guardian") {
-                Ok(heartbeat) => state.beat = Some(beat(&heartbeat, self.frequency)),
+                // Any beat starts the silence again. A shell beats as soon as it is connected, so with these beats one
+                // whose web engine never comes would never be judged.
+                Ok(_) if is_shell && !state.ready => {}
+                Ok(heartbeat) => {
+                    state.beat = Some(beat(&heartbeat, self.frequency));
+                    if let Some(beats) = &mut self.beats {
+                        let gap = match beats.last.replace(heartbeat.sent_qpc) {
+                            Some(last) => between(last, heartbeat.sent_qpc, self.frequency),
+                            None => Some(now.saturating_duration_since(beats.came)),
+                        };
+                        beats.count += 1;
+                        beats.came = now;
+                        beats.largest_gap = beats.largest_gap.max(gap.unwrap_or_default());
+                    }
+                }
                 Err(error) if !mem::replace(&mut self.invalid_beat, true) => {
                     drop(state);
                     let mut fields = record.fields();
@@ -456,6 +518,24 @@ impl Told {
                 Err(_) => {}
             }
         }
+        false
+    }
+    /// The child has said goodbye, or its session is over: whichever comes first ends the count of its heartbeats.
+    fn ended(&mut self, record: &Record, now: Instant, say: Say<'_>) {
+        let Some(beats) = self.beats.take() else {
+            return;
+        };
+        let last_gap = now.saturating_duration_since(beats.came);
+        let mut fields = record.fields();
+        fields["count"] = json!(beats.count);
+        fields["largestGapMs"] = json!(beats.largest_gap.max(last_gap).as_millis() as u64);
+        say(
+            Level::Info,
+            "session.beats",
+            "The shell said goodbye or its link ended; these were its heartbeats since it was ready.",
+            fields,
+            None,
+        );
     }
 }
 fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
@@ -631,8 +711,173 @@ fn kill(shared: &Shared, job: &Job, request: &DiagKill) -> Result<(), ErrorObjec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crash::tests::{Folder, idle_child};
-    use utai_supervise::Beat;
+    use crate::{
+        crash::tests::{Folder, idle_child},
+        hang::Watched,
+        plan::Entry,
+    };
+    use serde_json::Value;
+    use utai_supervise::{Beat, Child};
+
+    /// A child that does nothing. What it would tell comes from the test.
+    struct Bench {
+        _job: Job,
+        _child: Child,
+        entry: Entry,
+        record: Arc<Record>,
+        told: Told,
+        /// The time by the clock of the guardian.
+        now: Instant,
+        // Dropped after the job, whose process works in it and has its output open.
+        folder: Folder,
+    }
+    impl Bench {
+        fn new(role: &str) -> Self {
+            let folder = Folder::new();
+            let job = Job::new().unwrap();
+            let child = idle_child(&job, &folder, "idle");
+            let entry = json!({"role": role, "instance": "idle", "exe": "idle.exe", "readyTimeoutMs": 120_000});
+            let entry: Entry = serde_json::from_value(entry).unwrap();
+            let record = Record::new(entry.clone(), child.process.clone(), None);
+            Self {
+                _job: job,
+                _child: child,
+                entry,
+                record: Arc::new(record),
+                told: Told {
+                    frequency: 10_000_000,
+                    ..Told::default()
+                },
+                now: Instant::now(),
+                folder,
+            }
+        }
+        fn pass(&mut self, ms: u64) {
+            self.now += Duration::from_millis(ms);
+        }
+        /// As the session does it.
+        fn tell(&mut self, method: &str, params: Value) {
+            let method = method.into();
+            let message = Envelope::Notification { method, params };
+            let say = self.folder.say();
+            if (self.told).notified(&self.record, &message, self.now, &say) {
+                self.record.ready(&self.folder.shared());
+            }
+        }
+        /// A heartbeat that was sent at this time of the child's clock.
+        fn beat(&mut self, ms: i64) {
+            let heartbeat = Heartbeat {
+                seq: 1,
+                sent_qpc: ms * 10_000,
+                busy: None,
+            };
+            self.tell(SESSION_HEARTBEAT, serde_json::to_value(heartbeat).unwrap());
+        }
+        /// The link ends.
+        fn end(&mut self) {
+            let say = self.folder.say();
+            self.told.ended(&self.record, self.now, &say);
+        }
+        fn lines(&self, event: &str) -> Vec<Value> {
+            let lines = self.folder.own_lines().into_iter();
+            lines.filter(|line| line["evt"] == event).collect()
+        }
+    }
+
+    #[test]
+    fn a_shell_that_only_beats_is_judged_when_the_time_of_its_start_is_over() {
+        const LOOK: Duration = Duration::from_millis(500);
+        // When the shell says that it is ready, in looks.
+        for (ready, hangs) in [(None, Some(241)), (Some(240), None)] {
+            let mut bench = Bench::new("shell");
+            let mut watched = Watched::new(&bench.entry);
+            let say = bench.folder.say();
+            let mut hung = None;
+            for look in 1..=800 {
+                if look % 2 == 0 {
+                    bench.beat(look * 500);
+                }
+                if ready == Some(look) {
+                    bench.tell(SHELL_READY, json!({}));
+                }
+                if watched.look(&bench.record, LOOK, || None, &say) {
+                    hung.get_or_insert(look);
+                }
+            }
+            // The first look only begins to count.
+            assert_eq!(hung, hangs);
+            let lines = [ready, hangs].map(|look| usize::from(look.is_some()));
+            let said = ["proc.ready", "proc.hang"].map(|event| bench.lines(event).len());
+            assert_eq!(said, lines);
+        }
+    }
+
+    #[test]
+    fn the_largest_time_without_a_heartbeat_of_a_shell_counts_from_its_readiness_to_its_goodbye() {
+        // From its readiness to the first beat, from the last beat to its goodbye, and after that, by the clock of the
+        // guardian. Between two beats its own clock counts, by which they are 1, 2.5 and 1 seconds apart.
+        for (first, last, after, largest) in [
+            (900, 900, 60_000, 2500),
+            (4000, 900, 0, 4000),
+            (900, 3500, 0, 3500),
+        ] {
+            let mut bench = Bench::new("shell");
+            for ms in [0, 60_000] {
+                bench.beat(ms);
+                bench.pass(60_000);
+            }
+            assert_eq!(bench.record.state.lock().unwrap().beat, None);
+            bench.tell(SHELL_READY, json!({}));
+            bench.pass(first);
+            for ms in [90_000, 91_000, 93_500, 94_500] {
+                bench.beat(ms);
+            }
+            bench.pass(last);
+            bench.tell(SESSION_DONE, json!({}));
+            bench.pass(after);
+            bench.end();
+            let lines = bench.lines("session.beats");
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0]["f"]["pid"], bench.record.process.pid());
+            assert_eq!(lines[0]["f"]["count"], 4);
+            assert_eq!(lines[0]["f"]["largestGapMs"], largest);
+        }
+        // Without a goodbye the end of the link counts.
+        let mut bench = Bench::new("shell");
+        bench.tell(SHELL_READY, json!({}));
+        bench.pass(12_000);
+        bench.end();
+        let fields = &bench.lines("session.beats")[0]["f"];
+        assert_eq!(fields["count"], 0);
+        assert_eq!(fields["largestGapMs"], 12_000);
+
+        // The end of any other link says nothing of the kind.
+        for role in ["shell", "core"] {
+            let mut bench = Bench::new(role);
+            bench.beat(0);
+            bench.end();
+            assert_eq!(bench.lines("session.beats"), [json!(null); 0], "{role}");
+        }
+    }
+
+    #[test]
+    fn what_a_shell_reports_about_itself_is_logged_and_only_a_shell_is_asked_for_it() {
+        let gone = json!({"windowId": "main", "kind": "renderProcessExited", "action": "reload"});
+        for (role, lines) in [("shell", 1), ("core", 0)] {
+            let mut bench = Bench::new(role);
+            bench.tell(SHELL_RENDERER_GONE, gone.clone());
+            bench.tell(SHELL_READY, json!({}));
+            let reported = bench.lines("session.reported");
+            assert_eq!(reported.len(), lines, "{role}");
+            assert_eq!(bench.lines("proc.ready").len(), lines, "{role}");
+            for line in reported {
+                assert_eq!(line["f"]["method"], "shell.rendererGone");
+                assert_eq!(line["f"]["report"], gone);
+                assert_eq!(line["f"]["pid"], bench.record.process.pid());
+            }
+        }
+    }
+
     #[test]
     fn a_heartbeat_that_cannot_be_read_is_logged_once_for_each_session() {
         let folder = Folder::new();
@@ -660,7 +905,7 @@ mod tests {
         };
         let mut told = Told::default();
         for message in [&invalid, &invalid, &valid, &invalid] {
-            told.notified(&record, message, &say);
+            told.notified(&record, message, Instant::now(), &say);
         }
         let lines = told_invalid();
         let [line] = &lines[..] else {
@@ -672,7 +917,7 @@ mod tests {
         // The one that could be read counts.
         assert_eq!(record.state.lock().unwrap().beat, Some(Beat::default()));
         // The next session tells it again.
-        Told::default().notified(&record, &invalid, &say);
+        Told::default().notified(&record, &invalid, Instant::now(), &say);
         assert_eq!(told_invalid().len(), 2);
     }
     #[test]

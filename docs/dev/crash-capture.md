@@ -141,8 +141,8 @@ fault. If the stuck thread is the one that sends the heartbeats, or its crash re
 it as one that hangs ([guardian.md](guardian.md)). It also dumps it from outside unless the request was accepted. If
 another thread goes on beating and no request was accepted, nobody notices. A process whose request was accepted is
 ended by the guardian once the server writes no dump of it any more, in every role (ADR-0013 item 27, "The dump of a
-process that hangs" below); its end keeps the class `nativeCrash`. Only a process that is watched, with a link to the
-guardian, can be found to hang: a shell without one is not ended.
+process that hangs" below); its end keeps the class `nativeCrash`. Only a process that is watched can be found to hang.
+The plans of the application say of the shell that it does not connect, so a shell is not watched and not ended.
 
 The callback allocates nothing, takes no lock of ours, formats nothing and logs nothing. The head of `src/handler.rs`
 lists the functions of Windows that it calls, and which of them use the heap of the process. A test measures the stack

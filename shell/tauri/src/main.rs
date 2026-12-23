@@ -6,6 +6,7 @@
 mod core_relay;
 mod crash;
 mod engine;
+mod guardian;
 mod hop;
 mod link;
 mod log;
@@ -13,16 +14,18 @@ mod pages;
 mod pins;
 mod policies;
 mod relay;
+mod start;
 mod views;
 mod wire;
 
 use pins::Refusal;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
+use tauri::RunEvent;
 use tauri::http::{Method, StatusCode};
 use utai_crash::StartReport;
-use utai_protocol::methods::SHELL_REFUSED;
-use utai_protocol::types::ErrorObject;
+use utai_protocol::methods::{SHELL_REFUSED, ShellRefusedMethod};
+use utai_protocol::types::{ErrorObject, ErrorParams};
 use views::Folders;
 
 /// What this process and a page are called in protocol errors.
@@ -42,19 +45,33 @@ fn coded(code: &str, detail: impl Into<String>) -> ErrorObject {
 }
 
 impl Refusal {
+    /// What the log says about it. `step` is the one of the start that is open.
+    fn line(&self, step: Option<&str>) -> (&'static str, Value) {
+        let mut fields =
+            json!({"error": self.error, "exitCode": format!("{:#010X}", self.exit_code)});
+        if self.exit_code != 1 {
+            return (SHELL_REFUSED, fields);
+        }
+        if let Some(step) = step {
+            fields["step"] = json!(step);
+        }
+        ("shell.failed", fields)
+    }
     fn exit(&self) -> ! {
-        // Exit code 1 is a failure of a shell that was allowed to start.
-        let name = if self.exit_code == 1 {
-            "shell.failed"
-        } else {
-            SHELL_REFUSED
-        };
-        log::event(
-            name,
-            json!({"error": self.error, "exitCode": format!("{:#010X}", self.exit_code)}),
-        );
-        relay::end_link();
+        self.last_words();
         std::process::exit(self.exit_code)
+    }
+    /// All that comes before the end of the process: the line of the log, the word to the guardian and the end of both
+    /// links.
+    fn last_words(&self) {
+        let (name, fields) = self.line(start::open_step());
+        log::event(name, fields);
+        if name == SHELL_REFUSED {
+            let error = self.error.clone();
+            guardian::tell::<ShellRefusedMethod>(&ErrorParams { error });
+        }
+        relay::end_link();
+        guardian::end_link();
     }
 }
 
@@ -72,10 +89,10 @@ fn run(capture: &StartReport) -> Result<(), Refusal> {
     log::open(var);
     crash::report_panics();
     let program = std::env::current_exe().map_err(|e| {
-        Refusal::pin(
-            "environment",
-            format!("the program folder is unknown: {}", log::english(&e)),
-        )
+        Refusal::window(format!(
+            "the program folder is unknown: {}",
+            log::english(&e)
+        ))
     })?;
     let folder = program.parent().map(PathBuf::from).unwrap_or_default();
     let name = program.file_name().unwrap_or_default().to_string_lossy();
@@ -85,6 +102,8 @@ fn run(capture: &StartReport) -> Result<(), Refusal> {
     // First, so that the values are in the log whatever is refused after that (ADR-0015 item 8).
     let policies = policies::report(&name);
     crash::log_start(capture);
+    // Before anything that can be refused, so that the guardian hears of it.
+    guardian::connect(var)?;
     pins::check_runtime(&runtime)?;
     pins::check_environment(std::env::vars_os(), &runtime)?;
     let app_root = std::env::var_os("UTAI_APP_ROOT")
@@ -138,7 +157,12 @@ fn run(capture: &StartReport) -> Result<(), Refusal> {
         })
         .build(context)
         .map_err(|e| Refusal::window(format!("Tauri: {}", log::english(&e))))?;
-    app.run(|_, _| {});
+    app.run(|_, event| {
+        // The last event, also when the user logs off. The process ends right after it.
+        if matches!(event, RunEvent::Exit) {
+            guardian::say_goodbye();
+        }
+    });
     Ok(())
 }
 

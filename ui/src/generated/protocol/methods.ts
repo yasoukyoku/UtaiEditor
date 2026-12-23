@@ -70,6 +70,8 @@ interface Definitions {
 "shell.qpcSync": {params:T.Empty; result:T.QpcSync; notification:false};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 "shell.openWindow": {params:T.WindowOpen; result:T.WindowOpened; notification:false};
+  // Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
+"shell.ready": {params:T.Empty; result:void; notification:true};
 "shell.pinCheck": {params:T.PinCheck; result:void; notification:true};
 "shell.refused": {params:T.ErrorParams; result:void; notification:true};
 "shell.rendererGone": {params:T.RendererGone; result:void; notification:true};
@@ -169,6 +171,7 @@ export const RENDER_PHRASE_STATE = "render.phraseState" as const;
 export const PRODUCT_READY = "product.ready" as const;
 export const SHELL_QPC_SYNC = "shell.qpcSync" as const;
 export const SHELL_OPEN_WINDOW = "shell.openWindow" as const;
+export const SHELL_READY = "shell.ready" as const;
 export const SHELL_PIN_CHECK = "shell.pinCheck" as const;
 export const SHELL_REFUSED = "shell.refused" as const;
 export const SHELL_RENDERER_GONE = "shell.rendererGone" as const;
@@ -246,6 +249,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "product.ready": ["ProductReady", null],
 "shell.qpcSync": ["Empty", "QpcSync"],
 "shell.openWindow": ["WindowOpen", "WindowOpened"],
+"shell.ready": ["Empty", null],
 "shell.pinCheck": ["PinCheck", null],
 "shell.refused": ["ErrorParams", null],
 "shell.rendererGone": ["RendererGone", null],

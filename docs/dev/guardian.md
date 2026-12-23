@@ -153,7 +153,10 @@ in the same process must serialize them: std inherits all inheritable handles.
 
 Spawned and InJob occur together, because the child is created inside the job,
 and Running follows; all three happen inside the spawn call. Ready
-means the guardian handshake completed, or Running for a non-connecting child.
+means the guardian handshake completed, or Running for a non-connecting child. A
+child of the role `shell` that connects is Ready only when it sends
+`shell.ready`, which means that its main window is on the screen: a handshake
+says nothing about the web engine, which takes most of the time of such a start.
 The next child starts after Ready, actual process exit, or the readiness timeout
 measured immediately after the `proc.started` write. A timeout does not terminate
 the child. Start failures count as ended and the next entry is attempted.
@@ -191,11 +194,16 @@ fields of the child and the `error`. `Watch` in `utai-supervise` decides
 whether a silent child hangs. It gets the time between two looks and reads no
 clock:
 
-- Until its handshake a child has the time of its `readyTimeoutMs`, but at least
+- Until it is ready a child has the time of its `readyTimeoutMs`, but at least
   3000 ms: a shorter `readyTimeoutMs` lets the next child start early, but gives
   no hang in the first seconds. From then on its limit is `heartbeatTimeoutMs`
   (10 s), for a worker `workerHeartbeatTimeoutMs` (30 s).
-- At its limit it hangs if it had less than 50 ms of processor time in its
+- The start of a shell hangs when that time is over, whatever processor time the
+  shell had: a start that is only slow waits for the disk and for the processes of
+  its web engine, which its own processor time does not show. The shell beats from
+  its handshake on, but its beats count for nothing before it is ready, so one that
+  beats and never shows a window does not go on for ever.
+- At any other limit a child hangs if it had less than 50 ms of processor time in its
   silence, because it then waits for something, or at least as much as the limit
   is long, because it then had its time and did not come back. In between it may
   only get too little of a loaded processor, and it hangs after three limits. So
@@ -204,8 +212,9 @@ clock:
   begins, up to `readinessTimeoutMs` (30 s). Its length is `untilQpc` less
   `sentQpc`, by the clock and the frequency of the sender.
 - If more than a second passed between two looks, the guardian did not run
-  itself: the machine slept, or somebody held the guardian. Every silence then
-  begins again.
+  itself: the machine slept, or somebody held the guardian. That time counts for
+  nothing, and every silence then begins again. Only the time of the start of a
+  shell goes on from where it was.
 - A child under a native debugger, or one whose threads are all suspended, is not
   judged. The guardian asks for this from half the limit on, and its silence then
   begins again. So a child that is let go has at least half its limit to beat.
@@ -218,14 +227,26 @@ it, which is missing if it is not known, and `action` is `end` if the guardian
 ends the child when it is still silent after its dump (its plan entry says
 `onFailure`, or it is stuck in its own crash), else `report` (ADR-0013 item 27,
 "A child that hangs" below). `proc.recovered` has the whole
-`silentMs` when such a child beats again or finishes its handshake; from the
-handshake on, a new silence can be judged again. `proc.unwatched` says once per
+`silentMs` when such a child beats again or becomes ready; from its readiness on,
+a new silence can be judged again. `proc.unwatched` says once per
 silence why a child is not judged, with the `reason` `debugger` or `suspended`. The watch
 ends with `session.done` and with the process; a link that breaks does not end
-it. `longestSilenceMs` in `proc.ended` is the longest silence since the
-handshake, or since the start for a child that never made it, in steps of about
-half a second, and shows how near a healthy child comes to its limit. The shells have no link to the guardian yet, so nobody
-watches them.
+it. `longestSilenceMs` in `proc.ended` is the longest silence since the child was
+ready, or since the start for a child that never was, in steps of about
+half a second, and shows how near a healthy child comes to its limit.
+
+Shell A has a link to the guardian, shell B has none. The plans of the application
+say of the shell that it does not connect, so nobody watches it: it is Ready once
+it runs, no limit of its start and no silence of it counts, and its beats are only
+measured. `session.beats` (info) says at the goodbye of a shell that was ready, or
+at the end of its link without one, how many heartbeats came since `shell.ready`
+(`count`) and the largest time without one (`largestGapMs`): between two of them by
+the clock of the shell, and before the first and after the last one by that of the
+guardian. It says nothing of the start, whose beats do not count. What the shell
+reports about itself, `shell.pinCheck`, `shell.refused` and `shell.rendererGone`,
+is logged as `session.reported` (info) with the fields of the child, the `method`
+and the `report`. The shell's own line about it has the level. If a shell ends while
+its link is still read two seconds later, these lines can follow its `proc.ended`.
 
 After `proc.hang` the guardian writes a dump of the child from outside, at most
 `PANIC_DUMPS_MAX` for each child, on a thread of its own and for at most
@@ -337,9 +358,10 @@ stays off until UtaiEditor starts again, except after a clean exit. Under
 `onFailure` it is that of `proc.notRestarted`. Under `never` it is `PROC_NOT_ENDING`
 if the guardian gave the process up, `PROC_START_FAILED` (`role`, `call`,
 `os_error`) if the start failed, and `PROC_STAYS_OFF` after any other end. A child
-that is not connected cannot say goodbye, so its exit with code 0 is a silent exit
-and has `PROC_STAYS_OFF` too. The error that the line itself has, such as the
-`PROC_CALL_FAILED` of a waiter that failed, does not go to core.
+without a link cannot say goodbye, so its exit with code 0 is a silent exit
+and has `PROC_STAYS_OFF` too. A goodbye counts whatever the plan says of
+`connects`. The error that the line itself has, such as the `PROC_CALL_FAILED` of a
+waiter that failed, does not go to core.
 
 A start that failed has no `proc.ended` of its own. Under `onFailure` core hears the
 `proc.restarting` that follows it. If the instance stays off after it, core hears
@@ -443,7 +465,8 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
 `proc.notRestarted`, `proc.startWaited`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
-`session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`, `job.memberSkipped`,
+`session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
+`session.reported`, `session.beats`, `job.memberSkipped`,
 `shell.runtimeAccess`, those of the dump server, and `report.shown`,
 `report.notShown` and `report.failed` of a guardian that could not start
 ([report-window.md](report-window.md#events)). The two events of the error
@@ -571,6 +594,7 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `silent` | Send no more heartbeats. |
 | `beat` | Send a heartbeat now and one each second from then on. |
 | `busy <ms>` | Send a heartbeat whose `busy` announces a step of this length, and none after it. |
+| `ready` | Send `shell.ready`, as a shell does when its main window is on the screen. |
 | `done` | Send done and exit zero, like `--done-after-ms`. |
 
 `test-third-party` of the same package stands in for a program that is not ours,
@@ -672,7 +696,7 @@ the first file and the last three, and the retention of 30 days and 256 MiB are 
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
-| Spawned/InJob/Running/Ready/Ended lifecycle and handshake readiness | Per-role readiness integration; later. |
+| Spawned/InJob/Running/Ready/Ended lifecycle, readiness at the handshake and for a shell at `shell.ready` | Restart measurements of the shell; later. |
 | Start failure logs and continues; timeout advances without terminating | Component startup/failure measurements; later. |
 | Event names and output filenames use instance instead of role | Log consumer integration, including repeated roles. |
 | Compile-time feature plus runtime opt-in for diagnostics | Diagnostic availability/release review; later. |

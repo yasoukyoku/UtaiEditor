@@ -3,6 +3,7 @@
 //! and notifications back. Runs on the main thread; the connection to core has a thread of its own (link.rs), and what
 //! to do with each message is decided in core_relay.rs.
 use crate::core_relay::{Action, CORE, CoreSender, LinkEvent, Relay, SEND_WAIT_MS};
+use crate::guardian;
 use crate::hop::{self, Target, target};
 use crate::link::{self, Handle, PipeToCore, Post, Release, Timing};
 use crate::log;
@@ -28,7 +29,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::core::HSTRING;
 
-fn qpc() -> QpcSync {
+pub fn qpc() -> QpcSync {
     let (mut counter, mut frequency) = (0, 0);
     // SAFETY: both pointers are valid; the calls cannot fail on supported systems (Windows XP and later).
     unsafe {
@@ -69,7 +70,12 @@ pub fn config(var: impl Fn(&str) -> Option<String>) -> CoreConfig {
         let reason = "UTAI_PIPE_CORE does not name the core pipe of UTAI_RUN_ID".into();
         return off(reason, Some(given));
     }
-    let hello = Hello {
+    let hello = hello(var);
+    CoreConfig::Pipe { run, hello }
+}
+/// What the shell says about itself on each of its links.
+pub fn hello(var: impl Fn(&str) -> Option<String>) -> Hello {
+    Hello {
         protocol: ProtocolVersion {
             major: PROTOCOL_MAJOR as u16,
             minor: PROTOCOL_MINOR as u16,
@@ -82,8 +88,7 @@ pub fn config(var: impl Fn(&str) -> Option<String>) -> CoreConfig {
         capabilities: Vec::new(),
         max_message_bytes: MAX_MESSAGE_BYTES as u32,
         qpc_frequency: qpc().qpc_frequency,
-    };
-    CoreConfig::Pipe { run, hello }
+    }
 }
 /// When this process was created, as a FILETIME in a decimal string (protocol.json, Hello).
 fn process_start_time() -> String {
@@ -238,7 +243,8 @@ fn wait() -> SendWait {
     }
 }
 /// Runs one turn of the main thread with one wait for room.
-fn in_turn<T>(f: impl FnOnce() -> T) -> T {
+pub fn in_turn<T>(f: impl FnOnce() -> T) -> T {
+    guardian::turn();
     struct Turn(Option<Instant>);
     impl Drop for Turn {
         fn drop(&mut self) {

@@ -79,6 +79,8 @@ pub struct ShellDescription {
     pub engine: Option<Engine>,
     pub pages: bool,
     pub core_link: bool,
+    /// The shell connects to the guardian.
+    pub guardian_link: bool,
     pub args: Vec<String>,
     pub stdout: Stdout,
 }
@@ -102,6 +104,7 @@ impl ShellDescription {
             }),
             pages: true,
             core_link: true,
+            guardian_link: true,
             args: vec![],
             stdout: Stdout::Text,
         }
@@ -122,6 +125,7 @@ impl ShellDescription {
         Self {
             name: "electron",
             engine: Some(engine),
+            guardian_link: false,
             args,
             stdout: Stdout::JsonLines,
             ..Self::tauri()
@@ -136,6 +140,7 @@ impl ShellDescription {
             engine: None,
             pages: false,
             core_link: false,
+            guardian_link: false,
             args: vec![],
             stdout: Stdout::Text,
         }
@@ -2203,11 +2208,14 @@ fn execute_inner(
                     &mut findings,
                 )
                 .map_or(0, |value| value.pid);
-                let expected = if options.description.core_link {
+                let mut expected = if options.description.core_link {
                     page_links::expected_process_links(core, audio, shell_pid, std::process::id())
                 } else {
                     smoke::expected_links(core, audio)
                 };
+                if options.description.guardian_link {
+                    expected.push(page_links::expected_shell_session(shell_pid));
+                }
                 let context = verdict::Context {
                     tap_frames,
                     path_json_bytes: smoke::path_json_bytes(&smoke::Media {

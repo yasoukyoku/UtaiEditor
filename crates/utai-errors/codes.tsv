@@ -13,7 +13,7 @@ UI_AUDIO_API_ACCESS	candidate	api	UI code touched a blocked browser audio or med
 SHELL_PIN_CHECK_FAILED	candidate	check	The web engine, its data folder or its arguments are not the bundled ones; the shell refuses to start (ADR-0015 item 8).
 SHELL_RUNTIME_MISSING	candidate	path	The bundled web engine is missing or incomplete; the shell refuses to start (ADR-0015 item 8).
 SHELL_RUNTIME_ACL_FAILED	candidate	path,os_error	The sandboxed processes of the bundled web engine could not be given access to its folder; the shell is started all the same (ADR-0015 item 10).
-SHELL_WINDOW_FAILED	candidate	-	The shell could not open a window; the detail names the step.
+SHELL_WINDOW_FAILED	candidate	-	The shell cannot go on: a window, the web engine, the pages or the link to the guardian failed, or a fact that it checks could not be read; the detail says which.
 STORAGE_CANNOT_READ	candidate	path,os_error	A file could not be read (permissions, locks, security software); carries the OS error code (ADR-0013 item 16).
 STORAGE_CORRUPT	candidate	path	A file was read but failed parsing or validation; the detail goes to the log (ADR-0013 item 16).
 STORAGE_FORMAT_NEWER	candidate	path,format	A file has a format that only a newer version of the program knows; it is neither used nor written over.

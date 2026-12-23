@@ -16,6 +16,8 @@ pub enum Command {
     Beat,
     /// Sends a heartbeat that announces a long step of this length, and no more after it.
     Busy(Duration),
+    /// Says as a shell that its window is on the screen.
+    Ready,
     /// Ends in order.
     Done,
 }
@@ -24,6 +26,7 @@ fn parse(line: &str) -> Result<Command, String> {
     Ok(match line.split_once(' ') {
         None if line == "silent" => Command::Silent,
         None if line == "beat" => Command::Beat,
+        None if line == "ready" => Command::Ready,
         None if line == "done" => Command::Done,
         Some(("busy", time)) => Command::Busy(crate::connect::timer(time)?),
         _ => return Err(format!("unknown command {line}")),
@@ -81,9 +84,9 @@ mod tests {
         fs::write(&path, "silent\nbusy 50").unwrap();
         assert_eq!(commands.next(), Ok(Some(Command::Silent)));
         assert_eq!(commands.next(), Ok(None));
-        fs::write(&path, "silent\nbusy 5000\nbeat\ndone\nbusy\n").unwrap();
+        fs::write(&path, "silent\nbusy 5000\nbeat\nready\ndone\nbusy\n").unwrap();
         let busy = Command::Busy(Duration::from_secs(5));
-        for command in [busy, Command::Beat, Command::Done] {
+        for command in [busy, Command::Beat, Command::Ready, Command::Done] {
             assert_eq!(commands.next(), Ok(Some(command)));
         }
         assert_eq!(commands.next(), Err("unknown command busy".into()));

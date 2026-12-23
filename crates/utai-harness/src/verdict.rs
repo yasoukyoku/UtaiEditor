@@ -180,6 +180,22 @@ pub fn table() -> Table {
         );
     }
     table.insert(
+        Pair::new("guardian", "shell"),
+        rule(
+            &[
+                ("session.hello", 0, 0),      // shell: guardian.rs::connect.
+                ("session.heartbeat", 0, 0),  // shell: guardian.rs, the timer of the main thread.
+                ("session.done", 0, 0),       // shell: guardian.rs::say_goodbye.
+                ("shell.ready", 0, 0),        // shell: views.rs::page_loaded.
+                ("shell.pinCheck", 6, 0), // shell: views.rs::check_engine; two modules, the browser process, three folders.
+                ("shell.refused", 1, 0),  // shell: main.rs, Refusal::last_words.
+                ("shell.rendererGone", 0, 0), // shell: wire.rs::process_failed.
+            ],
+            &["session.hello"],
+            false,
+        ),
+    );
+    table.insert(
         Pair::new("guardian", "test"),
         rule(
             &[

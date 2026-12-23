@@ -256,6 +256,19 @@ pub fn expected_process_links(core: u32, audio: u32, shell: u32, test: u32) -> V
     ]));
     ends
 }
+/// The guardian's end of its link with a shell that came on the screen and was closed by its user. The shell's own end is
+/// in no log.
+pub fn expected_shell_session(shell: u32) -> ExpectedEnd {
+    let mut end = ExpectedEnd::new("guardian", "shell", "guardian", shell);
+    end.required = Some(required(&[
+        "session.hello",
+        "session.heartbeat",
+        "shell.pinCheck",
+        "shell.ready",
+        "session.done",
+    ]));
+    end
+}
 pub fn judge(
     lines: &[Line],
     processes: &[ExpectedEnd],

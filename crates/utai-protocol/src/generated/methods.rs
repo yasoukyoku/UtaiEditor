@@ -349,6 +349,15 @@ impl Method for ShellOpenWindowMethod {
     const NAME: &'static str = SHELL_OPEN_WINDOW;
     const NOTIFICATION: bool = false;
 }
+/// Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
+pub const SHELL_READY: &str = "shell.ready";
+pub struct ShellReadyMethod;
+impl Method for ShellReadyMethod {
+    type Params = Empty;
+    type Result = ();
+    const NAME: &'static str = SHELL_READY;
+    const NOTIFICATION: bool = true;
+}
 pub const SHELL_PIN_CHECK: &str = "shell.pinCheck";
 pub struct ShellPinCheckMethod;
 impl Method for ShellPinCheckMethod {
@@ -695,6 +704,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (PRODUCT_READY, "ProductReady", None),
     (SHELL_QPC_SYNC, "Empty", Some("QpcSync")),
     (SHELL_OPEN_WINDOW, "WindowOpen", Some("WindowOpened")),
+    (SHELL_READY, "Empty", None),
     (SHELL_PIN_CHECK, "PinCheck", None),
     (SHELL_REFUSED, "ErrorParams", None),
     (SHELL_RENDERER_GONE, "RendererGone", None),

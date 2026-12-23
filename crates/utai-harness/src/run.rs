@@ -614,7 +614,7 @@ mod tests {
         }
     }
     fn wait() -> Deadline {
-        Deadline::after("start", "shell.ready", Duration::from_secs(1))
+        Deadline::after("start", "window.shown", Duration::from_secs(1))
     }
     #[test]
     fn the_parent_of_a_run_folder_may_have_seventy_bytes() {
@@ -661,7 +661,7 @@ mod tests {
     fn start_waits_for_childs_own_ready_event() {
         let mut shell = Program::new("shell.exe", "shell", "shell");
         shell.connects = false;
-        shell.ready_event = Some("shell.ready".into());
+        shell.ready_event = Some("window.shown".into());
         let guardian = [
             line(json!({"evt":"guardian.started"})),
             line(json!({"evt":"proc.ready","f":{"instance":"shell"}})),
@@ -676,13 +676,13 @@ mod tests {
             )
             .unwrap()
         );
-        let logs = BTreeMap::from([("shell".into(), vec![line(json!({"evt":"shell.ready"}))])]);
+        let logs = BTreeMap::from([("shell".into(), vec![line(json!({"evt":"window.shown"}))])]);
         assert!(startup_status(&[shell], &guardian, &logs, false, &wait()).unwrap());
     }
     #[test]
     fn child_ending_before_own_ready_event_is_an_early_error() {
         let mut shell = Program::new("shell.exe", "shell", "shell");
-        shell.ready_event = Some("shell.ready".into());
+        shell.ready_event = Some("window.shown".into());
         let guardian = [
             line(json!({"evt":"guardian.started"})),
             line(json!({"evt":"proc.ready","f":{"instance":"shell"}})),

@@ -382,6 +382,46 @@ fn process_and_page_adapters_judge_the_complete_five_end_control() {
 }
 
 #[test]
+fn a_shell_has_told_the_guardian_that_it_was_ready_and_that_it_was_closed() {
+    let expected = [page_links::expected_shell_session(30)];
+    let session = |without: Option<&str>| {
+        let mut stats = stats(Pair::new("guardian", "shell"));
+        // A shell that nothing went wrong with reports neither of these.
+        for method in ["shell.refused", "shell.rendererGone"]
+            .into_iter()
+            .chain(without)
+        {
+            stats["byMethod"].as_object_mut().unwrap().remove(method);
+        }
+        let fields = json!({"peer":"shell","peerPid":30,"stats":stats,"uncountedFrames":0,"uncountedBytes":0,"unsentFrames":0,"inboundWaits":0,"discardedEvents":0,"panickedThreads":0});
+        Line {
+            file: "guardian.0.jsonl".into(),
+            number: 1,
+            value: json!({"role":"guardian","evt":"link.stats","t":"2026-01-01T00:00:01.000+00:00","f":fields}),
+        }
+    };
+    let findings = |lines: &[Line]| {
+        page_links::judge(lines, &expected, &[], &context(), &wait())
+            .unwrap()
+            .0
+            .findings
+    };
+    assert_eq!(findings(&[session(None)]), []);
+    assert_eq!(findings(&[])[0].code, "LINK_MISSING");
+    for method in [
+        "session.hello",
+        "session.heartbeat",
+        "shell.pinCheck",
+        "shell.ready",
+        "session.done",
+    ] {
+        let found = findings(&[session(Some(method))]);
+        assert_eq!(found.len(), 1, "{method}");
+        assert_eq!(found[0].code, "LINK_REQUIRED");
+        assert!(found[0].detail.contains(method), "{:?}", found[0]);
+    }
+}
+#[test]
 fn control_expectation_rejects_any_other_finding_or_finding_check() {
     use utai_drill_kit::Check;
     let findings = control();

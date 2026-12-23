@@ -3,7 +3,7 @@
 `shell/tauri` is one of the two shell candidates of ADR-0015; `docs/dev/shell-electron.md` describes the other one,
 shell B, by what it does differently. Shell A's program, `utai-ui.exe`, is the shell's main process: it owns the
 windows, checks that they run on the bundled web engine, and passes messages between the pages and core. It keeps no
-document state. It is a client of core's pipe (see "Core" below).
+document state. It is a client of core's pipe (see "Core" below) and of the guardian's (see "Guardian").
 
 ## Layout
 
@@ -19,6 +19,8 @@ document state. It is a client of core's pipe (see "Core" below).
 | `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
 | `link.rs` | The connection to core, on a thread of its own: connects, says hello, checks the peer, hands core's messages to the main thread and connects again after a loss |
+| `guardian.rs` | The connection to the guardian: heartbeats from the main thread, what the shell reports about itself, and its last words |
+| `start.rs` | Knows which step of the start is open, and logs the end of each |
 | `log.rs` | Writes the shell's log file; describes every event and keeps the system's error texts out of it |
 | `crash.rs` | Logs what the start of crash capture did, and every panic |
 
@@ -37,6 +39,8 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
   with an invalid one, the shell still opens its windows, logs `core.disabled` with the reason, and every request for
   core ends at once with `IPC_PEER_GONE`.
 - `UTAI_PIPE_CORE`, if it is set, must be the name made from `UTAI_RUN_ID`; otherwise the link is off in the same way.
+- `UTAI_PIPE_GUARDIAN` says that the guardian started the shell. It must be the name made from `UTAI_RUN_ID`, and the
+  guardian must answer there; otherwise the shell exits with `1`. Without it, in a run by hand, the shell has no guardian.
 - `UTAI_LOG_DIR` is the folder of the log files, an absolute path.
 - `UTAI_INSTANCE` names the shell in its hello and its log file (`shell` if it is not set). `UTAI_DIAG=1` passes the
   diagnostic methods on, in a build with the `diag` feature only.
@@ -69,27 +73,69 @@ before the engine runs (a variable, missing files) logs only `shell.refused` aft
 checked before any page is loaded, and the result is logged as `shell.pinCheck`. This check reads the arguments in effect
 from the command line of the browser process: the last occurrence of each switch of ours must have our value, and the
 last `--disable-features` must name our features. The refusal names the switch and what stands there. A switch that is not
-one of ours is not noticed, because the engine adds many of its own. A fact that cannot be read, the command line
-included, is a refusal too (check `engine`).
+one of ours is not noticed, because the engine adds many of its own.
+
+The log says how far a start came. Each step ends with an event, and while the start goes on these have the time since
+the first line of the log, `sinceFirstLineMs`:
+
+| Step | Ends with |
+| --- | --- |
+| `preparation` | Nothing: the engine is made next. What comes before it, the checks among it, has the times of its lines |
+| `engine` | `shell.engineMade`: the environment of the web engine is there |
+| `window` | `window.opened`: the main window is made, its engine has passed the check, and its page is on its way |
+| `page` | `page.loaded`: the page of the main window has loaded |
+| `show` | `window.shown`: the main window is on the screen, and the start is over |
+
+`shell.failed` names the `step` that was open if the start was not over. An engine that is lost during the start is made
+again, and then the steps from `engine` on come again. `page.loaded` and `window.shown` come only in the start;
+`shell.engineMade` and `window.opened` come later too, without the time.
+
+If the first page of the main window does not load, the shell exits with `1`, and the `error` has the HTTP status and the
+error status of WebView2. A file of the UI that is there but cannot be read is 404 for the page, and `page.fileNotRead`
+has the reason. A page of any other window, or a later one of the main window, that does not load is `page.notLoaded`;
+its window is shown all the same, so that the user can close it.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | The main window was closed |
-| `1` | The shell could not open a window, or could not keep its web engine running (`SHELL_WINDOW_FAILED`) |
+| `0` | The main window was closed, or the user logged off |
+| `1` | The shell could not open a window or load its first page, could not keep its web engine running, lost the guardian, or could not read a fact that a check needs (`SHELL_WINDOW_FAILED`) |
 | `0x20550001` | Not the bundled engine: a variable, the version, the data folder, a module, the browser process or one of its arguments differs (`SHELL_PIN_CHECK_FAILED`) |
 | `0x20550002` | The bundled runtime is missing (`SHELL_RUNTIME_MISSING`) |
+
+The last two are refusals: the shell has read a fact and it is wrong, so the next start would find the same. If a fact
+cannot be read, because access to a file is denied or the browser process is gone, for example, nothing was found wrong,
+and the exit code is `1`: another start may work.
 
 ## When a process of the engine ends
 
 | Process | Answer of the shell |
 | --- | --- |
-| Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`; after that it stays empty |
+| Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`; after that it stays empty. If the main window is not on the screen yet, the shell exits with `1` instead |
 | Browser process | The shell makes a new engine, checks it, and opens every window again at its old place; within the same limits, after that it exits with `1` |
-| Any of them while a window is being opened | The engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the start, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the exit code is `0x20550001` |
+| Any of them while a window is being opened | The engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the start, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the shell exits with `1` too |
 | Another helper process | Nothing; the engine restarts it |
 
 Each case is logged as `shell.rendererGone`. A page that is loaded again keeps the id, the kind and the parameters of its
 window and nothing else.
+
+## Guardian
+
+The shell connects to the guardian before its first check, so that the guardian hears of a refusal too. The link needs no
+thread beside the two of its connection: a timer of the main thread, which owns the windows, serves it.
+
+- The timer sends a heartbeat every second. It goes on while the engine or Windows runs the message loop, for example
+  while the user moves a window. Windows gives a thread its timer only when no other message waits, so while messages of
+  core or of a page pour in, each turn of the main thread that handles them sends the heartbeat if the last one is a
+  second old. If the main thread hangs, no heartbeat comes.
+- `shell.ready` says once in the life of the process that the main window is on the screen, at `window.shown`.
+- `shell.pinCheck` and `shell.rendererGone` tell what the lines of the same names say. `shell.refused` comes right before
+  an exit with one of the two codes of a refusal.
+- `session.done` is the goodbye, when the main window was closed or the user logs off. An exit with `1` has none.
+- Before the process ends, whatever the reason, the shell waits until all of this is on the wire, but at most 1 s, so
+  that neither a page that hangs nor a guardian that reads nothing keeps it alive.
+- When the link breaks, the shell exits with `1`: nobody would look after it any more.
+
+A message that could not be sent is `guardian.notSent`, with its method and the error.
 
 ## Core
 

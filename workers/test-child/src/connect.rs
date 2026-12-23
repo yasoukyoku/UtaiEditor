@@ -331,6 +331,13 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
                 busy = Some(time);
                 heartbeat = Some(now);
             }
+            Some(Command::Ready) => {
+                if let Err(error) =
+                    sender.send_notification::<ShellReadyMethod>(&Empty {}, SendWait::NoWait)
+                {
+                    return send_failure(&connection, &sender, error);
+                }
+            }
             Some(Command::Done) => done = true,
             None => {}
         }
