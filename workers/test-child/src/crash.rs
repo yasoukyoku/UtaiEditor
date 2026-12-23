@@ -52,8 +52,8 @@ unsafe extern "system" {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     AccessViolation,
-    /// Endless recursion on the main thread, or on one that did not come from the standard library, which would keep
-    /// stack back for the handler of the crash. Native libraries start such threads.
+    /// Endless recursion on the main thread, or on one that did not come from the standard library. Native libraries start
+    /// such threads, and only the crash client keeps stack back on them for the handler of the crash.
     StackOverflow {
         native_thread: bool,
     },

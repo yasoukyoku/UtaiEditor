@@ -29,14 +29,18 @@ use crate::{
     connection::DumpOutcome,
 };
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler, make_crash_event};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    ffi::c_void,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use utai_crash_format::{Announcement, Trigger, crash_frame};
 use windows_sys::Win32::{
     Foundation::FILETIME,
     System::{
         Diagnostics::Debug::SetErrorMode,
         SystemInformation::GetSystemTimeAsFileTime,
-        Threading::{GetCurrentProcess, GetProcessTimes},
+        SystemServices::DLL_THREAD_ATTACH,
+        Threading::{GetCurrentProcess, GetProcessTimes, SetThreadStackGuarantee},
     },
 };
 
@@ -44,6 +48,27 @@ use windows_sys::Win32::{
 pub(crate) static LINK: Link = Link::new();
 /// When the process started, as a FILETIME. With the pid it names the process for the guardian.
 static PROCESS_START: AtomicU64 = AtomicU64::new(0);
+
+/// What a thread keeps back for the callback when its stack overflows. The standard library keeps the same for the main
+/// thread and for the threads that it makes.
+const STACK_RESERVE: u32 = 20 * 1024;
+
+/// Windows calls this on a new thread before the thread's own function, so one that native code makes has the reserve too.
+/// Without it only a few KB are left there, and on some processors that is too little for the callback.
+unsafe extern "system" fn on_thread(_module: *mut c_void, reason: u32, _reserved: *mut c_void) {
+    if reason == DLL_THREAD_ATTACH {
+        let mut bytes = STACK_RESERVE;
+        // SAFETY: The number is live and writable. The call takes no lock, which matters here. It takes about 12 KB of the
+        // stack, also of the smallest one, which has 64 KB. When there is no memory for it, the thread goes on without.
+        unsafe { SetThreadStackGuarantee(&mut bytes) };
+    }
+}
+
+/// The C runtime hands Windows the functions in the sections `.CRT$XL*` as the thread callbacks of the program. The linker
+/// takes that part of the C runtime for the thread-local variables, which the standard library and this crate have.
+#[used]
+#[unsafe(link_section = ".CRT$XLU")]
+static ON_THREAD: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = on_thread;
 
 /// Attaches the callback for the rest of the process.
 pub(crate) fn attach() -> Result<(), String> {

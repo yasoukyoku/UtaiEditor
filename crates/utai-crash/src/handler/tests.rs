@@ -57,9 +57,8 @@ fn a_crash_sets_the_error_mode_again_before_it_asks() {
 /// The most stack that a request may take, with everything that Windows does below our own frames. Measured: 4.1 KB in a
 /// debug build and 3 KB in a release build, both for a request that has to connect.
 ///
-/// A thread that overflowed its stack has what its guarantee leaves, about 19 KB for the main thread and the threads of
-/// the standard library. A thread that native code made has no guarantee: about 7 KB were left there in a debug build and
-/// 8 KB in a release build.
+/// A thread that overflowed its stack has what its reserve leaves, about 19 KB. A thread that native code made has the
+/// reserve from `on_thread`. Without it about 7 KB were left there in a debug build and 8 KB in a release build.
 const STACK_MAX: usize = if cfg!(debug_assertions) { 6 } else { 4 } * 1024;
 
 const PAINT: u8 = 0xC5;
