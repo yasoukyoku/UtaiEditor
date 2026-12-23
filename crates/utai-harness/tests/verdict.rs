@@ -420,6 +420,30 @@ fn only_the_link_of_the_guardian_to_core_carries_what_core_hears() {
         }
     }
 }
+#[test]
+fn only_core_and_audio_are_told_to_end() {
+    let table = verdict::table();
+    let row = MethodStats {
+        msgs_in: 0,
+        bytes_in: 0,
+        msgs_out: 1,
+        bytes_out: 128,
+        max_bytes: 128,
+    };
+    for (peer, codes) in [
+        ("core", vec![]),
+        ("audio", vec![]),
+        ("shell", vec!["LINK_METHOD"]),
+    ] {
+        let expected = [ExpectedEnd::new("guardian", peer, "guardian", 1)];
+        let methods = ["session.hello", "session.shutdown"].map(|name| (name.into(), row.clone()));
+        let pair = Pair::new("guardian", peer);
+        let end = verdict::counted(pair, "guardian", 1, methods.into());
+        let verdict = verdict::judge(&[end], &expected, &table, &context(), &wait()).unwrap();
+        let found: Vec<_> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(found, codes, "{peer}");
+    }
+}
 /// The guardian writes the counts of a shell that has a link to it. A run whose shell has none is complete without them.
 #[test]
 fn the_link_of_a_shell_to_the_guardian_is_judged_when_there_is_one() {

@@ -107,6 +107,12 @@ fn load_one(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether Windows signs the user out or shuts down. If the library that knows it cannot be loaded, this says no.
+pub fn signs_out() -> bool {
+    // SAFETY: The call has no conditions, and its library is loaded.
+    load_one("user32.dll").is_ok() && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+}
+
 /// Why nobody would see a window of this thread: a service has a window station without a screen, and the desktop gets no
 /// input while the machine is locked, or if it is one that a program has made for itself. [`load`] has to come first.
 pub fn unseen() -> Option<&'static str> {

@@ -388,9 +388,12 @@ fn serve(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .as_ref()
-                    && told.notified(record, &message, Instant::now(), say)
                 {
-                    record.ready(&shared);
+                    match told.notified(record, &message, Instant::now(), say) {
+                        Some(Word::Ready) => record.ready(&shared),
+                        Some(Word::Goodbye) => record.said_goodbye(&shared),
+                        None => {}
+                    }
                 }
             }
             Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
@@ -444,25 +447,31 @@ struct Beats {
     came: Instant,
     largest_gap: Duration,
 }
+/// What a child says that the supervision loop has to hear.
+enum Word {
+    /// A shell is ready.
+    Ready,
+    Goodbye,
+}
 impl Told {
     /// Keeps what a child tells about itself for the supervision loop, and logs what a shell reports. `now` is when the
-    /// message came. Returns whether a shell says that it is ready.
+    /// message came.
     fn notified(
         &mut self,
         record: &Record,
         message: &Envelope,
         now: Instant,
         say: Say<'_>,
-    ) -> bool {
+    ) -> Option<Word> {
         let Envelope::Notification { method, params } = message else {
-            return false;
+            return None;
         };
         let is_shell = record.entry.role.0 == Role::SHELL;
         let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
         if method == SESSION_DONE {
-            state.done = true;
             drop(state);
             self.ended(record, now, say);
+            return Some(Word::Goodbye);
         } else if method == SHELL_READY && is_shell {
             state.shown = true;
             self.beats.get_or_insert(Beats {
@@ -471,7 +480,7 @@ impl Told {
                 came: now,
                 largest_gap: Duration::ZERO,
             });
-            return true;
+            return Some(Word::Ready);
         } else if [SHELL_PIN_CHECK, SHELL_REFUSED, SHELL_RENDERER_GONE].contains(&method.as_str())
             && is_shell
         {
@@ -519,7 +528,7 @@ impl Told {
                 Err(_) => {}
             }
         }
-        false
+        None
     }
     /// The child has said goodbye, or its session is over: whichever comes first ends the count of its heartbeats.
     fn ended(&mut self, record: &Record, now: Instant, say: Say<'_>) {
@@ -761,8 +770,10 @@ mod tests {
             let method = method.into();
             let message = Envelope::Notification { method, params };
             let say = self.folder.say();
-            if (self.told).notified(&self.record, &message, self.now, &say) {
-                self.record.ready(&self.folder.shared());
+            match (self.told).notified(&self.record, &message, self.now, &say) {
+                Some(Word::Ready) => self.record.ready(&self.folder.shared()),
+                Some(Word::Goodbye) => self.record.said_goodbye(&self.folder.shared()),
+                None => {}
             }
         }
         /// A heartbeat that was sent at this time of the child's clock.

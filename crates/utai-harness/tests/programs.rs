@@ -15,6 +15,7 @@ use utai_harness::{
     run::{App, PreparedRun, RunFolder, tests_parent},
     smoke,
     verdict::ExpectedEnd,
+    wav,
 };
 use utai_ipc::pipe::PipeSuffix;
 use utai_protocol::types::*;
@@ -243,6 +244,52 @@ fn orderly_end_skips_a_planned_client_whose_end_is_logged() {
     assert_eq!(report.skipped[0].exit_code, "0x00000000");
     assert!(smoke::skipped_findings(&report.skipped, 0).is_empty());
     assert_eq!(smoke::skipped_findings(&report.skipped, 1).len(), 1);
+    drop((guardian, core));
+    cleanup(app);
+}
+/// The shell is a stand-in, so that no window comes up: the test tells it to say goodbye.
+#[test]
+fn closing_the_main_window_ends_a_program_that_plays_and_exports() {
+    let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+    // Too long to be exported before the goodbye arrives.
+    const FRAMES: u64 = 300 * 48_000;
+    let mut programs = real_programs();
+    let commands = "shell.commands";
+    let mut shell = child("shell", &["connect", "--commands", commands], true);
+    shell.role = "shell".into();
+    programs.push(shell);
+    let ready = prepared(programs);
+    let commands = ready.folder.root.join(commands);
+    fs::write(&commands, "ready\n").unwrap();
+    let app = ready.start().unwrap();
+    let media = smoke::Media::in_folder(&app.folder.media);
+    let run = app.folder.run.clone();
+    let mut guardian =
+        Client::connect(&run, PipeSuffix::Guardian, "guardian", &app.overall).unwrap();
+    let mut core = Client::connect(&run, PipeSuffix::Core, "core", &app.overall).unwrap();
+    smoke::wait_engine_running(&mut core, &app.overall).unwrap();
+    wav::fixture(&media.source, FRAMES as usize, &app.overall).unwrap();
+    let revision = smoke::new_project(&mut core, &media.source, FRAMES, &app.overall).unwrap();
+    smoke::wait_loaded(&app, revision, &app.overall).unwrap();
+    let (play, playing) = (TransportOp::Play, TransportState::Playing);
+    smoke::transport(&mut core, 1, play, None, playing, &app.overall).unwrap();
+    let held = HeldMembers::capture(&mut guardian, &real_expected(), &app.overall).unwrap();
+    let task = smoke::start_export(&mut core, &media.export, &app.overall).unwrap();
+
+    fs::write(&commands, "ready\ndone\n").unwrap();
+    let ended = smoke::closed_end(&app, &held, &deadline("end after the goodbye", 15)).unwrap();
+    assert!(ended.survivors.is_empty(), "{:?}", ended.survivors);
+    assert_eq!(ended.skipped.len(), 3);
+    assert!(smoke::skipped_findings(&ended.skipped, 0).is_empty());
+    // Nothing is there that looks like the whole export, and nothing of what was written of it.
+    let lines = app.all_logs(&deadline("final logs", 5)).unwrap();
+    let export = lines
+        .iter()
+        .find(|line| line.value["evt"] == "export.ended" && line.value["f"]["taskId"] == task);
+    assert_eq!(export.unwrap().value["f"]["outcome"], "cancelled");
+    let left: Vec<_> = fs::read_dir(&app.folder.media).unwrap().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(media.source.is_file());
     drop((guardian, core));
     cleanup(app);
 }

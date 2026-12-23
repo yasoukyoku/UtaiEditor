@@ -254,6 +254,8 @@ pub fn expected_process_links(core: u32, audio: u32, shell: u32, test: u32) -> V
         "transport.stateChanged",
         "task.updated",
     ]));
+    // The test ends nothing: the goodbye of the shell does.
+    ends[4].required = Some(required(&["session.hello", "diag.jobMembers"]));
     ends
 }
 /// The guardian's end of its link with a shell that came on the screen and was closed by its user. The shell's own end is

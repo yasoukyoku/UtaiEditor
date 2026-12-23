@@ -295,9 +295,10 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    transport notices and task notices; core-shell requires hello, transport
    commands/notices, export start and task notices. Shell-page requires the
    same without hello and with clock sync. Guardian and core-audio keep the
-   harness's requirements (ADR-0003). The final check of an application run with
-   shell A also expects the guardian's end of its link: hello, heartbeats, the pin
-   check, readiness and the goodbye. Shell B has no such link.
+   harness's requirements (ADR-0003), but the guardian needs no `diag.kill` from
+   the test: the goodbye of the shell ends the run. The final check of an
+   application run with shell A also expects the guardian's end of its link: hello,
+   heartbeats, the pin check, readiness and the goodbye. Shell B has no such link.
 5. A successful leaking control must yield exactly one `LINK_CEILING` for
    `transport.stateChanged` at core's audio, test and shell ends, shell's core
    end, and shell's page end. Budgets on those links may also fail. Missing,
@@ -447,8 +448,9 @@ link verdict because those processes cannot write final counts.
 The tapped start plays until at least three seconds of tap frames exist,
 stops, exports through the page to a watched new folder, checks task progress
 and the page's completion/failure readings, then closes main through UIA.
-Shell must exit zero and core must report its shell link. The harness then
-ends audio, the test link and core in order; guardian exits zero itself.
+Shell must exit zero, and its goodbye ends core, audio and guardian, which must
+all exit zero too ([guardian.md](guardian.md), "The end of the program"). The
+harness ends nothing; it holds core and audio since before the close.
 Earlier engine handles are sampled until they end or their wait expires.
 The tap is one part from source frame zero with at least 96000 frames; tap and
 whole-project export must match source bits and each other where they overlap.
@@ -565,9 +567,10 @@ image.
 Renderer loss ends every collected `--type=renderer` identity below shell with
 only main open. It requires `renderProcessExited` with action `reload`, a
 replaced old page, the same window handle, a new measured page clock, a Play
-notice and playing reading, then main close and shell exit zero. The two main
-page ends have separate required-method sets. The null-output run has no byte
-budget and still checks message ceilings and final link counts.
+notice and playing reading, then main close and exit zero of shell, core, audio
+and guardian. The two main page ends have separate required-method sets. The
+null-output run has no byte budget and still checks message ceilings and final
+link counts.
 
 The held cases plan shell alone, ready at `window.opened`. After startup the kit
 starts `stand-in-core.exe --run-id RUN` through its own process handle on the

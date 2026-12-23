@@ -43,8 +43,9 @@ pub struct LinkRule {
 }
 pub type Table = BTreeMap<Pair, LinkRule>;
 /// Methods whose ceilings come from their source and not from runs.
-const NOT_MEASURED: [&str; 4] = [
+const NOT_MEASURED: [&str; 5] = [
     "session.done",
+    "session.shutdown",
     "proc.started",
     "proc.ended",
     "proc.restarting",
@@ -80,7 +81,7 @@ fn rule(entries: &[(&str, u64, u64)], required: &[&str], measured: bool) -> Link
                         base: match *method {
                             "session.hello" => 600,
                             "session.heartbeat" => 180,
-                            "session.done" => 128,
+                            "session.done" | "session.shutdown" => 128,
                             "diag.jobMembers" => 128,
                             "diag.kill" => 256,
                             "engine.loadProject" => 1120,
@@ -165,6 +166,7 @@ pub fn table() -> Table {
         let mut methods = vec![
             ("session.hello", 0, 0),     // core/audio: guardian connection startup.
             ("session.heartbeat", 0, 0), // core/audio: dispatcher heartbeat timer.
+            ("session.shutdown", 0, 0),  // guardian: runtime.rs::tell_to_end.
             ("session.done", 0, 0),      // core/audio: orderly shutdown.
         ];
         if peer == "core" {

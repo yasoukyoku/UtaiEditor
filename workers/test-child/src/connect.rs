@@ -29,6 +29,8 @@ pub struct Options {
     hang: Option<Hang>,
     /// The file with the commands of the test.
     commands: Option<PathBuf>,
+    /// It connects once this file is there.
+    after: Option<PathBuf>,
     done: Option<Duration>,
     exit: Option<Duration>,
     /// The exit code after its goodbye or its timer. 0 without it.
@@ -71,6 +73,9 @@ pub fn parse(hang: Option<Hang>, args: impl Iterator<Item = String>) -> Result<O
             }
             "--commands" if options.commands.is_none() => {
                 options.commands = Some(args.next().ok_or("missing commands file")?.into())
+            }
+            "--after" if options.after.is_none() => {
+                options.after = Some(args.next().ok_or("missing file to wait for")?.into())
             }
             "--done-after-ms" if options.done.is_none() => {
                 options.done = Some(timer(&args.next().ok_or("missing done time")?)?)
@@ -221,6 +226,9 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
     {
         return Err(Failure::Environment);
     }
+    while options.after.as_ref().is_some_and(|file| !file.exists()) {
+        std::thread::sleep(COMMANDS_EVERY);
+    }
     let name = PipeName::new(&run, PipeSuffix::Guardian);
     let until = Instant::now() + Duration::from_secs(10);
     let stream = loop {
@@ -341,6 +349,13 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             Some(Command::Start(args)) => {
                 crate::start_another(&args).map_err(|error| runtime(&error.to_string()))?
             }
+            Some(Command::Goodbye) => {
+                if let Err(error) =
+                    sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait)
+                {
+                    return send_failure(&connection, &sender, error);
+                }
+            }
             Some(Command::Done) => done = true,
             None => {}
         }
@@ -381,7 +396,16 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
         let deadline = deadline.into_iter().flatten().min();
         match connection.next_event(deadline) {
             Some(ConnectionEvent::Ended(_)) => return Ok(0),
-            Some(event) => heard(&event),
+            Some(event) => {
+                heard(&event);
+                if let ConnectionEvent::Event(Event::Message(Envelope::Notification {
+                    method, ..
+                })) = event
+                    && method == SESSION_SHUTDOWN
+                {
+                    options.done = Some(Duration::ZERO);
+                }
+            }
             None => {}
         }
     }
