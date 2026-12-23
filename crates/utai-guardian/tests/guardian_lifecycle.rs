@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[path = "../../../workers/test-child/tests/support/debug_privilege.rs"]
+mod debug_privilege;
 mod support;
 use serde_json::json;
 use std::{
@@ -714,6 +716,8 @@ fn a_program_that_is_not_ours_can_start_others() {
 /// A process that refuses the guardian is one failure in the log, and the pass goes on to the others.
 #[test]
 fn a_process_that_refuses_the_guardian_does_not_keep_the_others_from_the_flag() {
+    // The guardian has no more privileges than this process.
+    debug_privilege::give_up();
     let test = Test::new(60);
     let children = vec![
         third_party("closed", &["refuse"]),
