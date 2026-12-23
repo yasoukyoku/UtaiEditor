@@ -681,6 +681,48 @@ hidden desktop and real shell windows and does not run in CI. It may run on a
 development machine: a renderer of either engine that was crashed in this way
 left no report and no event of Windows.
 
+## Tone in a muted window
+
+```sh
+slice-e2e engine --case silence --app-root ROOT [--shell tauri|electron]
+```
+
+ROOT holds the build of the [fixture page](#fixture-page) in the place of the UI's pages; the case refuses any other
+page. It is the control of gate 11 of ADR-0015: that gate waits for the engine's report of a page that plays sound,
+which is worth something only if the engine gives the report under the mute at all.
+
+The case starts core, audio with null output and the shell on the hidden desktop. Both shells mute a window before they
+load its page and log it as opened after that, so the case waits for `window.opened` of main before it presses
+`tone-on`. That line says that the shell made the call, not that the mute holds: neither shell reads it back. So the case
+also watches the audio sessions of the shell. An active one means that a person may hear the tone, and the case then
+ends the application at once. A press of `tone-off` would come too late: with both shells a press of the driver returns
+about two seconds after it was sent, and only then does the page act on it. Without an active session the case waits at
+most ten seconds for the page to say that it plays and two more for the report.
+
+| Code | What it says |
+| --- | --- |
+| `SILENCE_TONE` | `tone-state` said `running` and `tone-peak` was above 0; otherwise the case could not judge, because a tone that the page never played says nothing about the engine's report |
+| `SILENCE_REPORT` | the shell's log has a new `shell.uiAudioEmitted`; without one the case has a finding |
+| `SILENCE_MUTE` | no look found an active audio session of the shell; one is a finding. Without a look, or when at least half of them failed, the case could not judge |
+
+From before the press to the end of the tone the case looks again and again at the audio sessions of all playback
+devices, with a pause of 50 ms between two looks (`sessions::Watch`). An owner counts if it is the shell or was started
+below it. A look fails when Windows does not answer, as while a device goes away, or when a start time that was not read
+hides whether an owner belongs to the shell; the next look asks again. An owner that ended before the list of the
+processes was read is counted as unknown. `sessions` in `result.json` holds these numbers and, for each owner that
+counts, its pid, its creation time and whether a session of it was active. Nothing is kept of other programs or of the
+devices. A session of the shell that was never active is recorded and not judged. No run with either shell has shown a
+session of the shell so far.
+
+A `machine` test compares the watch with a second reading of the sessions, for every program that has one at the moment.
+What it does not show is a real session that begins after the first look, or one that several processes share, for which
+Windows names only the process that made it.
+
+The report of the case's own tone is an error line in the shell's log. The case leaves it out before it judges the
+unexpected events; a report before the press or of another window stays a finding. Links and the containment by the job
+are not asked here. The case needs a machine that permits the hidden desktop and real shell windows and does not run in
+CI.
+
 ## Stacked reload
 
 ```sh

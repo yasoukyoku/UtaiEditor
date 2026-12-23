@@ -11,8 +11,8 @@ use utai_drill_kit::{
 };
 
 const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
-const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload --app-root ROOT [--shell tauri|electron]";
-const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close or stacked-reload";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence --app-root ROOT [--shell tauri|electron]";
+const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close, stacked-reload or silence";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
     use std::{collections::BTreeMap, fs, io::Write};
@@ -190,7 +190,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     let case = match case {
         Some(
             case @ ("browser" | "renderer" | "renderer-crash" | "held-reload" | "held-close"
-            | "stacked-reload"),
+            | "stacked-reload" | "silence"),
         ) => case,
         _ => return Err(ENGINE_CASES.into()),
     };
@@ -217,6 +217,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
         "renderer" => utai_drill_kit::engine::run_renderer(&root, &layout),
         "renderer-crash" => utai_drill_kit::crash::run(&root, &layout),
         "stacked-reload" => utai_drill_kit::stacked::run(&root, &stand_in()?, &layout),
+        "silence" => utai_drill_kit::silence::run(&root, &layout),
         _ => utai_drill_kit::held::run(&root, &stand_in()?, &layout, case == "held-reload"),
     }
     .map_err(|error| error.to_string())?;

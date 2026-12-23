@@ -212,19 +212,12 @@ pub fn find_shell(
     })
 }
 
-pub fn lists(
-    before: &[Process],
-    after: &[Process],
-    root: &str,
-    base: &str,
-    shell: Identity,
-    required: &[Required],
-) -> Result<Lists, Error> {
-    let processes = stable(before, after);
+/// The shell and every process below it.
+pub fn tree(processes: &[Process], shell: Identity) -> BTreeSet<Identity> {
     let mut tree = BTreeSet::from([shell]);
     loop {
         let old = tree.len();
-        for process in &processes {
+        for process in processes {
             if let Ok(start) = process.start
                 && tree
                     .iter()
@@ -237,9 +230,21 @@ pub fn lists(
             }
         }
         if old == tree.len() {
-            break;
+            return tree;
         }
     }
+}
+
+pub fn lists(
+    before: &[Process],
+    after: &[Process],
+    root: &str,
+    base: &str,
+    shell: Identity,
+    required: &[Required],
+) -> Result<Lists, Error> {
+    let processes = stable(before, after);
+    let tree = tree(&processes, shell);
     let mut output = Lists {
         tree: Vec::new(),
         root: Vec::new(),
