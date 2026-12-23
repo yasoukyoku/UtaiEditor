@@ -5,7 +5,7 @@ use crate::{
     document::{
         self, Asker, Change, Closed, Early, Export, Open, Opening, Request, State, WAIT_LIMIT,
     },
-    exports,
+    exports::{self, Act, By, Event as Happened},
     journal::{self, Job},
     links::{self, Control},
     logs, platform,
@@ -77,29 +77,46 @@ pub(crate) struct Session {
     pub send_errors: u64,
     pub requests: BTreeMap<Id, String>,
 }
-enum ForwardKind {
-    Transport,
-    Cancel,
-}
 enum PendingKind {
-    Forward {
-        session: u64,
-        id: Id,
-        kind: ForwardKind,
-    },
+    /// A page's request for transport.
+    Forward(Asker),
     /// What audio has and does.
     Describe,
     /// That audio lets go of a project that is not of the recorded document.
     Clear,
     /// The project of the document with this number.
     Load(u64),
+    /// `export.run` and `task.cancel` of the export with this task id.
     Export(String),
+    Cancel(String),
 }
 struct Pending {
     kind: PendingKind,
     at: Instant,
     /// Whether the windows have heard that it takes too long. Only a load is still waited for after that.
     late: bool,
+}
+/// An export that has not ended.
+struct Exporting {
+    run: ExportRun,
+    state: exports::State,
+    /// When the state began.
+    since: Instant,
+    /// Who asked for the export, until audio has taken or refused it.
+    starter: Option<Asker>,
+    /// Who waits for the answer to a cancel.
+    cancels: Vec<Asker>,
+}
+impl Exporting {
+    fn new(run: ExportRun, state: exports::State, starter: Option<Asker>) -> Self {
+        Self {
+            run,
+            state,
+            since: Instant::now(),
+            starter,
+            cancels: vec![],
+        }
+    }
 }
 /// A request that waits for audio while core starts.
 enum Waiting {
@@ -130,13 +147,13 @@ pub(crate) fn app_error(code: ErrorCode, params: Value, detail: &str) -> ErrorOb
         english_detail: detail.into(),
     }
 }
-fn gone() -> ErrorObject {
+pub(crate) fn gone() -> ErrorObject {
     utai_ipc::peer_gone(
         "audio",
         "Audio is unavailable; it may have carried out a sent request.",
     )
 }
-fn timeout(milliseconds: u64) -> ErrorObject {
+pub(crate) fn timeout(milliseconds: u64) -> ErrorObject {
     utai_ipc::timeout(
         "audio",
         milliseconds,
@@ -184,8 +201,8 @@ struct Core {
     ending: Option<Ending>,
     settings: Settings,
     jobs: TaskTable,
-    /// The exports whose tasks run.
-    exports: BTreeMap<String, ExportRun>,
+    /// The exports that have not ended, by their task ids.
+    exports: BTreeMap<String, Exporting>,
     waiting: VecDeque<Waiting>,
     pending: BTreeMap<Id, Pending>,
     forwarded: usize,
@@ -811,20 +828,19 @@ impl Core {
             LOG_READ => self.log_request(session, id, logs::Work::Read(decode(params))),
             TASK_LIST => self.reply::<TaskListMethod>(session, id, &self.jobs.list()),
             TASK_CANCEL => {
-                let cancel: TaskCancel = decode(params);
-                if !self.exports.contains_key(&cancel.task_id) {
-                    self.reply::<TaskCancelMethod>(
-                        session,
-                        id,
-                        &TaskCancelResult { accepted: false },
-                    );
-                } else if !self.described {
-                    self.error(session, id, self.unavailable());
-                } else if self.forwarded >= FORWARD_LIMIT {
-                    self.error(session, id, timeout(0));
-                } else {
-                    self.forward::<TaskCancelMethod>(session, id, &cancel, ForwardKind::Cancel);
+                let TaskCancel { task_id } = decode(params);
+                let Some(export) = self.exports.get_mut(&task_id) else {
+                    let ended = TaskCancelResult { accepted: false };
+                    return self.reply::<TaskCancelMethod>(session, id, &ended);
+                };
+                if !self.described {
+                    return self.error(session, id, self.unavailable());
                 }
+                if export.cancels.len() >= FORWARD_LIMIT {
+                    return self.error(session, id, timeout(0));
+                }
+                export.cancels.push(Asker { session, id });
+                self.export_event(&task_id, Happened::Cancel);
             }
             _ => {
                 if let Envelope::Error { error, .. } =
@@ -1184,7 +1200,7 @@ impl Core {
         let id = sender.allocate_request_id()?;
         match sender.send_request::<M>(id.clone(), params, SendWait::NoWait) {
             Ok(()) => {
-                if matches!(kind, PendingKind::Forward { .. }) {
+                if matches!(kind, PendingKind::Forward(_)) {
                     self.forwarded += 1;
                 }
                 self.pending.insert(
@@ -1203,23 +1219,9 @@ impl Core {
             Err(SendError::Closed) => Err(gone()),
         }
     }
-    fn forward<M: Method>(&mut self, session: u64, id: Id, params: &M::Params, kind: ForwardKind) {
-        if let Err(error) = self.send_audio::<M>(
-            params,
-            PendingKind::Forward {
-                session,
-                id: id.clone(),
-                kind,
-            },
-        ) {
-            self.log(
-                Level::Warn,
-                "core.forwardFailed",
-                json!({"method":M::NAME,"error":error}),
-                Some(&error.code),
-            );
-            self.error(session, id, error);
-        }
+    fn forward_failed(&self, method: &str, error: &ErrorObject) {
+        let fields = json!({"method":method,"error":error});
+        self.log(Level::Warn, "core.forwardFailed", fields, Some(&error.code));
     }
     /// A link to audio is ready. The process at its other end may have worked for another core, so before anything else it
     /// tells what it has and does.
@@ -1232,8 +1234,7 @@ impl Core {
     /// Sends what core cannot work with audio without.
     fn demand<M: Method>(&mut self, params: &M::Params, kind: PendingKind) {
         if let Err(error) = self.send_audio::<M>(params, kind) {
-            let fields = json!({"method":M::NAME,"error":error});
-            self.log(Level::Warn, "core.forwardFailed", fields, Some(&error.code));
+            self.forward_failed(M::NAME, &error);
             self.link_again();
         }
     }
@@ -1271,18 +1272,17 @@ impl Core {
     }
     /// The exports that audio tells of are the ones that run or have ended. It tells nothing of one that it does not know.
     fn take_exports(&mut self, told: Vec<ExportState>) {
-        let mut missing = self.exports.clone();
+        let mut missing: BTreeSet<_> = self.exports.keys().cloned().collect();
         for export in told {
             let task = export.run.task_id.clone();
-            missing.remove(&task);
-            if self.exports.contains_key(&task) {
+            if missing.remove(&task) {
                 self.export_progress(ExportProgress {
                     rendered_frames: export.rendered_frames,
                     total_frames: exports::frames(&export.run),
-                    task_id: task,
+                    task_id: task.clone(),
                 });
                 if let Some(finished) = export.finished {
-                    self.export_finished(finished);
+                    self.export_event(&task, Happened::Finished(finished));
                 }
                 continue;
             }
@@ -1290,12 +1290,13 @@ impl Core {
             let running = export.finished.is_none().then(|| export.run.clone());
             let taken = self.jobs.adopt(exports::task(export), self.now_ms());
             if let (Ok(update), Some(run)) = (taken, running) {
-                self.exports.insert(task, run);
+                let export = Exporting::new(run, exports::State::Running, None);
+                self.exports.insert(task, export);
                 self.fanout::<TaskUpdatedMethod>(&update);
             }
         }
-        for (task, run) in missing {
-            self.finish_task(&task, exports::lost(&run));
+        for task in missing {
+            self.export_event(&task, Happened::Forgotten);
         }
     }
     fn export_progress(&mut self, progress: ExportProgress) {
@@ -1304,6 +1305,10 @@ impl Core {
             rendered_frames: done,
             total_frames: total,
         } = progress;
+        // Audio can go on with an export whose end core no longer waits for.
+        if !self.exports.contains_key(&task) {
+            return;
+        }
         match self.jobs.progress(&task, done, Some(total), self.now_ms()) {
             Ok(Some(update)) => self.fanout::<TaskUpdatedMethod>(&update),
             Ok(None) => {}
@@ -1315,12 +1320,84 @@ impl Core {
             ),
         }
     }
-    fn export_finished(&mut self, finished: ExportFinished) {
-        let task = finished.task_id.clone();
-        // This also completes an `export.run` that still waits for its answer.
-        self.pending
-            .retain(|_, pending| !matches!(&pending.kind, PendingKind::Export(id) if *id == task));
-        self.finish_task(&task, exports::end(finished));
+    /// Something happened to an export. One that has ended hears of nothing any more.
+    fn export_event(&mut self, task: &str, event: Happened) {
+        let Some(export) = self.exports.get_mut(task) else {
+            return;
+        };
+        let (next, acts) = exports::step(export.state, event, &export.run);
+        if let Some(next) = next
+            && next != export.state
+        {
+            export.state = next;
+            export.since = Instant::now();
+        }
+        let id = || TaskId {
+            task_id: task.into(),
+        };
+        for act in acts {
+            let Some(export) = self.exports.get_mut(task) else {
+                return;
+            };
+            match act {
+                Act::Answer(answer) => {
+                    let starter = export.starter.take();
+                    if let Err(error) = &answer {
+                        self.forward_failed(EXPORT_RUN, error);
+                    }
+                    if let Some(Asker { session, id: asked }) = starter {
+                        match answer {
+                            Ok(()) => self.reply::<ExportStartMethod>(session, asked, &id()),
+                            Err(error) => self.error(session, asked, error),
+                        }
+                    }
+                }
+                Act::Begin => {
+                    let run = export.run.clone();
+                    self.begin_task(&run);
+                }
+                Act::Cancel => {
+                    let by_core = next == Some(exports::State::Cancelling(By::Core));
+                    let cancel = TaskCancel {
+                        task_id: task.into(),
+                    };
+                    let kind = PendingKind::Cancel(task.into());
+                    if let Err(error) = self.send_audio::<TaskCancelMethod>(&cancel, kind) {
+                        // Nobody could cancel this export any more. The next link says whether audio has it.
+                        if by_core {
+                            self.link_again();
+                        }
+                        self.export_event(task, Happened::Answered(Err(error)));
+                    }
+                }
+                Act::AnswerCancel(answer) => {
+                    let askers = std::mem::take(&mut export.cancels);
+                    if let Err(error) = &answer {
+                        self.forward_failed(TASK_CANCEL, error);
+                    }
+                    for Asker { session, id } in askers {
+                        match answer.clone() {
+                            Ok(accepted) => {
+                                let answer = TaskCancelResult { accepted };
+                                self.reply::<TaskCancelMethod>(session, id, &answer)
+                            }
+                            Err(error) => self.error(session, id, error),
+                        }
+                    }
+                }
+                Act::End(end) => self.finish_task(task, end),
+            }
+        }
+        if next.is_none() {
+            self.exports.remove(task);
+            // An answer that still comes says nothing any more.
+            self.pending.retain(|_, pending| {
+                let (PendingKind::Export(id) | PendingKind::Cancel(id)) = &pending.kind else {
+                    return true;
+                };
+                id != task
+            });
+        }
     }
     fn transport_changed(&mut self, changed: TransportChanged) {
         self.fanout::<TransportStateChangedMethod>(&changed);
@@ -1390,7 +1467,15 @@ impl Core {
         }
         self.transport_seq += 1;
         command.seq = self.transport_seq;
-        self.forward::<TransportCommandMethod>(session, id, &command, ForwardKind::Transport);
+        let asker = Asker {
+            session,
+            id: id.clone(),
+        };
+        let kind = PendingKind::Forward(asker);
+        if let Err(error) = self.send_audio::<TransportCommandMethod>(&command, kind) {
+            self.forward_failed(TRANSPORT_COMMAND, &error);
+            self.error(session, id, error);
+        }
     }
     /// Why a Play must not go to audio: the user would hear nothing, another document, or this one long after the Play.
     /// Audio without a project plays all the same.
@@ -1487,12 +1572,7 @@ impl Core {
         None
     }
     fn load_error(&mut self, error: ErrorObject) {
-        self.log(
-            Level::Warn,
-            "core.forwardFailed",
-            json!({"method":ENGINE_LOAD_PROJECT,"error":error}),
-            Some(&error.code),
-        );
+        self.forward_failed(ENGINE_LOAD_PROJECT, &error);
         self.engine_status(EngineStatus {
             state: EngineState::Running,
             epoch: self.engine.epoch,
@@ -1505,7 +1585,7 @@ impl Core {
     }
     fn take_pending(&mut self, id: &Id) -> Option<Pending> {
         let pending = self.pending.remove(id)?;
-        if matches!(pending.kind, PendingKind::Forward { .. }) {
+        if matches!(pending.kind, PendingKind::Forward(_)) {
             self.forwarded -= 1;
         }
         Some(pending)
@@ -1518,7 +1598,7 @@ impl Core {
             Some(&error.code),
         );
         match pending.kind {
-            PendingKind::Forward { session, id, .. } => self.error(session, id, error),
+            PendingKind::Forward(Asker { session, id }) => self.error(session, id, error),
             PendingKind::Describe => self.link_again(),
             PendingKind::Clear => {
                 self.not_cleared();
@@ -1527,8 +1607,8 @@ impl Core {
             PendingKind::Load(document) if document == self.document_number => {
                 self.load_error(error)
             }
-            PendingKind::Load(_) => {}
-            PendingKind::Export(task) => self.finish_task(&task, (TaskState::Failed, Some(error))),
+            // What an export waits for is the matter of its state.
+            PendingKind::Load(_) | PendingKind::Export(_) | PendingKind::Cancel(_) => {}
         }
     }
     fn audio_message(&mut self, message: Envelope) {
@@ -1538,16 +1618,9 @@ impl Core {
                     return;
                 };
                 match pending.kind {
-                    PendingKind::Forward {
-                        session,
-                        id,
-                        kind: ForwardKind::Transport,
-                    } => self.reply::<TransportCommandMethod>(session, id, &decode(result)),
-                    PendingKind::Forward {
-                        session,
-                        id,
-                        kind: ForwardKind::Cancel,
-                    } => self.reply::<TaskCancelMethod>(session, id, &decode(result)),
+                    PendingKind::Forward(Asker { session, id }) => {
+                        self.reply::<TransportCommandMethod>(session, id, &decode(result))
+                    }
                     // Not from a link that core has let go because audio stays off.
                     PendingKind::Describe if self.audio_off.is_none() => {
                         self.describe(decode(result))
@@ -1563,11 +1636,13 @@ impl Core {
                     }
                     PendingKind::Describe | PendingKind::Clear | PendingKind::Load(_) => {}
                     PendingKind::Export(task) => {
-                        let answer: TaskCancelResult = decode(result);
-                        if !answer.accepted {
-                            let end = (TaskState::Failed, Some(exports::failed()));
-                            self.finish_task(&task, end);
-                        }
+                        let TaskCancelResult { accepted } = decode(result);
+                        let taken = accepted.then_some(()).ok_or_else(exports::failed);
+                        self.export_event(&task, Happened::Taken(taken));
+                    }
+                    PendingKind::Cancel(task) => {
+                        let TaskCancelResult { accepted } = decode(result);
+                        self.export_event(&task, Happened::Answered(Ok(accepted)));
                     }
                 }
             }
@@ -1577,8 +1652,14 @@ impl Core {
             } => {
                 if let Some(pending) = self.take_pending(&id) {
                     match pending.kind {
-                        PendingKind::Forward { session, id, .. } => {
+                        PendingKind::Forward(Asker { session, id }) => {
                             self.rpc_error(session, id, error)
+                        }
+                        PendingKind::Export(task) => {
+                            self.export_event(&task, Happened::Taken(Err(error.data)))
+                        }
+                        PendingKind::Cancel(task) => {
+                            self.export_event(&task, Happened::Answered(Err(error.data)))
                         }
                         _ => self.pending_error(pending, error.data),
                     }
@@ -1590,7 +1671,11 @@ impl Core {
             Envelope::Notification { method, params } => match method.as_str() {
                 TRANSPORT_STATE_CHANGED => self.transport_changed(decode(params)),
                 EXPORT_PROGRESS => self.export_progress(decode(params)),
-                EXPORT_FINISHED => self.export_finished(decode(params)),
+                EXPORT_FINISHED => {
+                    let finished: ExportFinished = decode(params);
+                    let task = finished.task_id.clone();
+                    self.export_event(&task, Happened::Finished(finished));
+                }
                 _ => {}
             },
             Envelope::Request { id, method, .. } => {
@@ -1626,13 +1711,21 @@ impl Core {
         for (_, pending) in pending {
             match pending.kind {
                 // What was sent may have been carried out, so these keep that error.
-                PendingKind::Forward { .. } => self.pending_error(pending, gone()),
+                PendingKind::Forward(_) => self.pending_error(pending, gone()),
                 PendingKind::Clear => self.not_cleared(),
-                // With the next link audio tells what became of an export.
-                PendingKind::Describe | PendingKind::Load(_) | PendingKind::Export(_) => {}
+                _ => {}
             }
         }
+        // With the next link audio tells what became of them.
+        for (task, _) in self.exports_since() {
+            self.export_event(&task, Happened::LinkLost);
+        }
         self.audio_gone();
+    }
+    /// The exports that have not ended, and how long the state of each has lasted.
+    fn exports_since(&self) -> Vec<(String, Duration)> {
+        let since = |(task, export): (&String, &Exporting)| (task.clone(), export.since.elapsed());
+        self.exports.iter().map(since).collect()
     }
     /// There is no link to audio, and perhaps there will be none any more, or nobody who still knows the exports.
     fn audio_gone(&mut self) {
@@ -1649,16 +1742,21 @@ impl Core {
             });
         }
         if self.audio_ended {
-            for (task, run) in self.exports.clone() {
-                self.finish_task(&task, exports::lost(&run));
+            for (task, _) in self.exports_since() {
+                self.export_event(&task, Happened::Forgotten);
             }
         }
     }
     fn tick(&mut self) {
+        for (task, time) in self.exports_since() {
+            self.export_event(&task, Happened::Waited(time));
+        }
+        let of_an_export =
+            |kind: &PendingKind| matches!(kind, PendingKind::Export(_) | PendingKind::Cancel(_));
         let expired: Vec<_> = self
             .pending
             .iter()
-            .filter(|(_, p)| !p.late)
+            .filter(|(_, p)| !of_an_export(&p.kind) && !p.late)
             .filter(|(_, p)| p.at.elapsed() >= Duration::from_millis(AUDIO_REQUEST_TIMEOUT_MS))
             .map(|(id, _)| id.clone())
             .collect();
@@ -1706,11 +1804,8 @@ impl Core {
     }
     /// Begins an export of this document, which was recorded when the export came.
     fn start_export(&mut self, export: Export, document: &Document) {
-        let Export {
-            asker: Asker { session, id },
-            request,
-            ..
-        } = export;
+        let Export { asker, request, .. } = export;
+        let Asker { session, id } = asker.clone();
         let path = &request.output_path;
         let checked = if utai_doc::absolute_windows_path(path)
             && std::path::Path::new(path).file_name().is_some()
@@ -1761,32 +1856,6 @@ impl Core {
             include_metronome: request.include_metronome,
             started_at: timestamp(),
         };
-        let update = self
-            .jobs
-            .create(
-                task.clone(),
-                TaskKind::Export,
-                run.started_at.clone(),
-                Some(exports::frames(&run)),
-                ProgressUnit::Frames,
-                self.now_ms(),
-            )
-            .expect("fresh task id");
-        self.exports.insert(task.clone(), run.clone());
-        self.log(
-            Level::Info,
-            "task.started",
-            json!({"taskId":task,"kind":"export","state":"running"}),
-            None,
-        );
-        self.reply::<ExportStartMethod>(
-            session,
-            id,
-            &TaskId {
-                task_id: task.clone(),
-            },
-        );
-        self.fanout::<TaskUpdatedMethod>(&update);
         // Without an edit nothing else loads the project again, so every export after a failed load would fail.
         let loading = self.is_pending(|kind| matches!(kind, PendingKind::Load(_)));
         let loaded = loading || self.engine.error.is_none();
@@ -1794,20 +1863,36 @@ impl Core {
             && let Some(project) = document.load_project()
             && let Some(error) = self.load(&project)
         {
-            return self.finish_task(&task, (TaskState::Failed, Some(error)));
+            return self.error(session, id, error);
         }
-        if let Err(error) =
-            self.send_audio::<ExportRunMethod>(&run, PendingKind::Export(task.clone()))
-        {
-            self.finish_task(&task, (TaskState::Failed, Some(error)));
+        let export = Exporting::new(run.clone(), exports::State::Asked, Some(asker));
+        self.exports.insert(task.clone(), export);
+        let kind = PendingKind::Export(task.clone());
+        if let Err(error) = self.send_audio::<ExportRunMethod>(&run, kind) {
+            self.export_event(&task, Happened::Taken(Err(error)));
         }
         // The export can have waited while the user went on.
         if self.document().map(|document| document.revision()) != Some(run.revision) {
             self.refresh();
         }
     }
+    fn begin_task(&mut self, run: &ExportRun) {
+        let update = self
+            .jobs
+            .create(
+                run.task_id.clone(),
+                TaskKind::Export,
+                run.started_at.clone(),
+                Some(exports::frames(run)),
+                ProgressUnit::Frames,
+                self.now_ms(),
+            )
+            .expect("fresh task id");
+        let fields = json!({"taskId":run.task_id,"kind":"export","state":"running"});
+        self.log(Level::Info, "task.started", fields, None);
+        self.fanout::<TaskUpdatedMethod>(&update);
+    }
     fn finish_task(&mut self, task: &str, (state, error): exports::End) {
-        self.exports.remove(task);
         match self.jobs.finish(task, state, timestamp(), error) {
             Ok(update) => {
                 self.log(

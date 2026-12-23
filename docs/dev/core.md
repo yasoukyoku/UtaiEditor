@@ -156,8 +156,8 @@ with a repeat count.
 | `doc.recover` | What the user chose while there is no document: `again` opens the journal once more, `before` begins with the document without its last changes, `new` with an empty one; both keep the old file. Answers the revision. While there is a document it gets -32602 and changes nothing. |
 | `doc.newTestProject` | Diagnostics only; starts the journal anew with other content, then answers revision, broadcasts `refetch: true` and refreshes audio. |
 | `transport.command` | Replaces the client's sequence with core's sequence and forwards to audio. While core starts it can wait for audio; without audio it gets `IPC_PEER_GONE` (component audio), or the error of an end after which audio stays off. Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. A Play gets an error if there is no document, if audio could not load it or can still have another one ("Taking audio over" below). |
-| `export.start` | Waits for the record of the changes before it, and while core starts for audio, then creates an export task after validating audio, path and range, in that order. |
-| `task.cancel` | Forwards cancellation of a running export while audio is ready, and gets the error of `transport.command` while it is not. For any other task it answers `accepted: false`. |
+| `export.start` | Waits for the record of the changes before it, and while core starts for audio, then validates audio, path and range, in that order. Gets the id of the export task once audio has taken the export, or an error ("Exports" below). |
+| `task.cancel` | Cancels a running export while audio is ready, and gets the error of `transport.command` while it is not. For any other task it answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
 | `settings.get`, `settings.set` | Read the settings or change one ("Settings" below). |
 | `log.sources`, `log.read` | List the log folder or read one file on the log thread ("Reading the logs" below). |
@@ -745,15 +745,16 @@ receive engine status alone until the next link is described. Restoring transpor
 position after an audio restart remains later work.
 
 Audio requests time out after 10000 ms. Late answers are dropped, except that to
-`engine.loadProject`: audio decodes whole sources within a load, so a large one can take
-longer. The engine status has the `IPC_TIMEOUT` until the answer is there, and then what
-that says. At most 1024 transport and session cancellation requests wait; load-project and
-export-run requests do not count. Cap overflow or `NoRoom` returns `IPC_TIMEOUT {component:
+`export.run` ("Exports" below) and that to `engine.loadProject`: audio decodes whole
+sources within a load, so a large one can take longer. The engine status has the
+`IPC_TIMEOUT` until the answer is there, and then what that says. At most 1024 transport
+requests wait, and at most 1024 to cancel the same export; other requests to audio do not
+count. Cap overflow or `NoRoom` returns `IPC_TIMEOUT {component:
 audio, timeout_ms: 0}`; its English detail says the request was not sent to
 audio. Only timeout_ms 10000 says audio may have carried it out. A send error
 while the sender can no longer send is `IPC_PEER_GONE` (audio), including the
-interval before Ended is dispatched; message refusal errors pass through. Export-run
-errors fail the task; load-project errors become engine status errors.
+interval before Ended is dispatched; message refusal errors pass through.
+Load-project errors become engine status errors.
 Application and IPC errors use `RpcError::application`.
 
 ### Exports
@@ -768,16 +769,19 @@ file `song`, and `song.wav.` would replace `song.wav`. Errors are `IPC_PEER_GONE
 range is `[0, content end)`. No format, no clips, negative start or start at or
 past end is empty. Other format fields pass unchanged to audio.
 
-An export gets a random version-4 UUID, log timestamp and a running task with
-zero completed frames and the range length as total. Core answers the task id,
-broadcasts task creation, then sends `export.run` with the revision of the
+An export gets a random version-4 UUID and a log timestamp. Then core sends
+`export.run` with the revision of the
 document; audio renders no other ([audio.md](audio.md)). If a load failed or
 could not be sent and none has been sent since, core sends the project again
 before `export.run`, so an export works as soon as the cause is gone. If that
-cannot be sent either, the task fails with the error of the send and audio gets
+cannot be sent either, `export.start` gets the error of the send and audio gets
 no `export.run`. The temporary sibling
 name is `<output file name>.<first eight hexadecimal task-id digits>.utai-partial`.
-Core never manages export files. Audio progress updates the task table, which
+Core never manages export files.
+
+Only when audio has taken the export, core answers its task id and broadcasts a running
+task with zero completed frames and the range length as total. Audio progress updates the
+task table, which
 emits at most `TASK_UPDATE_HZ` nonterminal updates per second and retains the
 latest withheld progress for a timer tick. Terminal updates bypass throttling.
 Terminal tasks are immutable; refused mutations are logged. Task listing keeps
@@ -787,8 +791,37 @@ order. Running tasks list by id, followed by terminals in completion order.
 An export refusal or failed outcome without an error gets `EXPORT_FAILED`.
 Other errors are retained. Completed, failed, cancelled and lost outcomes set
 the corresponding terminal task state, with an end timestamp captured by core.
-Cancellation acceptance means only that audio accepted the request; its later
-finished notification determines the outcome.
+
+What core knows of an export that has not ended is one state. The pure function `step` in
+`crates/utai-core/src/exports.rs` says what follows:
+
+| State | What happens | What follows |
+| --- | --- | --- |
+| Asked: audio has not answered `export.run` | Audio takes the export | `export.start` gets the task id; Running |
+| | Audio refuses it | `export.start` gets the error, and there is no task |
+| | 10 s | `export.start` gets `IPC_TIMEOUT`. No window has the task id, so the export becomes a task and core sends `task.cancel`; Cancelling |
+| | The link ends | `export.start` gets `IPC_PEER_GONE`, and the export becomes a task; Running |
+| Running | A window cancels it | Core sends `task.cancel`; Cancelling |
+| Cancelling: audio has not answered `task.cancel` | Audio accepts it | The windows that wait get `accepted: true`; Cancelled |
+| | Audio does not | They get `accepted: false`, or the error; Running, or Deciding after the cancel of core |
+| | 10 s | They get `IPC_TIMEOUT`, and the task ends as lost |
+| | The link ends | They get `IPC_PEER_GONE`; Running |
+| Cancelled: audio has accepted, so there can be no new file | 10 s, also without a link | The task ends as cancelled |
+| Deciding: the new file gets its name in this moment, or the export has ended | 10 s | The task ends as lost |
+| | The link ends | Running |
+
+In every state the end that audio tells is the end of the task, and what comes after an end
+changes nothing. An error that answers `export.run` after the 10 s ends the task as failed.
+All windows that cancel an export share one `task.cancel`; in Cancelled they get
+`accepted: true` at once, and in Deciding `accepted: false`. No user cancelled what core
+cancelled by itself, so where the table says cancelled, such an export fails with
+`IPC_TIMEOUT` (component audio, timeout_ms 10000); only if the link ended before audio had
+accepted, core no longer knows whose cancel it was. If the `task.cancel` of core cannot be
+sent, core closes the link, and the next one tells whether audio has the export.
+
+The 10 s are the limit for every answer of audio, not the time that a cancel takes: audio
+looks for one before each block that it renders ([audio.md](audio.md)). After them only the
+task ends; core does not end audio.
 
 The end of a link says nothing about the exports that audio is working on, so their
 tasks go on. The answer to `engine.describe` on the next link has every export that runs,
@@ -802,9 +835,9 @@ with its progress, and how the last 16 ended ([audio.md](audio.md)):
 - One that core has and audio does not name is lost. So are all of them when the guardian
   says that the audio process that had the last link ended, or that audio stays off, but
   only after everything that this link still delivers: an outcome that audio sent before
-  its end counts.
+  its end counts. An export whose cancel audio had accepted is not lost but cancelled.
 
-Such a task ends as `lost` with `EXPORT_LOST {path}`, not as `failed`. A failed export has
+A lost task ends as `lost` with `EXPORT_LOST {path}`, not as `failed`. A failed export has
 left no new file. Here audio can have ended before the rename of the temporary file or
 after it, or even between the rename and the message about it, and core does not look at
 the files. So all that it can say is that the path may have a new file.
@@ -968,7 +1001,7 @@ not settled by this implementation.
 | clientSeq is logged and has no other effect | Later journal and deduplication design. |
 | Full engine.loadProject after each recorded group of edits; no applyEdits | Later engine-edit integration. |
 | Permanent audio failure retry 5 seconds; transient 100/250/500/1000 ms; stable reset at 5 seconds | Audio-link recovery measurements. |
-| Audio request limit 10 seconds; 1024 pending forwarded requests | Load, fairness and timeout measurements. |
+| Audio request limit 10 seconds; 1024 requests for transport, and to cancel one export, without an answer | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | A request for audio waits for it up to 5 seconds from the start of core | Starts of core after a crash, measured on slow machines. |
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
