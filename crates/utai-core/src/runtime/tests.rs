@@ -5,8 +5,8 @@ use super::*;
 use crate::journal::tests::{
     Editor, add_clip, add_track, gain, journal_of, set_format,
     thread::{
-        DEADLINE, DISK_FULL, Disk, Gate, Root, Script, another_core_goes_on, header_end, until,
-        with_damage,
+        DEADLINE, DISK_FULL, Disk, Gate, Root, STUCK, Script, another_core_goes_on, header_end,
+        until, with_damage,
     },
 };
 use std::{collections::VecDeque, thread::JoinHandle};
@@ -370,7 +370,7 @@ fn in_doubt(
 ) {
     core.script(|script| {
         script.append_fails_after = Some(usize::MAX);
-        script.cuts_fail = 1;
+        script.cuts_fail = STUCK;
         script.meanwhile = Some(Box::new(meanwhile));
     });
     let id = send(client, &gain(-1.0));
@@ -720,6 +720,40 @@ fn a_shutdown_ends_without_an_answer_when_the_disk_gives_none() {
     // It would have been wrong to say that the change was not made.
     drop(open);
     assert_eq!(core.root.document().revision(), 3);
+}
+
+#[test]
+fn a_change_that_was_refused_does_not_come_back_with_the_next_core_after_a_shutdown() {
+    let ours = [set_format(), add_track()];
+    let (mut core, mut client) = Running::with(&ours);
+    in_doubt(&core, &mut client, |_| {});
+    let refused_too = core.root.read();
+    send_shutdown(&core.guardian.connection, 30_000);
+    core.ended();
+    assert!(core.root.read().len() < refused_too.len());
+    assert!(core.root.logged("core.journalNotDone").is_empty());
+    assert_eq!(core.root.document(), made_by(&ours));
+
+    // It cannot be cut off now either. Core ends all the same, and the log says it.
+    let (mut core, mut client) = Running::with(&ours);
+    in_doubt(&core, &mut client, |_| {});
+    core.script(|script| script.meanwhile = None);
+    send_shutdown(&core.guardian.connection, 30_000);
+    core.ended();
+    let logged = core.root.logged("core.journalNotDone");
+    let error = json!({"code":"JOURNAL_WRITE_FAILED","params":{"path":core.root.journal(),"os_error":1224},
+        "englishDetail":"The journal could not be put in order."});
+    assert_eq!(logged, [json!({"error":error})]);
+    assert_eq!(core.root.document().revision(), 3);
+
+    // The same when the time is over first.
+    let (mut core, mut client) = Running::with(&ours);
+    let (gate, _stands, open) = Gate::new();
+    in_doubt(&core, &mut client, move |_| gate.pass());
+    send_shutdown(&core.guardian.connection, 1);
+    core.ended();
+    assert_eq!(core.root.logged("core.journalNotDone"), [json!({})]);
+    drop(open);
 }
 
 /// Takes everything that core has still said to the client.

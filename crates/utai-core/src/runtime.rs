@@ -95,8 +95,16 @@ struct Pending {
 #[derive(Clone, Copy)]
 struct Ending {
     deadline: Instant,
-    /// How long the changes that core has taken may still wait for their record.
+    /// How long core may still wait for the journal thread.
     until: Instant,
+    journal: LastJob,
+}
+/// The journal thread gets a last job when nothing else waits for it.
+#[derive(Clone, Copy, PartialEq)]
+enum LastJob {
+    NotSent,
+    Sent,
+    Done,
 }
 
 pub(crate) fn app_error(code: ErrorCode, params: Value, detail: &str) -> ErrorObject {
@@ -450,6 +458,9 @@ pub(crate) fn write_log(
         "core.docRefused" => "Changes were not made, because they could not be recorded.",
         "core.recover" => "The user chose what to do without a document.",
         "core.docNotBegun" => "No new document was begun. The old journal is as it was.",
+        "core.journalNotDone" => {
+            "Core ends before the journal is in order. A change that was refused can still be in it."
+        }
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
         "settings.changed" => "A setting was written.",
@@ -912,6 +923,7 @@ impl Core {
             journal::Outcome::New(begun) => self.opened(begun, set_aside, true),
             journal::Outcome::Recorded(Ok(())) => self.recorded(set_aside),
             journal::Outcome::Recorded(Err(refused)) => self.refused(refused, set_aside),
+            journal::Outcome::Ended(ended) => self.journal_ended(ended),
         }
     }
     /// The journal was opened, or a `new` one begun, or that failed.
@@ -1551,6 +1563,7 @@ impl Core {
         self.ending = Some(Ending {
             deadline: now + time,
             until: now + time / 2,
+            journal: LastJob::NotSent,
         });
         self.log(
             Level::Info,
@@ -1572,19 +1585,53 @@ impl Core {
     }
     /// Whether the guardian asked core to end and nothing waits any more. The links are closed then.
     fn can_end(&mut self) -> bool {
-        let Some(Ending { deadline, until }) = self.ending else {
+        let Some(Ending {
+            deadline,
+            until,
+            journal,
+        }) = self.ending
+        else {
             return false;
         };
-        let waits = match &self.document {
-            State::Open(open) => open.waits(),
-            State::Opening(opening) => opening.new,
-            State::Closed(_) => false,
+        let (last, waits) = match &self.document {
+            State::Open(open) => (!open.waits(), journal != LastJob::Done),
+            State::Opening(opening) => (false, opening.new),
+            State::Closed(_) => (false, false),
         };
-        if waits && Instant::now() < until {
-            return false;
+        if last && journal == LastJob::NotSent {
+            self.record(Some(Job::End));
+            self.last_job(LastJob::Sent);
+        }
+        if waits {
+            if Instant::now() < until {
+                return false;
+            }
+            self.log(Level::Warn, "core.journalNotDone", json!({}), None);
         }
         self.shutdown(deadline);
         true
+    }
+    fn last_job(&mut self, state: LastJob) {
+        if let Some(ending) = &mut self.ending {
+            ending.journal = state;
+        }
+    }
+    fn journal_ended(&mut self, ended: Result<(), journal::Fault>) {
+        self.last_job(LastJob::Done);
+        if let Err(fault) = ended {
+            // No change was refused now, so the words for one would be wrong.
+            let error = ErrorObject {
+                english_detail: "The journal could not be put in order.".into(),
+                ..document::error(&fault, true)
+            };
+            let fields = json!({"error":error});
+            self.log(
+                Level::Warn,
+                "core.journalNotDone",
+                fields,
+                Some(&error.code),
+            );
+        }
     }
     fn shutdown(&mut self, deadline: Instant) {
         if let Some(audio) = self.audio.take() {

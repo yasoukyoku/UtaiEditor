@@ -82,9 +82,10 @@ and `export.start` get `IPC_TIMEOUT` (component core, timeout_ms 0) from then on
 and so does every request that still waits for the opening of the journal, for
 which core does not wait. The changes that core has taken before are still
 recorded and answered, and so is a new document that is on its way; heartbeats and
-other requests go on meanwhile. After half of the deadline core waits for the disk no
-longer. What has no answer then may be in the journal or not, and the new document may be
-there or not, which is also all that the sender knows of it.
+other requests go on meanwhile. When no change waits any more, the journal thread gets its
+last job, `End` ("The thread" below). After half of the deadline core waits for the disk no
+longer, and logs `core.journalNotDone`. What has no answer then may be in the journal or not,
+and the new document may be there or not, which is also all that the sender knows of it.
 
 Core then sends cancellation requests for running exports,
 drains audio for at most 500 ms or a third of the remaining deadline, and closes
@@ -522,6 +523,7 @@ answer:
 | `Append`, a group and the document after it | the group is on the disk, or it is refused |
 | `Begin`, the document of `doc.newTestProject`; only with the Cargo feature `diag` | the journal starts anew with it, under a new document id, or it is refused |
 | `New` | an empty document. A journal that is there is kept as `kept-<n>`; if that fails, it stays, and there is no document |
+| `End`, the last job, after `session.shutdown` | a refused group that may still be in the file is cut off, or why that failed |
 
 Every answer also has what the user has to know about the file: the one that was set
 aside in this run, even if a core before this one did it, or the damage of one that could
@@ -529,8 +531,10 @@ not be set aside yet.
 
 - **An append that fails** is cut off, and the change is refused. If the cut fails too,
   nobody knows what the file holds, and the next change reads the file again before
-  anything is written. If core ends before that, the refused group can stand in the file,
-  and the next core has it in its document.
+  anything is written. Until then the thread tries the cut again every second, and `End` tries
+  it once more, both with the file as it is open. If that did not help, `End` reads the file
+  like a change does. A refused group that none of this could cut off before core ended stands
+  in the file, and the next core has it in its document.
 - **Reading the file again** gives the lock back and takes it again. It also happens
   after a flush or a start anew that failed. When there was no journal at the opening, the
   first change looks for one too, but keeps the lock. The file then decides:
@@ -652,7 +656,7 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
 `core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docOpened`,
 `core.noDocument`, `core.recover`, `core.docNotBegun`, `core.docCommitted` (debug),
-`core.docRefused`, `journal.tailCut`,
+`core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
 `journal.damaged`, `journal.notStartedAnew`, `journal.waited`, `task.started`,
 `task.ended`, `core.forwardFailed`,
 `core.fanoutDropped`, `settings.changed`, `settings.setAside`, `settings.refused`,
@@ -670,6 +674,9 @@ received process lifecycle event names.
 - `core.docRefused {revision, replaced, requests, error}`: so many requests got this
   error. `revision` is that of the document that core goes on with, and `replaced` says
   whether that is another one.
+- `core.journalNotDone {error}`: core ends, and a change that was refused can still be in the
+  journal. `error` says why it could not be cut off. Without it the time was over, and changes
+  that core had taken can have no answer.
 
 Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8 (ADR-0013 item 17c). The first event is `core.started`,
