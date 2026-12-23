@@ -338,6 +338,7 @@ fn told(log: &str, event: &str, about: &str) -> Told {
         log: log.into(),
         event: event.into(),
         about: about.into(),
+        code: None,
     }
 }
 /// The evidence of the cell `audioRestarted` when all is well: audio ended, was started again and loaded the project
@@ -387,7 +388,7 @@ fn what_becomes_of_the_instance_of_a_cell_is_judged_in_its_order() {
     let expected = &cell("audioRestarted").expected()[0];
     assert_eq!(failed(expected, &restarted()), []);
     type Change = fn(&mut Evidence);
-    let one: [(&str, Change); 7] = [
+    let one: [(&str, Change); 8] = [
         // The guardian did not start it again.
         ("CELL_NEWS", |e| e.told.truncate(4)),
         ("CELL_NEWS", |e| e.told.swap(2, 3)),
@@ -397,6 +398,10 @@ fn what_becomes_of_the_instance_of_a_cell_is_judged_in_its_order() {
         }),
         ("CELL_NEWS", |e| {
             e.told.retain(|told| told.log == "guardian")
+        }),
+        // Core heard with the end that audio stays off.
+        ("CELL_NEWS", |e| {
+            e.told[7].code = Some("PROC_STAYS_OFF".into())
         }),
         // The next process did not get the project.
         ("CELL_NEWS", |e| {
@@ -458,7 +463,10 @@ fn ended_once(about: &str) -> Evidence {
     }
     evidence.told.push(told("guardian", "proc.ended", about));
     if about != "core" {
-        evidence.told.push(told("core", "proc.ended", about));
+        evidence.told.push(Told {
+            code: Some("PROC_STAYS_OFF".into()),
+            ..told("core", "proc.ended", about)
+        });
     }
     for other in instances.into_iter().filter(|instance| *instance != about) {
         evidence.told.push(told("guardian", "proc.ended", other));
@@ -512,6 +520,15 @@ fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
                 "{about} change {index}"
             );
         }
+    }
+    // Core heard no reason why audio stays off, or another one.
+    for code in [None, Some("PROC_NOT_ENDING")] {
+        let mut evidence = ended_once("audio");
+        let heard = |told: &&mut Told| told.log == "core" && told.event == "proc.ended";
+        evidence.told.iter_mut().find(heard).unwrap().code = code.map(Into::into);
+        let expected = &cell("audioEnded").expected()[0];
+        let finding = [("CELL_NEWS", Status::Finding)];
+        assert_eq!(failed(expected, &evidence), finding, "{code:?}");
     }
 }
 

@@ -197,9 +197,9 @@ same-method test-client measurements and is explicitly not yet measured. Its
 asks at its start, and core may not be there yet. On the links of the clients of
 core (test, shell and a page), `transport.command` and `export.start` have a base
 of 704 bytes: room for the coded error with which core refuses a play or an
-export while audio stays off, up to 349 bytes with `PROC_RESTART_BUDGET_SPENT`.
-Those rows are not measured. The link to audio keeps the measured 208 bytes,
-since core never sends that answer there.
+export while audio stays off, for example 437 bytes with a `PROC_START_FAILED`
+whose cleanup failed too. Those rows are not measured. The link to audio keeps the
+measured 208 bytes, since core never sends that answer there.
 
 The link of the guardian to core also carries what core hears of the other
 processes ([guardian.md](guardian.md), "What core hears"); that to audio does

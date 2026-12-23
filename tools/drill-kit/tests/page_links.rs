@@ -148,10 +148,10 @@ fn a_page_may_ask_for_its_language_and_get_a_coded_error() {
 #[test]
 fn a_play_or_an_export_may_be_refused_with_the_error_of_an_end_of_audio() {
     let id = 9_007_199_254_740_991_u64;
-    let detail =
-        "The child ended again after it had been started again as often as the budget allows.";
-    let params = json!({"component":"audio","restarts":3,"minutes":5});
-    let error = json!({"code":"PROC_RESTART_BUDGET_SPENT","params":params,"englishDetail":detail});
+    // A long one: a start of audio failed, and then both calls of its cleanup, which the detail names in 120 bytes.
+    let detail = "d".repeat(120);
+    let params = json!({"role":"audio","call":"start waiter thread","os_error":1455});
+    let error = json!({"code":"PROC_START_FAILED","params":params,"englishDetail":detail});
     let answer = json!({"jsonrpc":"2.0","id":id,"error":{"code":1,"message":detail,"data":error}});
     for pair in [
         Pair::new("shell", "page"),

@@ -152,6 +152,12 @@ export const errorCodes = {
     ],
     "fluentId": "error-proc-not-ending"
   },
+  "PROC_STAYS_OFF": {
+    "params": [
+      "component"
+    ],
+    "fluentId": "error-proc-stays-off"
+  },
   "CRASH_CHANNEL_PATH_TOO_LONG": {
     "params": [
       "path",

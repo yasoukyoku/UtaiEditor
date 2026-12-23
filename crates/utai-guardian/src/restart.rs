@@ -29,6 +29,16 @@ pub enum End {
     Unknown,
 }
 
+impl End {
+    pub fn is_clean(self) -> bool {
+        let clean = Self::Exited {
+            code: 0,
+            done: true,
+        };
+        self == clean
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     /// It is started again after `wait`. `attempt` counts the restarts within the window, this one included, and `remaining`
@@ -95,10 +105,7 @@ pub fn decide(
         return Decision::Stay(Why::Policy);
     }
     match end {
-        End::Exited {
-            code: 0,
-            done: true,
-        } => return Decision::Stay(Why::Clean),
+        End::Exited { .. } if end.is_clean() => return Decision::Stay(Why::Clean),
         End::Unknown => return Decision::Stay(Why::Unknown),
         End::Exited { .. } | End::StartFailed => {}
     }

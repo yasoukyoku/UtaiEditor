@@ -263,8 +263,8 @@ pub struct ProcEnded {
     pub role: Role,
     #[serde(rename = "instance")]
     pub instance: String,
-    #[serde(rename = "pid")]
-    pub pid: u32,
+    #[serde(rename = "pid", default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<String>,
     #[serde(

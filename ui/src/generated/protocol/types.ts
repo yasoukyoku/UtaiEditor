@@ -123,7 +123,7 @@ export interface ProcStarted {
 export interface ProcEnded {
   role: Role;
   instance: string;
-  pid: number;
+  pid?: number;
   exitCode?: string;
   exitCodeName?: string;
   endClass?: EndClass;

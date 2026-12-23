@@ -57,7 +57,7 @@ error-guardian-peer-refused = A program (process { $pid }) tried to connect to U
     .action = No action is needed. If this keeps happening, report the problem with the log files.
 
 error-proc-start-failed = UtaiEditor could not start its { $role } part ({ $call } failed with system error { $os_error }).
-    .action = Restart UtaiEditor. If it keeps happening, check whether security software blocks UtaiEditor, and report the problem with the log files.
+    .action = If you can still save your work, save it. Then restart UtaiEditor. If it keeps happening, check whether security software blocks UtaiEditor, and report the problem with the log files.
 
 error-proc-call-failed = UtaiEditor could not manage its parts ({ $call } failed with system error { $os_error }).
     .action = Save your work and restart UtaiEditor. If it keeps happening, report the problem with the log files.
@@ -70,6 +70,9 @@ error-proc-never-ready = The { $component } part of UtaiEditor failed to start {
 
 error-proc-not-ending = The { $component } part of UtaiEditor stopped responding, and Windows could not end it. It stays off now.
     .action = If you can still save your work, save it. Then restart UtaiEditor. If it happens again, restart Windows.
+
+error-proc-stays-off = The { $component } part of UtaiEditor stopped and is not started again.
+    .action = If you can still save your work, save it. Then restart UtaiEditor.
 
 error-crash-channel-path-too-long = If a part of UtaiEditor crashes, the details cannot be saved, because the path of the data folder is too long: { $path } has { $bytes } bytes, and at most { $limit } are possible.
     .action = You can keep working. To have crash details for a report, close UtaiEditor, move the data folder to a shorter path and start UtaiEditor again. If the data folder is inside the folder of UtaiEditor, move that whole folder.

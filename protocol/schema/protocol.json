@@ -383,7 +383,9 @@
           "type": "string"
         },
         "pid": {
-          "type": "u32"
+          "type": "u32",
+          "optional": true,
+          "note": "Absent when no start of the instance succeeded, so that there is no process to name; lastLogLines is empty then."
         },
         "exitCode": {
           "type": "string",
@@ -422,7 +424,7 @@
         "error": {
           "type": "ErrorObject",
           "optional": true,
-          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when it stopped responding and could not be ended. Absent: the end alone does not say whether the process is started again; proc.restarting says that it is."
+          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when it stopped responding and could not be ended, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart or its end is not known. Absent after a clean exit, and when the process is started again, which proc.restarting says."
         }
       },
       "candidate": true,
@@ -3913,7 +3915,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 10,
+      "value": 11,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
