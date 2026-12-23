@@ -2,9 +2,11 @@
 
 `tools/drill-kit` is a separate, unpublished Cargo workspace for checking the
 assembled Windows application. Its direct dependencies are limited to the
-harness, WAV, IPC and protocol crates, plus serde_json, wasapi and windows-sys,
-and static_vcruntime for its build script: `slice-e2e` also has to start on a
-clean Windows ([building.md](building.md)).
+harness, WAV, IPC and protocol crates, plus serde_json, wasapi, windows-sys and
+windows, and static_vcruntime for its build script: its two programs, `slice-e2e`
+and `shell-screen`, also have to start on a clean Windows
+([building.md](building.md)). The windows crate is only for the interfaces of the
+text services, which windows-sys does not have.
 Its registry packages must already exist in the root lock with the same version
 and checksum. Licence and source policies are compared as parsed TOML values.
 The product workspace cannot reach a package in this workspace, through normal,
@@ -944,6 +946,95 @@ must fail. `each_check_of_the_crash_matrix_fails_when_its_expectation_is_wrong`
 in `tests/programs.rs` does the same with real crashes: as expected they pass, and
 with one wrong expectation exactly the check that it belongs to is a finding. A
 new check needs a row in both.
+
+## Keys for an input method
+
+```sh
+shell-screen facts [--pid PID]
+shell-screen compose --machine NAME --language ja|zh
+```
+
+`shell-screen` is for the checks that need the shown desktop and real key input.
+It is a program of its own, in `src/screen`, so neither the library nor
+`slice-e2e` can send a key. `tests/screen.rs` looks for the calls of Windows and
+.NET that send input in `src` and in both folders of scripts, and allows them in
+`src/screen/keys.rs` only. The tests start the program on a hidden desktop, so
+that one with a broken guard could not reach the user either.
+
+**It sends keys only in the virtual machine that the caller names.** The value
+`VirtualMachineName` under
+`HKLM\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters`, which Hyper-V writes
+into a guest, must be exactly NAME. Otherwise `compose` ends with 3 before it
+reads anything else or makes a window. Only `guard::permit` makes a `Permit`, and
+the key sender, the window and the activation of an input method cannot be had
+without one. A new command that sends anything takes the same way.
+
+`facts` sends nothing and shows no window, so it runs anywhere. It says whether
+
+- the session of the program is the active one, and is not locked,
+- the desktop that gets the input and that of the program are both `Default`,
+- Windows lists Microsoft IME and Microsoft Pinyin for the user, both enabled,
+- the process PID has the integrity level of this program. Windows drops keys for
+  a window of a higher level without an error.
+
+`compose` types into an edit field in a window of its own, so its answer is about
+Windows and the input method and not about a web engine. It begins only if the
+facts about the language are good. It tries two ways to the input method:
+
+- `default`: the input method that the window has from its start, which is the
+  default of the user;
+- `activated`: the window is asked to change to the keyboard layout that Windows
+  has loaded for the language, and `ITfInputProcessorProfileMgr::ActivateProfile`
+  activates the input method for the session. Only `S_OK` counts. `S_FALSE` means
+  that the user has not enabled it, and the method of the windows crate reports
+  that as a success, so `methods.rs` calls the interface itself.
+
+It types only if Windows names the wanted input method as the active one then,
+three times for each way: `VK_IME_ON` and K A T U for Japanese, N I H A O for
+Chinese. If a composition starts within two seconds, Enter ends it. The second
+attempt presses Space before Enter in Japanese, and instead of Enter in Chinese.
+Both halves of a key press go to Windows in one call, with the virtual key and the
+scan code. A key that went down comes up even if the program panics. If Windows
+does not take its release for a second, the reason in the last line names the key
+that is still down. Before each key the field must have the focus in the window in
+front. If it does not, the run ends with 4 and says whether another window was in
+front, of which class, or only the focus was missing. A title is never read.
+
+Each fact, each way and each attempt is one JSON line. In the line of a way
+`profile` is what gets the keys then: its kind (`inputMethod`, or `layout` for a
+keyboard layout alone), its language and whether it is the wanted one, `null` if
+Windows says that there is none, or the call that failed. An attempt has
+
+- `open` and `conversion`: whether the input method was on for the letters, and its
+  conversion mode. The bit 0x0001 (`IME_CMODE_NATIVE`) stands for Kana or Chinese;
+  without it the mode is the one for letters. The program does not switch Pinyin,
+- `profile`, read again after the attempt,
+- how many compositions started and ended,
+- how many keys were sent, also if the attempt stopped early, how many arrived and
+  how many of those the input method took,
+- the length of the text and which fixed sample it is: `letters`, `kana`, `han`,
+  `other` or `none`. The text itself is not written.
+
+The last line is the verdict:
+
+| Exit code | `facts` | `compose` |
+| --- | --- | --- |
+| 0 | every fact is good | in one of the ways each attempt started a composition |
+| 1 | a fact is bad | keys were typed, and no way worked each time |
+| 3 | wrong arguments | wrong arguments, not the named machine, or a fact is bad or unknown |
+| 4 | a fact could not be read | the input method became active in neither way, the field lost the front or the focus, or Windows did not take a key |
+
+`screen/run.ps1` runs both commands in a test machine, as the user who is logged on
+and without elevation. `shell-screen.exe` and `machine.txt`, whose first line is
+the name of the machine, lie beside it. It asks for the machine as the program
+does, before it changes anything. Then it runs `compose` for each language, once
+with that language's input method as the default of the user
+(`Set-WinDefaultInputMethodOverride`) and once with the other one, which leaves
+only `activated`. The output of each run goes to the folder `out` beside the
+script. A run that does not end within three minutes hangs; the script ends it,
+counts it as 4 and goes on. The exit code of the script is 1 if a run has a
+finding, otherwise 3, otherwise 4, otherwise 0. It does not set the default back,
+so it is for a machine that goes back to a checkpoint.
 
 ## Start expectations and durable results
 

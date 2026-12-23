@@ -174,7 +174,7 @@ class WorkspaceTests(CheckTest):
         name = 'tools/drill-kit/Cargo.toml'
         text = (root / name).read_text(encoding='utf-8')
         text += '\n[workspace.dependencies]\nserde_json="=1.0.0"\n[dependencies]\nserde_json.workspace=true\n'
-        text += 'wasapi="=1.0.0"\nwindows-sys="=1.0.0"\n'
+        text += 'wasapi="=1.0.0"\nwindows="=1.0.0"\nwindows-sys="=1.0.0"\n'
         text += '\n'.join(f'{name}={{path="../{name}"}}' for name in sorted(checker.PATH_PACKAGES))
         write(root, name, text)
         self.assertEqual(checker.check(root).findings, [])

@@ -753,7 +753,7 @@ checksum-verified cargo-deny archive as baseline, fetches both Cargo locks,
 and runs `run_drill_kit.py` with external build/work folders. It runs pure
 judges, real-file watches, diagnostic process rehearsals, including the
 PowerShell protocol tests, and the crash matrix. Then it runs
-`check_crt_imports.py` on `slice-e2e.exe`. It never runs the `machine` target or
+`check_crt_imports.py` on `slice-e2e.exe` and `shell-screen.exe`. It never runs the `machine` target or
 drives a real WebView2 page in CI.
 
 Actions are pinned by full commit SHA with the release tag in a comment. A new
