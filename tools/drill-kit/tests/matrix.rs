@@ -515,6 +515,26 @@ fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
     }
 }
 
+/// The guardian may find a hang only after three limits of three seconds. Every other end has ten seconds.
+#[test]
+fn the_end_of_a_hang_has_three_heartbeat_limits_more_than_every_other_end() {
+    for cell in CELLS {
+        let limit = if cell.name == "hang" { 19 } else { 10 };
+        for expected in cell.expected() {
+            assert_eq!(expected.within, Duration::from_secs(limit), "{}", cell.name);
+        }
+    }
+    let expected = &cell("hang").expected()[0];
+    let ended_after = |ms| {
+        let mut evidence = good();
+        evidence.children[0].took = Some(Duration::from_millis(ms));
+        failed(expected, &evidence).contains(&("CELL_ENDED", Status::Finding))
+    };
+    assert!(!ended_after(10_065));
+    assert!(!ended_after(18_999));
+    assert!(ended_after(19_000));
+}
+
 #[test]
 fn the_dump_of_a_hang_names_no_code_and_proc_ended_does_not_name_it() {
     let expected = &cell("hang").expected()[0];

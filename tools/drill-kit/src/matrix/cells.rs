@@ -3,6 +3,7 @@
 //! the client leaves a crash to Windows (docs/dev/crash-capture.md). They are written down here and are not taken from
 //! the code of the guardian, which the matrix checks.
 use super::judge::{ENDS_WITHIN, Expected, News};
+use std::time::Duration;
 use utai_protocol::types::Fault;
 
 /// The instance of the child that a cell is about.
@@ -22,6 +23,11 @@ pub const GUARDIAN: &str = "guardian";
 pub const END_TASK: u32 = 1;
 /// The shortest limit for heartbeats that a plan entry may set.
 pub const HEARTBEAT_LIMIT_MS: u64 = 3000;
+/// How long the end of a child that hangs may take after its start. The guardian finds the hang after one limit if the
+/// child waits, but after three if it had 50 ms or more of processor time in its silence (`docs/dev/guardian.md`). From
+/// then on the end has the time of every other end.
+pub const HANG_ENDS_WITHIN: Duration =
+    Duration::from_millis(3 * HEARTBEAT_LIMIT_MS).saturating_add(ENDS_WITHIN);
 
 const HANDLER: &str = "crashHandler";
 const PANIC: &str = "panicHook";
@@ -278,6 +284,7 @@ impl Cell {
                 ..start(vec![(CORE, self.end), (AUDIO, self.end), (TIMER, self.end)])
             }],
             Act::Hang => vec![Expected {
+                within: HANG_ENDS_WITHIN,
                 news: Some(news(CHILD, &HUNG_ONCE, None, 0)),
                 ..start(vec![(CHILD, self.end)])
             }],
