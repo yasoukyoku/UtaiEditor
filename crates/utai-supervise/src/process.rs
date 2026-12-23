@@ -1097,8 +1097,15 @@ mod tests {
             (Ok(DumpSource::Snapshot), (Ok(None), members + 1))
         );
         assert!(bytes.starts_with(b"MDMP") && bytes.len() > 10_000);
-        // The snapshot is gone.
-        assert_eq!(job.ids().unwrap().len(), members);
+        // The snapshot goes with the dump. Windows ends its process by itself, which can take a moment.
+        let without_a_clone = || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while job.ids().unwrap().len() != members {
+                assert!(Instant::now() < deadline, "the snapshot stays");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        without_a_clone();
 
         // A child without the flag that keeps its crashes away from Windows Error Reporting, as a web engine can be. Its
         // clone has its mode, and a pass over the job meanwhile gives both the flag without a failure.
@@ -1135,6 +1142,7 @@ mod tests {
         assert_eq!(repaired.len(), 2, "{pass:?}");
         assert!(repaired.contains(&child.process.pid), "{pass:?}");
         assert_ne!(error_mode(handle).unwrap() & SEM_NOGPFAULTERRORBOX, 0);
+        without_a_clone();
 
         let limited = Arc::new(without_a_snapshot(&child.process));
         let (written, seen, bytes) = dump(&limited, false);
