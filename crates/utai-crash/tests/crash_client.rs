@@ -12,9 +12,10 @@ use children::{
 use serde_json::{Value, json};
 use std::{
     arch::asm,
-    ffi::OsString,
+    ffi::{OsString, c_void},
     fs::{self, File},
     hint::black_box,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     process, ptr,
     sync::atomic::{AtomicU32, Ordering},
@@ -27,6 +28,9 @@ use utai_crash_format::{Announcement, TICKS_PER_MS, Trigger, filetime, read_dump
 use windows_sys::Win32::System::{
     Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode},
     Memory::{GetProcessHeap, HeapAlloc, HeapFree},
+    Threading::{
+        CreateThread, GetExitCodeThread, INFINITE, SetThreadStackGuarantee, WaitForSingleObject,
+    },
 };
 
 /// Leaves the client out, to see how the process ends without it.
@@ -225,6 +229,38 @@ fn access_violation() {
 #[test]
 fn stack_overflow() {
     crashes("stackOverflow", 0xC000_00FD, 0xC000_00FD);
+}
+
+/// Whether a crash on such a thread fails without the reserve depends on the processor, so the test reads the reserve.
+#[test]
+fn a_thread_of_native_code_keeps_stack_back_for_the_callback() {
+    unsafe extern "system" fn reserve(_: *mut c_void) -> u32 {
+        let mut bytes = 0;
+        // SAFETY: The number is live and writable. With 0 the call changes nothing and gives the present reserve.
+        unsafe { SetThreadStackGuarantee(&mut bytes) };
+        bytes
+    }
+    // SAFETY: The start function has the signature of a thread and uses no argument. The rest are the defaults.
+    let raw = unsafe {
+        CreateThread(
+            ptr::null(),
+            0,
+            Some(reserve),
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+        )
+    };
+    assert!(!raw.is_null());
+    // SAFETY: The new handle belongs to nobody else.
+    let native = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut bytes = 0;
+    // SAFETY: The handle is open, and the number is live and writable.
+    unsafe {
+        WaitForSingleObject(native.as_raw_handle(), INFINITE);
+        assert_ne!(GetExitCodeThread(native.as_raw_handle(), &mut bytes), 0);
+    }
+    assert!(bytes >= 20 * 1024, "{bytes}");
 }
 
 #[test]

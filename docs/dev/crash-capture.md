@@ -146,9 +146,20 @@ guardian, can be found to hang: a shell without one is not ended.
 The callback allocates nothing, takes no lock of ours, formats nothing and logs nothing. The head of `src/handler.rs`
 lists the functions of Windows that it calls, and which of them use the heap of the process. A test measures the stack
 that it needs, with everything below our own frames: at most 6 KB in a debug build and 4 KB in a release build. The main
-thread and the threads of the standard library keep about 20 KB back for a stack overflow. A thread that native code
-starts keeps nothing back. The callback works there too as a rule, but when no server listens and it has to connect, a
-debug build now and then overflows a second time. The process then ends with 0xC0000005.
+thread and the threads of the standard library keep 20 KB back for a stack overflow. Windows gives nothing to a thread
+that native code starts, so `on_thread` in `src/handler.rs` gives it the same reserve: Windows calls that function on a
+new thread before the thread's own function.
+
+Without the reserve about 7 KB are left on such a thread. Windows puts the state of the processor there before it calls
+anybody, and its size depends on the processor. On the developer machine the callback then had 2 KB to spare, and at
+times less than 1 KB when it had to connect first (measured in a debug build). When it has not enough, the thread
+overflows a second time, and the process ends with 0xC0000005 and without a dump, as it did on a machine of the CI. With
+the reserve 10 KB are to spare. Some threads still have none:
+
+- one that is older than the module that holds the client;
+- one that was made to start without a call to the modules of the process (`THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH`);
+- a thread while it runs a fiber, which has a stack of its own;
+- one that starts while Windows has almost no memory left to give.
 
 ### In a panic
 
@@ -572,8 +583,7 @@ Three choices need a reason:
   unwinds a panic with a C++ exception of its own type. The other C runtime failures call the functions that compiled C++
   calls.
 - `stackOverflow --thread` uses a thread that the standard library did not make, because native code starts such threads
-  and they keep no stack back. With a server that listens the callback worked on it every time (measured: 260 of 260 in
-  a debug build and as many in a release build).
+  and they have their reserve from the client.
 - `heapCorruption` in a test runs a fresh copy of the program, for the reason above.
 
 `requestDump` crashes nothing. It asks the server for a dump of the living process, by default as a panic does. Its
