@@ -223,7 +223,7 @@ JSON escapes can be longer, so an ordinary run should measure them.
 | engine.loadProject | 728 (560 without path) | 1120 | 1 |
 | transport.command | 100; a coded error answer not measured | 208; 704 for a client | 0 |
 | transport.stateChanged | 123 | 256 | 0 |
-| export.run | 616 (258 without paths) | 528 | 2 |
+| export.run | 629 (271 without paths) | 528 | 2 |
 | export.progress | 150 | 304 | 0 |
 | export.finished | 125 | 256 | 0 |
 | doc.newTestProject | 333 (165 without path) | 336 | 1 |
