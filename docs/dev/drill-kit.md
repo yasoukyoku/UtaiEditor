@@ -872,7 +872,7 @@ Each start of a guardian is judged by these checks:
 
 | Code | What it says |
 | --- | --- |
-| `CELL_ENDED` | nothing ended before it was made to; each child ended within ten seconds after its trigger line (after its start if it writes none, after the request if the guardian ended it), the guardian within ten seconds after its last child, and at most five seconds later nothing below the root runs any more |
+| `CELL_ENDED` | nothing ended before it was made to; each child ended within ten seconds after its trigger line (after its start if it writes none, after the request if the guardian ended it; the child of `hang` within 19 seconds after its start), the guardian within ten seconds after its last child, and at most five seconds later nothing below the root runs any more |
 | `CELL_WINDOW` | no new visible window belongs to one of these processes, to WerFault, WerFaultSecure or csrss, which shows the error boxes of Windows |
 | `CELL_EXIT` | the exit codes of the children in `proc.ended` and that of the guardian from its handle |
 | `CELL_TRIGGER` | the child said that it is about to do what the cell is for, and not something else that ends with the same code; not in cells whose child says nothing |
@@ -910,17 +910,24 @@ seconds. The record has no account name, machine name or absolute path. The logs
 beside it have absolute paths, and the dumps hold memory of the test programs, so
 do not publish the folder.
 
-No process stays behind. The kit waits at most twelve seconds for an end and 40
-seconds for one start, then it ends the guardian through its handle, whose job
-ends the rest. It begins no cell later than 90 seconds after the start of a
-round, so a round ends within three minutes. If the kit itself is ended, nothing
-tells its guardian to end. So the children end by themselves, and in the cells
-with core and the audio engine, which do not, a third child makes the guardian
-crash after 45 seconds. In `hang` every process of test-child ends after 45
-seconds, and the guardian starts it again at most three times. On one development machine nothing was left 46
-seconds later in the cells that were tried, `product` and two about the guardian
-among them. A round of all 28 cells took 13 seconds there with debug builds,
-4 of them in `hang`.
+The child of `hang` has more time because the guardian finds a silent child after
+one limit (3 seconds) if it waits, but after three if it had 50 ms or more of
+processor time in its silence ([guardian.md](guardian.md)). One that ran beside
+other checks had 62 ms and ended 10.1 seconds after its start; 4.2 seconds are
+usual. The limit is three heartbeat limits and the ten seconds of every other
+end.
+
+No process stays behind. The kit waits at most twelve seconds for an end, 21 for
+that of the child of `hang`, and 40 seconds for one start, then it ends the
+guardian through its handle, whose job ends the rest. It begins no cell later than
+90 seconds after the start of a round, so a round ends within three minutes. If
+the kit itself is ended, nothing tells its guardian to end. So the children end by
+themselves, and in the cells with core and the audio engine, which do not, a third
+child makes the guardian crash after 45 seconds. In `hang` every process of
+test-child ends after 45 seconds, and the guardian starts it again at most three
+times. On one development machine nothing was left 46 seconds later in the cells
+that were tried, `product` and two about the guardian among them. A round of all
+28 cells took 13 seconds there with debug builds, 4 of them in `hang`.
 
 The kit does not ask a guardian to crash unless its log says that it forbids
 error reports; only the third child of the cells with core and the audio engine does not look. test-child refuses

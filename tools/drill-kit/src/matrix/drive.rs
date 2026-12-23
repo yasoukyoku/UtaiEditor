@@ -4,11 +4,11 @@
 //! its start.
 use super::{
     cells::{
-        AUDIO, Act, CHILD, CORE, CRASHES, Cell, DEAF, END_TASK, GUARDIAN, HEARTBEAT_LIMIT_MS, LEFT,
-        TIMER,
+        AUDIO, Act, CHILD, CORE, CRASHES, Cell, DEAF, END_TASK, GUARDIAN, HANG_ENDS_WITHIN,
+        HEARTBEAT_LIMIT_MS, LEFT, TIMER,
     },
     judge::{
-        Evidence, Exit, Left, NewWindow, NotRun, Process, Record, Seen, TOLD, Told,
+        ENDS_WITHIN, Evidence, Exit, Left, NewWindow, NotRun, Process, Record, Seen, TOLD, Told,
         forbids_reports, is_of,
     },
 };
@@ -48,6 +48,12 @@ pub const START_LIMIT: Duration = Duration::from_secs(40);
 pub const CLEAN_UP: Duration = Duration::from_secs(5);
 /// How long the kit waits for an end, or for the first dump, before it ends the guardian: longer than the judge allows.
 const GIVE_UP: Duration = Duration::from_secs(12);
+/// The same for the end of a child that hangs.
+const HANG_GIVE_UP: Duration = Duration::from_secs(21);
+const _: () = assert!(GIVE_UP.as_millis() > ENDS_WITHIN.as_millis());
+const _: () = assert!(HANG_GIVE_UP.as_millis() > HANG_ENDS_WITHIN.as_millis());
+// The next process of the child and the guardian have to end in the same start.
+const _: () = assert!(HANG_GIVE_UP.as_secs() + GIVE_UP.as_secs() <= START_LIMIT.as_secs());
 /// How long the kit waits for a `crash.capture`. It comes right after the line that tells that the process has started.
 const CAPTURE_WITHIN: Duration = Duration::from_secs(5);
 /// How long the kit looks for processes that are still there after the guardian. Its job ends them at once.
@@ -202,7 +208,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
                 start.captures();
                 let revision = start.load(&source)?;
                 start.end_children(&[AUDIO], Some(END_TASK))?;
-                start.follow_instance(AUDIO)?;
+                start.follow_instance(AUDIO, GIVE_UP)?;
                 // Core gives the next process of audio the project, and has heard of its start before.
                 start.until(AUDIO, "audio.loaded of the next process", |lines| {
                     loaded(lines, revision).len() >= 2
@@ -247,7 +253,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             silent.heartbeat_timeout_ms = Some(HEARTBEAT_LIMIT_MS);
             let run = Run::new(folder, &guardian, vec![silent], Begin::Start);
             seen.push(run.act(|start| {
-                start.follow_instance(CHILD)?;
+                start.follow_instance(CHILD, HANG_GIVE_UP)?;
                 // The next process ends in order: it finds the end after the silence.
                 let done = fs::OpenOptions::new().append(true).open(&commands);
                 done.and_then(|mut file| file.write_all(b"done\n"))
@@ -503,7 +509,7 @@ impl Start {
     /// Waits until the children and then the guardian have ended, or gives up.
     fn finish(&mut self) -> Result<()> {
         for index in 0..self.children.len() {
-            self.follow(index)?;
+            self.follow(index, GIVE_UP)?;
         }
         self.guardian.begun_ms = self.last_child_ended();
         let from = Instant::now();
@@ -542,16 +548,16 @@ impl Start {
     }
 
     /// Waits until the guardian says that this child has ended, or gives up.
-    fn follow_instance(&mut self, instance: &str) -> Result<()> {
+    fn follow_instance(&mut self, instance: &str, give_up: Duration) -> Result<()> {
         let index = self
             .children
             .iter()
             .position(|child| child.instance == instance);
         let index = index.ok_or_else(|| self.wait.fail(format!("{instance} did not start")))?;
-        self.follow(index)
+        self.follow(index, give_up)
     }
     /// Waits until the guardian says that the child has ended, or gives up. A child that was followed to its end keeps it.
-    fn follow(&mut self, index: usize) -> Result<()> {
+    fn follow(&mut self, index: usize, give_up: Duration) -> Result<()> {
         let child = &mut self.children[index];
         if !matches!(child.exit, Exit::Unknown) {
             return Ok(());
@@ -577,7 +583,7 @@ impl Start {
                 child.exit = Exit::Ended(fields);
                 return Ok(());
             }
-            if gone || from.elapsed() >= GIVE_UP {
+            if gone || from.elapsed() >= give_up {
                 return Ok(());
             }
             self.wait.pause()?;
