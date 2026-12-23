@@ -645,6 +645,18 @@ const ticking = setInterval(async () => {
             first.close_window()
             self.case('the first one goes on until it is closed', first, first.ended()[0] == 0)
 
+    def signed_out(self):
+        """What Windows sends each window when the user signs out."""
+        with Run(self, self.shell, 'say("there");\n') as run:
+            run.start_core(self)
+            run.wait('core.connected')
+            window = w.HWND(run.shown()[0][2])
+            agreed = user.SendMessageW(window, 0x0011, 0, 0)  # WM_QUERYENDSESSION
+            user.SendNotifyMessageW(window, 0x0016, 1, 0)  # WM_ENDSESSION
+            code, events = run.ended()
+            self.case('a sign-out ends the shell in order', run, agreed and code == 0
+                      and events[-2:] == ['link.stats', 'core.closed'] and 'window.closed' not in events)
+
     def faults(self):
         def preload(condition):
             return lambda text: f'if ({condition}) throw new Error("broken at {FILE}");\n{text}'
@@ -752,7 +764,8 @@ const ticking = setInterval(async () => {
 def run_parts(args):
     checks = WindowChecks(args)
     parts = [checks.pages, checks.guards, checks.blank, checks.network, checks.sound, checks.lost_processes,
-             checks.windows_and_core, checks.busy_page, checks.second_shell, checks.faults, checks.sandbox]
+             checks.windows_and_core, checks.busy_page, checks.second_shell, checks.signed_out, checks.faults,
+             checks.sandbox]
     for part in parts:
         if args.only is None or part.__name__ in args.only.split(','):
             part()
