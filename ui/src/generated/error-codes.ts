@@ -231,6 +231,13 @@ export const errorCodes = {
     ],
     "fluentId": "error-journal-write-failed"
   },
+  "JOURNAL_NOT_KEPT": {
+    "params": [
+      "path",
+      "os_error"
+    ],
+    "fluentId": "error-journal-not-kept"
+  },
   "EXPORT_PATH_INVALID": {
     "params": [
       "path"

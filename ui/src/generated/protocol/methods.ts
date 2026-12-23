@@ -45,6 +45,8 @@ interface Definitions {
 "doc.getRange": {params:T.DocRange; result:T.DocRangeResult; notification:false};
 "doc.apply": {params:T.DocApply; result:T.DocApplied; notification:false};
 "doc.changed": {params:T.DocChanged; result:void; notification:true};
+  // Candidate: Settled by the first page of the product that opens a document.
+"doc.recover": {params:T.DocRecover; result:T.Revision; notification:false};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 "doc.newTestProject": {params:T.TestProject; result:T.Revision; notification:false};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
@@ -154,6 +156,7 @@ export const DOC_GET_SNAPSHOT = "doc.getSnapshot" as const;
 export const DOC_GET_RANGE = "doc.getRange" as const;
 export const DOC_APPLY = "doc.apply" as const;
 export const DOC_CHANGED = "doc.changed" as const;
+export const DOC_RECOVER = "doc.recover" as const;
 export const DOC_NEW_TEST_PROJECT = "doc.newTestProject" as const;
 export const SETTINGS_GET = "settings.get" as const;
 export const SETTINGS_SET = "settings.set" as const;
@@ -230,6 +233,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "doc.getRange": ["DocRange", "DocRangeResult"],
 "doc.apply": ["DocApply", "DocApplied"],
 "doc.changed": ["DocChanged", null],
+"doc.recover": ["DocRecover", "Revision"],
 "doc.newTestProject": ["TestProject", "Revision"],
 "settings.get": ["SettingsGet", "SettingsResult"],
 "settings.set": ["SettingsSet", "Empty"],

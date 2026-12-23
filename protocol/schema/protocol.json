@@ -752,10 +752,46 @@
         },
         "tracks": {
           "type": "TrackSummary[]"
+        },
+        "setAside": {
+          "type": "DocSetAside",
+          "optional": true,
+          "note": "What the user has to know about the file of the document, for the rest of the run."
         }
       },
       "candidate": true,
       "note": "The draft omits this shape; this minimal definition is settled by service integration."
+    },
+    "DocSetAsideReason": {
+      "kind": "enum",
+      "values": [
+        "damaged",
+        "altered",
+        "new"
+      ],
+      "candidate": true,
+      "note": "damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. new: the user chose a new document. Settled by the first page of the product that opens a document."
+    },
+    "DocSetAside": {
+      "kind": "object",
+      "fields": {
+        "reason": {
+          "type": "DocSetAsideReason"
+        },
+        "path": {
+          "type": "string"
+        },
+        "keptAs": {
+          "type": "string",
+          "optional": true,
+          "note": "Absent as long as a damaged file is still in its place. Core makes no change before it can keep it under another name."
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "candidate": true,
+      "note": "A file whose content is not the document, the name under which it was kept, and the reason in English. Settled by the first page of the product that opens a document."
     },
     "TrackSummary": {
       "kind": "object",
@@ -888,9 +924,28 @@
         "refetch": {
           "type": "bool",
           "optional": true,
-          "note": "Another document is there, and nothing that a window has of the old one counts any more. revision can be lower than the last one, or the same."
+          "note": "Nothing that a window has counts any more, and it asks again: another document is there, or none, or setAside is another one. revision can be lower than the last one, or the same, and is 0 without a document."
         }
       }
+    },
+    "DocRecoverChoice": {
+      "kind": "enum",
+      "values": [
+        "again",
+        "new"
+      ],
+      "candidate": true,
+      "note": "again: core opens the file once more. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document."
+    },
+    "DocRecover": {
+      "kind": "object",
+      "fields": {
+        "choice": {
+          "type": "DocRecoverChoice"
+        }
+      },
+      "candidate": true,
+      "note": "The choice of the user while there is no document. Settled by the first page of the product that opens a document."
     },
     "TestTemplate": {
       "kind": "enum",
@@ -3139,6 +3194,16 @@
       "diagnostic": false
     },
     {
+      "name": "doc.recover",
+      "params": "DocRecover",
+      "result": "Revision",
+      "notification": false,
+      "route": "ui->core",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "Settled by the first page of the product that opens a document."
+    },
+    {
       "name": "doc.newTestProject",
       "params": "TestProject",
       "result": "Revision",
@@ -3890,7 +3955,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 13,
+      "value": 14,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

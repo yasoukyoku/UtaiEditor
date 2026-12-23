@@ -361,6 +361,7 @@ fn commands_snapshots_fanout_graph_and_rejections() {
     test.running(&mut client);
     // Core registers a session only after its handshake; the first status shows that it has.
     test.running(&mut observer);
+    observer.settle();
     let (track, clip) = test.project(&mut client);
     for revision in 1..=3 {
         let changed = observer.notice::<DocChangedMethod>(5);

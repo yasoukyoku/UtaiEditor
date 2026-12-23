@@ -4,7 +4,10 @@
 use super::*;
 use crate::journal::tests::{
     Editor, add_clip, add_track, gain, journal_of, set_format,
-    thread::{DEADLINE, DISK_FULL, Disk, Gate, Root, Script, another_core_goes_on, until},
+    thread::{
+        DEADLINE, DISK_FULL, Disk, Gate, Root, Script, another_core_goes_on, header_end, until,
+        with_damage,
+    },
 };
 use std::{collections::VecDeque, thread::JoinHandle};
 use utai_ipc::RunId;
@@ -60,6 +63,7 @@ impl Running {
     fn with(commands: &[DocCommand]) -> (Self, Client) {
         let core = Self::start(Root::new(), |_| {});
         let mut client = core.client();
+        client.settle();
         for command in commands {
             apply(&mut client, command);
         }
@@ -159,6 +163,20 @@ fn apply(client: &mut Client, command: &DocCommand) -> u64 {
 }
 fn snapshot(client: &mut Client) -> DocSnapshot {
     client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap()
+}
+/// Waits until core tells that what a snapshot answers is another thing now, and returns the revision that it names.
+fn refetched(client: &mut Client) -> u64 {
+    let changed = client.notice::<DocChangedMethod>(15);
+    assert_eq!((changed.refetch, changed.changes), (Some(true), None));
+    changed.revision
+}
+fn recover(client: &Client, choice: DocRecoverChoice) -> Id {
+    client.send::<DocRecoverMethod>(&DocRecover { choice })
+}
+/// Why there is no document.
+fn no_document(client: &mut Client) -> (String, Value) {
+    let id = client.send::<DocGetSnapshotMethod>(&Empty {});
+    refusal(client, &id)
 }
 /// Whether the client has an answer that it did not take, or heard of a change or an export.
 fn told(client: &Client) -> bool {
@@ -431,23 +449,28 @@ fn another_document_never_passes_as_the_one_before_whatever_its_revision_is() {
     }
 }
 
-/// A data root with a journal, and a core whose opening waits at a gate.
-fn opening(document: &Document) -> (Running, mpsc::Receiver<()>, mpsc::Sender<()>) {
+/// The next opening waits at a gate.
+fn opening_waits(script: &mut Script) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (gate, stands, open) = Gate::new();
+    script.meanwhile = Some(Box::new(move |_| gate.pass()));
+    (stands, open)
+}
+/// A data root with this journal, and a core whose opening waits at a gate until the sender is dropped.
+fn opening(journal: &[u8]) -> (Running, mpsc::Sender<()>) {
     let root = Root::new();
     fs::create_dir(root.0.join("recovery")).unwrap();
-    fs::write(root.journal(), journal_of(OTHER_DOCUMENT, document)).unwrap();
-    let (gate, stands, open) = Gate::new();
-    let core = Running::start(root, |script| {
-        script.meanwhile = Some(Box::new(move |_| gate.pass()));
-    });
+    fs::write(root.journal(), journal).unwrap();
+    let mut gate = None;
+    let core = Running::start(root, |script| gate = Some(opening_waits(script)));
+    let (stands, open) = gate.unwrap();
     stands.recv_timeout(DEADLINE).unwrap();
-    (core, stands, open)
+    (core, open)
 }
 
 #[test]
 fn while_the_journal_is_opened_only_what_needs_the_document_waits() {
     let theirs = [set_format(), add_track(), add_clip(CLIP, 10)];
-    let (core, _stands, open) = opening(&made_by(&theirs));
+    let (core, open) = opening(&journal_of(OTHER_DOCUMENT, &made_by(&theirs)));
     let mut client = core.client();
     let seen = client.send::<DocGetSnapshotMethod>(&Empty {});
     let changed = send(&client, &gain(-1.0));
@@ -480,13 +503,15 @@ fn while_the_journal_is_opened_only_what_needs_the_document_waits() {
 
 #[test]
 fn an_opening_that_does_not_end_keeps_no_request_waiting_and_not_the_end_of_core() {
-    let (mut core, _stands, open) = opening(&made_by(&[set_format()]));
+    let (mut core, open) = opening(&journal_of(OTHER_DOCUMENT, &made_by(&[set_format()])));
     let mut client = core.client();
     let waits = client.send::<DocGetSnapshotMethod>(&Empty {});
     assert_eq!(refusal_within(&mut client, &waits, 15), too_late());
     let asked = [
         client.send::<DocGetSnapshotMethod>(&Empty {}),
         send(&client, &gain(-1.0)),
+        recover(&client, DocRecoverChoice::Again),
+        recover(&client, DocRecoverChoice::New),
     ];
     client.call::<TaskListMethod>(&Empty {}).unwrap();
     send_shutdown(&core.guardian.connection, 3000);
@@ -496,6 +521,150 @@ fn an_opening_that_does_not_end_keeps_no_request_waiting_and_not_the_end_of_core
     core.ended();
     drop(open);
     assert_eq!(core.root.document(), made_by(&[set_format()]));
+}
+
+#[test]
+fn a_held_journal_opens_by_itself_and_every_window_fetches_it() {
+    let theirs = made_by(&[set_format(), add_track()]);
+    let (core, open) = opening(&journal_of(OTHER_DOCUMENT, &theirs));
+    let mut windows = [core.client(), core.client()];
+    let writer = core.root.writer();
+    drop(open);
+    let params = json!({"path":core.root.journal(),"os_error":32});
+    let held = ("STORAGE_CANNOT_READ".to_owned(), params);
+    for window in &mut windows {
+        assert_eq!(refetched(window), 0);
+        assert_eq!(no_document(window), held);
+    }
+    // Another try that ends in the same way is no news.
+    let again = recover(&windows[0], DocRecoverChoice::Again);
+    assert_eq!(refusal(&mut windows[0], &again), held);
+    for window in &mut windows {
+        assert_eq!(no_document(window), held);
+        assert!(!told(window), "{:?}", window.saved);
+    }
+    assert_eq!(core.root.logged("core.noDocument").len(), 1);
+    drop(writer);
+    for window in &mut windows {
+        assert_eq!(refetched(window), 2);
+        assert_eq!(snapshot(window), theirs.snapshot());
+    }
+    until(|| !core.sent_to_audio().is_empty());
+    assert_eq!(core.sent_to_audio(), [("load", 2, vec![])]);
+    assert_eq!(core.end(), theirs);
+}
+
+#[test]
+fn without_a_document_the_user_can_begin_a_new_one_and_the_old_file_stays() {
+    let mut damaged = journal_of(OTHER_DOCUMENT, &made_by(&[set_format(), add_track()]));
+    damaged[20] ^= 1;
+    let (core, open) = opening(&damaged);
+    let (mut client, mut second) = (core.client(), core.client());
+    drop(open);
+    let params = json!({"path":core.root.journal()});
+    let corrupt = ("STORAGE_CORRUPT".to_owned(), params);
+    for window in [&mut client, &mut second] {
+        assert_eq!(refetched(window), 0);
+        assert_eq!(no_document(window), corrupt);
+    }
+    let again = recover(&client, DocRecoverChoice::Again);
+    assert_eq!(refusal(&mut client, &again), corrupt);
+
+    // Without a place for the old file there is no new document.
+    let reader = core.root.reader();
+    let new = recover(&client, DocRecoverChoice::New);
+    let (code, params) = refusal(&mut client, &new);
+    assert_eq!(code, "JOURNAL_NOT_KEPT");
+    assert_eq!(params["path"], json!(core.root.journal()));
+    assert!([5, 32].contains(&params["os_error"].as_u64().unwrap()));
+    assert_eq!(no_document(&mut client), corrupt);
+    assert!(!told(&client), "{:?}", client.saved);
+    assert_eq!(core.root.read(), damaged);
+    drop(reader);
+
+    // Everything that comes while it begins waits for it, and only one new document is begun.
+    let mut gate = None;
+    core.script(|script| gate = Some(opening_waits(script)));
+    let (stands, open) = gate.unwrap();
+    let new = recover(&client, DocRecoverChoice::New);
+    stands.recv_timeout(DEADLINE).unwrap();
+    let again = recover(&client, DocRecoverChoice::Again);
+    let change = send(&client, &set_format());
+    client.call::<TaskListMethod>(&Empty {}).unwrap();
+    let other = recover(&second, DocRecoverChoice::New);
+    second.call::<TaskListMethod>(&Empty {}).unwrap();
+    assert!(!told(&client) && !told(&second));
+    drop(open);
+    for window in [&mut client, &mut second] {
+        assert_eq!(refetched(window), 0);
+    }
+    for id in [&new, &again] {
+        let begun = client.result::<DocRecoverMethod>(id, 5).unwrap();
+        assert_eq!(begun.revision, 0);
+    }
+    let applied = client.result::<DocApplyMethod>(&change, 5).unwrap();
+    assert_eq!(applied.revision, 1);
+    let refused = second.result::<DocRecoverMethod>(&other, 5).unwrap_err();
+    assert_eq!(refused.code, INVALID_PARAMS);
+    for window in [&mut client, &mut second] {
+        let detail = "The user began a new document.";
+        let aside = core.root.aside(DocSetAsideReason::New, true, detail);
+        let seen = snapshot(window);
+        assert_eq!((seen.revision, seen.set_aside), (1, aside));
+    }
+    assert_eq!(fs::read(core.root.kept()).unwrap(), damaged);
+    let chosen = ["again", "new", "new"].map(|choice| json!({"choice":choice}));
+    assert_eq!(core.root.logged("core.recover"), chosen);
+    assert_eq!(core.root.logged("core.noDocument").len(), 1);
+    assert_eq!(core.root.logged("core.docNotBegun").len(), 1);
+    assert_eq!(core.end(), made_by(&[set_format()]));
+}
+
+#[test]
+fn what_the_user_has_to_know_of_the_file_is_in_the_snapshot_and_news_of_it_is_told() {
+    // The damaged file cannot be set aside yet.
+    let root = Root::new();
+    let (_, mut editor) = with_damage(&root);
+    let reader = root.reader();
+    let core = Running::start(root, |_| {});
+    let mut client = core.client();
+    let detail = "Line 3 of the journal: the checksum is wrong.";
+    let aside = |kept| core.root.aside(DocSetAsideReason::Damaged, kept, detail);
+    let seen = snapshot(&mut client);
+    assert_eq!((seen.revision, seen.set_aside), (2, aside(false)));
+    client.saved.clear();
+    let id = send(&client, &gain(-3.0));
+    assert_eq!(refusal(&mut client, &id).0, "JOURNAL_WRITE_FAILED");
+    assert_eq!(snapshot(&mut client).set_aside, aside(false));
+    assert!(!told(&client), "{:?}", client.saved);
+    // The file goes to its new name, and only then the change fails.
+    drop(reader);
+    core.script(|script| script.append_fails_after = Some(0));
+    let id = send(&client, &gain(-3.5));
+    assert_eq!(refusal(&mut client, &id), not_recorded(&core.root));
+    assert_eq!(refetched(&mut client), 2);
+    assert_eq!(snapshot(&mut client).set_aside, aside(true));
+    assert_eq!(apply(&mut client, &gain(-4.0)), 3);
+    assert_eq!(apply(&mut client, &gain(-5.0)), 4);
+    snapshot(&mut client);
+    assert!(!told(&client), "{:?}", client.saved);
+    editor.group(&[gain(-4.0), gain(-5.0)]);
+    assert_eq!(core.end(), editor.0);
+
+    // Core has more than the file.
+    let ours = [set_format(), add_track(), gain(-2.0)];
+    let (core, mut client) = Running::with(&ours[..2]);
+    in_doubt(&core, &mut client, |path| {
+        let mut bytes = fs::read(path).unwrap();
+        bytes.truncate(header_end(&bytes));
+        fs::write(path, bytes).unwrap();
+    });
+    assert_eq!(apply(&mut client, &ours[2]), 3);
+    assert_eq!(refetched(&mut client), 3);
+    let detail = "The journal ends at revision 0, not at 2. Core still had the whole document.";
+    let aside = core.root.aside(DocSetAsideReason::Altered, true, detail);
+    assert_eq!(snapshot(&mut client).set_aside, aside);
+    assert_eq!(core.end(), made_by(&ours));
 }
 
 #[test]
@@ -545,6 +714,15 @@ fn a_shutdown_ends_without_an_answer_when_the_disk_gives_none() {
     stands.recv_timeout(DEADLINE).unwrap();
     send_shutdown(&core.guardian.connection, 1000);
     core.ended();
+    until_the_link_ends(&mut client);
+    assert!(!told(&client), "{:?}", client.saved);
+    // It would have been wrong to say that the change was not made.
+    drop(open);
+    assert_eq!(core.root.document().revision(), 3);
+}
+
+/// Takes everything that core has still said to the client.
+fn until_the_link_ends(client: &mut Client) {
     loop {
         match client.events.recv_timeout(DEADLINE).unwrap() {
             ConnectionEvent::Event(Event::Message(message)) => client.saved.push_back(message),
@@ -552,10 +730,53 @@ fn a_shutdown_ends_without_an_answer_when_the_disk_gives_none() {
             _ => {}
         }
     }
-    assert!(!told(&client), "{:?}", client.saved);
-    // It would have been wrong to say that the change was not made.
-    drop(open);
-    assert_eq!(core.root.document().revision(), 3);
+}
+
+#[test]
+fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
+    let mut damaged = journal_of(OTHER_DOCUMENT, &made_by(&[set_format()]));
+    damaged[20] ^= 1;
+    for in_time in [true, false] {
+        let (mut core, open) = opening(&damaged);
+        let mut client = core.client();
+        drop(open);
+        assert_eq!(refetched(&mut client), 0);
+        let mut gate = None;
+        core.script(|script| gate = Some(opening_waits(script)));
+        let (stands, open) = gate.unwrap();
+        let new = recover(&client, DocRecoverChoice::New);
+        stands.recv_timeout(DEADLINE).unwrap();
+        let again = recover(&client, DocRecoverChoice::Again);
+        let others = [
+            recover(&client, DocRecoverChoice::New),
+            client.send::<DocGetSnapshotMethod>(&Empty {}),
+        ];
+        client.call::<TaskListMethod>(&Empty {}).unwrap();
+        let deadline = if in_time { 30_000 } else { 1000 };
+        send_shutdown(&core.guardian.connection, deadline);
+        for id in &others {
+            assert_eq!(refusal(&mut client, id), ending());
+        }
+        if in_time {
+            core.heartbeats(1);
+            assert!(!told(&client), "{:?}", client.saved);
+            drop(open);
+            for id in [&new, &again] {
+                let begun = client.result::<DocRecoverMethod>(id, 5).unwrap();
+                assert_eq!(begun.revision, 0);
+            }
+            core.ended();
+        } else {
+            core.ended();
+            until_the_link_ends(&mut client);
+            assert!(!told(&client), "{:?}", client.saved);
+            drop(open);
+            // The journal thread takes the lock again before it does this.
+            until(|| core.root.kept().exists());
+        }
+        assert_eq!(core.root.document(), Document::default());
+        assert_eq!(fs::read(core.root.kept()).unwrap(), damaged);
+    }
 }
 
 #[test]

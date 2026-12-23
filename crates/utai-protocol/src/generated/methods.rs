@@ -233,6 +233,15 @@ impl Method for DocChangedMethod {
     const NAME: &'static str = DOC_CHANGED;
     const NOTIFICATION: bool = true;
 }
+/// Candidate: Settled by the first page of the product that opens a document.
+pub const DOC_RECOVER: &str = "doc.recover";
+pub struct DocRecoverMethod;
+impl Method for DocRecoverMethod {
+    type Params = DocRecover;
+    type Result = Revision;
+    const NAME: &'static str = DOC_RECOVER;
+    const NOTIFICATION: bool = false;
+}
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 pub const DOC_NEW_TEST_PROJECT: &str = "doc.newTestProject";
 pub struct DocNewTestProjectMethod;
@@ -673,6 +682,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (DOC_GET_RANGE, "DocRange", Some("DocRangeResult")),
     (DOC_APPLY, "DocApply", Some("DocApplied")),
     (DOC_CHANGED, "DocChanged", None),
+    (DOC_RECOVER, "DocRecover", Some("Revision")),
     (DOC_NEW_TEST_PROJECT, "TestProject", Some("Revision")),
     (SETTINGS_GET, "SettingsGet", Some("SettingsResult")),
     (SETTINGS_SET, "SettingsSet", Some("Empty")),

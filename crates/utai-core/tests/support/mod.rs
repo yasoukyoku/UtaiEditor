@@ -283,6 +283,17 @@ impl Fixture {
             watchdog,
         }
     }
+    /// Ends core and starts it again in the same run, as the guardian does.
+    pub fn restart(&mut self) {
+        self.core.kill().unwrap();
+        self.guardian.close(Duration::ZERO);
+        let listener = Guardian::listen(&self.run);
+        let mut command = core_command(&self.run, &self.folder.0, false);
+        self.core = self.watchdog.spawn(&mut command);
+        let guardian = Guardian::accept(listener, &self.run);
+        self.guardian = guardian.connection;
+        self.guardian_events = guardian.events;
+    }
     pub fn client(&self, role: &str) -> Client {
         Client::connect(&self.run, role, None)
             .unwrap_or_else(|e| panic!("client {role} refused: {e:?}"))
@@ -334,7 +345,7 @@ impl Fixture {
         let applied=client.call::<DocApplyMethod>(&DocApply{client_seq:3,command:command("clip.add",None,serde_json::json!({"trackId":track,"sourcePath":source,"sourceStartFrame":0,"timelineStartTick":480,"lengthFrames":48000}))}).unwrap();
         assert_eq!(applied.revision, 3);
         let mut clip = String::new();
-        for _ in 0..3 {
+        while clip.is_empty() {
             let changed = client.notice::<DocChangedMethod>(5);
             if let Some(changes) = changed.changes
                 && changes[0].op == "clip.add"

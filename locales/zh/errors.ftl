@@ -107,6 +107,9 @@ error-doc-template-unsupported = 诊断：这个版本无法创建测试工程�
 error-journal-write-failed = UtaiEditor 无法把刚才的修改保存到 { $path }（系统错误 { $os_error }），所以这次修改没有生效。
     .action = 请腾出磁盘空间，关闭可能正在使用该文件的程序，检查访问权限，然后重新修改一次。
 
+error-journal-not-kept = UtaiEditor 无法用另一个名称保留 { $path }（系统错误 { $os_error }），所以没有新建工程。该文件保持原样。
+    .action = 请关闭可能正在使用该文件的程序，检查访问权限和磁盘剩余空间，然后再试一次。如果仍然不行，请自行把该文件移到其他文件夹，再重新新建工程。您的工作就在这个文件里，请不要删除它。
+
 error-export-path-invalid = 无法导出到“{ $path }”，因为这不是完整的文件路径，或者 Windows 不允许使用这个文件名。
     .action = 请在导出对话框中重新选择目标文件。
 

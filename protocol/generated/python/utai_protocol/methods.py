@@ -44,6 +44,8 @@ DOC_GET_SNAPSHOT = "doc.getSnapshot"
 DOC_GET_RANGE = "doc.getRange"
 DOC_APPLY = "doc.apply"
 DOC_CHANGED = "doc.changed"
+# Candidate: Settled by the first page of the product that opens a document.
+DOC_RECOVER = "doc.recover"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 DOC_NEW_TEST_PROJECT = "doc.newTestProject"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
@@ -148,6 +150,7 @@ DOC_GET_SNAPSHOT: (T.Empty, T.DocSnapshot),
 DOC_GET_RANGE: (T.DocRange, T.DocRangeResult),
 DOC_APPLY: (T.DocApply, T.DocApplied),
 DOC_CHANGED: (T.DocChanged, None),
+DOC_RECOVER: (T.DocRecover, T.Revision),
 DOC_NEW_TEST_PROJECT: (T.TestProject, T.Revision),
 SETTINGS_GET: (T.SettingsGet, T.SettingsResult),
 SETTINGS_SET: (T.SettingsSet, T.Empty),

@@ -2,7 +2,9 @@
 use crate::{
     config::Config,
     crash,
-    document::{self, Asker, Change, Export, Open, Request, State, WAIT_LIMIT},
+    document::{
+        self, Asker, Change, Closed, Early, Export, Open, Opening, Request, State, WAIT_LIMIT,
+    },
     journal::{self, Job},
     links::{self, Control},
     logs, platform,
@@ -443,6 +445,8 @@ pub(crate) fn write_log(
         "core.noDocument" => "The journal gives no document.",
         "core.docCommitted" => "The command is recorded in the journal.",
         "core.docRefused" => "Changes were not made, because they could not be recorded.",
+        "core.recover" => "The user chose what to do without a document.",
+        "core.docNotBegun" => "No new document was begun. The old journal is as it was.",
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
         "settings.changed" => "A setting was written.",
@@ -542,6 +546,12 @@ impl Core {
     }
     fn error(&mut self, session: u64, id: Id, error: ErrorObject) {
         self.rpc_error(session, id, RpcError::application(error));
+    }
+    /// For parameters that have the form of the contract and cannot be used all the same.
+    fn invalid(&mut self, session: u64, id: Id, detail: &str) {
+        let role = self.sessions.get(&session).map(|peer| peer.role.clone());
+        let error = utai_ipc::malformed(&role.unwrap_or_default(), detail);
+        self.rpc_error(session, id, RpcError::protocol(INVALID_PARAMS, error));
     }
     fn notice<M: Method>(&mut self, session: u64, params: &M::Params) {
         if let Some(peer) = self.sessions.get(&session) {
@@ -734,11 +744,13 @@ impl Core {
             peer.requests.insert(id.clone(), method.clone());
         }
         match method.as_str() {
-            DOC_GET_SNAPSHOT | DOC_GET_RANGE | DOC_APPLY | EXPORT_START => {
-                self.document_request(session, id, method, params)
+            DOC_GET_SNAPSHOT | DOC_GET_RANGE | DOC_APPLY | DOC_RECOVER | EXPORT_START => {
+                self.document_request(Request::new(session, id, method, params))
             }
             #[cfg(any(test, feature = "diag"))]
-            DOC_NEW_TEST_PROJECT if self.diag => self.document_request(session, id, method, params),
+            DOC_NEW_TEST_PROJECT if self.diag => {
+                self.document_request(Request::new(session, id, method, params))
+            }
             TRANSPORT_COMMAND => {
                 if self.audio.is_none() {
                     self.error(session, id, self.unavailable());
@@ -821,37 +833,39 @@ impl Core {
     }
     /// A request that needs the document. It waits for the opening of the journal, and without a document it gets the
     /// error that says why there is none.
-    fn document_request(&mut self, session: u64, id: Id, method: String, params: Value) {
-        let reads = method == DOC_GET_SNAPSHOT || method == DOC_GET_RANGE;
+    fn document_request(&mut self, request: Request) {
+        let Asker { session, id } = request.asker.clone();
+        let reads = request.method == DOC_GET_SNAPSHOT || request.method == DOC_GET_RANGE;
         if self.ending.is_some() && !reads {
             return self.error(session, id, ending());
         }
-        let asker = Asker {
-            session,
-            id: id.clone(),
-        };
         let open = match &mut self.document {
             State::Open(open) => open,
-            State::Closed(error) => {
-                let error = error.clone();
+            State::Closed(_) if request.method == DOC_RECOVER => {
+                return self.recover(request.asker, decode(request.params));
+            }
+            State::Closed(closed) => {
+                let error = closed.error.clone();
                 return self.error(session, id, error);
             }
-            State::Opening(early) => {
-                let request = Request {
-                    asker,
-                    method,
-                    params,
-                };
-                if let Err(error) = early.add(Instant::now(), request) {
+            State::Opening(opening) => {
+                if let Err(error) = opening.early.add(request) {
                     self.error(session, id, error);
                 }
                 return;
             }
         };
+        let Request {
+            asker,
+            at,
+            method,
+            params,
+        } = request;
         let document = open.document().clone();
         let taken = match method.as_str() {
             DOC_GET_SNAPSHOT => {
-                return self.reply::<DocGetSnapshotMethod>(session, id, &document.snapshot());
+                let snapshot = open.snapshot();
+                return self.reply::<DocGetSnapshotMethod>(session, id, &snapshot);
             }
             DOC_GET_RANGE => {
                 if let Some(error) = range_error(&document, &decode(params)) {
@@ -864,11 +878,12 @@ impl Core {
                 return self.reply::<DocGetRangeMethod>(session, id, &nothing);
             }
             DOC_APPLY => open.apply(asker, decode(params), &mut platform::uuid),
+            // Not even for a new document: what the user sees never goes away by this.
+            DOC_RECOVER => return self.invalid(session, id, "There is a document."),
             #[cfg(any(test, feature = "diag"))]
             DOC_NEW_TEST_PROJECT => open.new_test_project(asker, &decode(params)),
             _ => {
                 let request = decode(params);
-                let at = Instant::now();
                 match open.export(Export { asker, at, request }) {
                     Ok(Some(export)) => return self.start_export(export),
                     Ok(None) => return,
@@ -888,42 +903,105 @@ impl Core {
         }
     }
     fn journal_answer(&mut self, answer: journal::Answer) {
+        let set_aside = answer.set_aside;
         match answer.outcome {
-            journal::Outcome::Opened(Ok(document)) => {
-                let kept = answer.set_aside.map(|aside| aside.kept_as);
-                let fields =
-                    json!({"revision":document.revision(),"keptAs":kept,"damage":answer.damage});
-                self.log(Level::Info, "core.docOpened", fields, None);
-                self.opened(State::Open(Open::new(document)));
-            }
-            journal::Outcome::Opened(Err(fault)) => {
-                let error = document::error(&fault, false);
-                let fields = json!({"error":error});
-                self.log(Level::Error, "core.noDocument", fields, Some(&error.code));
-                self.opened(State::Closed(error));
-            }
-            journal::Outcome::Recorded(Ok(())) => self.recorded(),
-            journal::Outcome::Recorded(Err(refused)) => self.refused(refused),
+            journal::Outcome::Opened(opened) => self.opened(opened, set_aside, false),
+            journal::Outcome::New(begun) => self.opened(begun, set_aside, true),
+            journal::Outcome::Recorded(Ok(())) => self.recorded(set_aside),
+            journal::Outcome::Recorded(Err(refused)) => self.refused(refused, set_aside),
         }
     }
-    fn opened(&mut self, state: State) {
-        let before = std::mem::replace(&mut self.document, state);
-        self.refresh();
-        if let State::Opening(early) = before {
-            for request in early.into_requests() {
-                let Asker { session, id } = request.asker;
-                self.document_request(session, id, request.method, request.params);
+    /// The journal was opened, or a `new` one begun, or that failed.
+    fn opened(
+        &mut self,
+        opened: Result<Arc<Document>, journal::Fault>,
+        set_aside: Option<DocSetAside>,
+        new: bool,
+    ) {
+        let State::Opening(opening) = &mut self.document else {
+            return;
+        };
+        let Opening { before, early, .. } = std::mem::take(opening);
+        let (state, result) = match opened {
+            Ok(document) => {
+                let revision = document.revision();
+                let fields = json!({"revision":revision,"setAside":set_aside});
+                self.log(Level::Info, "core.docOpened", fields, None);
+                let mut open = Open::new(document);
+                open.hear(set_aside);
+                (State::Open(open), Ok(revision))
             }
+            Err(fault) => {
+                let error = document::error(&fault, false);
+                // Without a new one the old file is still the journal, and gives no document for the same reason.
+                let why = before.clone().filter(|_| new);
+                let why = why.unwrap_or_else(|| error.clone());
+                let fields = json!({"error":error});
+                if new {
+                    self.log(Level::Warn, "core.docNotBegun", fields, Some(&error.code));
+                } else if before.as_ref() != Some(&error) {
+                    self.log(Level::Error, "core.noDocument", fields, Some(&error.code));
+                }
+                (State::Closed(Closed::new(why, Instant::now())), Err(error))
+            }
+        };
+        // Core tries a held file again and again, and that is no news.
+        let news = match &state {
+            State::Closed(closed) => before.as_ref() != Some(&closed.error),
+            _ => true,
+        };
+        self.document = state;
+        if news {
+            self.refresh();
+            self.refetch();
+        }
+        self.carry_out(early, result);
+    }
+    /// Carries out what waited for the end of an opening. `result` is what it gave.
+    fn carry_out(&mut self, early: Early, result: Result<u64, ErrorObject>) {
+        for request in early.into_requests() {
+            if !request.is_again() {
+                self.document_request(request);
+                continue;
+            }
+            let Asker { session, id } = request.asker;
+            match result.clone() {
+                Ok(revision) => self.reply::<DocRecoverMethod>(session, id, &Revision { revision }),
+                Err(error) => self.error(session, id, error),
+            }
+        }
+    }
+    /// What the user chose while there is no document.
+    fn recover(&mut self, asker: Asker, DocRecover { choice }: DocRecover) {
+        self.log(Level::Info, "core.recover", json!({"choice":choice}), None);
+        self.open_again(match choice {
+            DocRecoverChoice::Again => Job::Open,
+            DocRecoverChoice::New => Job::New,
+        });
+        // Now it waits like an `again` that comes during an opening: the result is its answer.
+        let params = json!({"choice":DocRecoverChoice::Again});
+        let Asker { session, id } = asker;
+        self.document_request(Request::new(session, id, DOC_RECOVER.into(), params));
+    }
+    fn open_again(&mut self, job: Job) {
+        if let State::Closed(closed) = &self.document {
+            self.document = State::Opening(Opening {
+                before: Some(closed.error.clone()),
+                new: matches!(job, Job::New),
+                early: Early::default(),
+            });
+            self.record(Some(job));
         }
     }
     /// The changes that were on their way are on the disk. Only now anybody hears of them.
-    fn recorded(&mut self) {
+    fn recorded(&mut self, set_aside: Option<DocSetAside>) {
         let State::Open(open) = &mut self.document else {
             return;
         };
         let (batch, next) = open.recorded();
+        let news = open.hear(set_aside);
         self.record(next);
-        match batch.change {
+        let replaced = match batch.change {
             Change::Commands(_, commands) => {
                 for command in &commands {
                     let Asker { session, id } = command.asker.clone();
@@ -943,13 +1021,17 @@ impl Core {
                         refetch: None,
                     });
                 }
+                false
             }
             #[cfg(any(test, feature = "diag"))]
             Change::TestProject(Asker { session, id }) => {
                 let revision = batch.document.revision();
                 self.reply::<DocNewTestProjectMethod>(session, id, &Revision { revision });
-                self.refetch(revision);
+                true
             }
+        };
+        if replaced || news {
+            self.refetch();
         }
         self.refresh();
         for export in batch.exports {
@@ -961,10 +1043,11 @@ impl Core {
         }
     }
     /// The changes that were on their way could not be recorded. They, and all that waited behind them, are not made.
-    fn refused(&mut self, refused: journal::Refused) {
+    fn refused(&mut self, refused: journal::Refused, set_aside: Option<DocSetAside>) {
         let State::Open(open) = &mut self.document else {
             return;
         };
+        let news = open.hear(set_aside);
         let before = open.document().clone();
         let replaced = refused.instead.is_some();
         let askers = open.refused(refused.instead);
@@ -976,8 +1059,10 @@ impl Core {
         for Asker { session, id } in askers {
             self.error(session, id, error.clone());
         }
+        if replaced || news {
+            self.refetch();
+        }
         if replaced {
-            self.refetch(revision);
             // Audio plays what it has until it gets something else, also when it cannot load the new project, or when the
             // new document has no format yet. No export asks for revision 0, so none can be silent because of this.
             self.load(before.load_project().map(|mut project| {
@@ -988,9 +1073,10 @@ impl Core {
             self.refresh();
         }
     }
-    fn refetch(&mut self, revision: u64) {
+    /// What `doc.getSnapshot` answers is another thing than before.
+    fn refetch(&mut self) {
         self.fanout::<DocChangedMethod>(&DocChanged {
-            revision,
+            revision: self.document().map_or(0, |document| document.revision()),
             changes: None,
             refetch: Some(true),
         });
@@ -1024,15 +1110,7 @@ impl Core {
             }
             logs::Answer::Read(Ok(lines)) => self.reply::<LogReadMethod>(session, id, &lines),
             logs::Answer::Sources(Err(error)) | logs::Answer::Read(Err(error)) => match error {
-                ReadError::Request(detail) => {
-                    let role = self
-                        .sessions
-                        .get(&session)
-                        .map(|peer| peer.role.clone())
-                        .unwrap_or_default();
-                    let error = utai_ipc::malformed(&role, detail);
-                    self.rpc_error(session, id, RpcError::protocol(INVALID_PARAMS, error));
-                }
+                ReadError::Request(detail) => self.invalid(session, id, detail),
                 ReadError::Absent(path) => {
                     // ERROR_FILE_NOT_FOUND, by which a page knows a file that is gone.
                     let params = json!({"path":path,"os_error":2});
@@ -1314,9 +1392,15 @@ impl Core {
                 self.pending_error(pending, timeout(AUDIO_REQUEST_TIMEOUT_MS));
             }
         }
+        if matches!(&self.document, State::Closed(closed) if closed.is_due(Instant::now())) {
+            self.open_again(Job::Open);
+        }
         let now = Instant::now();
         let (late, detail) = match &mut self.document {
-            State::Opening(early) => (early.expired(now), "The journal is still being opened."),
+            State::Opening(opening) => (
+                opening.early.expired(now),
+                "The journal is still being opened.",
+            ),
             State::Open(open) => (
                 open.expired(now),
                 "The export was not begun: the changes before it are still being recorded.",
@@ -1473,9 +1557,14 @@ impl Core {
         );
         self.accept_control.stop.store(true, Ordering::Release);
         self.listener_closer.close();
-        if let State::Opening(_) = &self.document {
-            // The early requests get this error too, and core does not wait for the journal.
-            self.opened(State::Closed(ending()));
+        if let State::Opening(opening) = &mut self.document {
+            // The early requests get this error too. But a new document that is on its way comes, so who waits for that
+            // must not hear that it does not.
+            let new = opening.new;
+            let refused = opening.early.take(|request| !(new && request.is_again()));
+            for Asker { session, id } in refused {
+                self.error(session, id, ending());
+            }
         }
     }
     /// Whether the guardian asked core to end and nothing waits any more. The links are closed then.
@@ -1483,7 +1572,11 @@ impl Core {
         let Some(Ending { deadline, until }) = self.ending else {
             return false;
         };
-        let waits = matches!(&self.document, State::Open(open) if open.waits());
+        let waits = match &self.document {
+            State::Open(open) => open.waits(),
+            State::Opening(opening) => opening.new,
+            State::Closed(_) => false,
+        };
         if waits && Instant::now() < until {
             return false;
         }
