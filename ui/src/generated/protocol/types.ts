@@ -921,7 +921,9 @@ export interface HwUsage {
 export interface ClockReaderStats {
   reads: number;
   retries: number;
+  badSequence: number;
   badChecksum: number;
+  kept: number;
   lastGoodAgeMs: number;
 }
 export interface QpcMapping {

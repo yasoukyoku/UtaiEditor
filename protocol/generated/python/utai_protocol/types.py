@@ -776,7 +776,9 @@ class HwUsage(TypedDict):
 class ClockReaderStats(TypedDict):
     reads: int
     retries: int
+    badSequence: int
     badChecksum: int
+    kept: int
     lastGoodAgeMs: float
 class QpcMapping(TypedDict):
     offsetQpc: int

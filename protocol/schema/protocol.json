@@ -2900,7 +2900,13 @@
         "retries": {
           "type": "u64"
         },
+        "badSequence": {
+          "type": "u64"
+        },
         "badChecksum": {
+          "type": "u64"
+        },
+        "kept": {
           "type": "u64"
         },
         "lastGoodAgeMs": {
@@ -3915,7 +3921,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 11,
+      "value": 12,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

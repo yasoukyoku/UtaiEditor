@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connectShell } from "../../src/bridge/connectShell.ts";
 import { electronPort } from "../../src/bridge/electronPort.ts";
+import { numbered } from "./records.ts";
 
 test("messages go to the shell at once and in order, and those of the shell come back", async () => {
   const sent: string[] = [];
@@ -59,14 +60,20 @@ test("a message withdrawn while it waits in the preload script is not sent, and 
 test("in a window of shell B the connection uses the object of the preload script", async () => {
   const sent: { id: number; method: string }[] = [];
   let fromShell: (message: string) => void = () => assert.fail("nobody listens");
+  let record: (bytes: ArrayBuffer) => void = () => assert.fail("nobody takes the clock records");
   const utaiShell = {
     send: async (message: string) => void sent.push(JSON.parse(message) as (typeof sent)[0]),
     receive: (deliver: typeof fromShell) => void (fromShell = deliver),
+    clock: (deliver: typeof record) => void (record = deliver),
   };
   Object.assign(globalThis, { utaiShell });
   Object.defineProperty(globalThis, "location", { value: { search: "?window=main&kind=main&params=%7B%7D" } });
   const shell = connectShell(({ englishDetail }) => assert.fail(englishDetail));
-  assert.equal(shell?.bridge.windowId, "main");
+  assert.deepEqual([shell?.bridge.windowId, shell?.sharedClock], ["main", null]);
+  const seen: number[] = [];
+  shell?.bridge.clock.onChange(({ publisherTick }) => seen.push(publisherTick));
+  for (const sequence of [7, 7, 8]) record(numbered(sequence).buffer);
+  assert.deepEqual(seen, [7, 8], "each message goes to the clock of the window");
   // The bridge measures the clock by itself, one round trip after another.
   for (let sample = 0; sample < 8; sample++) {
     for (let turn = 0; sent.length <= sample; turn++) {

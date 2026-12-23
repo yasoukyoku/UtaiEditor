@@ -14,6 +14,14 @@ export interface WordSource {
   getUint32(byteOffset: number, littleEndian?: boolean): number;
 }
 
+/**
+ * Whether a message has the form of a record: an ArrayBuffer of exactly its length, and not a view of one. `instanceof`
+ * would refuse a buffer made in another JavaScript context, such as that of a preload script.
+ */
+export const isRecordMessage = (message: unknown): message is ArrayBuffer =>
+  Object.prototype.toString.call(message) === "[object ArrayBuffer]" &&
+  (message as ArrayBuffer).byteLength === layout.RECORD_BYTES;
+
 /** "UTCK" read as a little-endian word. */
 const MAGIC = 0x4b435455;
 const LAYOUT_VERSION = 1;

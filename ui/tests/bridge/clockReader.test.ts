@@ -2,8 +2,21 @@
 // The window's clock reader: attempts, the last good record, counters and announcements on both delivery paths.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { ClockRecordReader } from "../../src/bridge/clockReader.ts";
-import { numbered } from "./records.ts";
+import type { ClockReaderStats } from "../../src/generated/protocol/types.ts";
+import { DISTINCT, numbered, write } from "./records.ts";
+
+/** All counts of a reader; those that are not named are 0. */
+const counts = (named: Partial<ClockReaderStats>): ClockReaderStats => ({
+  reads: 0,
+  retries: 0,
+  badSequence: 0,
+  badChecksum: 0,
+  kept: 0,
+  lastGoodAgeMs: 0,
+  ...named,
+});
 
 function fixture() {
   const time = { now: 1000 };
@@ -18,11 +31,11 @@ function memory(sequence: number) {
 test("there is no record before the first good one", () => {
   const { time, reader } = fixture();
   assert.equal(reader.latest(), null);
-  assert.deepEqual(reader.stats(), { reads: 0, retries: 0, badChecksum: 0, lastGoodAgeMs: 0 }, "nothing to read yet");
+  assert.deepEqual(reader.stats(), counts({}), "nothing to read yet");
   reader.attach(new ArrayBuffer(128));
   time.now += 20;
   assert.equal(reader.latest(), null, "memory the publisher has not written");
-  assert.deepEqual(reader.stats(), { reads: 1, retries: 2, badChecksum: 0, lastGoodAgeMs: 20 });
+  assert.deepEqual(reader.stats(), counts({ reads: 1, retries: 2, lastGoodAgeMs: 20 }), "and no record to keep");
 });
 
 test("shared memory is read anew on every call, and an unchanged record keeps its object", () => {
@@ -65,13 +78,13 @@ test("a writer caught in the middle is retried, three attempts in all, and the l
   shared.put(6);
   failures = 2;
   assert.equal(reader.latest()?.publisherTick, 6, "the third attempt succeeds");
-  assert.deepEqual(reader.stats(), { reads: 2, retries: 2, badChecksum: 0, lastGoodAgeMs: 0 });
+  assert.deepEqual(reader.stats(), counts({ reads: 2, retries: 2, badSequence: 2 }));
   shared.put(7);
   failures = 3;
   time.now += 16;
   assert.equal(reader.latest()?.publisherTick, 6, "three failures keep the old record");
   assert.equal(failures, 0, "exactly three attempts were made");
-  assert.deepEqual(reader.stats(), { reads: 3, retries: 4, badChecksum: 0, lastGoodAgeMs: 16 });
+  assert.deepEqual(reader.stats(), counts({ reads: 3, retries: 4, badSequence: 5, kept: 1, lastGoodAgeMs: 16 }));
   assert.equal(reader.latest()?.publisherTick, 7);
   assert.equal(reader.stats().lastGoodAgeMs, 0);
 });
@@ -82,7 +95,33 @@ test("a wrong checksum is counted for every attempt that met it", () => {
   shared.bytes[20]! ^= 0xff;
   reader.attach(shared.bytes.buffer);
   assert.equal(reader.latest(), null);
-  assert.deepEqual(reader.stats(), { reads: 1, retries: 2, badChecksum: 3, lastGoodAgeMs: 0 });
+  assert.deepEqual(reader.stats(), counts({ reads: 1, retries: 2, badChecksum: 3 }));
+});
+
+test("the reader never goes back to an older record of the same epoch, on both ways", () => {
+  const { time, reader } = fixture();
+  const seen: number[] = [];
+  reader.onChange((record) => seen.push(record.publisherTick));
+  const shared = memory(5);
+  reader.attach(shared.bytes.buffer);
+  reader.poll();
+  shared.put(4);
+  time.now += 16;
+  reader.poll();
+  assert.equal(reader.latest()?.publisherTick, 5);
+  assert.deepEqual(reader.stats(), counts({ reads: 3, kept: 2, lastGoodAgeMs: 16 }), "and does not try again");
+  assert.equal(reader.accept(memory(3).bytes.buffer), "older");
+  assert.equal(reader.stats().kept, 3);
+  // Another epoch has numbers of its own.
+  const next = write({ ...DISTINCT, epoch: DISTINCT.epoch + 1, seqBegin: 1, publisherTick: 1 });
+  assert.equal(reader.accept(next.buffer), "ok");
+  assert.deepEqual(seen, [5, 1]);
+});
+
+test("the number after the highest one is 0 and not older", () => {
+  const { reader } = fixture();
+  const taken = [0xffff_ffff, 0, 0xffff_ffff].map((sequence) => reader.accept(memory(sequence).bytes.buffer));
+  assert.deepEqual(taken, ["ok", "ok", "older"]);
 });
 
 test("a new record is announced once, also when latest() saw it first", () => {
@@ -148,8 +187,22 @@ test("binary messages: good ones are taken and announced, others are refused wit
   assert.equal(reader.accept(bad.bytes.buffer), "checksum");
   assert.equal(reader.accept(new ArrayBuffer(127)), "size");
   assert.equal(reader.accept(new ArrayBuffer(129)), "size");
+  // What a shell sends by mistake has no type here: a view of a good record, and nothing.
+  for (const other of [memory(2).bytes, null]) assert.equal(reader.accept(other as unknown as ArrayBuffer), "size");
   assert.equal(reader.latest()?.publisherTick, 1);
-  assert.deepEqual(reader.stats(), { reads: 5, retries: 0, badChecksum: 1, lastGoodAgeMs: 50 });
+  assert.deepEqual(reader.stats(), counts({ reads: 7, badChecksum: 1, kept: 5, lastGoodAgeMs: 50 }));
+  const torn = memory(3);
+  torn.bytes[124]! ^= 0xff;
+  assert.equal(reader.accept(torn.bytes.buffer), "sequence");
+  assert.equal(reader.stats().badSequence, 1);
   assert.equal(reader.accept(memory(3).bytes.buffer), "ok");
   assert.deepEqual(seen, [1, 3]);
+});
+
+test("a binary message made in another JavaScript context is taken too", () => {
+  const { reader } = fixture();
+  const elsewhere = runInNewContext("(bytes) => Uint8Array.from(bytes).buffer") as (bytes: Uint8Array) => ArrayBuffer;
+  const message = elsewhere(memory(1).bytes);
+  assert.ok(!(message instanceof ArrayBuffer));
+  assert.equal(reader.accept(message), "ok");
 });

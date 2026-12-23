@@ -1,6 +1,6 @@
-# Protocol contract 0.11
+# Protocol contract 0.12
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 11.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 12.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -708,7 +708,17 @@ The fences rest on the argument written at ClockWrite in shared_clock.rs. Only a
 run of the stress test on ARM64 hardware, or a check of the steps with a tool that
 models weak memory, could show a missing fence.
 The generated snapshot codec remains the binary layout and checksum authority.
-The TypeScript reader is `ui/src/bridge/clockReader.ts`.
+The TypeScript reader is `ui/src/bridge/clockReader.ts`. No shell hands the record
+over yet; the page is ready for both ways. In shell A it reads a shared buffer once
+per animation frame. `webView2Clock.ts` takes the buffer from the shell, holds one at
+most, and releases it when another comes and when the page goes away. In shell B it
+takes the records as binary messages, through `utaiShell.clock`. Within an epoch it
+never goes back to a record from before the last good one, whichever way it comes. So
+a writer whose numbers do not go on from the last one needs another epoch: with the
+same epoch its records are refused until their numbers reach that last one. The counts
+of the reader are `ClockReaderStats`: `badSequence` and `badChecksum` are the attempts
+whose copy failed that check, and `kept` the reads that brought no record to show, so
+that the last good one stayed.
 
 ClockSection creates a protected Local\utai-<runId>-clock-<publisherId> mapping,
 where publisherId is 64 random bits encoded as 16 lowercase hexadecimal digits.
