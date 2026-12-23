@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::journal::format::{
-    Content, GROUP_BYTES, Header, LINE_BYTES, Rest, Unusable, begin, read,
+use crate::journal::{
+    format::{Content, GROUP_BYTES, Header, LINE_BYTES, Rest, Unusable, begin, read},
+    mark::LAST,
 };
 use std::{
     collections::BTreeSet,
@@ -19,7 +20,7 @@ fn line(json: &str) -> String {
     format!("{:08x} {json}\n", crc32fast::hash(json.as_bytes()))
 }
 fn read_text(text: impl AsRef<[u8]>) -> Result<Content, Unusable> {
-    read(Cursor::new(text.as_ref()))
+    read_journal(Cursor::new(text.as_ref()))
 }
 fn corrupt(text: impl AsRef<[u8]>) -> String {
     match read_text(text) {
@@ -164,6 +165,61 @@ fn a_cut_behind_the_base_is_an_unfinished_append_and_one_before_that_is_not() {
     }
 }
 
+/// The places that an opening comes to, and what it gives if the record at this place is left out.
+fn left_out(bytes: &[u8], place: Option<u64>) -> (Vec<u64>, Result<Content, Unusable>) {
+    let mut places = vec![];
+    let content = read(Cursor::new(bytes), place, |place| places.push(place));
+    (places, content)
+}
+
+#[test]
+fn an_opening_tells_each_place_and_leaves_out_what_begins_there() {
+    let Small {
+        bytes,
+        ends,
+        documents,
+    } = small();
+    let base = documents[0].clone();
+    // The base is one record. Behind the third one after it the reader looks for a fourth.
+    let (places, whole) = left_out(&bytes, None);
+    assert_eq!(places, [0, 1, 2, 3, 4, LAST]);
+    assert_eq!(whole.unwrap().rest, Rest::Nothing);
+    for (place, good) in [(1, 0), (2, 1), (3, 2), (LAST, 2)] {
+        let content = left_out(&bytes, Some(place)).1.unwrap();
+        assert_eq!(content.document, documents[good]);
+        assert_eq!(content.end, ends[good + 1] as u64);
+        let why = "it is left out with all that follows, as the user chose".into();
+        let line = good as u64 + 3;
+        assert_eq!(content.rest, Rest::Damage { line, why });
+    }
+    // The file can have less than at the opening that ended core, or damage before that place.
+    let content = left_out(&bytes[..ends[2]], Some(3)).1.unwrap();
+    assert_eq!(
+        (content.document, content.rest),
+        (documents[1].clone(), Rest::Nothing)
+    );
+    let mut damaged = bytes.clone();
+    damaged[ends[1] + 20] ^= 1;
+    let content = left_out(&damaged, Some(3)).1.unwrap();
+    assert_eq!(content.document, base);
+    let why = "the checksum is wrong".into();
+    assert_eq!(content.rest, Rest::Damage { line: 3, why });
+
+    // Of a base nothing can be left out.
+    for place in [0, LAST] {
+        let (places, content) = left_out(&bytes[..ends[1]], Some(place));
+        let content = content.unwrap();
+        assert_eq!(
+            (content.document, content.rest),
+            (base.clone(), Rest::Nothing)
+        );
+        assert_eq!(places, [0, 1, 0]);
+    }
+    let (places, content) = left_out(&bytes[..ends[1] - 1], None);
+    assert!(matches!(content, Err(Unusable::Corrupt(_))));
+    assert_eq!(places, [0]);
+}
+
 #[test]
 fn no_flipped_bit_passes_silently_but_in_the_last_line_end() {
     let Small {
@@ -220,7 +276,7 @@ fn a_line_that_is_too_long_is_damage_and_is_not_read_to_its_end() {
         let long = "x".repeat(5 << 20) + end;
         for start in [&journal.bytes[..], b""] {
             let mut input = Counted(Cursor::new([start, long.as_bytes()].concat()), 0);
-            match read(&mut input) {
+            match read_journal(&mut input) {
                 Ok(content) => {
                     assert_eq!(&content.document, journal.documents.last().unwrap());
                     assert!(matches!(content.rest, Rest::Damage { line: 6, .. }));

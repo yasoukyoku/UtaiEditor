@@ -260,7 +260,7 @@ fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
             // This can wait for room, because the dispatcher takes inputs until it ends.
             move |answer| answers.send(Input::Journal(Box::new(answer))).is_ok(),
         )?;
-        let _ = journal.send(Job::Open);
+        let _ = journal.send(Job::Open { again: false });
         links::pump(guardian.clone(), Source::Guardian, send.clone())?;
         links::accept(
             listener,
@@ -457,7 +457,7 @@ pub(crate) fn write_log(
         "core.docCommitted" => "The command is recorded in the journal.",
         "core.docRefused" => "Changes were not made, because they could not be recorded.",
         "core.recover" => "The user chose what to do without a document.",
-        "core.docNotBegun" => "No new document was begun. The old journal is as it was.",
+        "core.docNotBegun" => "What the user chose was not done. The old journal is as it was.",
         "core.journalNotDone" => {
             "Core ends before the journal is in order. It can have a refused change or lack a recorded one."
         }
@@ -468,6 +468,12 @@ pub(crate) fn write_log(
         "settings.refused" => "A request for the settings was refused.",
         "storage.held" => "Another program held a file.",
         "journal.damaged" => "The journal is damaged or lacks something that was recorded.",
+        "journal.markFailed" => {
+            "The mark that counts the openings of the journal could not be written or removed."
+        }
+        "journal.notReplayed" => {
+            "The last openings of the journal ended core, so core does not open it by itself."
+        }
         "journal.notStartedAnew" => {
             "Starting the journal anew failed. Core reads the file again before it goes on."
         }
@@ -928,6 +934,7 @@ impl Core {
             journal::Outcome::New(begun) => self.opened(begun, set_aside, true),
             journal::Outcome::Recorded(Ok(())) => self.recorded(set_aside),
             journal::Outcome::Recorded(Err(refused)) => self.refused(refused, set_aside),
+            journal::Outcome::Settled => {}
             journal::Outcome::Ended(ended) => self.journal_ended(ended),
         }
     }
@@ -947,14 +954,20 @@ impl Core {
                 let revision = document.revision();
                 let fields = json!({"revision":revision,"setAside":set_aside});
                 self.log(Level::Info, "core.docOpened", fields, None);
-                let mut open = Open::new(document);
+                let mut open = if new {
+                    Open::new(document)
+                } else {
+                    Open::marked(document, Instant::now())
+                };
                 open.hear(set_aside);
                 (State::Open(open), Ok(revision))
             }
             Err(fault) => {
                 let error = document::error(&fault, false);
-                // Without a new one the old file is still the journal, and gives no document for the same reason.
-                let why = before.clone().filter(|_| new);
+                // Without a new one the old file is still the journal, and gives no document for the same reason. But a
+                // `before` can find that it has nothing to leave out, and then the user must not have that choice again.
+                let not_kept = new && !matches!(fault, journal::Fault::NotReplayed { .. });
+                let why = before.clone().filter(|_| not_kept);
                 let why = why.unwrap_or_else(|| error.clone());
                 let fields = json!({"error":error});
                 if new {
@@ -993,9 +1006,16 @@ impl Core {
     }
     /// What the user chose while there is no document.
     fn recover(&mut self, asker: Asker, DocRecover { choice }: DocRecover) {
+        if choice == DocRecoverChoice::Before
+            && !matches!(&self.document, State::Closed(closed) if closed.has_before())
+        {
+            let detail = "There is no document without the last changes.";
+            return self.invalid(asker.session, asker.id, detail);
+        }
         self.log(Level::Info, "core.recover", json!({"choice":choice}), None);
         self.open_again(match choice {
-            DocRecoverChoice::Again => Job::Open,
+            DocRecoverChoice::Again => Job::Open { again: true },
+            DocRecoverChoice::Before => Job::Before,
             DocRecoverChoice::New => Job::New,
         });
         // Now it waits like an `again` that comes during an opening: the result is its answer.
@@ -1007,7 +1027,7 @@ impl Core {
         if let State::Closed(closed) = &self.document {
             self.document = State::Opening(Opening {
                 before: Some(closed.error.clone()),
-                new: matches!(job, Job::New),
+                new: matches!(job, Job::New | Job::Before),
                 early: Early::default(),
             });
             self.record(Some(job));
@@ -1412,10 +1432,12 @@ impl Core {
                 self.pending_error(pending, timeout(AUDIO_REQUEST_TIMEOUT_MS));
             }
         }
-        if matches!(&self.document, State::Closed(closed) if closed.is_due(Instant::now())) {
-            self.open_again(Job::Open);
-        }
         let now = Instant::now();
+        match self.document.due(now) {
+            Some(Job::Settled) => self.record(Some(Job::Settled)),
+            Some(open) => self.open_again(open),
+            None => {}
+        }
         let (late, detail) = match &mut self.document {
             State::Opening(opening) => (
                 opening.early.expired(now),

@@ -35,7 +35,8 @@ DOC_COMMAND_INVALID	candidate	op	A document command or request has an unknown op
 DOC_TARGET_NOT_FOUND	candidate	target	A document command or query names a track or clip that the document does not contain.
 DOC_TEMPLATE_UNSUPPORTED	candidate	template	A diagnostic request asked for a test project template that this build cannot create.
 JOURNAL_WRITE_FAILED	candidate	path,os_error	A change could not be recorded in the command journal, so it was not made (ADR-0007 item 10a); carries the OS error code.
-JOURNAL_NOT_KEPT	candidate	path,os_error	The command journal could not be kept under another name, so no new document was begun and the file is as it was (ADR-0007 item 10d); carries the OS error code.
+JOURNAL_NOT_KEPT	candidate	path,os_error	The command journal could not be kept under another name, so what the user chose was not done and the file is as it was (ADR-0007 items 10d and 10f); carries the OS error code.
+JOURNAL_NOT_REPLAYED	candidate	path,starts,before	Core ended so many times in a row while it opened the command journal or shortly after, so it did not open it again (ADR-0007 item 10f); before is true if doc.recover can leave out the end of the journal.
 EXPORT_PATH_INVALID	candidate	path	An export destination is not an absolute file path, or its file name is one that Windows does not take as it stands.
 EXPORT_RANGE_EMPTY	candidate	-	An export has nothing to render: the document has no format or no clips, or the requested range is empty.
 EXPORT_FAILED	candidate	-	The audio engine refused an export, or ended it as failed, without an error of its own.

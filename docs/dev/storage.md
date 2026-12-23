@@ -4,7 +4,9 @@
 uses the standard library only, has no `unsafe` code and depends on no other crate. The audio engine commits exports with
 `replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. Core keeps the
 settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings"), and the command journal with
-`claim` and `Held` ([core.md](core.md), "The command journal").
+`claim` and `Held` ([core.md](core.md), "The command journal"). Core writes the mark of that
+journal beside this crate, in place and without a flush, because it only has to outlive the process (ADR-0014 item 12b),
+and removes it with `retry`.
 
 Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
 repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on

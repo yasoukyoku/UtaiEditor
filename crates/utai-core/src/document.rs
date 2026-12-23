@@ -2,7 +2,7 @@
 //! The document as core has it: the recorded one, the changes that wait for their record, and the requests that came
 //! before the journal was open (docs/dev/core.md, "The document at work"). Nothing here touches a file or a pipe.
 use crate::{
-    journal::{Fault, Group, Job, entry},
+    journal::{Fault, Group, Job, SETTLED_AFTER, entry},
     runtime::app_error,
 };
 use serde_json::{Value, json};
@@ -31,12 +31,25 @@ pub(crate) enum State {
     Open(Open),
     Closed(Closed),
 }
+impl State {
+    /// What the journal thread has to do now although nobody asked for it.
+    pub fn due(&mut self, now: Instant) -> Option<Job> {
+        match self {
+            State::Closed(closed) if closed.is_due(now) => Some(Job::Open { again: false }),
+            State::Open(open) => {
+                let settled = open.settled.take_if(|at| now >= *at);
+                settled.map(|_| Job::Settled)
+            }
+            _ => None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Opening {
     /// Why there was no document before. Nothing at the start of core.
     pub before: Option<ErrorObject>,
-    /// Whether the journal thread begins a new document.
+    /// Whether the journal thread puts a new journal in the place of the old one, as the user chose.
     pub new: bool,
     pub early: Early,
 }
@@ -56,8 +69,12 @@ impl Closed {
         }
     }
     /// Whether core has to try again by itself now.
-    pub fn is_due(&self, now: Instant) -> bool {
+    fn is_due(&self, now: Instant) -> bool {
         self.again.is_some_and(|again| now >= again)
+    }
+    /// Whether the user can choose the document as it was before the record at which core ended.
+    pub fn has_before(&self) -> bool {
+        self.error.params.get("before") == Some(&json!(true))
     }
 }
 
@@ -156,6 +173,8 @@ pub(crate) struct Open {
     batches: VecDeque<Batch>,
     /// What the user has to know about the file.
     set_aside: Option<DocSetAside>,
+    /// When the opening that gave the document counts as one that did not end core. Nothing once that was said.
+    settled: Option<Instant>,
 }
 impl Open {
     pub fn new(recorded: Arc<Document>) -> Self {
@@ -163,6 +182,14 @@ impl Open {
             recorded,
             batches: VecDeque::new(),
             set_aside: None,
+            settled: None,
+        }
+    }
+    /// The same after an opening that ends now and that the journal thread has marked.
+    pub fn marked(recorded: Arc<Document>, now: Instant) -> Self {
+        Self {
+            settled: Some(now + SETTLED_AFTER),
+            ..Self::new(recorded)
         }
     }
     pub fn document(&self) -> &Arc<Document> {
@@ -342,11 +369,20 @@ pub(crate) fn error(fault: &Fault, change: bool) -> ErrorObject {
             json!({"path":path,"os_error":os_error}),
             "The journal could not be read.",
         ),
-        // Without a change, only the choice of a new document writes.
+        // Without a change, only the choice of a new journal writes.
         Fault::CannotWrite { path, os_error } if !change => app_error(
             ErrorCode::JournalNotKept,
             json!({"path":path,"os_error":os_error}),
-            "The journal could not be kept under another name, so no new document was begun.",
+            "The journal could not be kept under another name, so no new one took its place.",
+        ),
+        Fault::NotReplayed {
+            path,
+            starts,
+            before,
+        } => app_error(
+            ErrorCode::JournalNotReplayed,
+            json!({"path":path,"starts":starts,"before":before}),
+            "Core ended each time while it opened the journal or shortly after, so it did not open it again.",
         ),
         // Before some changes the journal is read again.
         Fault::CannotRead { path, os_error } | Fault::CannotWrite { path, os_error } => app_error(
@@ -629,6 +665,23 @@ mod tests {
     }
 
     #[test]
+    fn an_opening_counts_until_core_has_had_the_document_for_a_while() {
+        let start = Instant::now();
+        let after = SETTLED_AFTER;
+        let mut state = State::Open(Open::marked(Arc::default(), start));
+        assert!(
+            state
+                .due(start + after - Duration::from_millis(1))
+                .is_none()
+        );
+        assert!(matches!(state.due(start + after), Some(Job::Settled)));
+        assert!(state.due(start + 2 * after).is_none(), "said twice");
+        // A journal that the user has just begun has no mark.
+        let mut state = State::Open(Open::new(Arc::default()));
+        assert!(state.due(start + 2 * after).is_none());
+    }
+
+    #[test]
     fn every_fault_of_the_journal_has_an_error_for_the_user() {
         let path = std::path::PathBuf::from("journal");
         let read = Fault::CannotRead {
@@ -642,6 +695,11 @@ mod tests {
         let newer = Fault::Newer {
             path: path.clone(),
             format: 2,
+        };
+        let not_replayed = |before| Fault::NotReplayed {
+            path: "journal".into(),
+            starts: 2,
+            before,
         };
         let detail = "the checksum is wrong".into();
         let corrupt = Fault::Corrupt { path, detail };
@@ -676,11 +734,24 @@ mod tests {
         // Core tries again by itself what can go away by itself, and nothing else.
         let now = Instant::now();
         let again = Duration::from_secs(5);
-        for (fault, tries) in [(&read, true), (&newer, false), (&corrupt, false)] {
+        for (fault, tries, before) in [
+            (&read, true, false),
+            (&newer, false, false),
+            (&corrupt, false, false),
+            (&not_replayed(true), false, true),
+            (&not_replayed(false), false, false),
+        ] {
             let closed = Closed::new(error(fault, false), now);
-            assert!(!closed.is_due(now + again - Duration::from_millis(1)));
-            assert_eq!(closed.is_due(now + again), tries, "{fault:?}");
+            assert_eq!(closed.has_before(), before, "{fault:?}");
+            let mut closed = State::Closed(closed);
+            let early = closed.due(now + again - Duration::from_millis(1));
+            assert!(early.is_none());
+            let due = matches!(closed.due(now + again), Some(Job::Open { again: false }));
+            assert_eq!(due, tries, "{fault:?}");
         }
+        let params = json!({"path":"journal","starts":2,"before":true});
+        let refused = code(error(&not_replayed(true), false));
+        assert_eq!(refused, ("JOURNAL_NOT_REPLAYED".into(), params));
         let detail = error(&corrupt, false).english_detail;
         assert_eq!(detail, "The journal is damaged: the checksum is wrong.");
     }

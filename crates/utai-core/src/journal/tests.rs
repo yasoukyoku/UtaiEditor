@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::*;
+use super::{
+    format::{Content, Unusable},
+    *,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use utai_doc::Document;
@@ -34,6 +37,11 @@ pub(crate) fn add_clip(id: &str, bytes: usize) -> DocCommand {
     let fields = json!({"trackId":TRACK,"sourcePath":path,"sourceStartFrame":0,"timelineStartTick":0,
         "lengthFrames":1000});
     command("clip.add", Some(id), fields)
+}
+
+/// What a journal holds, with nothing left out.
+fn read_journal(input: impl std::io::Read + std::io::Seek) -> Result<Content, Unusable> {
+    crate::journal::format::read(input, None, |_| {})
 }
 
 /// The bytes of a journal that begins with this document.

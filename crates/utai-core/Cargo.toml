@@ -40,4 +40,4 @@ utai-protocol = { path = "../utai-protocol" }
 utai-stand-in-audio = { path = "../../workers/stand-in-audio" }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }

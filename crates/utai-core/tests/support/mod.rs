@@ -4,7 +4,7 @@ mod peers;
 pub use peers::*;
 use std::{
     fs,
-    os::windows::io::AsRawHandle,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -13,12 +13,12 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use utai_ipc::{Connection, ConnectionEvent, RunId};
 use utai_protocol::{constants::*, methods::*, types::*};
 use utai_stand_in_audio::{Handle, Options};
-use windows_sys::Win32::{Foundation::*, System::Threading::*};
+use windows_sys::Win32::{Foundation::*, Storage::FileSystem::LockFile, System::Threading::*};
 
 pub type HeldChild = Arc<Mutex<Child>>;
 pub struct Guard(pub HeldChild);
@@ -227,6 +227,76 @@ pub fn core_command(run: &RunId, folder: &Path, diag: bool) -> Command {
     }
     command
 }
+/// Core reads so many bytes of the journal at once.
+pub const BLOCK: usize = 1 << 16;
+
+/// Makes a journal of more than three blocks that has no base and a record for each change, ends core and returns the
+/// bytes.
+pub fn long_journal(home: &Fixture) -> Vec<u8> {
+    const TRACK: &str = "00000000-0000-4000-8000-000000000001";
+    let mut client = home.client("shell");
+    let mut apply = |op, target: Option<&str>, fields| {
+        let command = command(op, target, fields);
+        let change = DocApply {
+            client_seq: 0,
+            command,
+        };
+        client.call::<DocApplyMethod>(&change).unwrap();
+    };
+    let format = serde_json::json!({"sampleRateHz":48000,"bpm":120});
+    apply("project.setFormat", None, format);
+    let track = serde_json::json!({"name":"Audio 1","kind":"audio"});
+    apply("track.add", Some(TRACK), track);
+    for _ in 0..50 {
+        let path = format!(r"\\server\share\{}.wav", "x".repeat(5000));
+        let clip = serde_json::json!({"trackId":TRACK,"sourcePath":path,"sourceStartFrame":0,
+            "timelineStartTick":0,"lengthFrames":1000});
+        apply("clip.add", None, clip);
+    }
+    home.shutdown();
+    let bytes = fs::read(home.folder.0.join(r"data\recovery\document.utai-journal")).unwrap();
+    assert!(bytes.len() > 3 * BLOCK);
+    bytes
+}
+/// Locks the journal from this byte on, as another program can. The replay stands still before the first record that needs
+/// these bytes, until core gives up after a second. Returns the lock and the place of that record.
+pub fn lock_from(journal: &Path, byte: usize) -> (fs::File, u64) {
+    const SHARE_EVERYTHING: u32 = 0x7;
+    let bytes = fs::read(journal).unwrap();
+    // The lines before are the header and the records with a lower number.
+    let place = bytes[..byte].iter().filter(|b| **b == b'\n').count() as u64;
+    let mut options = fs::OpenOptions::new();
+    let file = options.read(true).share_mode(SHARE_EVERYTHING);
+    let file = file.open(journal).unwrap();
+    // SAFETY: The file is open to read, and a range may reach behind its end.
+    let locked = unsafe { LockFile(file.as_raw_handle(), byte as u32, 0, u32::MAX, 0) };
+    assert_ne!(locked, 0, "{}", std::io::Error::last_os_error());
+    (file, place)
+}
+/// When core wrote the mark, if there is one. `recovery` is the folder of the journal.
+pub fn mark_time(recovery: &Path) -> Option<SystemTime> {
+    let mark = fs::metadata(recovery.join("replay.mark")).ok()?;
+    Some(mark.modified().unwrap())
+}
+/// Waits until the replay stands at this place, and returns the number of that opening. The mark of the core before
+/// stays until this one opens the journal, so `last` is the time of that mark. If the test did not end that core within
+/// the second in which it stood there, it had given up, and the number is 1 again.
+pub fn stands_at(recovery: &Path, run: &RunId, place: u64, last: Option<SystemTime>) -> u32 {
+    let (begin, end) = (format!("{run} "), format!(" {place:016}\n"));
+    let mut starts = None;
+    let stands = || {
+        if mark_time(recovery) == last {
+            return false;
+        }
+        let mark = fs::read_to_string(recovery.join("replay.mark")).unwrap_or_default();
+        let number = mark.strip_prefix(&begin).and_then(|m| m.strip_suffix(&end));
+        starts = number.map(|number| number.parse().unwrap());
+        starts.is_some()
+    };
+    wait_until(stands, 10);
+    starts.unwrap()
+}
+
 /// Where a core that `core_command` starts has its log.
 pub fn log_path(run: &RunId, folder: &Path) -> PathBuf {
     let name = format!("core-test.{}.0.jsonl", &run.as_str()[..8]);

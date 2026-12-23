@@ -140,6 +140,8 @@ fn an_assembled_root_loses_the_journal_of_a_test_and_keeps_every_other_one() {
         (vec![("lock", "")], None),
         (vec![("lock", ""), (journal, &*ours), (kept, &*ours)], None),
         (vec![(journal, &*ours), (partial, half)], None),
+        // A core that was ended leaves its mark.
+        (vec![(journal, &*ours), ("replay.mark", "r 1 0\n")], None),
         (vec![("lock", ""), (journal, &*other)], Some(journal)),
         (vec![(journal, &*ours), (kept, &*other)], Some(kept)),
         // Nobody can tell what these are.

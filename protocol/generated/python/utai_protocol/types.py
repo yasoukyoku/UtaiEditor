@@ -200,8 +200,8 @@ class DocSnapshot(TypedDict):
     revision: int
     tracks: list[TrackSummary]
     setAside: NotRequired[DocSetAside]
-# Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. replaced: another document was in the place of the file, and that one is the document now; keptAs has the one from before. new: the user chose a new document. Settled by the first page of the product that opens a document.
-DocSetAsideReason = Literal['damaged', 'altered', 'replaced', 'new']
+# Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. replaced: another document was in the place of the file, and that one is the document now; keptAs has the one from before. before and new: the user chose it with doc.recover; keptAs has all that there was. Settled by the first page of the product that opens a document.
+DocSetAsideReason = Literal['damaged', 'altered', 'replaced', 'before', 'new']
 # Candidate: A file whose content is not the document, the name under which it was kept, and the reason in English. Settled by the first page of the product that opens a document.
 class DocSetAside(TypedDict):
     reason: DocSetAsideReason
@@ -245,8 +245,8 @@ class DocChanged(TypedDict):
     revision: int
     changes: NotRequired[list[DocCommand]]
     refetch: NotRequired[bool]
-# Candidate: again: core opens the file once more. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document.
-DocRecoverChoice = Literal['again', 'new']
+# Candidate: again: core opens the file once more. before: core leaves out the record at which it ended while it opened the file, or the last one if it ended after that, with all that follows (a record can hold several changes), and keeps the file with all of it under another name; only if JOURNAL_NOT_REPLAYED has the parameter before with true. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document.
+DocRecoverChoice = Literal['again', 'before', 'new']
 # Candidate: The choice of the user while there is no document. Settled by the first page of the product that opens a document.
 class DocRecover(TypedDict):
     choice: DocRecoverChoice

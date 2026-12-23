@@ -1,4 +1,4 @@
-## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10e).
+## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10f).
 
 document-opening = プロジェクトを開いています。もうしばらくお待ちください。
     .action = ドライブが遅い場合は、時間がかかることがあります。このメッセージが消えない場合は、UtaiEditor を再起動してください。
@@ -16,8 +16,12 @@ document-held = UtaiEditor は数秒ごとに自動でもう一度開こうと�
 document-closed = プロジェクトは開かれていません。これまでの作業は変更も削除もされていません。
     .action = 問題が解決してからもう一度試すか、新しいプロジェクトを作成してください。新しく作成する場合、これまでの作業が入ったファイルは別の名前で残ります。
 
+# Follows the error that UtaiEditor did not open the project again, if there are changes that it can leave out.
+document-without-last = 直近の変更を除いてプロジェクトを開くこともできます。UtaiEditor が停止した位置によって、除かれるのが 1 つの変更だけのこともあれば、作業のほとんどになることもあります。すべての作業が入ったファイルは別の名前で残ります。
+
 # The reason follows it.
-document-not-begun = 新しいプロジェクトは作成されませんでした。
+document-not-begun = 選択した操作を実行できませんでした。
+document-no-before = 直近の変更を除いてプロジェクトを開くことはできませんでした。{ $path } のどの変更を除けばよいか、UtaiEditor には判断できません。
 
 document-damaged = { $path } の一部が破損していたため、直近の変更を完全には復元できませんでした。UtaiEditor は破損した部分より前の状態でプロジェクトを開き、このファイルを { $kept_as } として残しました。
     .action = プロジェクトを確認し、足りない変更をもう一度行ってください。詳しい情報はログファイルにあります。
@@ -30,6 +34,9 @@ document-altered = { $path } は、UtaiEditor が保存したときの内容と�
 
 document-replaced = { $path } がプロジェクトの別のコピーに置き換わっていたため、UtaiEditor はそのコピーで作業を続けます。それまで開いていたプロジェクトは { $kept_as } として残しました。
     .action = 今開いているプロジェクトを確認してください。それまでのプロジェクトが必要な場合は、UtaiEditor を終了し、{ $path } を別のフォルダーに移してから、残っているファイルを、移したファイルと同じ名前に変更してください。
+
+document-before = プロジェクト全体を開くたびに UtaiEditor の一部が停止したため、直近の変更を除いてプロジェクトを開きました。すべての作業が入ったファイルは { $kept_as } として残しました。
+    .action = プロジェクトを確認し、足りない変更をもう一度行ってください。残っているファイルは、今後のバージョンの UtaiEditor で開ける可能性があるため、削除しないでください。もう一度開いてみるには、UtaiEditor を終了し、{ $path } を別のフォルダーに移してから、残っているファイルを、移したファイルと同じ名前に変更してください。
 
 document-new = 新しいプロジェクトを作成しました。これまでの作業が入ったファイルは残っています：{ $kept_as }
     .action = その作業がまだ必要な場合は、このファイルを削除しないでください。問題が解決した後にその作業へ戻るには、UtaiEditor を終了し、{ $path } を別のフォルダーに移してから、残っているファイルを、移したファイルと同じ名前に変更してください。

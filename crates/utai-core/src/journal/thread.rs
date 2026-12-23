@@ -3,12 +3,14 @@
 //! does.
 use super::{
     format::{self, Content, Group, Header, Rest, SetAside, Unusable},
+    mark,
     store::Store,
 };
 use crate::{links, platform, runtime::write_log};
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
+    os::windows::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -35,8 +37,11 @@ const SLOW: Duration = Duration::from_secs(1);
 const CUT_AGAIN: Duration = Duration::from_secs(1);
 
 pub(crate) enum Job {
-    /// Opens the journal, at the start and again as long as there is no document.
-    Open,
+    /// Opens the journal, at the start and again as long as there is no document. If `again` is set, the user asked for
+    /// it, and it does not matter how the openings before ended, also for the next tries as long as the file is held.
+    Open { again: bool },
+    /// Core has had the document of an `Open` for a while, so that opening has not ended core.
+    Settled,
     /// Records a group. The document is the one after its last command.
     Append(Group, Arc<Document>),
     /// Starts the journal anew with the document of `doc.newTestProject`, under a new id. Its header says that it is a
@@ -45,6 +50,8 @@ pub(crate) enum Job {
     Begin(Arc<Document>),
     /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none.
     New,
+    /// The same with the document as it was before the record at which the last opening ended core.
+    Before,
     /// The last job of a core that was asked to end: the disk has to have what was recorded, and nothing that was refused.
     End,
 }
@@ -62,8 +69,9 @@ pub(crate) struct Answer {
 pub(crate) enum Outcome {
     /// For `Open`: the document, or why there is none.
     Opened(Result<Arc<Document>, Fault>),
-    /// For `New`: the empty document, or why the old file is still the journal.
+    /// For `New` and `Before`: the document of the new journal, or why the old file is still the journal.
     New(Result<Arc<Document>, Fault>),
+    Settled,
     /// For `Append` and `Begin`: the change is on the disk, or it was refused.
     Recorded(Result<(), Refused>),
     /// For `End`.
@@ -106,11 +114,19 @@ pub(crate) enum Fault {
         path: PathBuf,
         os_error: u32,
     },
+    /// So many openings in a row ended core, so it was not opened again.
+    NotReplayed {
+        path: PathBuf,
+        starts: u32,
+        /// Whether `Before` has something to leave out.
+        before: bool,
+    },
 }
 impl Fault {
     fn path(&self) -> &Path {
         match self {
             Fault::CannotRead { path, .. }
+            | Fault::NotReplayed { path, .. }
             | Fault::Newer { path, .. }
             | Fault::Corrupt { path, .. }
             | Fault::CannotWrite { path, .. } => path,
@@ -136,6 +152,8 @@ pub(crate) fn start(
                 state: None,
                 failed: None,
                 was_there: false,
+                asked: false,
+                ended: Ended::default(),
             };
             loop {
                 let job = if journal.can_cut_refused() {
@@ -170,6 +188,19 @@ struct Journal<S> {
     failed: Option<Fault>,
     /// Whether an opening has found a journal that gives no document.
     was_there: bool,
+    /// Whether the user asked for an opening and none has got as far as the mark since: the file can have been held.
+    asked: bool,
+    ended: Ended,
+}
+
+/// What this core knew of the openings that had ended core when it did not open the journal.
+#[derive(Default)]
+struct Ended {
+    starts: u32,
+    /// The place of the last one.
+    place: u64,
+    /// How long the journal was, by which another file in its place shows.
+    length: Option<u64>,
 }
 
 /// What core knows of the journal. If the store has none open and there is no doubt, there was no file at the opening.
@@ -248,15 +279,24 @@ fn another(revision: u64) -> String {
 impl<S: Store> Journal<S> {
     fn run(&mut self, job: Job) -> Answer {
         let outcome = match job {
-            Job::Open => {
+            Job::Open { again } => {
                 self.state = None;
-                let opened = self.open();
+                let opened = self.open(again);
                 Outcome::Opened(self.opened(opened))
+            }
+            Job::Settled => {
+                self.unmark();
+                Outcome::Settled
             }
             Job::New => {
                 self.state = None;
                 let begun = self.new_document();
-                Outcome::New(self.opened(begun))
+                Outcome::New(self.begun_anew(begun))
+            }
+            Job::Before => {
+                self.state = None;
+                let begun = self.document_before();
+                Outcome::New(self.begun_anew(begun))
             }
             Job::Append(group, document) => Outcome::Recorded(self.append(&group, document)),
             #[cfg(any(test, feature = "diag"))]
@@ -302,10 +342,20 @@ impl<S: Store> Journal<S> {
         })
     }
 
-    fn open(&mut self) -> Result<State, Fault> {
+    /// What the user chose. If it failed, the mark stays as the old file does, so the next core does not open that either.
+    fn begun_anew(&mut self, begun: Result<State, Fault>) -> Result<Arc<Document>, Fault> {
+        let begun = self.opened(begun);
+        if begun.is_ok() {
+            self.unmark();
+        }
+        begun
+    }
+
+    fn open(&mut self, again: bool) -> Result<State, Fault> {
+        self.asked |= again;
         let until = Instant::now() + PATIENCE;
         self.claim(until)?;
-        match self.look(until)? {
+        match self.look(until, Self::read_marked)? {
             Some(mut found) => {
                 // A core that was asked to end set a file aside, and nobody could be told. This run tells it, and so the
                 // header gets its id.
@@ -322,11 +372,14 @@ impl<S: Store> Journal<S> {
                 Ok(state)
             }
             // Somebody took it away, and it may come back. Only `New` goes on without it.
-            None if self.was_there => Err(Fault::CannotRead {
-                path: self.store.path().into(),
-                os_error: ERROR_FILE_NOT_FOUND,
-            }),
+            None if self.was_there => Err(self.gone()),
             None => Ok(State::new(Header::new(platform::uuid()), Arc::default(), 0)),
+        }
+    }
+    fn gone(&self) -> Fault {
+        Fault::CannotRead {
+            path: self.store.path().into(),
+            os_error: ERROR_FILE_NOT_FOUND,
         }
     }
     fn claim(&mut self, until: Instant) -> Result<(), Fault> {
@@ -334,8 +387,12 @@ impl<S: Store> Journal<S> {
         claimed.map_err(|failure| self.cannot_read(&failure))
     }
 
-    /// Opens and reads the file, if there is one. This is the one way from the file to a document.
-    fn look(&mut self, until: Instant) -> Result<Option<Found>, Fault> {
+    /// Opens and reads the file, if there is one.
+    fn look(
+        &mut self,
+        until: Instant,
+        read: impl FnOnce(&mut Self) -> Result<Content, Fault>,
+    ) -> Result<Option<Found>, Fault> {
         let mut read_only = None;
         let mut there = self.store.open(true, until);
         if let Err(failure) = &there
@@ -347,23 +404,86 @@ impl<S: Store> Journal<S> {
         if !there.map_err(|failure| self.cannot_read(&failure))? {
             return Ok(None);
         }
-        let mut content = self.read()?;
-        if let Some(state) = &mut self.state {
-            if state.header.document != content.header.document {
-                // Nothing in it is ours to cut off, whatever it ends with.
-                state.refused = None;
-            } else if self.cut_refused()? {
-                content = self.read()?;
-            }
-        }
+        let content = read(self)?;
         Ok(Some(Found { content, read_only }))
     }
+    /// Reads the file, if the last openings did not all end core or the user asked for it. Meanwhile, and until the
+    /// document has been there for a while, a mark says how far this one got ([`mark`]). Without one it goes on too, and
+    /// only does not count.
+    fn read_marked(&mut self) -> Result<Content, Fault> {
+        let last = self.store.mark();
+        let asked = std::mem::take(&mut self.asked);
+        let starts = match mark::next(last.as_deref(), &self.run) {
+            mark::Next::Replay(starts) => starts,
+            // It counts too: if it ends core as well, the next core asks the user at once.
+            mark::Next::Refuse { starts, .. } if asked => starts + 1,
+            mark::Next::Refuse { starts, place } => {
+                let fields = json!({"starts":starts,"place":place});
+                self.log(Level::Warn, "journal.notReplayed", fields, None);
+                self.ended = Ended {
+                    starts,
+                    place,
+                    length: self.store.end(),
+                };
+                return Err(self.not_replayed(place > 0));
+            }
+        };
+        let run = self.run.clone();
+        let mut mark = self.store.begin_mark();
+        let read = self.replay(None, |place| {
+            if let Ok(file) = &mark
+                && let Err(error) = file.seek_write(mark::line(&run, starts, place).as_bytes(), 0)
+            {
+                mark = Err(error);
+            }
+        });
+        if let Err(error) = mark {
+            self.log_mark(&error);
+        }
+        if read.is_err() {
+            // This opening has come to its end, and core goes on.
+            self.unmark();
+        }
+        read
+    }
     fn read(&mut self) -> Result<Content, Fault> {
-        let read = format::read(self.store.content());
+        self.replay(None, |_| {})
+    }
+    /// This is the one way from the file to a document.
+    fn replay(&mut self, leave_out: Option<u64>, at: impl FnMut(u64)) -> Result<Content, Fault> {
+        let read = format::read(self.store.content(), leave_out, at);
         let waited = self.store.waited();
         let ok = !matches!(read, Err(Unusable::Read(_)));
         self.held(self.store.path(), waited, ok);
         read.map_err(|why| self.unusable(why))
+    }
+    fn not_replayed(&self, before: bool) -> Fault {
+        Fault::NotReplayed {
+            path: self.store.path().into(),
+            starts: self.ended.starts,
+            before,
+        }
+    }
+    fn unmark(&mut self) {
+        if let Err(error) = self.store.remove_mark() {
+            self.log_mark(&error);
+        }
+    }
+    fn log_mark(&self, error: &io::Error) {
+        let fields = json!({"os_error":error.raw_os_error()});
+        self.log(Level::Warn, "journal.markFailed", fields, None);
+    }
+    /// Reads the file for a core that has a document.
+    fn read_again(&mut self) -> Result<Content, Fault> {
+        let content = self.read()?;
+        let state = self.state();
+        if state.header.document != content.header.document {
+            // Nothing in it is ours to cut off, whatever it ends with.
+            state.refused = None;
+        } else if self.cut_refused()? {
+            return self.read();
+        }
+        Ok(content)
     }
     /// Whether a group that was refused can be in the file, and the file is open.
     fn can_cut_refused(&self) -> bool {
@@ -460,6 +580,39 @@ impl<S: Store> Journal<S> {
             detail,
         )
     }
+    /// The journal up to the record before the one at which the last opening ended core, or before the last one if that
+    /// came after the replay. No mark is written: if this ends core too, the next one still does not open the old file.
+    fn document_before(&mut self) -> Result<State, Fault> {
+        let until = Instant::now() + PATIENCE;
+        self.claim(until)?;
+        let there = self.store.open(false, until);
+        if !there.map_err(|failure| self.cannot_read(&failure))? {
+            return Err(self.gone());
+        }
+        if self.store.end() != self.ended.length {
+            // The user has put another file there, and the place says nothing about that one.
+            return Err(self.not_replayed(false));
+        }
+        let content = self.replay(Some(self.ended.place), |_| {})?;
+        let Rest::Damage { line, why } = content.rest else {
+            // Core has started the journal anew since then.
+            return Err(self.not_replayed(false));
+        };
+        let kept = kept_name(self.store.path());
+        let aside = self.aside(&kept, DocSetAsideReason::Before, at_line(line, &why));
+        let mut header = content.header;
+        header.set_aside = Some(aside);
+        // The base and the records stay as they are, so that the one before can be left out too if that ends core as well.
+        let mut bytes = format::first_line(&header);
+        let base_end = bytes.len() as u64 + content.base_end - content.header_end;
+        let mut old = self.store.content();
+        let read = old
+            .seek(SeekFrom::Start(content.header_end))
+            .and_then(|begin| old.take(content.end - begin).read_to_end(&mut bytes));
+        read.map_err(|error| self.unusable(error.into()))?;
+        let state = State::new(header, Arc::new(content.document), base_end);
+        self.put(&bytes, state, Some(&kept))
+    }
 
     fn append(&mut self, group: &Group, document: Arc<Document>) -> Result<(), Refused> {
         self.trust()?;
@@ -530,7 +683,7 @@ impl<S: Store> Journal<S> {
             let os_error = ERROR_FILE_EXISTS;
             self.state().doubt = Some(Fault::CannotWrite { path, os_error });
         }
-        let found = match self.look(until) {
+        let found = match self.look(until, Self::read_again) {
             Ok(Some(found)) => found,
             Ok(None) => return Ok(Some(There::Nothing)),
             Err(Fault::Corrupt { detail, .. }) => {
@@ -683,10 +836,16 @@ impl<S: Store> Journal<S> {
         }
     }
 
+    fn end(&mut self) -> Result<(), Fault> {
+        let ended = self.leave_in_order();
+        // It ends because it was asked to.
+        self.unmark();
+        ended
+    }
     /// If there is a doubt about the file, this is the last time to read it again. Whoever sent a group that was refused
     /// was told that it is not recorded, and the next core would take it for a good one. And what was recorded is lost if
     /// no file has it. Everything else that is wrong with the file is for the next core, which tells the user of it.
-    fn end(&mut self) -> Result<(), Fault> {
+    fn leave_in_order(&mut self) -> Result<(), Fault> {
         // Before the file is given back for a moment, in which another core could take the refused group for a good one.
         self.cut_again();
         let state = self.state.as_ref();
@@ -718,8 +877,7 @@ impl<S: Store> Journal<S> {
         }
     }
 
-    /// Puts a journal that begins with this document in the place of the file. When the new one is there but could not
-    /// be flushed or opened again, its state is in doubt.
+    /// Puts a journal that begins with this document in the place of the file.
     fn start(
         &mut self,
         mut header: Header,
@@ -728,8 +886,13 @@ impl<S: Store> Journal<S> {
     ) -> Result<State, Fault> {
         header.set_aside.take_if(|aside| aside.run != self.run);
         let bytes = format::begin(&mut header, &document);
-        let mut state = State::new(header, document, bytes.len() as u64);
-        match self.store.start(&bytes, keep, Instant::now() + PATIENCE) {
+        let state = State::new(header, document, bytes.len() as u64);
+        self.put(&bytes, state, keep)
+    }
+    /// Puts a journal with these bytes, from which this state comes, in the place of the file. When it is there but could
+    /// not be flushed or opened again, its state is in doubt.
+    fn put(&mut self, bytes: &[u8], mut state: State, keep: Option<&Path>) -> Result<State, Fault> {
+        match self.store.start(bytes, keep, Instant::now() + PATIENCE) {
             Ok(waited) => self.held(self.store.path(), waited, true),
             Err(failure) => {
                 let fault = self.cannot_write(&failure);

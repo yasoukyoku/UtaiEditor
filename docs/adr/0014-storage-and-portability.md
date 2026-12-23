@@ -74,6 +74,7 @@ Storage layer (all disk access goes through it)
 11. After a failed read the file is never written back over. A bad file is quarantined.
 12. Writes are atomic: write a temporary file, fsync, rename.
 12a. The command journal is appended to and flushed, not replaced for each command; ADR-0007 items 10a to 10d say how, and when an unfinished append at its end is cut off, which is not writing back after a failed read (item 11). Starting it anew is an atomic write. (settled on 2026-12-23)
+12b. A mark that only has to survive the end of a process, and without which everything still works, may be written in place, without a flush and without the storage layer. (settled on 2026-12-23)
 13. A recursive delete first confirms an ownership marker. Deletes never follow directory junctions.
 14. Every name we generate passes a Windows reserved-name check.
 15. Models load from bytes or through wide-character APIs, so CJK paths work.

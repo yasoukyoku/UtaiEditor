@@ -547,7 +547,7 @@ pub struct DocSnapshot {
     #[serde(rename = "setAside", default, skip_serializing_if = "Option::is_none")]
     pub set_aside: Option<DocSetAside>,
 }
-/// Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. replaced: another document was in the place of the file, and that one is the document now; keptAs has the one from before. new: the user chose a new document. Settled by the first page of the product that opens a document.
+/// Candidate: damaged: a part of the file cannot be read, and the document lacks the changes from there on. altered: the file was not as core had written it, and the document lacks nothing. replaced: another document was in the place of the file, and that one is the document now; keptAs has the one from before. before and new: the user chose it with doc.recover; keptAs has all that there was. Settled by the first page of the product that opens a document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DocSetAsideReason {
     #[serde(rename = "damaged")]
@@ -556,6 +556,8 @@ pub enum DocSetAsideReason {
     Altered,
     #[serde(rename = "replaced")]
     Replaced,
+    #[serde(rename = "before")]
+    Before,
     #[serde(rename = "new")]
     New,
 }
@@ -662,11 +664,13 @@ pub struct DocChanged {
     #[serde(rename = "refetch", default, skip_serializing_if = "Option::is_none")]
     pub refetch: Option<bool>,
 }
-/// Candidate: again: core opens the file once more. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document.
+/// Candidate: again: core opens the file once more. before: core leaves out the record at which it ended while it opened the file, or the last one if it ended after that, with all that follows (a record can hold several changes), and keeps the file with all of it under another name; only if JOURNAL_NOT_REPLAYED has the parameter before with true. new: core keeps the file under another name and goes on with an empty document. Settled by the first page of the product that opens a document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DocRecoverChoice {
     #[serde(rename = "again")]
     Again,
+    #[serde(rename = "before")]
+    Before,
     #[serde(rename = "new")]
     New,
 }
