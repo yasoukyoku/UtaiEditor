@@ -128,6 +128,19 @@ impl HeldMember {
             )),
         }
     }
+    /// Whether its end has at least begun: from then on Windows gives an exit code. The last thread clears the process
+    /// up at its own priority. In a web engine that is often a background thread, which took up to 13 s on a busy machine.
+    pub fn end_begun(&self, wait: &Deadline) -> Result<bool> {
+        let mut code = 0;
+        // SAFETY: This retained handle grants the query, and the output is live.
+        if unsafe { GetExitCodeProcess(self.handle.as_raw_handle(), &mut code) } == 0 {
+            return Err(wait.os(
+                "GetExitCodeProcess job member",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        Ok(code != STILL_ACTIVE as u32)
+    }
 }
 
 #[derive(Debug)]
@@ -255,7 +268,8 @@ impl HeldMembers {
         }
         Ok(())
     }
-    /// All members share this deadline; no pid is opened or looked up here.
+    /// All members share this deadline; no pid is opened or looked up here. Returns those that still run then, without
+    /// those that Windows has yet to clear up.
     pub fn wait_ended(&self, wait: &Deadline) -> Result<Vec<&HeldMember>> {
         loop {
             let mut survivors = Vec::new();
@@ -264,8 +278,17 @@ impl HeldMembers {
                     survivors.push(member);
                 }
             }
-            if survivors.is_empty() || wait.remaining().is_zero() {
+            if survivors.is_empty() {
                 return Ok(survivors);
+            }
+            if wait.remaining().is_zero() {
+                let mut running = Vec::new();
+                for member in survivors {
+                    if !member.end_begun(wait)? {
+                        running.push(member);
+                    }
+                }
+                return Ok(running);
             }
             // Expiration is the result of this check: return the actual remaining identities.
             let _ = wait.pause();
