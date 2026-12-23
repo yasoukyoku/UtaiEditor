@@ -31,6 +31,16 @@ that exists already is refused. It never overwrites the assembled root's plan,
 clears that root, or removes it. Source, tap and export files belong only to
 the new media folder.
 
+One thing in an assembled root does go: `data\recovery`, the folder of the command
+journal ([core.md](core.md), "The command journal"), so that a run begins without the
+document of the one before it. It is removed before each run, but only if the header
+of every journal in it has `"test":true`, the sign of `doc.newTestProject`. If
+another file is there, the run does not begin and nothing is touched: somebody may
+have worked in that root by hand. The message names the file; move `data\recovery`
+away then. Changes that somebody made by hand to the project of a test go with it.
+While a core holds `data\recovery\lock`, nothing is touched either: the harness waits up
+to 5 s for a core that is still ending, and then says that UtaiEditor may be running.
+
 `Program` describes an executable, role, instance, arguments, environment,
 connection participation, readiness timeout, ready event, start event and log
 name, and optionally the entry's `restart` and `heartbeatTimeoutMs`, which are
