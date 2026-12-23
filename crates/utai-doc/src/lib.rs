@@ -128,6 +128,17 @@ impl Document {
         command: &wire::DocCommand,
         ids: &mut dyn FnMut() -> String,
     ) -> Result<wire::DocCommand, wire::ErrorObject> {
+        let (next, resolved) = self.after(command, ids)?;
+        *self = next;
+        Ok(resolved)
+    }
+
+    /// The document after this command, and the resolved command, as `apply` makes them. This one stays as it is.
+    pub fn after(
+        &self,
+        command: &wire::DocCommand,
+        ids: &mut dyn FnMut() -> String,
+    ) -> Result<(Self, wire::DocCommand), wire::ErrorObject> {
         let revision = self
             .revision
             .checked_add(1)
@@ -135,8 +146,7 @@ impl Document {
         let mut next = self.clone();
         let resolved = next.apply_inner(command, ids, &Document::has_id)?;
         next.revision = revision;
-        *self = next;
-        Ok(resolved)
+        Ok((next, resolved))
     }
 
     pub fn snapshot(&self) -> wire::DocSnapshot {

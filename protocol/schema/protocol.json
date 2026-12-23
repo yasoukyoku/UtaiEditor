@@ -873,7 +873,7 @@
         }
       },
       "candidate": true,
-      "note": "Committed must be true and means durable journal flush; settled by journal latency measurements."
+      "note": "committed is always true: core answers once the command is recorded as ADR-0007 item 10a says. Whether the field is needed beside revision is settled by the first page that sends commands."
     },
     "DocChanged": {
       "kind": "object",
@@ -887,7 +887,8 @@
         },
         "refetch": {
           "type": "bool",
-          "optional": true
+          "optional": true,
+          "note": "Another document is there, and nothing that a window has of the old one counts any more. revision can be lower than the last one, or the same."
         }
       }
     },
@@ -2226,38 +2227,6 @@
           "type": "u32"
         }
       }
-    },
-    "JournalHeader": {
-      "kind": "object",
-      "fields": {
-        "magic": {
-          "type": "string"
-        },
-        "formatVersion": {
-          "type": "u16"
-        }
-      },
-      "candidate": true,
-      "note": "The draft leaves journal magic and version unspecified; settled by durable journal experiments."
-    },
-    "JournalRecord": {
-      "kind": "object",
-      "fields": {
-        "length": {
-          "type": "u32"
-        },
-        "seq": {
-          "type": "u64"
-        },
-        "crc32": {
-          "type": "u32"
-        },
-        "command": {
-          "type": "DocCommand"
-        }
-      },
-      "candidate": true,
-      "note": "Length and checksum cover serialized command bytes; settled by durable journal experiments."
     },
     "Lane": {
       "kind": "enum",
@@ -3921,7 +3890,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 12,
+      "value": 13,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

@@ -104,6 +104,9 @@ error-doc-target-not-found = 工程中已经没有这次编辑或请求所指的
 error-doc-template-unsupported = 诊断：这个版本无法创建测试工程“{ $template }”。
     .action = 请使用这个版本支持的测试工程。这条消息只在诊断版本中出现。
 
+error-journal-write-failed = UtaiEditor 无法把刚才的修改保存到 { $path }（系统错误 { $os_error }），所以这次修改没有生效。
+    .action = 请腾出磁盘空间，关闭可能正在使用该文件的程序，检查访问权限，然后重新修改一次。
+
 error-export-path-invalid = 无法导出到“{ $path }”，因为这不是完整的文件路径，或者 Windows 不允许使用这个文件名。
     .action = 请在导出对话框中重新选择目标文件。
 

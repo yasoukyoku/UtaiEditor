@@ -224,6 +224,13 @@ export const errorCodes = {
     ],
     "fluentId": "error-doc-template-unsupported"
   },
+  "JOURNAL_WRITE_FAILED": {
+    "params": [
+      "path",
+      "os_error"
+    ],
+    "fluentId": "error-journal-write-failed"
+  },
   "EXPORT_PATH_INVALID": {
     "params": [
       "path"

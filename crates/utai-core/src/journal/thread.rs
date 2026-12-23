@@ -31,9 +31,13 @@ pub(crate) enum Job {
     Open,
     /// Records a group. The document is the one after its last command.
     Append(Group, Arc<Document>),
-    /// Starts the journal anew with the document of `doc.newTestProject`, under a new id.
+    /// Starts the journal anew with the document of `doc.newTestProject`, under a new id. Its header says that it is a
+    /// test. No release has this job, so none can write that.
+    #[cfg(any(test, feature = "diag"))]
     Begin(Arc<Document>),
-    /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none.
+    /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none, and
+    /// no page can yet.
+    #[cfg(test)]
     New,
 }
 
@@ -180,12 +184,14 @@ impl<S: Store> Journal<S> {
                 let opened = self.open();
                 self.opened(opened)
             }
+            #[cfg(test)]
             Job::New => {
                 self.state = None;
                 let opened = self.new_document();
                 self.opened(opened)
             }
             Job::Append(group, document) => Outcome::Recorded(self.append(&group, document)),
+            #[cfg(any(test, feature = "diag"))]
             Job::Begin(document) => Outcome::Recorded(self.begin(document)),
         };
         let state = self.state.as_ref();
@@ -308,6 +314,7 @@ impl<S: Store> Journal<S> {
         state
     }
 
+    #[cfg(test)]
     fn new_document(&mut self) -> Result<State, Fault> {
         let until = Instant::now() + PATIENCE;
         self.claim(until)?;
@@ -362,6 +369,7 @@ impl<S: Store> Journal<S> {
             }
         }
     }
+    #[cfg(any(test, feature = "diag"))]
     fn begin(&mut self, document: Arc<Document>) -> Result<(), Refused> {
         self.trust()?;
         let mut header = Header::new(platform::uuid());

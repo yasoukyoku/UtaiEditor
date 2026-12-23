@@ -85,6 +85,8 @@ External facts (2026-12):
 
    In every case no document state is lost and the user sees the cause. The guardian case is listed under Open questions. If the gate fails, the topology changes through a new ADR.
 
+8a. A command is committed when it is recorded as ADR-0007 item 10a says. Core confirms it to the interface, and tells the other windows and the audio process, only after that. (settled on 2026-12-23)
+
 ## Consequences
 
 Easier:
@@ -128,8 +130,7 @@ Risks and how we watch them:
 - The macOS equivalent of a kill-on-close job without breakaway. Research names process groups and parent-death watches.
 - Whether update download and verification run in a helper process that the guardian starts, and how the launcher itself is updated, are open in ADR-0018.
 - What happens to playback and to a running export when core dies. Item 8 states the core case for the document only (journal replay). An export is a task that core owns (item 3) and the audio process runs; whether it continues, is taken over by the restarted core, or ends as failed or lost is not stated (the difference between failed and lost is open in ADR-0003). Whether the UI can still control playback and audition while core restarts depends on ADR-0003's open question on a direct UI-to-audio path.
-- The quit sequence: which process starts a normal quit, how core flushes the command journal (its relation to the saved project file is open in ADR-0007), the order in which the guardian stops audio, core and the workers, what a quit does while an export runs, and how the guardian tells a quit from a UI death under item 3. ADR-0028 item 1 separates a clean exit from the other process ends, and ADR-0013 item 13 applies item 3 when the shell's main process dies.
+- The quit sequence: which process starts a normal quit, the order in which the guardian stops audio, core and the workers, what a quit does while an export runs, and how the guardian tells a quit from a UI death under item 3. ADR-0028 item 1 separates a clean exit from the other process ends, and ADR-0013 item 13 applies item 3 when the shell's main process dies.
 - Whether a UI start that the shell refuses because its pin check failed (ADR-0015 item 8) is final, so that the guardian does not start the UI again under item 3. Related: ADR-0018 item 15 rolls back automatically when a new version fails its start-up self-check (whether the pin check is part of that self-check is not stated), and the crash budget that would end a restart loop is open in ADR-0013; ADR-0028 owns how such an exit is classified.
 - How the Stop that the guardian's native report window offers (item 3) reaches the audio process while the UI is gone: the guardian sends it to audio directly, or passes it through core. No ADR names the path. The prototype phase builds both and compares them, for example by the time from pressing Stop to silence in a loopback capture.
 - What happens when a second guardian starts from an app root whose guardian is still running: for example, whether the second start is refused with a visible message or hands over to the running instance, and how the running instance is detected. Two guardians on one app root would share its data root by default (ADR-0014 item 1).
-- When a command counts as committed in item 8 ("no committed command is lost"). ADR-0007 item 9 recovers the document up to the last recorded command, but no ADR says at which point a command is committed or when the UI learns of it. One candidate: core confirms a command to the UI only after it has appended the command to the journal and flushed the journal to durable storage. The prototype phase measures the time each flush takes.

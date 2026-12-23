@@ -104,6 +104,9 @@ error-doc-target-not-found = The project no longer contains the item that this e
 error-doc-template-unsupported = Diagnostics: this build cannot create the test project "{ $template }".
     .action = Use a test project that this build supports. This message appears only in diagnostic builds.
 
+error-journal-write-failed = Your last change was not made, because UtaiEditor could not save it to { $path } (system error { $os_error }).
+    .action = Make room on the drive, close programs that may be using the file and check its permissions. Then make the change again.
+
 error-export-path-invalid = Cannot export to "{ $path }" because it is not a complete file path or Windows does not allow the file name.
     .action = Choose the destination file again in the export dialog.
 

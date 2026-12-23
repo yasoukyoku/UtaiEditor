@@ -228,7 +228,7 @@ class DocCommand(TypedDict):
 class DocApply(TypedDict):
     clientSeq: int
     command: DocCommand
-# Candidate: Committed must be true and means durable journal flush; settled by journal latency measurements.
+# Candidate: committed is always true: core answers once the command is recorded as ADR-0007 item 10a says. Whether the field is needed beside revision is settled by the first page that sends commands.
 class DocApplied(TypedDict):
     revision: int
     committed: bool
@@ -591,16 +591,6 @@ class RestartPolicy(TypedDict):
     backoff: list[BackoffStep]
 class BackoffStep(TypedDict):
     delayMs: int
-# Candidate: The draft leaves journal magic and version unspecified; settled by durable journal experiments.
-class JournalHeader(TypedDict):
-    magic: str
-    formatVersion: int
-# Candidate: Length and checksum cover serialized command bytes; settled by durable journal experiments.
-class JournalRecord(TypedDict):
-    length: int
-    seq: int
-    crc32: int
-    command: DocCommand
 Lane = Literal['cpu', 'dml', 'cuda13']
 Precision = Literal['fp32', 'fp16']
 Vendor = Literal['nvidia', 'amd', 'intel', 'other']

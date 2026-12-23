@@ -3,8 +3,8 @@
 `crates/utai-storage` holds the rules of ADR-0014, items 10 to 12, 14 and 16, for the files that UtaiEditor writes. It
 uses the standard library only, has no `unsafe` code and depends on no other crate. The audio engine commits exports with
 `replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. Core keeps the
-settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings"). `claim` and `Held` are for the
-command journal ([core.md](core.md), "The command journal"), which core does not use yet.
+settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings"), and the command journal with
+`claim` and `Held` ([core.md](core.md), "The command journal").
 
 Each statement below about Windows is marked: **measured** (Windows 11 build 26300, NTFS, Rust 1.100.1; most of it is
 repeated by the tests of the crate), **documented** (by Microsoft), **inferred** or **not known**. What is measured on

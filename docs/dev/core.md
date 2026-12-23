@@ -1,9 +1,11 @@
 # Core, document and export tasks
 
-`utai-core.exe` is a windowless process. It owns the in-memory document, task
-table and pending audio requests on one dispatcher thread. Connection threads
+`utai-core.exe` is a windowless process. It owns the document, the task table
+and pending audio requests on one dispatcher thread. Connection threads
 deliver ordered events through a bounded channel; every dispatcher send uses
-`SendWait::NoWait`. Core loads no decoder, audio device or ML runtime.
+`SendWait::NoWait`. A thread of its own reads and writes the command journal, in
+which the document outlives core ("The document at work" below). Core loads no
+decoder, audio device or ML runtime.
 
 Each admitted connection that reached Ready writes one info `link.stats` after
 it has ended and `Connection::close` has returned. Its fixed English message
@@ -42,6 +44,7 @@ Core reads only its environment, with no command-line options:
 | `UTAI_INSTANCE` | 1-32 ASCII letters, digits, underscores or hyphens. |
 | `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO` | Protocol pipe prefix, run id, hyphen and corresponding suffix, exactly. |
 | `UTAI_APP_ROOT` | Absolute folder path; never created. The settings lie below it. |
+| `UTAI_DATA_ROOT` | Absolute folder path; never created. Core creates only `recovery/` below it, for the command journal. |
 | `UTAI_LOG_DIR` | Absolute folder path; created if missing. |
 | `UTAI_DIAG` | `1` enables diagnostics only with the Cargo feature `diag`. |
 | `UTAI_CRASH_SOCKET` | Optional: the guardian's dump server ([crash-capture.md](crash-capture.md)). Core runs without it. |
@@ -59,21 +62,30 @@ guardian. The listener therefore exists before the
 guardian sees core Ready. Core's hello reports its actual PID, process creation
 FILETIME and QPC frequency, protocol version constants, no capabilities,
 `MAX_MESSAGE_BYTES`, and build id `utai-core`. After Ready it verifies the
-guardian role. Only then does it accept sessions, connect to audio and send the
-initial heartbeat. The dispatcher sends increasing heartbeat sequences from 1
-at `HEARTBEAT_INTERVAL_MS`; audio availability does not delay readiness.
+guardian role. Only then does it open the journal, accept sessions, connect to
+audio and send the initial heartbeat. The dispatcher sends increasing heartbeat
+sequences from 1 at `HEARTBEAT_INTERVAL_MS`; neither the journal nor audio delays
+readiness.
 A heartbeat with `NoRoom` is skipped. Any other send error logs
 `core.forwardFailed {component: guardian, reason}` and exits 1, just as Ended does.
 The guardian reports core as a process that hangs when no heartbeat comes for
 `heartbeatTimeoutMs` ([guardian.md](guardian.md)). So a turn of the dispatcher that
 can take more than one second on a machine without load moves to another thread, or
 a heartbeat before it announces it with `busy`.
-Pump, accept, audio-link and log threads use fallible thread creation. A failed pump
+Pump, accept, audio-link, log and journal threads use fallible thread creation. A failed pump
 closes its connection and returns any admission place, with a failure log;
 failed startup threads exit 1. Shutdown falls back to closing on the calling
 thread if a parallel close thread cannot start.
 
-Shutdown stops acceptance, sends cancellation requests for running exports,
+With `session.shutdown` core stops acceptance. `doc.apply`, `doc.newTestProject`
+and `export.start` get `IPC_TIMEOUT` (component core, timeout_ms 0) from then on,
+and so does every request that still waits for the opening of the journal, for
+which core does not wait. The changes that core has taken before are still
+recorded and answered; heartbeats and other requests go on meanwhile. After half
+of the deadline core waits for the disk no longer. A change without an answer may
+then be in the journal or not, which is also what its sender knows of it.
+
+Core then sends cancellation requests for running exports,
 drains audio for at most 500 ms or a third of the remaining deadline, and closes
 all session connections in parallel under one shared drain of at most one
 second or half the remaining deadline. It then sends `session.done`, drains
@@ -133,14 +145,17 @@ with a repeat count.
 | --- | --- |
 | `doc.getSnapshot` | Revision and track ids/names. |
 | `doc.getRange` | Checks reversed ticks, UUID syntax, then track existence; otherwise returns empty items. Errors are `DOC_COMMAND_INVALID {op}` or `DOC_TARGET_NOT_FOUND {target}`. |
-| `doc.apply` | Applies one validated command, answers revision and `committed: true`, broadcasts its resolved form, then refreshes audio. `clientSeq` is logged only. |
-| `doc.newTestProject` | Diagnostics only; replaces content, answers revision, broadcasts `refetch: true`, then refreshes audio. |
+| `doc.apply` | Applies one validated command and records it in the journal. Only then it answers revision and `committed: true`, broadcasts the resolved form and refreshes audio. `clientSeq` is logged only. |
+| `doc.newTestProject` | Diagnostics only; starts the journal anew with other content, then answers revision, broadcasts `refetch: true` and refreshes audio. |
 | `transport.command` | Without a Ready audio link: `IPC_PEER_GONE` (component audio), or the error of an end after which audio stays off. Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. Otherwise replaces the client's sequence with core's sequence and forwards to audio. |
-| `export.start` | Creates an export task after validating audio, path and range, in that order. |
+| `export.start` | Waits for the record of the changes before it, then creates an export task after validating audio, path and range, in that order. |
 | `task.cancel` | Forwards cancellation of a running export while audio is ready; otherwise answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
 | `settings.get`, `settings.set` | Read the settings or change one ("Settings" below). |
 | `log.sources`, `log.read` | List the log folder or read one file on the log thread ("Reading the logs" below). |
+
+The `doc.` methods and `export.start` need the document; "The document at work"
+below says what they get while there is none.
 
 Core relays only `transport.command` to audio for now, together with its own
 load-project, export-run and task-cancel requests. Hardware,
@@ -269,10 +284,10 @@ it. A violation gets `DOC_COMMAND_INVALID`; content end therefore stays within
 this bound. Paths accept absolute Windows drive,
 UNC and extended-length syntax, with no NUL; core never opens source paths.
 
-Commands are the only way to change a document. `Document::apply` accepts an id
-source and returns the resolved command, including created ids in `targetId` and
-all filled optional defaults. Validation applies to a temporary document copy
-before commit.
+Commands are the only way to change a document. `Document::after` accepts an id
+source and returns the document after the command, and the resolved command,
+including created ids in `targetId` and all filled optional defaults. The document
+before it stays as it is, which core needs until the change is recorded.
 
 `Replay` makes a document out of resolved commands by the same rules, but in
 place, without a copy of the document for each command, and with the used ids in a
@@ -313,14 +328,74 @@ replacing content repeatedly preserves ids while revision grows by three.
 Other templates use `DOC_TEMPLATE_UNSUPPORTED {template}`. Unknown or invalid
 parameters use `DOC_COMMAND_INVALID {op: doc.newTestProject}` atomically.
 
+## The document at work
+
+`crates/utai-core/src/document.rs` keeps two documents apart: the **recorded** one,
+which the journal has, and the **latest** one, which also has the changes that are
+on their way to the disk. A new command applies to the latest document. Everything
+that anybody is told comes from the recorded one: the answers, `doc.changed`,
+snapshots, the project of the audio process and exports (ADR-0002 item 8a). So a
+request for a snapshot never waits for the disk, and nobody sees a change that
+could still be refused.
+
+**On the way to the disk.** A command goes at once, alone, when nothing is on its
+way. The commands that come meanwhile wait, and then go together as one group with
+one flush. When the group is recorded, each sender gets its answer, then every
+window one `doc.changed` for each command, and audio one project with all of them.
+A group is full at 1 MiB; the next command begins another one. An `export.start`
+waits for the commands before it and exports exactly their document: a group that
+an export waits for takes no more commands. After 10 s it gets `IPC_TIMEOUT` (component
+core, timeout_ms 10000) and is not begun, but the changes go on waiting, because nobody
+can say yet what becomes of them. `doc.newTestProject` is a job of its own.
+Each of them counts until it has its answer. When 1024 wait, or 4 MiB of commands and
+paths, the next one gets `IPC_TIMEOUT` (component core, timeout_ms 0) at once.
+
+**A change that cannot be recorded** is not made, and neither is anything that waits
+behind it, because it was checked against a document that never came to be. Each
+sender gets the same error:
+
+| Error | Meaning |
+| --- | --- |
+| `JOURNAL_WRITE_FAILED {path, os_error}` | The journal cannot be written now, or cannot be read again before the change. |
+| `STORAGE_FORMAT_NEWER {path, format}` | A newer version has written the journal meanwhile. |
+
+Core keeps its document, and the next change tries everything again. Two values of
+`os_error` do not come from a disk that fails. 80 says that a file came to the place of
+the journal after an opening that had found none, for example a copy that the user put
+there: the file wins, as below. 183 says that somebody took the name `kept-<n>` in the
+moment in which core gave it to a file; the next change takes the next number.
+
+**Another document in the file.** If the journal has another document than core, that
+one becomes the recorded and the latest one, whatever its revision is
+("The thread" below says when). The changes that waited are refused as above, and every
+window gets `doc.changed` with `refetch: true`. The revision that it carries can be
+lower than the last one, or the same with other content, so a window fetches everything
+again and compares no numbers. Audio first gets the old project without its tracks, with
+the revision 0, because it plays what it has until it gets something else: the new
+document can have no format yet, or a file that cannot be loaded. The new project comes
+right after it, before any export or playback that core lets through afterwards. The
+document that core had is kept nowhere then, and only the refused change and the log tell
+the user of it.
+
+**While the journal is opened**, core is ready and serves everything that needs no
+document. The other requests wait up to 10 s, in their order, and then get `IPC_TIMEOUT`
+(component core, timeout_ms 10000); the limits of number and size above hold for them
+too. When the document is there, those that still wait are carried out, and audio gets
+the project.
+
+**Without a document**, each request that needs it gets the reason: `STORAGE_CANNOT_READ
+{path, os_error}`, `STORAGE_FORMAT_NEWER {path, format}` or `STORAGE_CORRUPT {path}`.
+Core never puts an empty document in the place of one that it cannot read. It opens the
+journal once in a run, so a journal that somebody held, or that was put back meanwhile,
+is read when UtaiEditor starts again. No page says yet that a file was kept under another
+name; the log does.
+
 ## The command journal
 
 The journal records every change of the document, so that the next core can make
-the document again (ADR-0007). Its format, its reader and the thread that owns it
-are in `crates/utai-core/src/journal`. **Core does not use them yet**: they are
-built for the tests only, and a change lives in memory alone.
-`JournalHeader` and `JournalRecord` in the contract are older candidates and not
-this format.
+the document again (ADR-0007 items 10a to 10d). Its format, its reader and the thread
+that owns it are in `crates/utai-core/src/journal`. The next start opens with the
+document of the journal, because a project cannot be saved yet.
 
 ### The file
 
@@ -337,7 +412,9 @@ this format.
 - **The header** has the number of the format, the id of the document, the number of
   records that form the base, and the revision after the base. `setAside {run, path,
   keptAs, detail}` names a file that was kept, and the run in which that happened.
-  `test: true` marks a document of `doc.newTestProject`.
+  `test: true` marks a document of `doc.newTestProject`, also after later commands.
+  Only a build with the Cargo feature `diag` has that method, so no release writes the
+  mark. Tests remove a journal with it, and no other one ([harness.md](harness.md)).
 - **The base** is the commands that make the document as it was when the journal was
   started. Its records have no revision.
 - **Each later record** is a group of commands that was written and flushed in one
@@ -381,8 +458,8 @@ A line end that is damaged in the very last record looks like an unfinished appe
 That record is then lost with no more than a line in the log.
 
 `mark.rs` has the rule for a journal that ends core each time it is opened: after two
-openings in one run that did not finish there is no third one. Nothing writes such a
-mark yet.
+openings in one run that did not finish there is no third one. It is built for the tests
+only, and nothing writes such a mark yet.
 
 ### The thread
 
@@ -394,8 +471,8 @@ answer:
 | --- | --- |
 | `Open` | the document, or why there is none |
 | `Append`, a group and the document after it | the group is on the disk, or it is refused |
-| `Begin`, a document | the journal starts anew with it, under a new document id, or it is refused |
-| `New` | an empty document. A journal that is there is kept as `kept-<n>` |
+| `Begin`, the document of `doc.newTestProject`; only with the Cargo feature `diag` | the journal starts anew with it, under a new document id, or it is refused |
+| `New`; only in tests, because no page can ask for it yet | an empty document. A journal that is there is kept as `kept-<n>` |
 
 Every answer also has the file that was set aside in this run, even if a core before
 this one did it, and what is wrong with a file that could not be set aside yet.
@@ -449,7 +526,7 @@ the backoff and ends the run, and `listener.acceptFailed` follows the same run
 rule. Neither audio-link nor listener failures are logged once core has set
 their stop flags, which it does when it shuts down or exits.
 
-With format set, every connection and successful document edit sends the whole
+With format set, every connection and every group of recorded changes sends the whole
 `engine.loadProject`; core does not use `engine.applyEdits`. Its answer supplies
 the epoch. A link-up's first `core.audioUp` is logged when a load answers, with
 its epoch, or when a load fails (its send fails, audio answers with an error, or
@@ -522,12 +599,25 @@ finished notification determines the outcome.
 Core logs to `<instance>.<run8>.<n>.jsonl`; [guardian.md](guardian.md) says how the
 files are numbered. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
-`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docCommitted`
-(debug), `task.started`, `task.ended`, `core.forwardFailed`,
+`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docOpened`,
+`core.noDocument`, `core.docCommitted` (debug), `core.docRefused`, `journal.tailCut`,
+`journal.damaged`, `journal.notStartedAnew`, `journal.waited`, `task.started`,
+`task.ended`, `core.forwardFailed`,
 `core.fanoutDropped`, `settings.changed`, `settings.setAside`, `settings.refused`,
 `storage.held`, `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
 `crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus
-received process lifecycle event names. Program-owned text and field names are
+received process lifecycle event names.
+
+- `core.docOpened {revision, keptAs, damage}`: the document is there. `keptAs` names a
+  file that was set aside in this run, `damage` says what is wrong with a file that could
+  not be set aside yet.
+- `core.noDocument {error}`: there is no document in this run of core.
+- `core.docCommitted {revision, op, clientSeq}`: a command is recorded.
+- `core.docRefused {revision, replaced, requests, error}`: so many requests got this
+  error. `revision` is that of the document that core goes on with, and `replaced` says
+  whether that is another one.
+
+Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8 (ADR-0013 item 17c). The first event is `core.started`,
 including run, instance, pipe names and diagnostic mode. `core.sessionEnded`
 is logged only for admitted connections; refused peers have only their
@@ -644,17 +734,23 @@ not settled by this implementation.
 | Guardian retry every 20 ms for 10 seconds | Startup and supervision measurements. |
 | 16 sessions with atomic admission | Session-load measurements. |
 | clientSeq is logged and has no other effect | Later journal and deduplication design. |
-| Full engine.loadProject after each edit; no applyEdits | Later engine-edit integration. |
+| Full engine.loadProject after each recorded group of edits; no applyEdits | Later engine-edit integration. |
 | Permanent audio failure retry 5 seconds; transient 100/250/500/1000 ms; stable reset at 5 seconds | Audio-link recovery measurements. |
 | Audio request limit 10 seconds; 1024 pending forwarded requests | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Journal: groups of 1 MiB, lines up to 4 MiB, started anew after 4 MiB or the length of its base | Opening times of large real projects. |
+| 1024 changes and exports without an answer, or 4 MiB of them; a request waits 10 seconds for the opening; at a shutdown half of the deadline for the disk | Load and shutdown measurements with slow disks. |
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 
-Known gaps: `committed: true` means in-memory application, without a durable
-journal flush, because core does not use the command journal yet. The contract
+Known gaps: no page shows that there is no document, or that a file was kept under
+another name; a request gets the error, and the rest is in the log. A document whose
+`engine.loadProject` is longer than one message (1 MiB) cannot be played or exported,
+because audio gets the whole project at once. The requests that waited for the opening are
+carried out in one turn of the dispatcher, and each command copies the document: with
+10,000 clips the 1024 that may wait would take almost 3 s without a heartbeat. No page
+sends commands yet. The contract
 snapshot exposes only track ids and names, not kind, clips or mix fields.
 `clientSeq` has no effect beyond logging. Transport sequence ownership needs
 revisiting if the shell talks directly to audio. An export failed by audio loss
@@ -662,9 +758,8 @@ has no WorkerDiagnostic (exit code, log tail or dump), required by ADR-0013
 items 11 and 25. Ownership of partial files after a dead real audio process is
 undecided. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
-lanes, chord, key and section tracks) are absent. The use of the journal, undo,
-recovery, project files, restart policy, hang detection and real audio remain later
-work. Failure runs
+lanes, chord, key and section tracks) are absent. Undo, project files and the choice of
+a user whose journal gives no document remain later work. Failure runs
 (audio link and listener; the guardian's listener likewise) do not report
 repeats counted after their last line when the run ends or its code changes;
 the per-session counts of notification send errors and fan-out drops lose theirs

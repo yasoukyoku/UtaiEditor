@@ -271,7 +271,7 @@ export interface DocApply {
   clientSeq: number;
   command: DocCommand;
 }
-// Candidate: Committed must be true and means durable journal flush; settled by journal latency measurements.
+// Candidate: committed is always true: core answers once the command is recorded as ADR-0007 item 10a says. Whether the field is needed beside revision is settled by the first page that sends commands.
 export interface DocApplied {
   revision: number;
   committed: boolean;
@@ -703,18 +703,6 @@ export interface RestartPolicy {
 }
 export interface BackoffStep {
   delayMs: number;
-}
-// Candidate: The draft leaves journal magic and version unspecified; settled by durable journal experiments.
-export interface JournalHeader {
-  magic: string;
-  formatVersion: number;
-}
-// Candidate: Length and checksum cover serialized command bytes; settled by durable journal experiments.
-export interface JournalRecord {
-  length: number;
-  seq: number;
-  crc32: number;
-  command: DocCommand;
 }
 export type Lane = "cpu" | "dml" | "cuda13";
 export type Precision = "fp32" | "fp16";

@@ -18,6 +18,8 @@ fn invalid_configuration_names_the_variable_on_one_stderr_line() {
         ("UTAI_PIPE_CORE", Some(other_pipe.as_str())),
         ("UTAI_APP_ROOT", None),
         ("UTAI_APP_ROOT", Some("relative")),
+        ("UTAI_DATA_ROOT", None),
+        ("UTAI_DATA_ROOT", Some("relative")),
         ("UTAI_LOG_DIR", Some("relative")),
     ] {
         let mut command = core_command(&run, &folder.0, false);

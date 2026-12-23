@@ -618,7 +618,7 @@ pub struct DocApply {
     #[serde(rename = "command")]
     pub command: DocCommand,
 }
-/// Candidate: Committed must be true and means durable journal flush; settled by journal latency measurements.
+/// Candidate: committed is always true: core answers once the command is recorded as ADR-0007 item 10a says. Whether the field is needed beside revision is settled by the first page that sends commands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocApplied {
     #[serde(rename = "revision", with = "safe_u64")]
@@ -1593,26 +1593,6 @@ pub struct RestartPolicy {
 pub struct BackoffStep {
     #[serde(rename = "delayMs")]
     pub delay_ms: u32,
-}
-/// Candidate: The draft leaves journal magic and version unspecified; settled by durable journal experiments.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JournalHeader {
-    #[serde(rename = "magic")]
-    pub magic: String,
-    #[serde(rename = "formatVersion")]
-    pub format_version: u16,
-}
-/// Candidate: Length and checksum cover serialized command bytes; settled by durable journal experiments.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JournalRecord {
-    #[serde(rename = "length")]
-    pub length: u32,
-    #[serde(rename = "seq", with = "safe_u64")]
-    pub seq: u64,
-    #[serde(rename = "crc32")]
-    pub crc32: u32,
-    #[serde(rename = "command")]
-    pub command: DocCommand,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lane {

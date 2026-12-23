@@ -10,6 +10,7 @@ pub struct Config {
     pub core_pipe: String,
     pub audio_pipe: String,
     pub app_root: PathBuf,
+    pub data_root: PathBuf,
     pub log_dir: PathBuf,
     pub diag: bool,
 }
@@ -52,6 +53,7 @@ impl Config {
             Ok(folder)
         };
         let app_root = folder("UTAI_APP_ROOT")?;
+        let data_root = folder("UTAI_DATA_ROOT")?;
         let log_dir = folder("UTAI_LOG_DIR")?;
         Ok(Self {
             run,
@@ -60,6 +62,7 @@ impl Config {
             core_pipe,
             audio_pipe,
             app_root,
+            data_root,
             log_dir,
             diag: cfg!(feature = "diag") && get("UTAI_DIAG").as_deref() == Some("1"),
         })

@@ -1,6 +1,6 @@
-# Protocol contract 0.12
+# Protocol contract 0.13
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 12.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 13.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -91,8 +91,8 @@ reasons are integer maps. The supported CRC is CRC-32/IEEE, reflected polynomial
 0xedb88320, initial and final XOR 0xffffffff. End-exclusive ranges are [0,8) and
 [12,120), excluding the two sequence fields and checksum. Sentinel positions and
 values are validated. General binary layouts are not implemented by this revision.
-The journal records of the contract are candidate objects; the file that core's journal
-writes has a format of its own ([core.md](core.md#the-command-journal)).
+The command journal is no part of the contract: only core reads and writes that file, and
+its format has a number of its own ([core.md](core.md#the-command-journal)).
 
 The audit's three checked-in mutation fixtures introduce a numeric sample
 array, an unaligned i64 and a private planning identifier in an English note.
@@ -476,8 +476,10 @@ and its path at most 107 UTF-8 bytes; a longer one is reported and logged, and
 children are recorded as having no crash channel. Dumps use logs/crash.
 
 Lifecycle is Spawned, InJob, Running, Ready, ShuttingDown, Ended. Readiness means
-core replay complete, audio opened or reported its device, and shell pin checks
-passed with its primary window created. Its candidate limit is 30 seconds.
+core connected with its listener open, audio opened or reported its device, and shell
+pin checks passed with its primary window created. Core is ready before it has read
+its journal, because a disk that is slow or held must not look like a core that does
+not start. Its candidate limit is 30 seconds.
 Shutdown carries reason and deadlineMs; a clean child sends done and exits 0.
 The six end classes of ADR-0028 are hang, Python error, native crash, clean
 exit, silent exit and error exit; an exit code that is neither 0 nor a crash is
@@ -502,12 +504,14 @@ to close (Windows 11 build 26300 and Windows 10 build 19045) and for one without
 a window (Windows 11), and in the Details tab for one with a window (Windows 11).
 A program that closed on the request of the Processes tab ended with its own code.
 
-Core restart replays durable commands, describes audio and reconciles transport
-and exports. Whether exports continue under new ownership remains open. The
-candidate commit acknowledgement follows a durable journal flush. The format of the
-journal, and what happens to an unfinished, damaged or unreadable one, are in
-[core.md](core.md#the-command-journal). Append failure reports the existing journal
-error. No journal reader is part of this IPC crate.
+Core restart replays the recorded commands, describes audio and reconciles transport
+and exports. Whether exports continue under new ownership remains open. The answer to
+`doc.apply` follows the flush of the journal; a command that cannot be recorded is not
+made and gets `JOURNAL_WRITE_FAILED`. How the journal looks, and what happens to an
+unfinished, damaged or unreadable one, are in
+[core.md](core.md#the-command-journal). `doc.changed` with `refetch` says that another
+document is there: a window fetches everything again and compares no revisions, because
+the new one can be lower or the same. No journal reader is part of this IPC crate.
 
 The UI reaches core through a ShellBridge and the shell's pipe relay. A rebuilt
 window refetches state. Snapshot/range queries page large document data; edits
@@ -804,13 +808,12 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   handshake completes, or once it runs if the launch plan says it does not
   connect. The shell has no guardian connection, so its pin checks and primary
   window play no part. Core reaches Ready after reading its environment,
-  opening its log and creating its listener; it has no journal to replay and
-  does not wait for audio.
-- Journal and restart: the guardian starts core again only under
-  `restart: onFailure`, which the plans of the application do not set, and its
-  document lives in memory only. `doc.apply` answers `committed: true` after the in-memory apply, not
-  after a durable flush; `clientSeq` is only logged. Replay after a restart,
-  describing audio and reconciling transport and exports do not exist yet.
+  opening its log and creating its listener; it does not wait for the journal or
+  for audio.
+- Restart: the guardian starts core again only under
+  `restart: onFailure`, which the plans of the application do not set. The next
+  core has the document of the journal, but it does not describe audio and
+  reconcile transport and exports yet. `clientSeq` is only logged.
 - Snapshots: `doc.getSnapshot` carries the revision and the tracks' ids and
   names only, which is all the candidate `DocSnapshot` type holds, so a rebuilt
   window cannot refetch track kinds, clips, mix settings, the format, the tempo
@@ -830,7 +833,7 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   `export.progress` and `export.finished` into task updates; it drops the other
   notifications of audio, `device.changed` and the glitch notifications among
   them. Once a format is set, it sends the whole `engine.loadProject` after
-  every successful edit and whenever audio connects, and does not use
+  each recorded group of edits and whenever audio connects, and does not use
   `engine.applyEdits` or `engine.describe`.
 - Clock: the audio process publishes no clock record yet, so nobody but the test
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
