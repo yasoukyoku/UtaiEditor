@@ -13,8 +13,9 @@ MARKER = '.utai-storage-volumes-work'
 MARKER_TEXT = 'Work folder of tools/ci/run_storage_volumes.py.\n'
 FILE_SYSTEMS = ('ntfs', 'fat32', 'exfat')
 DISK_LIMIT = 120
-# The two tests that the crate ignores without a volume of its own. The second one detaches the disk, so it is the last.
-SPECIAL = ('tests::a_full_disk_refuses_the_write_and_the_old_file_stays',
+# The tests that the crate ignores without a volume of its own. The last one detaches the disk.
+SPECIAL = ('tests::a_full_disk_refuses_an_append_and_a_cut_removes_what_was_written_of_it',
+           'tests::a_full_disk_refuses_the_write_and_the_old_file_stays',
            'tests::a_drive_that_goes_away_is_unreadable_and_nothing_is_written')
 
 
