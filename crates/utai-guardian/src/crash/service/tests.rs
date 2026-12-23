@@ -15,6 +15,9 @@ use windows_sys::Win32::Foundation::ERROR_CANCELLED;
 
 const LONG: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_millis(200);
+/// The limit ends a second process this long after the first one. What a test does between the two fits into it, also on a
+/// busy machine.
+const FOR_EACH_OF_TWO: Duration = Duration::from_secs(5);
 
 struct Bench {
     handler: Handler,
@@ -200,7 +203,7 @@ fn a_dump_that_failed_was_that_of_the_process_that_gets_none_afterwards() {
 
 #[test]
 fn a_dump_whose_process_the_limit_ended_is_none_whatever_windows_says() {
-    let bench = Bench::new(SHORT);
+    let bench = Bench::new(FOR_EACH_OF_TWO);
     let ((a, of_a), (b, of_b)) = (bench.child("a"), bench.child("b"));
     bench.announce(&panic(&a));
     bench.announce(&crash(&b));
@@ -220,7 +223,7 @@ fn a_dump_whose_process_the_limit_ended_is_none_whatever_windows_says() {
 
 #[test]
 fn a_dump_that_goes_on_after_the_limit_ended_another_process_is_kept() {
-    let bench = Bench::new(SHORT);
+    let bench = Bench::new(FOR_EACH_OF_TWO);
     let ((a, of_a), (b, of_b)) = (bench.child("a"), bench.child("b"));
     bench.announce(&panic(&a));
     bench.announce(&panic(&b));
