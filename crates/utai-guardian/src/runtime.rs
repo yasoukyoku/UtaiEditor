@@ -2572,6 +2572,31 @@ mod tests {
     }
 
     #[test]
+    fn the_time_of_a_start_begins_when_its_process_runs() {
+        let (create, held) = held("child");
+        let hooks = Hooks {
+            create,
+            slow_creation: LONG,
+            ..Hooks::default()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::before(hooks, "", json!({"readyTimeoutMs": 1}), &["other"]);
+        held.begun.recv_timeout(LONG).unwrap();
+        // Counted from here its time is over before the second look, and the other one starts.
+        looks_go_by(&looks, 2);
+        for event in ["proc.started", "proc.readyTimeout", "proc.creationDelayed"] {
+            assert_eq!(child.all(event), [json!(null); 0], "{event}");
+        }
+        drop(held.release);
+        child.record_of("other").process.terminate(7).unwrap();
+        let started = child.all("proc.started").into_iter();
+        let started: Vec<_> = started.map(|line| line["f"]["instance"].clone()).collect();
+        assert_eq!(started, ["child", "other"]);
+        child.command("done");
+        child.end();
+    }
+
+    #[test]
     fn a_creation_that_fails_or_panics_is_a_failed_start_and_the_others_start() {
         let hooks = Hooks {
             create: Arc::new(|job, spec, inner| match spec.instance.as_str() {

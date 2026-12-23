@@ -226,8 +226,10 @@ clock:
 
 - Until it is ready a child has the time of its `readyTimeoutMs`, but at least
   3000 ms: a shorter `readyTimeoutMs` lets the next child start early, but gives
-  no hang in the first seconds. From then on its limit is `heartbeatTimeoutMs`
-  (10 s), for a worker `workerHeartbeatTimeoutMs` (30 s).
+  no hang in the first seconds. This time begins with the first look after the
+  process runs, so it has nothing of the time in which Windows created the process.
+  Once the child is ready, its limit is `heartbeatTimeoutMs` (10 s), for a worker
+  `workerHeartbeatTimeoutMs` (30 s).
 - The start of a shell hangs when that time is over, whatever processor time the
   shell had: a start that is only slow waits for the disk and for the processes of
   its web engine, which its own processor time does not show. The shell beats from
