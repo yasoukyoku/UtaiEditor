@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sacrificial process used only by tests. The triggers in `crash` end it on purpose.
+mod clock;
 mod commands;
 mod connect;
 mod crash;
@@ -16,7 +17,6 @@ use std::{
     time::Duration,
 };
 use utai_crash::{AfterPanic, ERROR_MODE, PanicEvent, Start, report_panics, start};
-use utai_ipc::{ClockSection, ClockSectionName};
 use windows_sys::Win32::System::{
     Console::{GetConsoleWindow, GetStdHandle, STD_OUTPUT_HANDLE},
     Diagnostics::Debug::SetErrorMode,
@@ -28,7 +28,7 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence --section <name>.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>] [--flood <bytes>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence|paced|early|mixed (--section <name> | --run <run id> [--notify-ms N]) [--epoch N].\nWith --run, clockWriter serves the clock pipe of the run and reads handle values of a section from standard input, one on a line. A child of the guardian has no standard input, so the drill kit starts this mode itself.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>] [--flood <bytes>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
 
 enum Mode {
     Connect(connect::Options),
@@ -49,10 +49,7 @@ enum Mode {
     PrintEnv,
     PrintLines(Vec<String>),
     ZeroWrite,
-    Clock {
-        sequence: bool,
-        section: ClockSectionName,
-    },
+    Clock(clock::Options),
     Help,
 }
 pub(crate) fn number(text: &str) -> Result<u32, String> {
@@ -116,28 +113,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
         "printEnv" => Mode::PrintEnv,
         "printLines" => return Ok(Mode::PrintLines(args.collect())),
         "zeroWrite" => Mode::ZeroWrite,
-        "clockWriter" => {
-            let (mut kind, mut section) = (None, None);
-            while let Some(flag) = args.next() {
-                let value = args.next().ok_or("clockWriter option needs a value")?;
-                match flag.as_str() {
-                    "--kind" if kind.is_none() => kind = Some(value),
-                    "--section" if section.is_none() => {
-                        section = Some(ClockSectionName::parse(&value).map_err(str::to_string)?)
-                    }
-                    _ => return Err("unknown or repeated clockWriter option".into()),
-                }
-            }
-            let sequence = match kind.as_deref() {
-                Some("static") => false,
-                Some("sequence") => true,
-                _ => return Err("clockWriter needs --kind static|sequence".into()),
-            };
-            return Ok(Mode::Clock {
-                sequence,
-                section: section.ok_or("clockWriter needs --section")?,
-            });
-        }
+        "clockWriter" => return clock::parse(args).map(Mode::Clock),
         // Every other mode is a crash or unknown.
         name => return crash::parse(name, args).map(Mode::Crash),
     };
@@ -238,7 +214,7 @@ fn main() {
             }
             Ok(())
         }
-        Mode::Clock { sequence, section } => clock(sequence, section),
+        Mode::Clock(options) => clock::run(options).or_else(said),
     };
     if result.is_err() {
         std::process::exit(1);
@@ -416,27 +392,4 @@ fn breakaway() -> io::Result<()> {
         Err(error) => println!("breakaway refused {}", error.raw_os_error().unwrap_or(0)),
     }
     Ok(())
-}
-fn clock(sequence: bool, name: ClockSectionName) -> io::Result<()> {
-    let mut section = ClockSection::create_named(name, "audio")
-        .map_err(|_| io::Error::other("clock section creation failed"))?;
-    let name = section.name().as_str().to_owned();
-    let mut publisher = section.publisher().unwrap();
-    if sequence {
-        publisher.publish(&utai_ipc::clock_pattern::record(1));
-        println!("ready {name}");
-        let mut n = 1u32;
-        loop {
-            n = n.wrapping_add(1);
-            publisher.publish(&utai_ipc::clock_pattern::record(n));
-        }
-    } else {
-        let vector = utai_protocol::clock::vector_record();
-        for _ in 0..41 {
-            publisher.prepare(&vector);
-        }
-        publisher.publish(&vector);
-        println!("ready {name}");
-        idle()
-    }
 }

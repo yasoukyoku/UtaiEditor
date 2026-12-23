@@ -115,7 +115,7 @@ fn first_and_later_instance_creation_apply_exact_descriptor() {
     for first in [false, true] {
         // A fresh name is essential: Windows ignores the descriptor on a later instance of an existing name.
         let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Guardian);
-        let handle = create_instance(&name, &descriptor, first).unwrap();
+        let handle = create_instance(&name, &descriptor, first, BUFFER_BYTES).unwrap();
         assert_descriptor(&handle, &descriptor, FILE_ALL_ACCESS);
     }
     let name = wide(&format!(
@@ -298,7 +298,7 @@ fn restricted_identity_pipe_and_section_access_controls() {
     let mut names = Vec::new();
     for sd in [&descriptor, &control] {
         let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Guardian);
-        handles.push(create_instance(&name, sd, true).unwrap());
+        handles.push(create_instance(&name, sd, true, BUFFER_BYTES).unwrap());
         names.push(name);
     }
     std::thread::spawn(move || {
@@ -379,7 +379,7 @@ fn real_constructors_apply_descriptor_protection_and_no_inheritance() {
     // Windows applies only the first instance's descriptor to a name, so the
     // descriptor this listener keeps for its later instances is checked on a fresh name.
     let fresh = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Guardian);
-    let probe = create_instance(&fresh, &listener.descriptor, true).unwrap();
+    let probe = create_instance(&fresh, &listener.descriptor, true, BUFFER_BYTES).unwrap();
     assert_descriptor(&probe, &expected, FILE_ALL_ACCESS);
     drop((probe, client, server));
 

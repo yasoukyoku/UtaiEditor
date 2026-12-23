@@ -21,6 +21,10 @@ pub use shared_clock::{ClockPublisher, ClockReadError, ClockReader};
 pub mod clock_section;
 #[cfg(windows)]
 pub use clock_section::{ClockSection, ClockSectionName};
+#[cfg(windows)]
+mod clock_feed;
+#[cfg(windows)]
+pub use clock_feed::ClockFeed;
 pub mod transport;
 #[cfg(windows)]
 mod windows_security;

@@ -524,7 +524,7 @@ is not inferred.
 | `longNativeCall <ms>` | The same, with the line `trigger <thread id> longNativeCall <ms>`, but the main thread waits in one call of Windows for that time and then goes on like `connect`. Takes the options of `connect`; the timers run during the call. |
 | `floodStdout <bytes>` | Write lines and a final `floodStdout done <bytes>` line. |
 | `spawnGrandchild` | Print `console-window none` or `console-window present`, start an inherited-output, windowless `idle` grandchild (which also prints its console line), then print `grandchild <pid> <creation time>`. |
-| `clockWriter --kind static\|sequence --section <name>` | Publish vector record 42, or the shared `clock_pattern::record(n)` at full speed. Print `ready <name>` and remain alive. |
+| `clockWriter --kind <kind> --section <name>`, `clockWriter --kind <kind> --run <run id>` | Write clock records into a named section that it creates, or into words of its own that it serves on the clock pipe of the run. Print `ready` with the name or the run id after the first record, and remain alive. The kinds and the other options are below. |
 
 These additional modes are test-only and are not added to the contract:
 
@@ -598,10 +598,37 @@ exit-0 and exit-2 cases print nothing about themselves on stdout:
 
 These requests use `SendWait::NoWait` from the event thread. A closed
 pipe during a heartbeat or done send waits for `Ended` and exits zero.
-The static clock writer prepares and discards 41 records before its only
-publication. Sequence readers check every field against the same function that
-the IPC stress tests re-export. The wrong-sequence comparison is a positive
-control. The shared function is public, doc-hidden and built unconditionally.
+
+The kinds of `clockWriter`. The pattern of a record is `clock_pattern::record(k)`, in
+which every field depends on the number `k` of the record, also `epoch`. The function
+is public, doc-hidden and built unconditionally, and the IPC stress tests use it too.
+
+| Kind | What it writes |
+| --- | --- |
+| `static` | The record of the clock vectors, once. It has the number 42, because 41 records are prepared and discarded before it. |
+| `sequence` | The pattern, at full speed. |
+| `paced` | Every 10 ms a playing record whose anchor is now, at 48,000 frames a second. Frame 0 is at the counter that it prints before `ready`: `paced <start counter> <counter frequency> <rate>`. The anchor frame is the nearest whole one. |
+| `early` | The pattern at full speed, but with both sequence numbers stored before the payload. A reader finds records with a wrong checksum, and records that pass every check with the fields of the one before. |
+| `mixed` | The pattern at full speed, but with the `anchorTimelineFrame` of the record before, under a right checksum. |
+
+`early` and `mixed` are controls: a check that calls them good checks nothing.
+`--epoch <n>` sets the epoch of `static` and `paced`, which is 7 and 1 without it.
+`--notify-ms <n>`, only with `--run`, tells the pipe about a record at most once in this
+time; with 0, the default, it does so after each record.
+
+With `--run` the pipe is `utai-<run id>-audio-clock`. Only clock frames are on it, from
+the test child to its client. Every process of the same user on this machine may
+connect, one is served at a time, and there is no hello
+([protocol.md](protocol.md), `ClockFeed`). The writer then also reads its standard
+input. Each line is the decimal value of a handle that somebody has made for this
+process, to a section of at least 256 bytes. The writer maps the section, closes the
+handle, and from then on writes each record into the bytes 128 to 255 too, with
+numbers of their own that go on from the one that it finds there. It prints `mapped`
+after its first record there, or `refused <Win32 number>`, which is 5 for a handle
+without write access. A later section takes the place of the one before. A line that is
+no number ends the writer with exit code 1; the end of the input changes nothing. A
+child of the guardian has no standard input, so whoever wants to hand over a section
+starts the test child itself.
 
 Guardian tests find `test-child.exe`, `test-missing-dll.exe` and
 `test-third-party.exe` beside `CARGO_BIN_EXE_UtaiEditor`. Supervisor tests find the profile folder above their

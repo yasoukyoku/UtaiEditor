@@ -415,8 +415,9 @@ audio and audio-clock suffixes. Guardian accepts core, audio, shell, probe and
 test clients; core accepts shell and probe, and test when diagnostics are on
 (the minimal core admits at most 16 sessions at once, a candidate in
 docs/dev/core.md); audio accepts core and optionally
-shell, with a dedicated shell-only clock path. Windows pipes use overlapped duplex
-handles, byte mode, 64 KiB buffers,
+shell. The clock record has a pipe of its own without a hello, the one with the
+audio-clock suffix (`ClockFeed`, below). Windows pipes use overlapped duplex
+handles, byte mode, 64 KiB buffers (the clock pipe has none),
 unlimited instances and PIPE_REJECT_REMOTE_CLIENTS. The first listener instance
 uses FILE_FLAG_FIRST_PIPE_INSTANCE. The listener creates the replacement before
 returning an accepted stream; a failed replacement retains the connected client
@@ -723,6 +724,29 @@ exits; a new audio process publishes a new random section name for the same run.
 A view alone does not keep a name registered once all section handles close.
 Creation and open failures identify the publisher role and preserve the Win32
 number; open also takes the local reader role for invalid-name diagnostics.
+
+ClockFeed carries the record to the shell's main process on the pipe
+`utai-<runId>-audio-clock`. Its thread reads the words of the publisher, plain
+words of the process, and sends each new record as one binary clock frame. Nothing
+else is on the pipe, in no build, and only the server sends. There is no hello: the
+run is in the name, the client checks the owner and the integrity level of the pipe
+as for every pipe, and each record carries magic, version, size and checksum. The
+access list is that of the other pipes, so every process of the same user on this
+machine may connect. The client it is meant for is the shell's main process, and
+the feed serves one client at a time. A second one can connect too, but it hears
+nothing until the first has left, and a third gets `IPC_TIMEOUT` if no place becomes
+free before its deadline. So only the first record tells a client that it is served.
+
+A client gets the newest good record as soon as it is accepted, also when nothing
+is published any more, and then the newest one after each call of `changed`, if its
+number is new. One that comes during a publication waits for the end of it. An older
+record never follows a newer one. The pipe has no buffer, so a
+write ends when the client has read the frame: a slow client finds the one record
+that waited for it and then the newest, never a queue. A client that leaves, sends
+anything or takes more than a second to read a frame is dropped. So a client keeps a
+read waiting, and connects again when the pipe ends. The publisher calls `changed`
+after each publication; it wakes the feed's thread and never waits for a client.
+
 Playback extrapolates anchorTimelineFrame + (nowQpc-anchorQpc)/qpcFrequency*rate.
 Meter ranges identify the heard block. Shared-buffer writable mapping versus
 copying, raw binary Channel support, native mapping versus dedicated pipe,
@@ -798,6 +822,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   them. Once a format is set, it sends the whole `engine.loadProject` after
   every successful edit and whenever audio connects, and does not use
   `engine.applyEdits` or `engine.describe`.
+- Clock: the audio process publishes no clock record yet, so nobody but the test
+  child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
 - Audio loss: core reports the engine down, fails running exports and pending
   relayed requests with `IPC_PEER_GONE`, and reconnects. The guardian starts
   audio again only if its plan entry says `restart: onFailure`, which the plans

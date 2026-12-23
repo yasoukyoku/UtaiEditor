@@ -382,6 +382,9 @@ impl Transport for PipeStream {
     }
 }
 
+/// The buffers of a pipe that carries messages, one for each direction.
+const BUFFER_BYTES: u32 = 65536;
+
 pub struct PipeListener {
     name: PipeName,
     descriptor: SecurityDescriptor,
@@ -390,6 +393,7 @@ pub struct PipeListener {
     signal: Arc<CloseSignal>,
     local_role: String,
     peer_role: String,
+    buffer_bytes: u32,
 }
 impl PipeListener {
     /// Create the first instance of `name`; a name that already exists is refused with
@@ -402,10 +406,20 @@ impl PipeListener {
         local_role: &str,
         expected_peer: Option<&str>,
     ) -> Result<Self, ErrorObject> {
+        Self::with_buffers(name, local_role, expected_peer, BUFFER_BYTES)
+    }
+    /// As [`new`](Self::new), with pipe buffers of this size. Without a buffer (0) a write ends
+    /// when the peer has read all of it, so nothing waits in the pipe for a slow peer.
+    pub(crate) fn with_buffers(
+        name: PipeName,
+        local_role: &str,
+        expected_peer: Option<&str>,
+        buffer_bytes: u32,
+    ) -> Result<Self, ErrorObject> {
         let peer_role = expected_peer.unwrap_or("unknown");
         let create = || -> io::Result<_> {
             let descriptor = SecurityDescriptor::current_user()?;
-            let instance = create_instance(&name, &descriptor, true)?;
+            let instance = create_instance(&name, &descriptor, true, buffer_bytes)?;
             Ok((descriptor, instance, CloseSignal::new()?))
         };
         let (descriptor, instance, signal) =
@@ -418,6 +432,7 @@ impl PipeListener {
             signal,
             local_role: local_role.into(),
             peer_role: peer_role.into(),
+            buffer_bytes,
         })
     }
     pub fn local_role(&self) -> &str {
@@ -457,7 +472,7 @@ impl PipeListener {
             self.connected = true;
         }
         // Always create the replacement before handing out the connected instance.
-        let next = create_instance(&self.name, &self.descriptor, false)
+        let next = create_instance(&self.name, &self.descriptor, false, self.buffer_bytes)
             .map_err(|e| failed(&self.peer_role, "CreateNamedPipeW replacement", e))?;
         let previous = self.instance.replace(next).expect("listener instance");
         self.connected = false;
@@ -470,6 +485,7 @@ fn create_instance(
     name: &PipeName,
     descriptor: &SecurityDescriptor,
     first: bool,
+    buffer_bytes: u32,
 ) -> io::Result<OwnedHandle> {
     let attributes = descriptor.attributes();
     // SAFETY: Name and explicit descriptor are live. Zero inheritance and overlapped byte mode are intentional.
@@ -485,8 +501,8 @@ fn create_instance(
                 },
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
-            65536,
-            65536,
+            buffer_bytes,
+            buffer_bytes,
             0,
             &attributes,
         )
