@@ -3,7 +3,7 @@
 What every program's logs share: names, data values, levels and shared events, the bounds of a chain of files and of the
 folder, and how a window reads them (ADR-0013 items 17a to 18a).
 Each program's page lists its own events ([guardian.md](guardian.md), [core.md](core.md), [audio.md](audio.md),
-[shell.md](shell.md), [shell-electron.md](shell-electron.md)). Crash records and dumps lie in `logs/crash` and have their own rules
+[shell.md](shell.md), [shell-electron.md](shell-electron.md), [report-window.md](report-window.md)). Crash records and dumps lie in `logs/crash` and have their own rules
 ([crash-capture.md](crash-capture.md#what-stays-in-the-crash-folder)); nothing here touches them.
 
 ## Files
@@ -30,7 +30,7 @@ data, so no log or crash record has them: an error is logged with its number and
 (`Os { code: 5, kind: PermissionDenied, message: "..." }`, `Error { code: HRESULT(0x80070005), message: "..." }`), which
 then lands in the message of `unwrap()` or `expect()`. `utai_log::without_system_text` takes these fields out at any
 depth and leaves every other field `message`, such as the English sentence of an `std::io::Error` that the standard
-library makes itself. The guardian, core, audio and Shell A pass every panic through it, also the report on stderr that
+library makes itself. The guardian, its report process, core, audio and Shell A pass every panic through it, also the report on stderr that
 the guardian and Shell A leave to the standard library, and the guardian also the text of every request for a dump.
 Shell B's Node-API module (`crates/utai-pipe-node`) passes the text of a panic through it before the text goes into the
 error that Shell B logs. The captured lines of a child are data: a text of Windows that a child writes to its stdout or

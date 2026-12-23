@@ -4004,6 +4004,8 @@ dependencies = [
  "utai-protocol",
  "utai-storage",
  "utai-supervise",
+ "windows",
+ "windows-core",
  "windows-sys 0.101.0",
 ]
 

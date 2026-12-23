@@ -1,6 +1,6 @@
-# Protocol contract 0.14
+# Protocol contract 0.15
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 14.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 15.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -411,8 +411,8 @@ the page ends or its window closes.
 Guardian creates server endpoints before it creates children, suspended and
 inside the top-level Job, and drains their stdio on dedicated
 threads. Candidate pipe names use a random 128-bit runId and guardian, core,
-audio and audio-clock suffixes. Guardian accepts core, audio, shell, probe and
-test clients; core accepts shell and probe, and test when diagnostics are on
+audio and audio-clock suffixes. Guardian accepts core, audio, shell, report, probe
+and test clients; core accepts shell and probe, and test when diagnostics are on
 (the minimal core admits at most 16 sessions at once, a candidate in
 docs/dev/core.md); audio accepts core and optionally
 shell. The clock record has a pipe of its own without a hello, the one with the

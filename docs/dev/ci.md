@@ -59,12 +59,12 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
 | `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
-| `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.14 |
+| `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.15 |
 | `gen_ui_tokens.py --check` | `ui/src/generated/tokens.css` equals the output of the design kit's own variable generator for the current tokens | ADR-0016 item 2; ADR-0023 item 3 |
 | `check_test_fixture.py [--tree DIR]` | The test fixture of the shell gates, a page that makes a sound on purpose, stays out of the product: no file outside `docs/`, `tools/ci/` and `tools/drill-kit/` names it, no file below `ui/`, `shell/` or `crates/` names the drill kit (its document `drill-kit.md` excepted), and the drill kit has no second page. With `--tree`, no file of a built UI or an app root holds the marker `utai-test-fixture`, as UTF-8 or UTF-16, and none has the name of the fixture; compressed files are not unpacked. `run_ui.py` runs `--tree` on the built UI. Nothing in the repository makes a release yet; what does must run `--tree` on the finished app root before it packs it. `--control DIR` must find the marker in the page and in a script of the fixture's own build | ADR-0015 item 11 gate 11; ADR-0023 item 3 |
 | `check_ui_csp.py [--tree DIR]` | Every UI and shell page outside their top-level `tests` folders and every page of the drill kit, or every page of a build output, carries the Content Security Policy of UI lint rule 9 as a direct child of `<head>`, before anything that ends the head and before any script, style or link, with only the directives of that policy; a page that the parser cannot read as browsers do (tags in svg or math content, CDATA) fails | UI audio lint rule 9; ADR-0015 items 12, 13 |
 | `check_ui_tripwire.py` | The first statement of every module entry of a UI page and of every worker imports the tripwire module, and no entry uses `import.meta`; classic scripts, worker paths that do not resolve to exactly one file, and pages that the parser cannot read as browsers do fail here. Other ways of starting a worker are rejected by `utai/worker-form` in `run_ui.py` | UI audio lint rule 11 |
-| `check_crt_imports.py --programs DIR [FILE...]` | The shipped Rust programs of a cargo build, named as in `tools/dev/app_root.py`, and any named file import and delay-load no DLL of the Visual C++ runtime (`CRT_IMPORT`, `CRT_DELAY_IMPORT`). It needs built programs, so `run_all.py` does not run it and CI runs it in a step of its own (see "C runtime imports" below) | ADR-0025 |
+| `check_crt_imports.py --programs DIR [FILE...]` | The shipped Rust programs of a cargo build, named as in `tools/dev/app_root.py`, and any named file import and delay-load no DLL of the Visual C++ runtime (`CRT_IMPORT`, `CRT_DELAY_IMPORT`), and the guardian loads the libraries of its report window late (`WINDOW_IMPORT`). It needs built programs, so `run_all.py` does not run it and CI runs it in a step of its own (see "C runtime imports" below) | ADR-0025 |
 | `check_outside_writes.py --inside DIR -- COMMAND ...` | The command writes nothing outside the given folders: no file, folder or registry key of the user is new, gone or changed (`OUTSIDE_WRITE`), apart from the noise of the machine and the reviewed list. It runs a program, so `run_all.py` does not run it (see "Writes outside the app root" below) | ADR-0014 items 5, 18a, 19, 19a |
 
 The dependency configuration is checked separately:
@@ -389,6 +389,12 @@ checked: that is NOT RUN (exit 2), never a pass. For each file that it read, the
 check prints the format and the DLLs of both tables, so the log shows what it
 looked at. It reads the tables only: it does not see a DLL that a program loads
 by name at run time, nor the DLLs that an imported DLL needs in turn.
+
+The program that `GUARDIAN` names has one more rule, `WINDOW_IMPORT`: no library
+of a window (`user32`, `gdi32`, `comctl32`, `shell32`, `dwmapi`, `uxtheme`,
+`ole32`, `oleacc`) in its import table. It loads those that it uses at its first
+call into them ([report-window.md](report-window.md#libraries)), so the
+delay-load table may name them.
 
 The unit tests (`tests/test_crt_imports.py`) build small PE images of both
 formats, with and without the tables, damaged ones among them, and need no built

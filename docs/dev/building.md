@@ -3,6 +3,7 @@
 This document describes how to build UtaiEditor from a clone of this repository on Windows 10 or 11 (x64). So far the repository holds a skeleton: Rust crates that compile to empty libraries and programs, and a UI package (React with Vite, ADR-0023) whose window shows nothing yet, together with its lint rules and their controls. The pinning rules themselves are owned by ADR-0019; where build outputs go is set by ADR-0018 item 3.
 
 [guardian.md](guardian.md) describes launch plans, process supervision and the test child.
+[report-window.md](report-window.md) describes the window with which the guardian's program speaks to the user.
 [core.md](core.md) describes the core process, document commands, export tasks and stand-in audio.
 [crash-capture.md](crash-capture.md) describes what a crash leaves behind and the formats that crash capture shares.
 [storage.md](storage.md) describes how files are read and written, and what that promises on which file system.
@@ -85,7 +86,7 @@ cargo build --locked -p utai-pipe-node
 python -I -B tools/ci/check_crt_imports.py <CARGO_TARGET_DIR>/debug/utai_pipe_node.dll
 ```
 
-It prints the DLLs that each program imports and delay-loads, and fails on a DLL of the Visual C++ runtime.
+It prints the DLLs that each program imports and delay-loads, and fails on a DLL of the Visual C++ runtime. It also fails if the guardian has a library of its report window in its import table: the build script of `crates/utai-guardian` makes the linker load those late and embeds the manifest of the window ([report-window.md](report-window.md#libraries)).
 
 ## Application drill workspace
 

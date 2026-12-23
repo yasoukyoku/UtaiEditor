@@ -72,7 +72,8 @@ const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(50);
 const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// A failure that repeats is logged when it starts and then at most this often, with its count.
 const ACCEPT_REPORT_EVERY: Duration = Duration::from_secs(60);
-fn hello() -> Result<Hello, ErrorObject> {
+/// The hello of this process, which is the guardian or its report window.
+pub fn hello(role: &str, instance: &str) -> Result<Hello, ErrorObject> {
     let (mut start, mut end, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -83,10 +84,7 @@ fn hello() -> Result<Hello, ErrorObject> {
     let current = unsafe { GetCurrentProcess() };
     // SAFETY: All outputs are live and the pseudo-handle refers to this process.
     if unsafe { GetProcessTimes(current, &mut start, &mut end, &mut kernel, &mut user) } == 0 {
-        return Err(io_error(
-            "GetProcessTimes guardian",
-            io::Error::last_os_error(),
-        ));
+        return Err(io_error("GetProcessTimes", io::Error::last_os_error()));
     }
     let mut frequency = 0;
     // SAFETY: Output points to a live i64. Supported Windows systems provide this counter.
@@ -101,8 +99,8 @@ fn hello() -> Result<Hello, ErrorObject> {
             major: PROTOCOL_MAJOR as u16,
             minor: PROTOCOL_MINOR as u16,
         },
-        role: Role("guardian".into()),
-        instance: "guardian".into(),
+        role: Role(role.into()),
+        instance: instance.into(),
         pid: std::process::id(),
         process_start_time: (u64::from(start.dwHighDateTime) << 32
             | u64::from(start.dwLowDateTime))
@@ -116,7 +114,7 @@ fn hello() -> Result<Hello, ErrorObject> {
 
 impl Server {
     pub fn start(run: &RunId, shared: Arc<Shared>, job: Arc<Job>) -> Result<Self, ErrorObject> {
-        let local = hello()?;
+        let local = hello(Role::GUARDIAN, "guardian")?;
         let mut listener =
             PipeListener::new(PipeName::new(run, PipeSuffix::Guardian), "guardian", None)?;
         let closer = listener.closer();
@@ -682,7 +680,8 @@ mod tests {
         let mut frequency = 0;
         // SAFETY: The output is a live i64.
         assert_ne!(unsafe { QueryPerformanceFrequency(&mut frequency) }, 0);
-        assert_eq!(hello().unwrap().qpc_frequency, frequency);
+        let hello = hello("guardian", "guardian").unwrap();
+        assert_eq!(hello.qpc_frequency, frequency);
     }
     #[cfg(feature = "diag")]
     #[test]
