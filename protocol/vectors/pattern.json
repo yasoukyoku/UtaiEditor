@@ -1,0 +1,10 @@
+{
+  "kind": "pattern",
+  "numbers": [
+    1,
+    123456789,
+    4294967295
+  ],
+  "spdx": "MIT OR Apache-2.0",
+  "writer": "crates/utai-ipc/tests/conformance.rs"
+}

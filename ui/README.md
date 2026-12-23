@@ -11,5 +11,6 @@ The web frontend that the UI shell loads (ADR-0015): pages, the shell bridge and
 - `tests/tripwire/`: tests of the tripwire.
 - `test-pages/slice/`: a page for tests (docs/dev/shell.md) with the first setting, the language of the interface. `texts.ts` reads the simple part of Fluent that `locales/` uses today; the product will use `@fluent/bundle` (ADR-0016 item 15). `tests/slice/` tests the setting without a browser.
 - `test-pages/log/`: a page for tests that lists the log files and shows, follows and pages back through one chain of them, read through core (docs/dev/logs.md). Its logic is `src/bridge/logFollower.ts`, which `tests/bridge/logFollower.test.ts` runs against a fake core.
+- `test-pages/clock/`: a page for tests that shows how the clock record reaches a window (docs/dev/shell.md). `probe.ts` is what it knows and does, and `pattern.ts` the records that a test writes on purpose; `tests/clock/` runs both without a browser.
 
 Build outputs and `node_modules` stay outside the working tree. Run the UI checks that need Node.js with `python -I -B tools/ci/run_ui.py --work <folder outside the repository>` from the repository root; the Python checks of the UI (tokens, Content Security Policy, tripwire imports) run in `tools/ci/run_all.py`. See docs/dev/building.md and docs/dev/ci.md.

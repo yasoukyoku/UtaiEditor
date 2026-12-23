@@ -115,7 +115,7 @@ Node.js 26.14.0 (the version in `.node-version`) and the packages of
 python -I -B tools/ci/run_ui.py --work <folder outside the repository>
 ```
 
-It copies the tracked files of `ui/` and `locales/`, the clock vectors of `protocol/vectors/`,
+It copies the tracked files of `ui/` and `locales/`, the clock and pattern vectors of `protocol/vectors/`,
 `docs/design/mockups/kit.css`, `docs/dev/ui-audio-lint.md` and `.node-version` into `<folder>/tree`, installs
 with `npm ci --ignore-scripts` (add `--offline` to use only the npm cache), and
 then runs, continuing after a failure so that one run lists every problem:
@@ -159,13 +159,17 @@ then runs, continuing after a failure so that one run lists every problem:
    `check_ui_csp.py --tree` on it;
 7. the build of the log test page (`ui/test-pages/log`) into `<folder>/log-page`, and
    `check_ui_csp.py --tree` on it;
-8. the lint controls (`ui/scripts/check-lint-controls.js`);
-9. the tripwire tests (`node --test`);
-10. the bridge tests (`node --test`), which read the clock vectors of
+8. the build of the clock test page (`ui/test-pages/clock`) into `<folder>/clock-page`, and
+   `check_ui_csp.py --tree` on it;
+9. the lint controls (`ui/scripts/check-lint-controls.js`);
+10. the tripwire tests (`node --test`);
+11. the bridge tests (`node --test`), which read the clock vectors of
     `protocol/vectors/`, and test the reading of the log page against a fake core;
-11. the tests of the slice test page (`node --test`), which read the texts of
+12. the tests of the slice test page (`node --test`), which read the texts of
     `locales/`;
-12. the lint controls once more with a scratch folder inside the package, which
+13. the tests of the clock test page (`node --test`), which read the pattern vectors
+    of `protocol/vectors/`;
+14. the lint controls once more with a scratch folder inside the package, which
     they must refuse before writing anything.
 
 A step that does not end within 15 minutes is ended with everything it started and counts as failed.

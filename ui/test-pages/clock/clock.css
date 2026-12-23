@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+body {
+  margin: 0;
+  background: var(--c-pane-rest);
+  color: var(--c-text-primary);
+  font-family: var(--f-family-ui);
+}
+
+.clock,
+.clock section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.clock {
+  padding: 24px;
+}
+
+.clock h2 {
+  margin: 12px 0 0;
+  font-size: var(--f-size-body);
+  font-weight: var(--f-weight-strong);
+}
+
+.clock button {
+  padding: 6px 12px;
+  border: 1px solid var(--c-border-default);
+  background: var(--c-surface-control);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.clock button:hover {
+  background: var(--c-surface-hover);
+}
+
+.clock :focus-visible {
+  outline: 2px solid var(--c-border-focus);
+}
+
+.reading {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
+.reading span {
+  color: var(--c-text-muted);
+}

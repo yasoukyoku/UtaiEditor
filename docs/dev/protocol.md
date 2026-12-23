@@ -867,8 +867,10 @@ UTAI_WRITE_VECTORS=1 only for intentional regeneration, then run its conformance
 test. Normal tests compare every byte and JSON expectation against the writer
 and decode at multiple chunk widths. The checked-in vectors cover good/torn/CRC/
 magic clock snapshots, normal/malformed/oversized/truncated framing and good/
-wrong-type/short/long clock frames. Python independently decodes clock vectors
-using struct and zlib. A schema edit without regeneration must fail the drift
+wrong-type/short/long clock frames. `pattern.bin` holds three records of the pattern
+that tests write on purpose (`crates/utai-ipc/src/clock_pattern.rs`), one after the
+other; the test of the clock test page compares its own copy of the pattern with it.
+Python independently decodes clock vectors using struct and zlib. A schema edit without regeneration must fail the drift
 control. Strict TypeScript compilation, Rust formatting, Clippy, workspace tests
 and the full baseline are required before accepting a contract change.
 

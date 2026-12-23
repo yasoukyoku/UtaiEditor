@@ -373,6 +373,16 @@ fn vectors() -> Vec<(&'static str, Vec<u8>, Value)> {
             json!({"kind":"clock","result":result}),
         ));
     }
+    // The least number, one that fills most fields, and one at which the 32-bit fields wrap around.
+    let numbers = [1, 123456789, u32::MAX];
+    out.push((
+        "pattern",
+        numbers
+            .iter()
+            .flat_map(|&k| clock_pattern::record(k).encode())
+            .collect(),
+        json!({"kind":"pattern","numbers":numbers}),
+    ));
     let normal = Frame::Json(b"{}".to_vec()).encode();
     let mut oversized = Frame::Json(vec![b'x'; 129]).encode();
     oversized.extend_from_slice(&normal);
@@ -483,6 +493,17 @@ fn checked_in_vectors_match_writer_and_all_decoders() {
                 .map(|_| "ok".to_string())
                 .unwrap_or_else(|e| format!("{e:?}"));
             assert_eq!(result, expected["result"], "{name}");
+        } else if expected["kind"] == "pattern" {
+            let numbers = expected["numbers"].as_array().unwrap();
+            assert_eq!(bytes.len(), 128 * numbers.len(), "{name}");
+            for (record, k) in bytes.as_chunks().0.iter().zip(numbers) {
+                let k = k.as_u64().unwrap() as u32;
+                assert_eq!(
+                    ClockRecord::decode(record),
+                    Ok(clock_pattern::record(k)),
+                    "{name} {k}"
+                );
+            }
         } else {
             for width in [1, 7, 1024] {
                 let mut d = Decoder::new(expected["maxBytes"].as_u64().unwrap() as usize, "test");
