@@ -17,6 +17,7 @@ pub fn table() -> Table {
     let test = &table[&Pair::new("core", "test")];
     let shell = &table[&Pair::new("core", "shell")];
     let settings = shell.methods["settings.get"].base;
+    let snapshot = shell.methods["doc.getSnapshot"].base;
     // Room for the coded error with which core refuses a play or an export while audio stays off.
     let transport = shell.methods["transport.command"].base;
     let export = shell.methods["export.start"].base.max(334);
@@ -28,6 +29,7 @@ pub fn table() -> Table {
         ("transport.stateChanged", 234, 0), // core: hop.rs FROM_CORE, fanned out by views.rs.
         ("export.start", export, 1), // page: SlicePage.tsx float WAV export; hop.rs TO_CORE.
         ("settings.get", settings, 0), // page: language.ts of the slice page; hop.rs TO_CORE.
+        ("doc.getSnapshot", snapshot, 2), // page: document.ts of the slice page; hop.rs TO_CORE.
         ("task.updated", test.methods["task.updated"].base, 0), // core: hop.rs FROM_CORE.
         ("engine.status", test.methods["engine.status"].base, 0), // core: hop.rs FROM_CORE.
         ("doc.changed", test.methods["doc.changed"].base, 0), // core: hop.rs FROM_CORE.

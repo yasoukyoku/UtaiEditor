@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A stand-in for core, for runs of a shell before core exists. Only for test builds; end-to-end tests drive the real
 //! core (ADR-0002). It serves the core pipe of one run, one connection after another, answers play, stop, export and
-//! the reading of the settings the way the slice page expects, refuses every other request, and can misbehave on
-//! purpose.
+//! the reading of the settings and the document the way the slice page expects, refuses every other request, and can
+//! misbehave on purpose.
 //!
 //! stand-in-core --run-id <32 hex digits> [--answer-delay-ms N] [--close-after-ms N] [--role ROLE] [--major N]
 //!
@@ -235,6 +235,16 @@ fn answer(sender: &Sender, id: Id, method: &str, params: Value, task: u64) {
             },
             wait,
         ),
+        // There is an empty document, and nothing ever changes it.
+        DOC_GET_SNAPSHOT => sender.send_response::<DocGetSnapshotMethod>(
+            id,
+            &DocSnapshot {
+                revision: 0,
+                tracks: Vec::new(),
+                set_aside: None,
+            },
+            wait,
+        ),
         _ => refuse(sender, id, method, "the stand-in does not serve it"),
     };
     if let Err(error) = sent {
@@ -411,6 +421,12 @@ mod tests {
             .send_request::<SettingsGetMethod>(id, &SettingsGet { key: None }, wait)
             .unwrap();
         until(&shell, |text| text == "answer Number(5)");
+        let id = sender.allocate_request_id().unwrap();
+        sender
+            .send_request::<DocGetSnapshotMethod>(id, &Empty {}, wait)
+            .unwrap();
+        let seen = until(&shell, |text| text.contains("Number(6)"));
+        assert_eq!(seen, ["answer Number(6)"]);
         shell.close(Duration::from_secs(1));
         served.join().unwrap();
     }

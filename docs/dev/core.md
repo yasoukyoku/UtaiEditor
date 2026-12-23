@@ -117,7 +117,7 @@ nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and th
 English detail of a refused play, stop or export as its last failure, and so the
 error of an end after which audio stays off, and the same of an export that core
 accepted and that then failed. No page shows `engine.status`; the pages read it only
-to ask for their language again. The shells pass core's
+to ask for their language and the document again. The shells pass core's
 answers and notifications to the pages unchanged.
 
 ## Admission and methods
@@ -392,7 +392,8 @@ limit for a request is shorter than an opening still learns how it ended.
 Core never puts an empty document in the place of one that it cannot read. After
 `STORAGE_CANNOT_READ` it opens the journal again every 5 s by itself, because whatever
 holds the file or the drive can go away; a damaged or a newer file stays what it is. A
-try that ends with the same error tells nobody.
+try that ends with the same error tells nobody, so a window whose request ran out of time
+has to ask again.
 
 If the file itself is gone after such an error, core says so with `os_error` 2 and goes
 on trying, because it may come back; only `new` begins an empty document then.
@@ -422,6 +423,15 @@ There is one `setAside`, the newest. But an `altered` file never takes the place
 has its new name. `detail` is English, for a log or a report. If a change makes another
 `setAside` of it, every window gets `doc.changed` with `refetch: true` after the notices
 of that change.
+
+The slice test page tells the user all of this in the language of the window, with the
+texts of `locales/<language>/document.ftl` and those of the errors: that the document is
+still being opened, why there is none, that a new one was not begun, and one text for each
+row of the table, with the path of the file. A newer file, one that is gone and a lock that
+another UtaiEditor holds have texts of their own, because those of the errors would send
+the user the wrong way. While there is no document the page has the buttons for `again` and
+`new`, and asks once more before it sends `new`. After the answer it reads the snapshot
+again, whatever the answer was. The product page has none of it yet.
 
 ## The command journal
 
@@ -785,8 +795,9 @@ not settled by this implementation.
 | 1024 changes and exports without an answer, or 4 MiB of them; a request waits 10 seconds for the opening; a held journal is opened again after 5 seconds; at a shutdown half of the deadline for the disk | Load and shutdown measurements with slow disks. |
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 
-Known gaps: no page shows that there is no document or that a file was kept under
-another name, and none offers `doc.recover`. A document whose
+Known gaps: only a test page shows that there is no document or that a file was kept
+under another name, and offers `doc.recover`. After a restart of core in the same run that
+page can go on showing what the core before it said. A document whose
 `engine.loadProject` is longer than one message (1 MiB) cannot be played or exported,
 because audio gets the whole project at once. The requests that waited for the opening are
 carried out in one turn of the dispatcher, and each command copies the document: with

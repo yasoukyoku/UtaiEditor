@@ -127,20 +127,50 @@ fn unexpected_method_is_a_finding() {
     lines[1].value["f"]["stats"]["byMethod"]["bad.method"] = row;
     only(&lines, &pages(), "LINK_METHOD");
 }
-/// The slice page asks for its language at its start, when core may not be there yet; the ids are the largest of a page.
+/// The slice page asks for its language and the document at its start, when core may not be there yet; the ids are the
+/// largest of a page.
 #[test]
-fn a_page_may_ask_for_its_language_and_get_a_coded_error() {
+fn a_page_may_ask_for_its_language_and_the_document_and_get_a_coded_error() {
     let id = 9_007_199_254_740_991_u64;
-    let detail = "not sent: core was not reachable for 5000 ms: the pipe of core does not exist";
-    let error =
-        json!({"code":"IPC_PEER_GONE","params":{"component":"core"},"englishDetail":detail});
-    for message in [
-        json!({"jsonrpc":"2.0","id":id,"method":"settings.get","params":{"key":"ui.language"}}),
-        json!({"jsonrpc":"2.0","id":id,"error":{"code":1,"message":detail,"data":error}}),
+    let answer = |code, params, detail: &str| {
+        let error = json!({"code":code,"params":params,"englishDetail":detail});
+        json!({"jsonrpc":"2.0","id":id,"error":{"code":1,"message":detail,"data":error}})
+    };
+    let gone = answer(
+        "IPC_PEER_GONE",
+        json!({"component":"core"}),
+        "not sent: core was not reachable for 5000 ms: the pipe of core does not exist",
+    );
+    // A long path, and a file that core has kept under another name.
+    let path = "p".repeat(600);
+    let tracks =
+        json!([{"id":"0".repeat(36),"name":"Track 1"},{"id":"0".repeat(36),"name":"Track 2"}]);
+    let set_aside = json!({"reason":"altered","path":path,"keptAs":path,"detail":"d".repeat(200)});
+    let snapshot = json!({"revision":id,"tracks":tracks,"setAside":set_aside});
+    for (method, message) in [
+        (
+            "settings.get",
+            json!({"jsonrpc":"2.0","id":id,"method":"settings.get","params":{"key":"ui.language"}}),
+        ),
+        ("settings.get", gone.clone()),
+        ("doc.getSnapshot", gone),
+        (
+            "doc.getSnapshot",
+            answer(
+                "STORAGE_CORRUPT",
+                json!({"path":path}),
+                &format!("The journal is damaged: {}.", "d".repeat(200)),
+            ),
+        ),
+        (
+            "doc.getSnapshot",
+            json!({"jsonrpc":"2.0","id":id,"result":snapshot}),
+        ),
     ] {
         for pair in [Pair::new("shell", "page"), Pair::new("core", "shell")] {
-            let limit = &page_links::table()[&pair].methods["settings.get"];
-            assert!(message.to_string().len() as u64 <= limit.ceiling(0, 0));
+            let limit = &page_links::table()[&pair].methods[method];
+            let size = message.to_string().len() as u64;
+            assert!(size <= limit.ceiling(600, 0), "{pair:?} {method} {size}");
             assert!(!limit.measured, "{pair:?}");
         }
     }

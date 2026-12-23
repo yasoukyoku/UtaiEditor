@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What LanguageSetting.tsx draws before the first answer, and DocumentPanel.tsx for each state of the document. Vite reads
+// the page's sources as in the build, and React draws them once, without a browser. So no effect runs, and the lang of
+// the document is not seen here.
+import assert from "node:assert/strict";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import type { ComponentType, ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { OPENING } from "../../test-pages/slice/document.ts";
+import type { Button, DocumentState } from "../../test-pages/slice/document.ts";
+import type { Texts } from "../../test-pages/slice/texts.ts";
+import { coded, TEXTS } from "./bridge.ts";
+
+const page = fileURLToPath(new URL("../../test-pages/slice", import.meta.url));
+let server: ViteDevServer;
+before(async () => {
+  server = await createServer({
+    root: page,
+    configFile: false,
+    appType: "custom",
+    logLevel: "error",
+    // The message catalogues lie above the page.
+    server: { middlewareMode: true, ws: false, watch: null, fs: { strict: false } },
+    optimizeDeps: { noDiscovery: true },
+  });
+});
+after(() => server.close());
+
+test("the choice has a label, every language stands under its own name, and the region for notices is there from the start", async (t) => {
+  const { LanguageSetting } = (await server.ssrLoadModule(path.join(page, "LanguageSetting.tsx"))) as {
+    LanguageSetting: ComponentType<{ bridge: object }>;
+  };
+  for (const [system, label, same] of [
+    ["en-GB", "Language", "Same as Windows"],
+    ["ja-JP", "言語", "Windows の設定に合わせる"],
+    ["zh-CN", "语言", "跟随系统"],
+  ] as const) {
+    t.mock.getter(navigator, "language", () => system);
+    assert.equal(
+      renderToStaticMarkup(createElement(LanguageSetting, { bridge: {} })),
+      `<div class="actions"><label for="language">${label}</label><select id="language">` +
+        `<option value="system" selected="">${same}</option>` +
+        '<option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>' +
+        '<option value="zh" lang="zh">简体中文</option></select></div>' +
+        '<div id="settings-notice" class="notice" role="status"></div>',
+    );
+    t.mock.restoreAll();
+  }
+});
+
+/** The buttons among the elements that a component returned, by their ids, in their order. */
+function buttons(node: ReactNode): Map<string, { disabled?: boolean; onClick(): void }> {
+  const found = new Map();
+  for (const each of [node].flat() as ReactNode[]) {
+    if (typeof each !== "object" || each === null || !("props" in each)) continue;
+    const props = each.props as { id: string; children?: ReactNode };
+    if (each.type === "button") found.set(props.id, props);
+    else for (const [id, inner] of buttons(props.children)) found.set(id, inner);
+  }
+  return found;
+}
+
+test("the page has the region for notices from the start, and the buttons only while there is no document", async () => {
+  const load = (name: string) => server.ssrLoadModule(path.join(page, `${name}.tsx`));
+  const { SlicePage } = (await load("SlicePage")) as { SlicePage: ComponentType<{ shell: object }> };
+  const shell = { bridge: { windowId: "main:1" }, kind: "main", params: {} };
+  assert.match(
+    renderToStaticMarkup(createElement(SlicePage, { shell })),
+    /<div id="document-notice" class="notice" role="status"><\/div>.*<output id="document" [^>]*>not known yet</,
+  );
+
+  type View = (props: { state: DocumentState; text: Texts; press(button: Button): void }) => ReactNode;
+  const { DocumentView } = (await load("DocumentPanel")) as { DocumentView: View };
+  const error = coded("STORAGE_CORRUPT", { path: "p" });
+  const pressed: Button[] = [];
+  const view = (change: Partial<DocumentState>) => {
+    const state = { ...OPENING, ...change };
+    const drawn = DocumentView({ state, text: TEXTS.ja, press: (button) => pressed.push(button) });
+    return { html: renderToStaticMarkup(drawn), buttons: buttons(drawn) };
+  };
+  for (const [change, reading] of [
+    [{ revision: 3 }, "open at revision 3"],
+    [{ error: coded("IPC_PEER_GONE", { component: "core" }) }, "not known: IPC_PEER_GONE"],
+  ] as const) {
+    const { html, buttons } = view(change);
+    assert.ok(html.includes(`>${reading}</output>`), html);
+    assert.equal(buttons.size, 0);
+  }
+  const none = view({ error });
+  assert.ok(none.html.includes(">none: STORAGE_CORRUPT</output>"), none.html);
+  assert.ok(none.html.includes(`<p>${TEXTS.ja("document-closed")}</p>`), none.html);
+  assert.deepEqual([...none.buttons.keys()], ["doc-again", "doc-new"]);
+  const question = view({ error, asking: true });
+  assert.deepEqual([...question.buttons.keys()], ["doc-new-no", "doc-new-yes"]);
+  for (const button of [...none.buttons.values(), ...question.buttons.values()]) {
+    assert.ok(button.disabled !== true);
+    button.onClick();
+  }
+  assert.deepEqual(pressed, ["again", "new", "no", "yes"]);
+  assert.ok([...view({ error, asked: "again" }).buttons.values()].every(({ disabled }) => disabled));
+});
