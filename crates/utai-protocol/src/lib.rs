@@ -171,6 +171,13 @@ mod tests {
                 "englishDetail":"core-1 did not end within 10 s of its termination."}
         });
         round_trip::<ProcEnded>("ProcEnded", &not_ending);
+        // No start of it succeeded, so there is no process to name.
+        let not_started = json!({
+            "role":"audio","instance":"audio-1","lastLogLines":[],
+            "error":{"code":"PROC_START_FAILED","params":{"role":"audio","call":"CreateProcessW","os_error":2},
+                "englishDetail":"audio-1 could not be started."}
+        });
+        round_trip::<ProcEnded>("ProcEnded", &not_started);
         let mut broken = spent;
         broken["error"] = json!({"code":"PROC_RESTART_BUDGET_SPENT"});
         assert!(runtime::project("ProcEnded", broken).is_err());

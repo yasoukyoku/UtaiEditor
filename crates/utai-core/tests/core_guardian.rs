@@ -243,7 +243,7 @@ fn audio_that_the_guardian_gave_up_is_let_go_although_its_link_is_still_open() {
     let ended = ProcEnded {
         role: Role("audio".into()),
         instance: "audio".into(),
-        pid: std::process::id(),
+        pid: Some(std::process::id()),
         exit_code: None,
         exit_code_name: None,
         end_class: None,
@@ -291,6 +291,38 @@ fn audio_that_the_guardian_gave_up_is_let_go_although_its_link_is_still_open() {
     assert_eq!(events, ["core.audioUp", "core.audioDown"]);
     // Core let the link go because audio stays off, and its line says why.
     assert_eq!(down[1]["code"], "PROC_NOT_ENDING");
+    test.shutdown();
+}
+
+#[test]
+fn audio_of_which_no_process_ever_ran_stays_off_with_the_error_of_its_start() {
+    let test = Fixture::new(false, None);
+    let mut client = test.client("shell");
+    let ended = json!({"role": "audio", "instance": "audio", "lastLogLines": [],
+        "error": {"code": "PROC_START_FAILED", "englishDetail": "CreateProcessW failed.",
+            "params": {"role": "audio", "call": "CreateProcessW", "os_error": 2}}});
+    let ended: ProcEnded = serde_json::from_value(ended).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    test.guardian
+        .sender()
+        .send_notification::<ProcEndedMethod>(&ended, utai_ipc::SendWait::Until(until))
+        .unwrap();
+    // The first status is the one from before core heard it, or already this one.
+    let failed = |status: EngineStatus| {
+        status.state == EngineState::Down
+            && status
+                .error
+                .is_some_and(|error| error.code == "PROC_START_FAILED")
+    };
+    while !failed(client.notice_until::<EngineStatusMethod>(until)) {}
+    let play = TransportCommand {
+        seq: 0,
+        op: TransportOp::Play,
+        frame: None,
+        r#loop: None,
+    };
+    let refused = client.call::<TransportCommandMethod>(&play).unwrap_err();
+    assert_eq!(refused.data.code, "PROC_START_FAILED");
     test.shutdown();
 }
 

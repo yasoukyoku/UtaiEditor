@@ -294,17 +294,19 @@ sets this count back.
 Each instance has a budget and a count of its own. A restart waits for no other
 start, and no first start waits for it; it has no `proc.readyTimeout`. Each start is
 a process of its own, with its own pid, start time and stdio file. Under `never`
-(the default) no instance is started again, and no line says so.
+(the default) no instance is started again. No line says so, but core hears why
+(ADR-0029 item 2).
 
 - `proc.restarting` (info): `role`, `instance`, `attempt` (the restarts in the
   window, this one included), `budgetRemaining` (those that are left in it; an
   instance that is never ready can stay off before they are used up) and `backoffMs`.
 - `proc.notRestarted`: `role`, `instance` and `reason`, only under `onFailure`.
-  `clean` is info; `unknown` is error; `spent` is error with the code
-  `PROC_RESTART_BUDGET_SPENT` and an `error` whose parameters are `component` (the
-  role), `restarts` and `minutes`; `neverReady` is error with the code
-  `PROC_NEVER_READY` and an `error` with `component` and `starts`. The first reason
-  that fits counts, in this order, so four quick failures are `spent`.
+  `clean` is info; the others are error, with a code and an `error`: `unknown` has
+  `PROC_NOT_ENDING` if the process was given up and otherwise `PROC_STAYS_OFF`, both
+  with the parameter `component` (the role); `spent` has `PROC_RESTART_BUDGET_SPENT`
+  with `component`, `restarts` and `minutes`; `neverReady` has `PROC_NEVER_READY`
+  with `component` and `starts`. The first reason that fits counts, in this order,
+  so four quick failures are `spent`.
 
 The loop ends when no child runs, none waits for its restart and none is left to
 start.
@@ -323,22 +325,30 @@ hears the last word about every other instance, in the order of the plan:
 `proc.started` of one whose process runs, `proc.restarting` of one that waits for
 its restart, the last `proc.ended` of one that stays off, and nothing of one whose
 first start has not come yet. It hears nothing about itself, and children of other
-roles hear nothing; the guardian keeps no link to them for it. `proc.ended` has the fields of its line except
-`processStartTime` and `longestSilenceMs`, and its `error` is there only when the
-instance stays off until UtaiEditor starts again: that of `proc.notRestarted`
-(`PROC_RESTART_BUDGET_SPENT` or `PROC_NEVER_READY`), and `PROC_NOT_ENDING` when
-the guardian gave the process up, under either value of `restart`. Any other end
-under `never`, a clean exit and the end of a waiter that failed carry none to
-core, although the line of the waiter has `PROC_CALL_FAILED`. A start that failed creates no process, so core hears only the
-`proc.restarting` that follows it; if the instance stays off after failed starts,
-core hears the last end of the instance again with the error, and of an instance
-whose process never ran it hears nothing more. Each message is sent without
-waiting. One that cannot be sent is one warning `session.notifyFailed`, with the
-role, instance, pid and `processStartTime` of the child that was to hear it,
-`method`, `about` (the role and instance that it is about), and `reason`
-(`noRoom` or `closed`), or `error` and its code. Such a message is not sent again:
-a core that missed the `proc.ended` with an `error` of audio hears it only when it
-becomes ready once more.
+roles hear nothing; the guardian keeps no link to them for it.
+
+`proc.ended` has the fields of its line except `processStartTime` and
+`longestSilenceMs`, and an `error` of its own, which is there whenever the instance
+stays off until UtaiEditor starts again, except after a clean exit. Under
+`onFailure` it is that of `proc.notRestarted`. Under `never` it is `PROC_NOT_ENDING`
+if the guardian gave the process up, `PROC_START_FAILED` (`role`, `call`,
+`os_error`) if the start failed, and `PROC_STAYS_OFF` after any other end. A child
+that is not connected cannot say goodbye, so its exit with code 0 is a silent exit
+and has `PROC_STAYS_OFF` too. The error that the line itself has, such as the
+`PROC_CALL_FAILED` of a waiter that failed, does not go to core.
+
+A start that failed has no `proc.ended` of its own. Under `onFailure` core hears the
+`proc.restarting` that follows it. If the instance stays off after it, core hears
+the last end of the instance again with the error, or, if no start of it succeeded,
+a `proc.ended` with `role`, `instance`, empty `lastLogLines` and the `error`, but no
+`pid`.
+
+Each message is sent without waiting. One that cannot be sent is one warning
+`session.notifyFailed`, with the role, instance, pid and `processStartTime` of the
+child that was to hear it, `method`, `about` (the role and instance that it is
+about), and `reason` (`noRoom` or `closed`), or `error` and its code. Such a message
+is not sent again: a core that missed the `proc.ended` with an `error` of audio
+hears it only when it becomes ready once more.
 
 When all planned children have ended, the guardian closes the dump server, the pipe
 server and then the job, which ends their descendants; it does not wait for their
@@ -623,7 +633,7 @@ the first file and the last three, and the retention of 30 days and 256 MiB are 
 | Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
 | Clean, silent, native and error classification from the code, `hang` from the end by the guardian; no `pythonError` yet | Crash drills and the first Python worker. |
 | `proc.notRestarted` only under `onFailure`, `clean` at info; a restart has no `proc.readyTimeout` | What core and the pages need of these lines. |
-| Core hears the last word about each instance at its readiness; no `error` after a clean exit, after a failed waiter, or under `never` unless the process was given up; nothing more about an instance whose process never ran | What core and the pages need of these messages (ADR-0013, the open question on how the UI learns that audio is restarting). |
+| Core hears the last word about each instance at its readiness; no `error` after a clean exit, and one after every other end or failed start after which the instance stays off; no `pid` if no start of it succeeded | What core and the pages need of these messages (ADR-0013, the open question on how the UI learns that audio is restarting). |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |

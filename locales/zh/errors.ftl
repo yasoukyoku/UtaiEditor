@@ -57,7 +57,7 @@ error-guardian-peer-refused = 一个不是由 UtaiEditor 启动、或没有正�
     .action = 无需操作。如果反复出现，请附上日志文件报告问题。
 
 error-proc-start-failed = 无法启动 UtaiEditor 的组成部分“{ $role }”（{ $call } 失败，系统错误 { $os_error }）。
-    .action = 请重新启动 UtaiEditor。如果反复出现，请检查安全软件是否拦截了 UtaiEditor，并附上日志文件报告问题。
+    .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。如果反复出现，请检查安全软件是否拦截了 UtaiEditor，并附上日志文件报告问题。
 
 error-proc-call-failed = UtaiEditor 无法管理它的组成部分（{ $call } 失败，系统错误 { $os_error }）。
     .action = 请保存工作并重新启动 UtaiEditor。如果反复出现，请附上日志文件报告问题。
@@ -70,6 +70,9 @@ error-proc-never-ready = UtaiEditor 的组成部分“{ $component }”连续 { 
 
 error-proc-not-ending = UtaiEditor 的组成部分“{ $component }”已停止响应，Windows 也无法结束它。现在它已停用。
     .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。如果再次出现，请重新启动 Windows。
+
+error-proc-stays-off = UtaiEditor 的组成部分“{ $component }”已停止运行，不会再自动启动。
+    .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。
 
 error-crash-channel-path-too-long = 数据文件夹的路径太长，UtaiEditor 的组成部分如果崩溃，将无法保存崩溃详情：{ $path } 有 { $bytes } 字节，而上限是 { $limit } 字节。
     .action = 您可以继续工作。如需保留崩溃详情用于报告，请关闭 UtaiEditor，把数据文件夹移到更短的路径，然后重新启动。如果数据文件夹在 UtaiEditor 的文件夹里，请移动 UtaiEditor 的整个文件夹。

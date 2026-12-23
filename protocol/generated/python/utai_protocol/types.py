@@ -106,7 +106,7 @@ class ProcStarted(TypedDict):
 class ProcEnded(TypedDict):
     role: Role
     instance: str
-    pid: int
+    pid: NotRequired[int]
     exitCode: NotRequired[str]
     exitCodeName: NotRequired[str]
     endClass: NotRequired[EndClass]

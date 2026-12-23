@@ -1,6 +1,6 @@
-# Protocol contract 0.10
+# Protocol contract 0.11
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 10.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 11.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -658,14 +658,18 @@ and one that the Task Manager ends are `errorExit` ([guardian.md](guardian.md)).
 
 `exitCode` and `exitCodeName` of `ProcEnded` are absent when the guardian could
 not read the exit code, and `stdioLogPath` when it does not know the file that
-holds the output of the process. `error` says why a process stays off until
+holds the output of the process. `pid` is absent when no start of the instance
+succeeded, so that there is no process to name; then only `role`, `instance`, empty
+`lastLogLines` and `error` are there. `error` says why an instance stays off until
 UtaiEditor starts again, in a text for the user: `PROC_RESTART_BUDGET_SPENT`
 (`component`, `restarts`, `minutes`) when its restarts within the window are
 used up, `PROC_NEVER_READY` (`component`, `starts`) when none of its last starts
-became ready, and `PROC_NOT_ENDING` (`component`) when it stopped responding and
-did not end after the guardian tried to end it. `component` names the part as the
-IPC codes do, for example `audio`. Without `error` the end alone does not say
-whether the process is started again; `proc.restarting` says that it is.
+became ready, `PROC_NOT_ENDING` (`component`) when it stopped responding and did not
+end after the guardian tried to end it, `PROC_START_FAILED` (`role`, `call`,
+`os_error`) when its only start failed, and `PROC_STAYS_OFF` (`component`) when its
+launch plan entry allows no restart or nobody knows how it ended. `component` names
+the part as the IPC codes do, for example `audio`. An end without `error` was a
+clean exit, or the instance is started again, which `proc.restarting` says.
 
 | `noDumpReason` | Meaning |
 | --- | --- |
@@ -800,9 +804,10 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   of the application do not; nothing restores the transport position, and a
   failed task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
   receive engine status alone until the current audio link sends a new state.
-  After a `proc.ended` of audio with an `error`, core lets go of a link to audio
-  that it still has and looks for none any more, reports the engine down with
-  that error and answers `transport.command` and `export.start` with it.
+  After a `proc.ended` of audio with an `error`, which under the plans of the
+  application comes with every end of audio but a clean exit, core lets go of a
+  link to audio that it still has and looks for none any more, reports the engine
+  down with that error and answers `transport.command` and `export.start` with it.
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,

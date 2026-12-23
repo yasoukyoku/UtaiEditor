@@ -53,8 +53,9 @@ const NOT_MEASURED: [&str; 4] = [
 /// `lastLogLines`, each at most 8 KiB with the time at which the guardian read it and a space in front (30 bytes), and
 /// its prefix, both marks, quotes and comma (29 bytes). Text that is no UTF-8 or that JSON escapes can exceed it.
 const PROC_ENDED_BASE: u64 = 2048 + 20 * (8 * 1024 + utai_log::TIMESTAMP_BYTES as u64 + 1 + 29);
-/// Room for a coded error: while audio stays off, core refuses a play or an export with the error of its end, up to 349
-/// bytes with PROC_RESTART_BUDGET_SPENT. Only a client of core gets that answer, and no run has measured it.
+/// Room for a coded error: while audio stays off, core refuses a play or an export with the error of its end, for example
+/// 437 bytes with a PROC_START_FAILED whose cleanup failed too. Only a client of core gets that answer, and no run has
+/// measured it.
 pub const REFUSAL_BASE: u64 = 704;
 /// What a client asks of core that needs audio.
 const REFUSABLE: [&str; 2] = ["transport.command", "export.start"];

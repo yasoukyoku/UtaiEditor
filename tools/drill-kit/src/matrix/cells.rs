@@ -246,6 +246,7 @@ impl Cell {
             about,
             guardian: said.to_vec(),
             core: core.map(<[_]>::to_vec),
+            off: None,
             loads,
         };
         match self.act {
@@ -267,7 +268,10 @@ impl Cell {
             }],
             Act::AudioEnded => vec![Expected {
                 captures: product,
-                news: Some(news(AUDIO, &ONCE, Some(&ONCE), 0)),
+                news: Some(News {
+                    off: Some("PROC_STAYS_OFF"),
+                    ..news(AUDIO, &ONCE, Some(&ONCE), 0)
+                }),
                 ..start(vec![(AUDIO, self.end), (CORE, self.end), (TIMER, self.end)])
             }],
             // Core and the timer do not end before the guardian, and the kit ends the guardian.

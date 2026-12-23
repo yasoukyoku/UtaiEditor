@@ -54,16 +54,19 @@ pub struct News {
     pub guardian: Vec<&'static str>,
     /// Without core in the cell, nothing.
     pub core: Option<Vec<&'static str>>,
+    /// The code with which core hears that the instance stays off. Without one, core hears no code.
+    pub off: Option<&'static str>,
     /// How many processes of audio load the project that the cell makes.
     pub loads: usize,
 }
 
-/// An event of `TOLD` in a log, and the instance that it is about.
+/// An event of `TOLD` in a log, the instance that it is about, and the code of its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
     pub log: String,
     pub event: String,
     pub about: String,
+    pub code: Option<String>,
 }
 
 /// A process of the start. Times are those of the kit's clock in milliseconds since 1970, in UTC.
@@ -689,11 +692,23 @@ fn told(news: &News, evidence: &Evidence) -> Outcome {
                 "core heard {heard:?} about {about}, expected {wanted:?}"
             )));
         }
-        let heard = if heard.is_empty() {
+        let told = evidence.told.iter();
+        let told = told.filter(|told| told.log == CORE && told.about == about);
+        let codes: Vec<_> = told.filter_map(|told| told.code.as_deref()).collect();
+        if codes != Vec::from_iter(news.off) {
+            return Err(Finding(format!(
+                "core heard the codes {codes:?} about {about}, expected {:?}",
+                news.off
+            )));
+        }
+        let mut heard = if heard.is_empty() {
             "nothing".into()
         } else {
             heard.join(", ")
         };
+        if let Some(code) = news.off {
+            heard.push_str(&format!(" with {code}"));
+        }
         seen.push_str(&format!("; core heard {heard}"));
     }
     let loads = evidence.loads.len();

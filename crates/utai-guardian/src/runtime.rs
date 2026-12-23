@@ -556,6 +556,10 @@ fn supervise(
     let plan_len = plan.len();
     let mut instances = Instances::new(plan_len);
     instances.window = hooks.restart_window;
+    let names = plan
+        .iter()
+        .map(|(entry, _)| (entry.role.clone(), entry.instance.clone()));
+    let news = News::new(names);
     let supervision = Supervision {
         options,
         shared,
@@ -564,7 +568,7 @@ fn supervise(
         crashes: &crashes,
         outside,
         instances,
-        news: News::new(plan_len),
+        news,
         plan,
         children: Vec::new(),
         error_modes: Keeper::default(),
@@ -1085,14 +1089,23 @@ impl Supervision<'_> {
             self.shared.forget(&record);
         }
         self.shared.log(Level::Error,"proc.startFailed","The child could not be started.",json!({"role":entry.role,"instance":entry.instance,"call":error.call,"os_error":error.os_error,"detail":error.to_string()}),Some(ErrorCode::ProcStartFailed.as_str()));
-        let next = self.decide(place, entry, &restart::End::StartFailed, false);
+        let own = start_error(entry, error);
+        let next = self.decide(place, entry, &restart::End::StartFailed, false, Some(own));
         let said = self.news.ended(place, None, next);
         self.tell(place, &said);
     }
 
     /// Decides whether an instance that ended or could not start is started again, and says so. `ready`: whether it was
-    /// ready before that. Returns what core hears of it.
-    fn decide(&mut self, place: usize, entry: &Entry, end: &restart::End, ready: bool) -> Next {
+    /// ready before that. `own`: what this end or failed start is to the user, if that says more than that the instance
+    /// stays off. Returns what core hears of it.
+    fn decide(
+        &mut self,
+        place: usize,
+        entry: &Entry,
+        end: &restart::End,
+        ready: bool,
+        own: Option<ErrorObject>,
+    ) -> Next {
         let decision = self
             .instances
             .ended(place, entry.restart, end, ready, self.begun.elapsed());
@@ -1119,12 +1132,13 @@ impl Supervision<'_> {
                 })
             }
             Decision::Stay(why) => {
+                let off = || own.unwrap_or_else(|| stays_off_error(entry));
                 let (level, error) = match why {
-                    // Under `never` no line says that it stays off.
-                    Why::Policy => return Next::Stay(None),
+                    // Under `never` no line says that it stays off. Core hears it, unless it exited cleanly.
+                    Why::Policy => return Next::Stay((!end.is_clean()).then(off)),
                     Why::Spent => (Level::Error, Some(spent_error(entry))),
                     Why::NeverReady => (Level::Error, Some(never_ready_error(entry))),
-                    Why::Unknown => (Level::Error, None),
+                    Why::Unknown => (Level::Error, Some(off())),
                     Why::Clean => (Level::Info, None),
                 };
                 fields["reason"] = why.name().into();
@@ -1269,11 +1283,9 @@ impl Supervision<'_> {
             Some(code) => restart::End::Exited { code, done },
             None => restart::End::Unknown,
         };
-        let next = match self.decide(place, &record.entry, &end, ready) {
-            // It stays off because it did not go, whatever its plan entry says.
-            Next::Stay(None) if given_up => Next::Stay(Some(not_ending_error(&record))),
-            next => next,
-        };
+        // One that did not go stays off for that reason, whatever its plan entry says.
+        let own = given_up.then(|| not_ending_error(&record));
+        let next = self.decide(place, &record.entry, &end, ready, own);
         let said = self.news.ended(place, ended, next);
         self.tell(place, &said);
     }
@@ -1286,6 +1298,19 @@ fn not_ending_error(record: &Record) -> ErrorObject {
         json!({"component": record.entry.role}),
         "The process did not end in time after the guardian tried to end it.",
     )
+}
+
+/// What a start that failed is to the user.
+fn start_error(entry: &Entry, failed: &utai_supervise::Error) -> ErrorObject {
+    let params = json!({"role": entry.role, "call": failed.call, "os_error": failed.os_error});
+    error(ErrorCode::ProcStartFailed, params, failed.to_string())
+}
+
+/// What an instance that is not started again is to the user when nothing says more.
+fn stays_off_error(entry: &Entry) -> ErrorObject {
+    let params = json!({"component": entry.role});
+    let detail = "The child ended other than cleanly and is not started again.";
+    error(ErrorCode::ProcStaysOff, params, detail)
 }
 
 /// What an instance whose restarts are used up is to the user.
@@ -1589,8 +1614,13 @@ mod tests {
                     &waits
                 };
                 // The broken one would become ready only through its link, which it never makes.
-                let connects = instance == "broken";
-                let entry = json!({"role": "test", "instance": instance, "exe": exe, "args": args, "connects": connects});
+                // It stays off although it may be started again.
+                let (connects, restart) = match instance {
+                    "broken" => (true, "onFailure"),
+                    _ => (false, "never"),
+                };
+                let entry = json!({"role": "test", "instance": instance, "exe": exe, "args": args, "connects": connects,
+                    "restart": restart});
                 (serde_json::from_value(entry).unwrap(), exe.clone())
             })
             .into();
@@ -1629,6 +1659,14 @@ mod tests {
         assert_eq!(broken["f"].get("exitCode"), None);
         // It crashed, and still an end without a code has no class.
         assert_eq!(broken["f"].get("endClass"), None);
+        // What stays off is the user's concern, the call that failed is not.
+        let stays = until("nothing says that it stays off", || {
+            about("proc.notRestarted", "broken")
+        });
+        assert_eq!(stays["lvl"], "error");
+        assert_eq!(stays["code"], "PROC_STAYS_OFF");
+        assert_eq!(stays["f"]["reason"], "unknown");
+        assert_eq!(stays["f"]["error"]["params"], json!({"component": "test"}));
         let started = std::mem::take(&mut *STARTED.lock().unwrap());
         assert_eq!(started.len(), 4);
         let unwatched = ["refused", "broken"];
@@ -2041,6 +2079,7 @@ mod tests {
         }
         let stays = child.until("proc.notRestarted");
         assert_eq!(stays["reason"], "unknown");
+        assert_eq!(stays["error"]["code"], "PROC_NOT_ENDING");
         // The loop has ended without its end. The end of the job was the last that could end it.
         until("the loop goes on", || {
             child.supervising.is_finished().then_some(())
@@ -2645,7 +2684,7 @@ mod tests {
     }
 
     #[test]
-    fn core_hears_that_a_child_given_up_under_never_stays_off() {
+    fn core_hears_why_a_child_that_ended_without_an_exit_code_stays_off_under_never() {
         static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
         let (folder, run, shared) = shared(LOG_ROTATION_BYTES);
         fs::create_dir(folder.join("logs")).unwrap();
@@ -2663,23 +2702,31 @@ mod tests {
         assert!(exe.is_file(), "run cargo build -p utai-test-child");
         let core = json!({"role": "core", "instance": "core", "exe": exe,
             "args": ["connect", "--commands", commands], "connects": true, "heartbeatTimeoutMs": 3000});
-        // Under `never`, the default.
+        // The other two under `never`, the default.
         let audio = json!({"role": "audio", "instance": "audio", "exe": exe, "args": ["connect"],
             "connects": true, "heartbeatTimeoutMs": 3000});
-        let plan = vec![
-            (serde_json::from_value(core).unwrap(), exe.clone()),
-            (serde_json::from_value(audio).unwrap(), exe.clone()),
-        ];
+        let unseen = json!({"role": "test", "instance": "unseen", "exe": exe, "args": ["connect"],
+            "connects": true});
+        let plan = [core, audio, unseen]
+            .map(|entry| (serde_json::from_value(entry).unwrap(), exe.clone()))
+            .into();
         let hooks = Hooks {
             write_dump: no_hang_dumps(),
             // Audio is stuck in its crash, and does not go when it is ended.
             end_hung: |_| Ok(()),
             not_ending: Duration::from_secs(1),
             start_waiter: |child, record, shared| {
-                if record.entry.role.0 == "audio" {
-                    no_dump(record, &crashed(record));
-                }
                 STARTED.lock().unwrap().push(record.clone());
+                match record.entry.instance.as_str() {
+                    "audio" => no_dump(record, &crashed(record)),
+                    // Its waiter fails, so nobody sees its end.
+                    "unseen" => {
+                        let wait =
+                            |_: &Child, _: &Arc<Record>, _: &Shared| panic!("the test panicked");
+                        return start_waiter_with(wait, child, record, shared);
+                    }
+                    _ => {}
+                }
                 start_waiter(child, record, shared)
             },
             ..Hooks::default()
@@ -2704,14 +2751,22 @@ mod tests {
             let text: String = outputs
                 .map(|path| fs::read_to_string(path).unwrap_or_default())
                 .collect();
-            let mut lines = text
+            let ends = text
                 .lines()
-                .filter(|line| line.contains("heard proc.ended"));
-            lines.next().map(str::to_owned)
+                .filter_map(|line| line.split_once("heard proc.ended "));
+            let ends: Vec<Value> = ends
+                .filter_map(|(_, end)| serde_json::from_str(end).ok())
+                .collect();
+            (ends.len() == 2).then_some(ends)
         };
-        let line = until("core heard no end of audio", heard);
-        assert!(line.contains("\"PROC_NOT_ENDING\""), "{line}");
-        assert!(line.contains("\"instance\":\"audio\""), "{line}");
+        let ends = until("core did not hear both ends", heard);
+        let codes = ["audio", "unseen"].map(|instance| {
+            let end = ends.iter().find(|end| end["instance"] == instance);
+            let end = end.unwrap();
+            assert_eq!(end.get("exitCode"), None, "{end}");
+            end["error"]["code"].clone()
+        });
+        assert_eq!(codes, ["PROC_NOT_ENDING", "PROC_STAYS_OFF"]);
         let mut file = fs::OpenOptions::new().append(true).open(&commands).unwrap();
         io::Write::write_all(&mut file, b"done\n").unwrap();
         until("the loop goes on", || {

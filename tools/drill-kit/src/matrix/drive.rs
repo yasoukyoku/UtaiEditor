@@ -792,7 +792,7 @@ fn started_child(program: &Program, line: &Line, begin: Begin) -> Process {
         ..Process::default()
     }
 }
-/// The events of `TOLD` in the lines of a log, with the instance that each is about.
+/// The events of `TOLD` in the lines of a log, with the instance that each is about and its code.
 fn told_in(log: &str, lines: &[Line]) -> Vec<Told> {
     let told = lines.iter().filter_map(|line| {
         let event = line.value["evt"].as_str()?;
@@ -801,6 +801,7 @@ fn told_in(log: &str, lines: &[Line]) -> Vec<Told> {
             log: log.into(),
             event: event.into(),
             about: about.into(),
+            code: line.value["code"].as_str().map(Into::into),
         })
     });
     told.collect()

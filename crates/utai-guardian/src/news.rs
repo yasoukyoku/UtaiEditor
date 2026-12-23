@@ -55,23 +55,38 @@ impl Message {
 pub enum Next {
     /// The instance is started again.
     Again(ProcRestarting),
-    /// It stays off until UtaiEditor starts again. The error tells the user why, where the contract has one for it: its
-    /// restarts are used up, none of its last starts became ready, or it did not end after the guardian tried to end it.
+    /// It stays off until UtaiEditor starts again. The error tells the user why; after a clean exit there is none.
     Stay(Option<ErrorObject>),
 }
 
 /// The last word about every instance of the plan, by its place in it.
 pub struct News {
     last: Vec<Option<Message>>,
-    /// The last end of each instance, without an error.
-    ended: Vec<Option<ProcEnded>>,
+    /// The last end of each instance, without an error. Before the first one it names no process.
+    ended: Vec<ProcEnded>,
 }
 
 impl News {
-    pub fn new(count: usize) -> Self {
+    /// `instances`: the role and the name of each one, in the order of the plan.
+    pub fn new(instances: impl IntoIterator<Item = (Role, String)>) -> Self {
+        let no_process = |(role, instance)| ProcEnded {
+            role,
+            instance,
+            pid: None,
+            exit_code: None,
+            exit_code_name: None,
+            end_class: None,
+            dump_path: None,
+            no_dump_reason: None,
+            stdio_log_path: None,
+            last_log_lines: Vec::new(),
+            task_id: None,
+            error: None,
+        };
+        let ended: Vec<_> = instances.into_iter().map(no_process).collect();
         Self {
-            last: vec![None; count],
-            ended: vec![None; count],
+            last: vec![None; ended.len()],
+            ended,
         }
     }
 
@@ -83,30 +98,27 @@ impl News {
     }
 
     /// A process of the instance has ended (`ended`), or a start of it failed (`None`); `next` is what comes of it. The
-    /// end carries the error of `next` and no other. A failed start creates no process, and `proc.ended` is about one: if
-    /// the instance stays off after it, the last end of the instance is said again with the error, and without such an end
-    /// nothing is said.
+    /// end carries the error of `next` and no other. A failed start has no end of its own: if the instance stays off after
+    /// it, the last end of the instance is said again with the error, or, if none of its starts succeeded, an end that names
+    /// no process.
     pub fn ended(&mut self, place: usize, ended: Option<ProcEnded>, next: Next) -> Vec<Message> {
         let fresh = ended.is_some();
         if let Some(mut ended) = ended {
             ended.error = None;
-            self.ended[place] = Some(ended);
+            self.ended[place] = ended;
         }
+        let mut last = self.ended[place].clone();
         let mut messages = Vec::new();
-        let last = self.ended[place].as_ref();
         match next {
             Next::Again(restarting) => {
-                if let Some(ended) = last.filter(|_| fresh) {
-                    messages.push(Message::Ended(Box::new(ended.clone())));
+                if fresh {
+                    messages.push(Message::Ended(Box::new(last)));
                 }
                 messages.push(Message::Restarting(restarting));
             }
             Next::Stay(error) => {
-                if let Some(ended) = last {
-                    let mut ended = ended.clone();
-                    ended.error = error;
-                    messages.push(Message::Ended(Box::new(ended)));
-                }
+                last.error = error;
+                messages.push(Message::Ended(Box::new(last)));
             }
         }
         self.last[place] = messages.last().cloned();
@@ -133,6 +145,11 @@ mod tests {
     const AUDIO: usize = 0;
     const CORE: usize = 1;
     const SHELL: usize = 2;
+
+    /// Audio, core and a shell, none of which has started yet.
+    fn news() -> News {
+        News::new(["audio", "core", "shell"].map(|name| (Role(name.into()), name.into())))
+    }
 
     fn started(pid: u32) -> ProcStarted {
         ProcStarted {
@@ -176,7 +193,7 @@ mod tests {
 
     #[test]
     fn a_start_and_an_end_that_starts_again_are_said_as_they_come_and_the_last_one_stays() {
-        let mut news = News::new(3);
+        let mut news = news();
         assert_eq!(news.state(CORE), []);
         assert_eq!(
             news.started(AUDIO, started(10)),
@@ -197,7 +214,7 @@ mod tests {
     #[test]
     fn audio_that_used_up_its_restarts_while_core_was_down_is_that_end_with_its_error_when_core_is_ready()
      {
-        let mut news = News::new(3);
+        let mut news = news();
         news.started(
             SHELL,
             ProcStarted {
@@ -224,7 +241,7 @@ mod tests {
 
     #[test]
     fn an_end_carries_the_error_of_what_comes_of_it_and_no_other() {
-        let mut news = News::new(2);
+        let mut news = news();
         let not_ending = error("PROC_NOT_ENDING");
         // A process that was given up.
         let mut given_up = ended(10);
@@ -238,23 +255,39 @@ mod tests {
         // A waiter that failed: the log has the error of the call, which says nothing to the user about the instance.
         let mut failed = ended(11);
         failed.error = Some(error("PROC_CALL_FAILED"));
-        let said = news.ended(AUDIO, Some(failed), Next::Stay(None));
-        assert_eq!(said, [Message::Ended(Box::new(ended(11)))]);
+        let stays_off = error("PROC_STAYS_OFF");
+        let next = Next::Stay(Some(stays_off.clone()));
+        let said = news.ended(AUDIO, Some(failed), next);
+        assert_eq!(said, [with_error(ended(11), &stays_off)]);
         assert_eq!(news.state(CORE), said);
+        // A clean exit has none.
+        let said = news.ended(AUDIO, Some(given_up.clone()), Next::Stay(None));
+        assert_eq!(said, [Message::Ended(Box::new(ended(10)))]);
         // Before a restart the end has none either.
         let said = news.ended(AUDIO, Some(given_up), Next::Again(restarting(1)));
         assert_eq!(said[0], Message::Ended(Box::new(ended(10))));
     }
 
     #[test]
-    fn a_first_start_that_failed_and_is_not_started_again_says_nothing() {
-        let mut news = News::new(2);
-        assert_eq!(news.ended(AUDIO, None, Next::Stay(None)), []);
-        assert_eq!(news.state(CORE), []);
-        // Under onFailure the restarts of a program that never starts are said, and then nothing can name a process.
-        news.ended(AUDIO, None, Next::Again(restarting(1)));
-        let spent = Next::Stay(Some(error("PROC_RESTART_BUDGET_SPENT")));
-        assert_eq!(news.ended(AUDIO, None, spent), []);
-        assert_eq!(news.state(CORE), []);
+    fn an_instance_of_which_no_process_ever_ran_stays_off_with_an_end_that_names_none() {
+        let of = |error: &ErrorObject| {
+            let ended =
+                json!({"role": "audio", "instance": "audio", "lastLogLines": [], "error": error});
+            Message::Ended(serde_json::from_value(ended).unwrap())
+        };
+        // Its only start failed.
+        let mut never = news();
+        let failed = error("PROC_START_FAILED");
+        let said = never.ended(AUDIO, None, Next::Stay(Some(failed.clone())));
+        assert_eq!(said, [of(&failed)]);
+        assert_eq!(never.state(CORE), said);
+        // Under onFailure the restarts of a program that never starts are said first.
+        let mut again = news();
+        let said = again.ended(AUDIO, None, Next::Again(restarting(1)));
+        assert_eq!(said, [Message::Restarting(restarting(1))]);
+        let spent = error("PROC_RESTART_BUDGET_SPENT");
+        let said = again.ended(AUDIO, None, Next::Stay(Some(spent.clone())));
+        assert_eq!(said, [of(&spent)]);
+        assert_eq!(again.state(CORE), said);
     }
 }

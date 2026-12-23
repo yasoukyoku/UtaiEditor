@@ -43,6 +43,70 @@ fn on_failure(mut entry: Value) -> Value {
     entry
 }
 
+/// Under `never`, the default of a plan entry, nothing in the log says that a child stays off, but core hears why.
+#[test]
+fn core_hears_why_a_child_under_never_stays_off_also_when_no_process_of_it_ever_ran() {
+    let test = Test::new(60);
+    let mut core = entry("core", &["connect"], true);
+    core["role"] = "core".into();
+    let missing = |instance| {
+        let mut entry = entry(instance, &[], false);
+        entry["exe"] = "absent-program.exe".into();
+        entry
+    };
+    let children = vec![
+        // Its start fails before core can hear anything.
+        missing("early"),
+        core,
+        missing("late"),
+        entry("fails", &["exitCode", "1"], false),
+        entry("clean", &["connect", "--done-after-ms", "0"], true),
+    ];
+    let app = App::start(&test, children, false);
+    let ends = |output: &str| -> Vec<Value> {
+        let heard = heard(output).into_iter();
+        heard
+            .filter(|(method, _)| method == "proc.ended")
+            .map(|(_, params)| params)
+            .collect()
+    };
+    let output = app.output_until(&test, "core", |output| ends(output).len() == 4);
+    let ends = ends(&output);
+    let lines = app.logs();
+    let end_of = |instance: &str| {
+        let mut of = ends.iter().filter(|params| params["instance"] == instance);
+        let end = of.next().unwrap().clone();
+        assert_eq!(of.next(), None, "{instance}");
+        end
+    };
+    for instance in ["early", "late"] {
+        let mut end = end_of(instance);
+        let error = end.as_object_mut().unwrap().remove("error").unwrap();
+        assert_eq!(error["code"], "PROC_START_FAILED");
+        let failed = &about(&lines, "proc.startFailed", instance)[0];
+        for (name, value) in error["params"].as_object().unwrap() {
+            assert_eq!(*value, failed[name], "{name}");
+        }
+        // Nothing names a process or says how it ended.
+        let nothing = json!({"role": "test", "instance": instance, "lastLogLines": []});
+        assert_eq!(end, nothing);
+    }
+    let fails = end_of("fails");
+    assert_eq!(
+        fails["pid"],
+        about(&lines, "proc.started", "fails")[0]["pid"]
+    );
+    assert_eq!(fails["endClass"], "errorExit");
+    assert_eq!(fails["error"]["code"], "PROC_STAYS_OFF");
+    assert_eq!(fails["error"]["params"], json!({"component": "test"}));
+    let clean = end_of("clean");
+    assert_eq!(clean["endClass"], "cleanExit");
+    assert_eq!(clean.get("error"), None);
+    let said = lines.iter().any(|line| line["evt"] == "proc.notRestarted");
+    assert!(!said);
+    app.cleanup();
+}
+
 #[test]
 fn core_hears_what_becomes_of_the_others_and_their_state_when_it_is_ready_again() {
     let test = Test::new(120);
