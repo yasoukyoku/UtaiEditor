@@ -135,7 +135,7 @@ fn a_setting_is_there_after_a_restart_of_core() {
     second.shutdown();
 }
 
-/// Numbers above all: read as a double and written again, about three in ten doubles of full precision would change.
+/// Numbers above all: read as a double and written again, a number keeps its value but not its text.
 #[test]
 fn what_a_request_does_not_change_keeps_every_byte() {
     let test = Fixture::new(false, None);

@@ -451,6 +451,29 @@ fn encode_writes_the_bytes_of_the_round_trip_and_refuses_what_it_refused() {
     assert!(written > 400 && refused > 15, "{written} {refused}");
 }
 
+/// The first number is one that serde_json reads as its neighbour when its feature float_roundtrip is off.
+#[test]
+fn a_double_arrives_as_the_one_that_was_sent() {
+    let numbers = [3.2798866426639313e-9].into_iter().chain(floats(1000, 17));
+    for x in numbers {
+        for sent in [
+            Envelope::Request {
+                id: Id::Number(1),
+                method: SETTINGS_SET.into(),
+                params: json!({"key":"k","value":x}),
+            },
+            Envelope::Response {
+                id: Id::Number(1),
+                result: json!({"values":{"k":x}}),
+            },
+        ] {
+            let body = envelope::encode(&sent, "test").unwrap();
+            let arrived = envelope::decode(&body, Some(SETTINGS_GET), "test").unwrap();
+            assert_eq!(arrived.envelope, sent);
+        }
+    }
+}
+
 fn heartbeat_params() -> Value {
     json!({"seq":1,"sentQpc":2,"busy":{"reason":"x".repeat(1_000_000),"untilQpc":3}})
 }
