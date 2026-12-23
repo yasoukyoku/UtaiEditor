@@ -162,8 +162,12 @@ python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNT
 opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). Only that choice and what the page
 says about the settings are translated; the rest of the page is English. `WORK/log-page` gives the log test page
 (`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start
-([logs.md](logs.md#reading)); it is English. `WORK/clock-page` gives the [clock test page](#the-clock-test-page). Then start
-everything with
+([logs.md](logs.md#reading)); it is English. `WORK/clock-page` gives the [clock test page](#the-clock-test-page).
+`WORK/lyric-page` gives the lyric test page (`ui/test-pages/lyric`), one field for lyrics typed with an input method. It
+counts the compositions, the commits and the keys that the input method took. Enter commits the text as the name of a
+track that the page makes, so core's line `core.docCommitted` shows each commit: `clientSeq` is the number of the attempt
+x 100 + the number of the commit in it, from 1. Escape empties the field and starts the next attempt. The page is English
+too. Then start everything with
 `ROOT/UtaiEditor.exe --plan ROOT/app/<version>/plan.json`; the logs go to `ROOT/logs/`. Closing the window ends only the
 shell so far: the guardian, core and audio stay until the guardian is ended, which ends them too. The shell can also be
 started alone, as `ROOT/app/<version>/utai-ui.exe` with the variables above. Start the root once through the guardian

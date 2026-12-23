@@ -17,5 +17,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["tests/bridge", "tests/clock", "tests/slice", "tests/tripwire"]
+  "include": ["tests/bridge", "tests/clock", "tests/lyric", "tests/slice", "tests/tripwire"]
 }

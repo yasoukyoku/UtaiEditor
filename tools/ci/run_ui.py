@@ -3,9 +3,9 @@
 The script copies the tracked files of ui/, and the files of the rest of the repository that the UI checks read,
 into WORK/tree; installs the locked packages there with lifecycle scripts disabled; and then runs ESLint, Stylelint
 (the UI style sheets and the design kit), the type check, the production build into WORK/dist (its last step scans
-the whole output for media, rule 10), the CSP check of the built pages, the builds of the slice, log and clock test
-pages into WORK/slice-page, WORK/log-page and WORK/clock-page with their CSP checks, the lint controls, the tripwire
-tests, the bridge tests and the tests of the slice and clock test pages.
+the whole output for media, rule 10), the CSP check of the built pages, the builds of the slice, log, clock and lyric
+test pages into WORK/slice-page, WORK/log-page, WORK/clock-page and WORK/lyric-page with their CSP checks, the lint
+controls, the tripwire tests, the bridge tests and the tests of the slice, clock and lyric test pages.
 Every step runs even when an earlier one fails, so one run lists every problem; only a failed install stops it. A step
 that does not end within its time limit is ended with all its processes and counts as failed.
 
@@ -210,8 +210,9 @@ def main():
     slice_page = work / 'slice-page'
     log_page = work / 'log-page'
     clock_page = work / 'clock-page'
+    lyric_page = work / 'lyric-page'
     controls = work / 'controls'
-    for folder in (dist, slice_page, log_page, clock_page, controls):
+    for folder in (dist, slice_page, log_page, clock_page, lyric_page, controls):
         clear(folder)
     # Each step passes only on exit status 0, and the steps whose tools can exit 0 without checking anything (a test
     # runner that finds no test file, a controls run that loads no case) must also print what they checked. ESLint,
@@ -226,7 +227,8 @@ def main():
         return [sys.executable, '-I', '-B', csp_check, '--root', str(root), '--tree', str(tree)]
 
     csp_seen = (r'^ui-csp: checked [1-9]\d* pages in the build output$',)
-    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page, 'UI_CLOCK_CSP': clock_page}
+    outputs = {'UI_DIST_CSP': dist, 'UI_SLICE_CSP': slice_page, 'UI_LOG_CSP': log_page, 'UI_CLOCK_CSP': clock_page,
+               'UI_LYRIC_CSP': lyric_page}
 
     def test_page(name, out):
         # A test page takes the place of the UI's pages in a test, so it is built like them, as its own root.
@@ -245,12 +247,15 @@ def main():
         ('UI_LOG_CSP', 'CSP of the log test page', csp(log_page), csp_seen),
         ('UI_CLOCK_BUILD', 'build of the clock test page', test_page('clock', clock_page), (r'built in ',)),
         ('UI_CLOCK_CSP', 'CSP of the clock test page', csp(clock_page), csp_seen),
+        ('UI_LYRIC_BUILD', 'build of the lyric test page', test_page('lyric', lyric_page), (r'built in ',)),
+        ('UI_LYRIC_CSP', 'CSP of the lyric test page', csp(lyric_page), csp_seen),
         ('UI_LINT_CONTROLS', 'lint controls', [node, 'scripts/check-lint-controls.js', '--scratch', str(controls)],
          (r'^lint controls: [1-9]\d* cases, 0 failed$',)),
         ('UI_TRIPWIRE_TESTS', 'tripwire tests', [npm, 'run', 'test:tripwire'], NODE_TESTS),
         ('UI_BRIDGE_TESTS', 'bridge tests', [npm, 'run', 'test:bridge'], NODE_TESTS),
         ('UI_SLICE_TESTS', 'tests of the slice test page', [npm, 'run', 'test:slice'], NODE_TESTS),
         ('UI_CLOCK_TESTS', 'tests of the clock test page', [npm, 'run', 'test:clock'], NODE_TESTS),
+        ('UI_LYRIC_TESTS', 'tests of the lyric test page', [npm, 'run', 'test:lyric'], NODE_TESTS),
     ]
     for code, label, command, expected in steps:
         if code in outputs and not outputs[code].is_dir():
