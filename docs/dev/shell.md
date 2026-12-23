@@ -15,7 +15,7 @@ document state. It is a client of core's pipe (see "Core" below) and of the guar
 | `pages.rs` | Serves the UI's files under `http://utai-ui.localhost`; decides which addresses a window may show |
 | `hop.rs` | Takes the numbered batches of a page, answers malformed messages, holds the lists of methods that go to core and come from it, and sends a page's message to core as its generated type |
 | `views.rs` | Opens, closes and remakes the windows, and holds the shell's state |
-| `retry.rs` | Tries the first start of the web engine again when WebView2 gave it up |
+| `retry.rs` | Tries the first start of the web engine again when WebView2 gave it up or another engine holds the data folder |
 | `wire.rs` | Sets up the engine for one window and handles its events: navigation, sound, failed processes |
 | `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
@@ -97,7 +97,21 @@ makes the environment or the view of the window. On a slow disk that is no fault
 in memory. So the shell tries again, with a new environment each time, until the window opens or the shell is ended from
 outside; the heartbeats go on meanwhile. Each try that WebView2 gave up is a `shell.engineSlow` with its number
 (`attempt`), its time (`tookMs`) and the `error`, and has the time since the first line as well. The `engine` of
-`window.opened` is the number of the try that opened it. Any other error ends the shell at once.
+`window.opened` is the number of the try that opened it.
+
+`0x800700AA` (`ERROR_BUSY`) comes within a second: two browser processes have ended before they answered. They do so while
+another engine holds the data folder, mostly that of the last run, which holds it for some seconds after the end of the
+program. The shell then tries again in the same way, with a `shell.engineBusy` for each try and a pause before the next
+one: 200 ms, then twice as long each time, up to 1 s. `dataFolderHeld` says whether an engine holds the folder: it has
+`EBWebView/lockfile` open as long as it runs. Such tries have two limits in a start, and at each the shell exits with `1`:
+
+- The 61st with the folder held, more than a minute after the first. An engine that ends has let the folder go long
+  before, so this one runs on. The `error` says that another web engine holds the data folder.
+- The fourth with the folder free. The processes end for another reason then, and that is not one that passes.
+
+Any other error ends the shell at once. So it is with a second start of the program on the same desktop while the first
+one runs: WebView2 answers `0x8000FFFF`. On another desktop it answers `0x800700AA` as long as the first one runs (both
+measured on 158).
 
 Nothing of a failed try stays. Its window is hidden and goes with it, and an answer that WebView2 gives after that opens
 nothing. The shell also ends the browser processes that it has started, because WebView2 leaves them behind: one that
@@ -144,7 +158,8 @@ thread beside the two of its connection: a timer of the main thread, which owns 
 - `shell.ready` says once in the life of the process that the main window is on the screen, at `window.shown`.
 - `shell.pinCheck` and `shell.rendererGone` tell what the lines of the same names say. `shell.refused` comes right before
   an exit with one of the two codes of a refusal.
-- `session.done` is the goodbye, when the main window was closed or the user logs off. An exit with `1` has none.
+- `session.done` is the goodbye, when the main window was closed or the user logs off. An exit with `1` has none, and
+  neither has a logoff before the main window is made, because Tauri's last event does not come then.
 - Before the process ends, whatever the reason, the shell waits until all of this is on the wire, but at most 1 s, so
   that neither a page that hangs nor a guardian that reads nothing keeps it alive.
 - When the link breaks, the shell exits with `1`: nobody would look after it any more.

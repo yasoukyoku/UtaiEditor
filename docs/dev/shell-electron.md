@@ -134,8 +134,8 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.engineMade`, `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Fifteen of shell A's events do
-  not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `shell.engineSlow`,
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Sixteen of shell A's events do
+  not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `shell.engineSlow`, `shell.engineBusy`,
   `shell.engineNotEnded`, `page.batchesLost`, `relay.missing`, `relay.reentered`, `core.linkNotStarted`,
   `window.notClosed`, `crash.capture`, `crash.channelFailed`, `crash.panicDump`, `page.notLoaded` and
   `page.fileNotRead`. Electron itself closes a window whose page calls `window.close()`. It also sets no limit to the
