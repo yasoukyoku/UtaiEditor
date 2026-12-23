@@ -29,6 +29,7 @@ def jobs(root, notices_out, revision, history_range=None):
         ('privacy', ['check_privacy.py'] + (['--range', history_range] if history_range else [])),
         ('fluent', ['check_fluent.py']),
         ('error-codes', ['gen_error_codes.py', '--check']),
+        ('report-texts', ['gen_report_texts.py', '--check']),
         ('protocol', ['gen_protocol.py', '--check']),
         ('protocol-candidates', ['gen_protocol.py', '--list-candidates']),
         ('ui-tokens', ['gen_ui_tokens.py', '--check']),
