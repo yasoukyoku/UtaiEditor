@@ -131,6 +131,7 @@ test("each thing that can become of the file has words of its own, which name th
     [{ reason: "damaged", path, keptAs, detail: "d" }, "document-damaged"],
     [{ reason: "damaged", path, detail: "d" }, "document-damaged-held"],
     [{ reason: "altered", path, keptAs, detail: "d" }, "document-altered"],
+    [{ reason: "replaced", path, keptAs, detail: "d" }, "document-replaced"],
     [{ reason: "new", path, keptAs, detail: "d" }, "document-new"],
   ];
   for (const language of LANGUAGES) {
@@ -155,7 +156,8 @@ test("each thing that can become of the file has words of its own, which name th
 
 test("the texts about the document have no words of the inner parts of UtaiEditor", () => {
   const inner = /journal|process|component|ジャーナル|プロセス|コンポーネント|日志(?!文件)|进程|组件/i;
-  const states = ["opening", "gone", "newer", "running", "closed", "damaged", "damaged-held", "altered", "new"];
+  const errors = ["opening", "gone", "newer", "running", "closed"];
+  const states = [...errors, "damaged", "damaged-held", "altered", "replaced", "new"];
   for (const id of ["held", "not-begun", ...states, ...states.map((each) => `${each}.action`)]) {
     for (const language of LANGUAGES) {
       const words = TEXTS[language](`document-${id}`, { path: "", format: 2, kept_as: "" });

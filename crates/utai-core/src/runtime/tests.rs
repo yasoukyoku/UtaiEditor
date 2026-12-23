@@ -395,11 +395,15 @@ fn a_record_that_another_core_wrote_stays_and_every_window_fetches_that_document
     for id in &asked {
         assert_eq!(refusal(&mut client, id), not_recorded(&core.root));
     }
+    // What core had is kept, and each window is told.
+    let detail = "The journal has another document, at revision 5.";
+    let aside = core.root.aside(DocSetAsideReason::Replaced, true, detail);
     for window in [&mut client, &mut second] {
         let changed = window.notice::<DocChangedMethod>(5);
         assert_eq!((changed.revision, changed.refetch), (5, Some(true)));
         assert_eq!(changed.changes, None);
-        assert_eq!(snapshot(window).revision, 5);
+        let seen = snapshot(window);
+        assert_eq!((seen.revision, &seen.set_aside), (5, &aside));
     }
     assert_eq!(apply(&mut client, &gain(-8.0)), 6);
     let theirs = [&ours[..], &[gain(-1.0), gain(-7.0), gain(-8.0)]].concat();

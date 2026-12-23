@@ -1,4 +1,4 @@
-## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c and 10d).
+## The project that UtaiEditor opens by itself, and what became of its file (ADR-0007 items 10c to 10e).
 
 document-opening = 正在打开您的工程，请稍候。
     .action = 如果磁盘较慢，可能需要更长时间。如果这条消息一直不消失，请重新启动 UtaiEditor。
@@ -27,6 +27,9 @@ document-damaged-held = { $path } 有一部分已损坏，所以 UtaiEditor 没�
 
 document-altered = { $path } 的内容与 UtaiEditor 保存时的不一样了。您的工程没有缺少任何内容：UtaiEditor 已重新保存整个工程，并把那个文件保留为 { $kept_as }。
     .action = 您不需要做任何事。
+
+document-replaced = { $path } 已被工程的另一个副本替换，UtaiEditor 将继续使用那个副本。您之前打开的工程已保留为 { $kept_as }。
+    .action = 请检查现在打开的工程。如果需要之前的工程，请关闭 UtaiEditor，把 { $path } 移到其他文件夹，再把保留下来的文件改成被移走的那个文件的名称。
 
 document-new = 已新建工程。保存着您之前工作的文件还在：{ $kept_as }
     .action = 如果还需要之前的工作，请不要删除这个文件。问题解决后如果想回到之前的工作，请关闭 UtaiEditor，把 { $path } 移到其他文件夹，再把保留下来的文件改成被移走的那个文件的名称。

@@ -149,6 +149,11 @@ Windows replaces no file that is open without `FILE_SHARE_DELETE`. The handle of
 for its own rename, so appends do not go through it. With a name from `kept_name`, `<name>.kept-<n>` with the first free
 number, the old file gets that name as a hard link before the rename and keeps it.
 
+If the caller has no old file, the new one is the first of its name: core makes a journal in this way, and also a file for
+a document that no other file has any more, under a free name from `kept_name`. A file that came to the name meanwhile was
+read by nobody, so it stays, and `start` fails with error 80. It looks right before each try of the rename. In the moment
+between the two, some microseconds, a file can still be replaced.
+
 | What fails | The name has | The caller has |
 | --- | --- | --- |
 | the partial file or its flush, or the second name | the old file | the old file, still open |

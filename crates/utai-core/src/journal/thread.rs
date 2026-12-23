@@ -45,7 +45,7 @@ pub(crate) enum Job {
     Begin(Arc<Document>),
     /// Sets the journal aside and starts with an empty document. Only a user can ask for this, when there is none.
     New,
-    /// The last job of a core that was asked to end: takes out of the journal what must not be there for the next one.
+    /// The last job of a core that was asked to end: the disk has to have what was recorded, and nothing that was refused.
     End,
 }
 
@@ -66,7 +66,7 @@ pub(crate) enum Outcome {
     New(Result<Arc<Document>, Fault>),
     /// For `Append` and `Begin`: the change is on the disk, or it was refused.
     Recorded(Result<(), Refused>),
-    /// For `End`: a failure means that a group that was refused can still be in the journal.
+    /// For `End`.
     Ended(Result<(), Fault>),
 }
 
@@ -177,7 +177,8 @@ struct Journal<S> {
 struct State {
     header: Header,
     recorded: Arc<Document>,
-    /// How much the journal may grow, and the length at which it is started anew.
+    /// How much the journal may grow, and the length at which it is started anew. 0 is at once, and after each change until
+    /// it works: its header has to get what the next core of this run has to tell the user.
     growth: u64,
     limit: u64,
     /// Why the file has to be read again before anything is written to it.
@@ -186,6 +187,8 @@ struct State {
     damage: Option<String>,
     /// A group that was refused and that may be in the file all the same, and where it would begin.
     refused: Option<(u64, Vec<u8>)>,
+    /// The file beside the journal with the document of core, once it was written because the journal does not have it.
+    kept: Option<PathBuf>,
 }
 
 impl State {
@@ -199,7 +202,12 @@ impl State {
             doubt: None,
             damage: None,
             refused: None,
+            kept: None,
         }
+    }
+    /// Whether no change was ever recorded.
+    fn is_new(&self) -> bool {
+        *self.recorded == Document::default()
     }
     /// Why a file is set aside while core has this document. Nothing is lost by that, but what the document already
     /// lacked at the opening stays lost.
@@ -218,8 +226,23 @@ struct Found {
     read_only: Option<Fault>,
 }
 
+/// What a file that was read again has, against what was recorded.
+enum There {
+    /// The same document. Something can stand behind it.
+    Same(Found),
+    /// There is no file.
+    Nothing,
+    /// Less of the document, or no journal any more, and why. Core goes on with what it has, and the file is kept.
+    Less(String),
+    /// Another document, or more of the same one. The file wins: another core can have written it.
+    Another(Found),
+}
+
 fn at_line(line: u64, why: &str) -> String {
     format!("Line {line} of the journal: {why}.")
+}
+fn another(revision: u64) -> String {
+    format!("The journal has another document, at revision {revision}.")
 }
 
 impl<S: Store> Journal<S> {
@@ -283,7 +306,21 @@ impl<S: Store> Journal<S> {
         let until = Instant::now() + PATIENCE;
         self.claim(until)?;
         match self.look(until)? {
-            Some(found) => Ok(self.settle(found, DocSetAsideReason::Damaged)),
+            Some(mut found) => {
+                // A core that was asked to end set a file aside, and nobody could be told. This run tells it, and so the
+                // header gets its id.
+                let aside = found.content.header.set_aside.as_mut();
+                let untold = aside.filter(|aside| aside.run.is_empty());
+                let is_news = untold.is_some();
+                if let Some(aside) = untold {
+                    aside.run.clone_from(&self.run);
+                }
+                let mut state = self.settle(found, DocSetAsideReason::Damaged);
+                if is_news {
+                    state.limit = 0;
+                }
+                Ok(state)
+            }
             // Somebody took it away, and it may come back. Only `New` goes on without it.
             None if self.was_there => Err(Fault::CannotRead {
                 path: self.store.path().into(),
@@ -426,12 +463,6 @@ impl<S: Store> Journal<S> {
 
     fn append(&mut self, group: &Group, document: Arc<Document>) -> Result<(), Refused> {
         self.trust()?;
-        if self.store.end().is_none() {
-            let state = self.state();
-            let (header, recorded) = (state.header.clone(), state.recorded.clone());
-            let started = self.start(header, recorded, None);
-            self.take(started)?;
-        }
         let revision = self.state().recorded.revision() + group.commands();
         assert_eq!(
             document.revision(),
@@ -477,83 +508,154 @@ impl<S: Store> Journal<S> {
         taken.map_err(|fault| Refused { fault, instead })
     }
 
-    /// Before anything is written: reads the file again if there is a doubt, and looks for one if there was none, since
-    /// a user can have put a copy there. Core never writes what it has in memory over a file that it has not read.
-    ///
-    /// If the file has something else, the file wins, and the change is refused. If it has less of the same document, or
-    /// cannot be read as a journal any more, it is kept under another name, and core goes on with what it has.
+    /// Before anything is written the file has to have the document of core. If there is none, this makes one.
     fn trust(&mut self) -> Result<(), Refused> {
+        match self.compare()? {
+            Some(there) => self.resolve(there),
+            None => Ok(()),
+        }
+    }
+    /// Reads the file again if there is a doubt, and looks for one if there was none, since a user can have put a copy
+    /// there. Core never writes what it has in memory over a file that it has not read. Nothing if there is no doubt.
+    ///
+    /// If the file is of somebody else, the document of core is in a file of its own when this returns, or this fails.
+    fn compare(&mut self) -> Result<Option<There>, Fault> {
         let until = Instant::now() + PATIENCE;
-        let doubt = match self.state().doubt.clone() {
-            Some(doubt) => {
-                self.claim(until)?;
-                doubt
-            }
-            None if self.store.end().is_some() => return Ok(()),
-            None => {
-                let path = self.store.path().into();
-                let os_error = ERROR_FILE_EXISTS;
-                let doubt = Fault::CannotWrite { path, os_error };
-                self.state().doubt.insert(doubt).clone()
-            }
-        };
+        if self.state().doubt.is_some() {
+            self.claim(until)?;
+        } else if self.store.end().is_some() {
+            return Ok(None);
+        } else {
+            let path = self.store.path().into();
+            let os_error = ERROR_FILE_EXISTS;
+            self.state().doubt = Some(Fault::CannotWrite { path, os_error });
+        }
         let found = match self.look(until) {
             Ok(Some(found)) => found,
-            Ok(None) => {
-                // The next step puts a file there that begins with `recorded`.
-                let state = self.state();
-                (state.doubt, state.refused) = (None, None);
-                return Ok(());
-            }
+            Ok(None) => return Ok(Some(There::Nothing)),
             Err(Fault::Corrupt { detail, .. }) => {
-                return self.keep_ours(format!("The beginning of the journal: {detail}."));
+                let detail = format!("The beginning of the journal: {detail}.");
+                return Ok(Some(There::Less(detail)));
             }
-            Err(fault) => return Err(fault.into()),
+            Err(fault) => {
+                if matches!(fault, Fault::Newer { .. }) {
+                    self.keep_own("A newer version wrote the journal.")?;
+                }
+                return Err(fault);
+            }
         };
         let state = self.state();
         let ours = state.recorded.revision();
         let there = found.content.document.revision();
-        if found.content.header.document == state.header.document && there < ours {
-            let detail = match &found.content.rest {
-                Rest::Damage { line, why } => at_line(*line, why),
-                _ => format!("The journal ends at revision {there}, not at {ours}."),
-            };
-            return self.keep_ours(detail);
-        }
-        let reason = if found.content.document == *state.recorded {
-            state.reason()
-        } else {
-            DocSetAsideReason::Damaged
+        Ok(Some(
+            if found.content.header.document == state.header.document && there < ours {
+                There::Less(match &found.content.rest {
+                    Rest::Damage { line, why } => at_line(*line, why),
+                    _ => format!("The journal ends at revision {there}, not at {ours}."),
+                })
+            } else if found.content.document == *state.recorded {
+                There::Same(found)
+            } else {
+                self.keep_own(&another(there))?;
+                There::Another(found)
+            },
+        ))
+    }
+    fn resolve(&mut self, there: There) -> Result<(), Refused> {
+        let mut found = match there {
+            There::Same(found) => found,
+            There::Nothing => {
+                let state = self.state();
+                let (header, recorded) = (state.header.clone(), state.recorded.clone());
+                let started = self.start(header, recorded, None);
+                return self.write_again(started);
+            }
+            There::Less(detail) => {
+                let state = self.state();
+                let (header, recorded) = (state.header.clone(), state.recorded.clone());
+                let reason = state.reason();
+                let started = self.keep_damaged(header, recorded, reason, detail);
+                return self.write_again(started);
+            }
+            There::Another(found) => return self.give_way(found),
         };
+        let state = self.state();
+        let (reason, limit) = (state.reason(), state.limit);
+        // The file can still lack what the user has to know.
+        found.content.header.set_aside = state.header.set_aside.clone();
         let found = self.settle(found, reason);
         let state = self.state();
-        if found.recorded != state.recorded {
-            let instead = Some(found.recorded.clone());
-            *state = found;
-            return Err(Refused {
-                fault: doubt,
-                instead,
-            });
-        }
-        *state = State {
-            limit: state.limit.max(found.limit),
-            ..found
+        let limit = if limit == 0 {
+            0
+        } else {
+            limit.max(found.limit)
         };
+        *state = State { limit, ..found };
         match &state.doubt {
             Some(fault) => Err(fault.clone().into()),
             None => Ok(()),
         }
     }
-    fn keep_ours(&mut self, detail: String) -> Result<(), Refused> {
-        let state = self.state();
-        let (header, recorded) = (state.header.clone(), state.recorded.clone());
-        let reason = state.reason();
-        let started = self.keep_damaged(header, recorded, reason, detail);
+    /// Goes on with a journal that has the document of core again. As long as there is none, a file beside it has to do.
+    fn write_again(&mut self, started: Result<State, Fault>) -> Result<(), Refused> {
+        if started.is_err() {
+            // Whether this works or not, the next change tries the journal again.
+            let _ =
+                self.keep_own("The journal has less than core, and could not be written again.");
+        }
         Ok(self.take(started)?)
     }
+    /// Goes on with the document of the file. If the file is damaged and cannot be set aside, core stays with its own one,
+    /// and the next change tries it again.
+    fn give_way(&mut self, found: Found) -> Result<(), Refused> {
+        let mut found = self.settle(found, DocSetAsideReason::Damaged);
+        if let (Some(fault), Some(_)) = (&found.doubt, &found.damage) {
+            return Err(fault.clone().into());
+        }
+        if let Some(kept) = self.state().kept.clone() {
+            let mut detail = another(found.recorded.revision());
+            if let Some(aside) = &found.header.set_aside
+                && (aside.run == self.run && aside.reason == DocSetAsideReason::Damaged)
+            {
+                let (kept, why) = (&aside.kept_as, &aside.detail);
+                detail.push_str(&format!(
+                    " A part of it was damaged, and that file is kept as {kept}. {why}"
+                ));
+            }
+            let aside = self.aside(&kept, DocSetAsideReason::Replaced, detail);
+            found.header.set_aside = Some(aside);
+            found.limit = 0;
+        }
+        let instead = Some(found.recorded.clone());
+        let before = std::mem::replace(self.state(), found);
+        let fault = before.doubt.expect("the file was read because of it");
+        Err(Refused { fault, instead })
+    }
+    /// Writes the document of core to a file of its own beside the journal, if a change of it was ever confirmed. This comes
+    /// before anything else is tried, since core can end at any time, and it is done once.
+    fn keep_own(&mut self, detail: &str) -> Result<(), Fault> {
+        let state = self.state();
+        if state.is_new() || state.kept.is_some() {
+            return Ok(());
+        }
+        let (mut header, revision) = (state.header.clone(), state.recorded.revision());
+        let bytes = format::begin(&mut header, &state.recorded);
+        let kept = kept_name(self.store.path());
+        match self.store.keep(&kept, &bytes, Instant::now() + PATIENCE) {
+            Ok(waited) => self.held(&kept, waited, true),
+            // It is there with all that it has to have, and nobody needs to open it now.
+            Err(failure) if failure.replaced => self.held(&kept, failure.waited, true),
+            Err(failure) => return Err(self.cannot_write(&failure)),
+        }
+        let fields =
+            json!({"path":self.store.path(),"keptAs":kept,"revision":revision,"detail":detail});
+        self.log(Level::Warn, "journal.replaced", fields, None);
+        self.state().kept = Some(kept);
+        Ok(())
+    }
 
-    /// Starts the journal anew when it has grown enough. If that fails, nothing is lost: the old file is opened again,
-    /// and the next try comes after the same growth.
+    /// Starts the journal anew when it has grown enough, or when its header lacks something. If that fails, the old file is
+    /// opened again, and the next try comes after the same growth, or after the next change.
     fn shorten(&mut self) {
         let (Some(end), Some(state)) = (self.store.end(), &mut self.state) else {
             return;
@@ -562,7 +664,9 @@ impl<S: Store> Journal<S> {
             return;
         }
         let (header, recorded) = (state.header.clone(), state.recorded.clone());
-        state.limit = end + state.growth;
+        if state.limit > 0 {
+            state.limit = end + state.growth;
+        }
         let started = self.start(header, recorded, None);
         let replaced = started.is_ok();
         let Err(Fault::CannotWrite { path, os_error }) = self.take(started) else {
@@ -571,24 +675,47 @@ impl<S: Store> Journal<S> {
         let fields = json!({"path":path,"os_error":os_error,"replaced":replaced});
         self.log(Level::Warn, "journal.notStartedAnew", fields, None);
         // At once, because nobody holds the file now. That it has something else is for the next change to say.
-        let state = self.state.clone();
-        if self.trust().is_err_and(|refused| refused.instead.is_some()) {
-            self.state = state;
+        match self.compare() {
+            Ok(None | Some(There::Another(_))) | Err(_) => {}
+            Ok(Some(there)) => {
+                let _ = self.resolve(there);
+            }
         }
     }
 
-    /// Whoever sent a group that was refused was told that it is not recorded, and the next core would take it for a good
-    /// one. Nothing else that is wrong with the file is touched: the next core has the time for it.
+    /// If there is a doubt about the file, this is the last time to read it again. Whoever sent a group that was refused
+    /// was told that it is not recorded, and the next core would take it for a good one. And what was recorded is lost if
+    /// no file has it. Everything else that is wrong with the file is for the next core, which tells the user of it.
     fn end(&mut self) -> Result<(), Fault> {
         // Before the file is given back for a moment, in which another core could take the refused group for a good one.
         self.cut_again();
         let state = self.state.as_ref();
-        if state.is_some_and(|state| state.refused.is_some()) {
-            let until = Instant::now() + PATIENCE;
-            self.claim(until)?;
-            self.look(until)?;
+        if state.is_none_or(|state| state.doubt.is_none()) {
+            return Ok(());
         }
-        Ok(())
+        // Nobody asks this core any more, so the next run has to tell what becomes of the file now.
+        self.run.clear();
+        let there = match self.compare() {
+            // Without a change of its own core has nothing that a file could lack.
+            Ok(Some(there)) if !self.state().is_new() => there,
+            // With a newer format too the document of core is in a file of its own by now.
+            Ok(_) | Err(Fault::Newer { .. }) => return Ok(()),
+            Err(fault) => return Err(fault),
+        };
+        if let There::Same(_) = there {
+            return Ok(());
+        }
+        match self.resolve(there) {
+            Err(Refused {
+                fault,
+                instead: None,
+            }) => Err(fault),
+            _ => {
+                // The header of another document still lacks what the user has to know.
+                self.shorten();
+                Ok(())
+            }
+        }
     }
 
     /// Puts a journal that begins with this document in the place of the file. When the new one is there but could not
@@ -643,15 +770,18 @@ impl<S: Store> Journal<S> {
         let told = header.set_aside.as_ref();
         let told = told.filter(|aside| aside.run == self.run && aside.reason != reason);
         if reason != DocSetAsideReason::Altered || told.is_none() {
-            header.set_aside = Some(SetAside {
-                run: self.run.clone(),
-                path: self.store.path().to_string_lossy().into(),
-                kept_as: kept.to_string_lossy().into(),
-                reason,
-                detail,
-            });
+            header.set_aside = Some(self.aside(kept, reason, detail));
         }
         self.start(header, document, Some(kept))
+    }
+    fn aside(&self, kept: &Path, reason: DocSetAsideReason, detail: String) -> SetAside {
+        SetAside {
+            run: self.run.clone(),
+            path: self.store.path().to_string_lossy().into(),
+            kept_as: kept.to_string_lossy().into(),
+            reason,
+            detail,
+        }
     }
     /// The same for a damaged file. One that has to stay where it is gets closed, so that the user can move it away.
     fn keep_damaged(

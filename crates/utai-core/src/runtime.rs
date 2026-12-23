@@ -459,7 +459,7 @@ pub(crate) fn write_log(
         "core.recover" => "The user chose what to do without a document.",
         "core.docNotBegun" => "No new document was begun. The old journal is as it was.",
         "core.journalNotDone" => {
-            "Core ends before the journal is in order. A change that was refused can still be in it."
+            "Core ends before the journal is in order. It can have a refused change or lack a recorded one."
         }
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
@@ -468,7 +468,12 @@ pub(crate) fn write_log(
         "settings.refused" => "A request for the settings was refused.",
         "storage.held" => "Another program held a file.",
         "journal.damaged" => "The journal is damaged or lacks something that was recorded.",
-        "journal.notStartedAnew" => "Starting the journal anew failed. Nothing is lost.",
+        "journal.notStartedAnew" => {
+            "Starting the journal anew failed. Core reads the file again before it goes on."
+        }
+        "journal.replaced" => {
+            "The journal does not have the document of core, which is kept under another name."
+        }
         "journal.tailCut" => "The journal ended with an unfinished append, which was cut off.",
         "journal.waited" => "It took long to record a group of commands.",
         "core.forwardFailed" => "An operation or forwarded message failed.",

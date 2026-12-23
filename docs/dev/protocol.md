@@ -1,6 +1,6 @@
-# Protocol contract 0.16
+# Protocol contract 0.17
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 16.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 17.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.

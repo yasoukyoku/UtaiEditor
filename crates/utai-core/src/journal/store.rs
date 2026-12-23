@@ -30,6 +30,14 @@ pub(crate) trait Store: Send + 'static {
     /// After an error a part of the bytes can stand behind the end, or all of them.
     fn append(&mut self, bytes: &[u8], until: Instant) -> Result<Option<Waited>, Failure>;
     fn cut(&mut self, end: u64) -> Result<(), Failure>;
+    /// Writes a file beside the journal, under a free name, and leaves the journal alone. After an error
+    /// `Failure::replaced` says whether the whole file is there.
+    fn keep(
+        &mut self,
+        name: &Path,
+        bytes: &[u8],
+        until: Instant,
+    ) -> Result<Option<Waited>, Failure>;
     /// Puts a new journal in the place of the old one, which keeps the name `keep` if one is given. After an error the
     /// journal can be closed, and `Failure::replaced` says whether the new one is there.
     fn start(
@@ -102,6 +110,14 @@ impl Store for Files {
     }
     fn cut(&mut self, end: u64) -> Result<(), Failure> {
         self.journal().cut(end)
+    }
+    fn keep(
+        &mut self,
+        name: &Path,
+        bytes: &[u8],
+        until: Instant,
+    ) -> Result<Option<Waited>, Failure> {
+        Held::start(&mut None, name, bytes, None, until)
     }
     fn start(
         &mut self,
