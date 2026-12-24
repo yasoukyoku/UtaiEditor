@@ -22,6 +22,8 @@ pub mod engine;
 #[cfg(windows)]
 pub mod held;
 #[cfg(windows)]
+pub mod interface;
+#[cfg(windows)]
 pub mod launch;
 #[cfg(windows)]
 pub mod leave;

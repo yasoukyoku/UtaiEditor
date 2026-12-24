@@ -327,6 +327,10 @@ impl RealPage {
             ..Self::default()
         }
     }
+    /// From now on the windows are those of this process, such as the next one of the shell.
+    pub fn follow(&mut self, pid: u32) {
+        self.shell_pid = pid;
+    }
     fn driver(&mut self, wait: &Deadline) -> Result<&mut Driver> {
         self.driver
             .as_mut()
@@ -900,7 +904,7 @@ fn stage(
     *current = next;
     *at = Instant::now();
 }
-fn check(code: &'static str, good: bool, detail: impl Into<String>) -> Check {
+pub(crate) fn check(code: &'static str, good: bool, detail: impl Into<String>) -> Check {
     Check::new(
         code,
         if good { Status::Pass } else { Status::Finding },

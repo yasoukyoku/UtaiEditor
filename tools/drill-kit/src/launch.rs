@@ -153,9 +153,33 @@ pub fn prepared(start: PreparedStart, desktop: Option<&str>, wait: &Deadline) ->
         wait,
     )
 }
+/// Starts it as Windows does for a user: without standard streams. The files for them stay empty.
+pub fn without_streams(
+    start: PreparedStart,
+    desktop: Option<&str>,
+    wait: &Deadline,
+) -> Result<Started> {
+    let spec = Spec {
+        program: &start.program,
+        command_line: &start.command_line,
+        environment: &start.environment,
+        current_dir: &start.current_dir,
+        job: None,
+    };
+    create(&spec, None, desktop, Mode::NoConsole, wait)
+}
 pub fn streams(
     spec: &Spec<'_>,
     streams: [BorrowedHandle<'_>; 3],
+    desktop: Option<&str>,
+    mode: Mode,
+    wait: &Deadline,
+) -> Result<Started> {
+    create(spec, Some(streams), desktop, mode, wait)
+}
+fn create(
+    spec: &Spec<'_>,
+    streams: Option<[BorrowedHandle<'_>; 3]>,
     desktop: Option<&str>,
     mode: Mode,
     wait: &Deadline,
@@ -180,27 +204,29 @@ pub fn streams(
     if environment.len() == 1 {
         environment.push(0);
     }
-    let input = duplicate(streams[0].as_raw_handle(), FILE_GENERIC_READ, true, wait)?;
-    let output = duplicate(streams[1].as_raw_handle(), FILE_GENERIC_WRITE, true, wait)?;
-    let errors = duplicate(streams[2].as_raw_handle(), FILE_GENERIC_WRITE, true, wait)?;
-    let handles = [
-        input.as_raw_handle(),
-        output.as_raw_handle(),
-        errors.as_raw_handle(),
-    ];
+    let access = [FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_GENERIC_WRITE];
+    let mut owned = Vec::new();
+    for (stream, access) in streams.iter().flatten().zip(access) {
+        owned.push(duplicate(stream.as_raw_handle(), access, true, wait)?);
+    }
+    let handles: Vec<_> = owned.iter().map(AsRawHandle::as_raw_handle).collect();
     let job = spec.job.map(|job| [job.as_raw_handle()]);
     let mut attributes = Attributes::new(wait)?;
-    attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles, wait)?;
+    if !handles.is_empty() {
+        attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles, wait)?;
+    }
     if let Some(job) = &job {
         attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, job, wait)?;
     }
     // SAFETY: STARTUPINFOEXW is a plain Windows input record with zero defaults.
     let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };
     startup.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = handles[0];
-    startup.StartupInfo.hStdOutput = handles[1];
-    startup.StartupInfo.hStdError = handles[2];
+    if let [input, output, errors] = handles[..] {
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = input;
+        startup.StartupInfo.hStdOutput = output;
+        startup.StartupInfo.hStdError = errors;
+    }
     startup.StartupInfo.lpDesktop = desktop
         .as_mut()
         .map_or(ptr::null_mut(), |name| name.as_mut_ptr());
@@ -226,7 +252,7 @@ pub fn streams(
             command.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
-            1,
+            i32::from(!handles.is_empty()),
             console | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             environment.as_ptr().cast(),
             directory.as_ptr(),

@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use utai_drill_kit::{
     Check,
     Status::{self, CouldNotJudge, Finding},
-    audio_ends::{Doing, Seen, SeenOff, judge_ended, judge_loads, judge_off},
+    app_case::Doing,
+    audio_ends::{Seen, SeenOff, judge_ended, judge_loads, judge_off},
     readings,
 };
 use utai_harness::logs::Line;

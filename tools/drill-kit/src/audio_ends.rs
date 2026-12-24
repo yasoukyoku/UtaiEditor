@@ -4,10 +4,12 @@
 //! output is the null device, so nothing is heard.
 use crate::{
     Check, Status,
-    app_case::{self, Case, Running},
-    application::{Outcome, Page as _},
-    desktop,
-    matrix::cells::STARTS,
+    app_case::{
+        Case, Doing, FRAMES, NO_MORE_STARTS, Running, about, audio_arguments, check_seen, export,
+        identity, on_desktop, recorded, tap,
+    },
+    application::{Outcome, Page as _, check},
+    matrix::cells::{END_TASK, STARTS},
     processes::Identity,
     readings::{self, Heard, State, Transport},
     shell_layout::Layout,
@@ -15,13 +17,13 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
     os::windows::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 use utai_harness::{
-    Deadline, Result,
+    Result,
     client::Client,
     end,
     logs::Line,
@@ -31,27 +33,14 @@ use utai_harness::{
 use utai_ipc::pipe::PipeSuffix;
 use utai_protocol::{methods::*, types::*};
 
-/// The code with which "End task" of the Task Manager ends a process.
-const END_TASK: u32 = 1;
 /// How long the page may take to say what a step waits for, also on a busy machine.
 const SOON: Duration = Duration::from_secs(60);
-/// The longest wait before a start again is 5 s, so a start that must not come would be there by then.
-const NO_MORE_STARTS: Duration = Duration::from_secs(8);
 /// How long nothing may play before the user presses Play.
 const QUIET: Duration = Duration::from_secs(2);
-/// Three minutes, so that an export takes long enough for audio to end meanwhile.
-const FRAMES: u64 = 180 * 48_000;
 /// A second of sound.
 const SOME_SOUND: u64 = 48_000;
 /// Audio renders and records in blocks of this many frames.
 const BLOCK: u64 = 512;
-
-/// What the application does while audio ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Doing {
-    Playing,
-    Exporting,
-}
 
 /// Runs one of the cases on a desktop of its own that is never shown.
 pub fn run(name: &str, root: &Path, layout: &Layout) -> Result<Outcome> {
@@ -62,38 +51,10 @@ pub fn run(name: &str, root: &Path, layout: &Layout) -> Result<Outcome> {
         _ => on_desktop(&mut Loads::default(), root, layout),
     }
 }
-fn on_desktop<C: Case>(case: &mut C, root: &Path, layout: &Layout) -> Result<Outcome> {
-    let wait = Deadline::after(C::NAME, "a desktop of its own", Duration::from_secs(10));
-    let told = |error: crate::Error| wait.fail(error.to_string());
-    let name = format!("{}-{}", C::NAME, std::process::id());
-    let mut desktop = desktop::Desktop::create(&name).map_err(told)?;
-    let outcome = app_case::run(case, root, layout, Some(&desktop.hidden_name));
-    desktop.close().map_err(told)?;
-    outcome
-}
 
-/// The lines of the guardian about audio with this event, in their order.
-fn about_audio<'a>(lines: &'a [Line], event: &str) -> Vec<&'a Value> {
-    let about = |line: &&Line| {
-        let line = &line.value;
-        line["role"] == "guardian" && line["evt"] == event && line["f"]["instance"] == "audio"
-    };
-    lines.iter().filter(about).map(|line| &line.value).collect()
-}
 fn count(lines: &[Line], role: &str, event: &str) -> usize {
     let of = |line: &&Line| line.value["role"] == role && line.value["evt"] == event;
     lines.iter().filter(of).count()
-}
-fn check(code: &'static str, good: bool, detail: impl Into<String>) -> Check {
-    let status = if good { Status::Pass } else { Status::Finding };
-    Check::new(code, status, detail)
-}
-/// A check whose evidence can be missing, because a step before it failed.
-fn check_seen(code: &'static str, good: Option<bool>, detail: impl Into<String>) -> Check {
-    match good {
-        Some(good) => check(code, good, detail),
-        None => Check::new(code, Status::CouldNotJudge, detail),
-    }
 }
 
 /// What the steps of these cases have in common.
@@ -158,7 +119,7 @@ impl Stage<'_, '_> {
     fn audio(&mut self, number: usize) -> Result<Identity> {
         self.until(&format!("start {number} of audio"), |stage| {
             let lines = stage.running.app.logs("guardian", stage.running.wait)?;
-            let started = about_audio(&lines, "proc.started");
+            let started = about(&lines, "proc.started", "audio");
             Ok(started
                 .get(number - 1)
                 .and_then(|line| identity(&line["f"])))
@@ -213,27 +174,6 @@ impl Stage<'_, '_> {
         Ok(())
     }
 }
-fn identity(fields: &Value) -> Option<Identity> {
-    Some(Identity {
-        pid: fields["pid"].as_u64()?.try_into().ok()?,
-        start: fields["processStartTime"].as_str()?.parse().ok()?,
-    })
-}
-/// The recording of an audio process, which begins with its first Play.
-fn tap(media: &Path) -> PathBuf {
-    media.join("tap.wav")
-}
-fn export(media: &Path) -> PathBuf {
-    media.join("export.wav")
-}
-/// The frames in a recording, by the length of its file, because the header is written at its end only.
-fn recorded(path: &Path, wait: &Deadline) -> Result<Option<u64>> {
-    match fs::metadata(path) {
-        Ok(file) => Ok(Some(file.len().saturating_sub(56) / 8)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(wait.os("GetFileInformationByHandle tap", error)),
-    }
-}
 
 /// Audio ends once.
 struct Ended {
@@ -282,11 +222,7 @@ impl Case for Ended {
         FRAMES
     }
     fn audio(&self, media: &Path) -> Vec<String> {
-        let mut arguments = vec!["--output".into(), "null".into()];
-        if self.doing == Doing::Playing {
-            arguments.extend(["--tap".into(), tap(media).to_string_lossy().into_owned()]);
-        }
-        arguments
+        audio_arguments(self.doing, media)
     }
     fn steps(&mut self, running: &mut Running) -> Result<()> {
         let mut stage = Stage { running };
@@ -439,7 +375,7 @@ fn judge_all(starts: usize, same_page: Option<bool>, lines: &[Line]) -> Vec<Chec
 
 pub fn judge_ended(doing: Doing, seen: &Seen, lines: &[Line]) -> Vec<Check> {
     let mut checks = judge_all(2, seen.same_page, lines);
-    let ended = about_audio(lines, "proc.ended").first().copied();
+    let ended = about(lines, "proc.ended", "audio").first().copied();
     let ended_ms = ended.and_then(|line| verdict::timestamp_ms(line["t"].as_str()?));
     let since = |heard: &[Heard]| -> Value {
         let after = |heard: &Heard| Some((heard.state.clone(), heard.ms - ended_ms?));
@@ -716,7 +652,8 @@ pub fn judge_loads(seen: &SeenOff, lines: &[Line]) -> Vec<Check> {
         ),
     ));
     // Audio was there, so the guardian was not asked for another one.
-    let (loaded, asked) = (loads(lines), about_audio(lines, "proc.startAgain").len());
+    let asked = about(lines, "proc.startAgain", "audio").len();
+    let loaded = loads(lines);
     checks.push(check_seen(
         "AUDIO_STARTS_AGAIN",
         seen.again.as_ref().map(|_| (loaded, asked) == (2, 0)),

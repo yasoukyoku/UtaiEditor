@@ -728,11 +728,12 @@ slice-e2e engine --case audio-off --app-root ROOT [--shell tauri|electron]
 slice-e2e engine --case audio-loads --app-root ROOT [--shell tauri|electron]
 ```
 
-ROOT is that of [an ordinary run](#application-runs), with the slice page. In the other cases audio never starts again;
-here it has the `restart` of the plan in ROOT. The windows are on the hidden desktop and audio has null output, so
-nobody sees or hears anything. The kit ends audio through `diag.kill` with the code 1, as "End task" of the Task Manager
-does, and uses only what a user has: the buttons and the readings of the page. What it asks core itself is the list of
-the tasks, and a new track to see whether the document can still be changed.
+ROOT is that of [an ordinary run](#application-runs), with the slice page. Here and in the cases of
+[a shell that ends](#shell-that-ends-or-is-closed) audio has the `restart` of the plan in ROOT; in the others it never
+starts again. The windows are on the hidden desktop and audio has null output, so nobody sees or hears anything. The kit
+ends audio through `diag.kill` with the code 1, as "End task" of the Task Manager does, and uses only what a user has:
+the buttons and the readings of the page. What it asks core itself is the list of the tasks, and a new track to see
+whether the document can still be changed.
 
 `audio-playing` and `audio-exporting` have a project of three minutes and end audio once, after a second of sound or
 when the export has begun. In all four cases:
@@ -778,7 +779,66 @@ that comes by itself.
 
 Every case also has the checks of the engine's versions, the unexpected events and the containment by the job. The lines
 of the guardian that say that audio ended are left out before the unexpected events are judged, because the kit ended
-it. Each run has a guardian of its own, so one can follow the other at once and still has all restarts. The cases need a machine that permits the hidden desktop and real shell windows and do not run in CI.
+it. Each run has a guardian of its own, so one can follow the other at once and still has all restarts. The cases need a
+machine that permits the hidden desktop and real shell windows and do not run in CI.
+
+## Shell that ends or is closed
+
+```sh
+slice-e2e engine --case shell-playing --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case shell-exporting --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case shell-off --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case close-playing --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case close-exporting --app-root ROOT [--shell tauri|electron]
+```
+
+ROOT is that of [an ordinary run](#application-runs), with the slice page. In the other cases the shell has
+`connects: false` in the kit's plan and never starts again. Here it has `connects`, `readyTimeoutMs` and `restart` of the
+plan in ROOT, audio has its `restart` too, and the guardian starts without standard streams, as from a shortcut, because
+only then does it show [the report window](report-window.md). All windows are on the hidden desktop, and audio has null
+output. The project is three minutes of noise.
+
+The kit ends the shell through `diag.kill` with the code 1, as "End task" of the Task Manager does.
+
+`shell-playing` and `shell-exporting` open a second window, move both, wait until the shell must have told the guardian
+of their places, and start the sound or an export. Then the shell ends once. When the windows are back, the kit ends a
+renderer of the new shell too. `test-child clockWriter` takes the place of the clock pipe of audio, as in
+[the clock cases](#clock-record), and stays the same process throughout. It lies beside `slice-e2e.exe`.
+
+| Code | What it says |
+| --- | --- |
+| `INTERFACE_STARTS` | core and audio started once and the shell twice, after one `proc.restarting` |
+| `INTERFACE_REPORT`, `INTERFACE_REPORT_WENT` | a report window came on the desktop within 15 s of the end, and none was left within 15 s of the next shell's windows. It can come after them, because that shell is often there in half a second |
+| `INTERFACE_WINDOWS` | the next shell has the same windows, by the ids that their pages show, each where it was. A pixel is allowed on each side ([shell-electron.md](shell-electron.md)) |
+| `INTERFACE_KEYBOARD` | the first main window was the active one of its thread, and no window was once they had come back. The guardian let one start of the shell to the front (`shell.toTheFront`). Which program is in front cannot be seen on a hidden desktop |
+| `INTERFACE_CLOCK` | both processes of the shell logged `clock.connected`, so the clock record reached each |
+| `INTERFACE_STREAM` | playing: audio opened its output once |
+| `INTERFACE_SOUND` | playing: the recording of the engine (`--tap`) grew as the clock did from before the end until the windows were back, by 500 ms less at most |
+| `INTERFACE_RECORDING` | playing: Stop in the new main window ended the sound, and the recording is the project from its first frame on, without a gap |
+| `INTERFACE_EXPORT` | exporting: the exported file is the whole project. If the export ended before the shell, the case could not judge |
+| `INTERFACE_RENDERER` | the guardian logged the end of the renderer (`session.reported`), and no report window came for it |
+
+`shell-off` ends every shell as soon as its window is there, until the guardian starts it no more, presses "Try again" in
+the report window, does the same once more and presses "Exit". These are buttons of Windows, in which the page driver
+finds no action, so the kit posts the click to them (`desktop::click`).
+
+| Code | What it says |
+| --- | --- |
+| `OFF_STARTS` | four starts before each press, also 8 s after the fourth end |
+| `OFF_SHOWN` | the report process logged the state `keeps-closing` twice |
+| `OFF_PRESSED`, `OFF_AGAIN` | it logged both presses, and after "Try again" the window came and the report went |
+| `OFF_EXIT` | the guardian ended with 0 within 40 s of "Exit" |
+
+`close-playing` and `close-exporting` close the main window as its X does.
+
+| Code | What it says |
+| --- | --- |
+| `CLOSE_ENDED` | the guardian ended with 0 within 40 s, and the shell did not start again. That is time for all [limits of the end](guardian.md) one after the other; `exitMs` in `result.json` is what it took |
+| `CLOSE_FILE` | exporting: no file has the name of the export. If the whole project is there, the export was faster than the press and the case could not judge |
+
+Every case also has the checks of the engine's versions, the unexpected events, the logs and the containment by the job.
+The lines that say that the shell or the renderer ended are left out before the unexpected events are judged, because the
+kit ended them. The cases need a machine that permits the hidden desktop and real shell windows and do not run in CI.
 
 ## Tone in a muted window
 

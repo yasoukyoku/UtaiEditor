@@ -165,9 +165,10 @@ mod windows {
         Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
         System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
         UI::WindowsAndMessaging::{
-            EnumWindows, GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW,
-            GetWindowThreadProcessId, HWND_TOP, IsWindow, IsWindowVisible, SWP_NOACTIVATE,
-            SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+            BM_CLICK, EnumWindows, GUITHREADINFO, GW_HWNDPREV, GetClassNameW, GetDlgItem,
+            GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+            HWND_TOP, IsWindow, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+            SWP_NOSIZE, SetWindowPos,
         },
     };
     fn last(call: &'static str) -> Error {
@@ -438,6 +439,97 @@ mod windows {
         Ok(windows)
     }
 
+    /// The visible top-level windows of the named desktop, each with its left, top, right and bottom. The handle of a
+    /// window means nothing to a thread of another desktop, so it works on a thread of its own, as `place` does.
+    pub fn shown_on(desktop: &str) -> Result<Vec<(Shown, [i32; 4])>, Error> {
+        let name: Vec<u16> = OsStr::new(desktop).encode_wide().chain(Some(0)).collect();
+        on_thread("window list", move || {
+            let mut found = Ok(Vec::new());
+            let failed = attached(&name, || {
+                found = shown().map(|windows| {
+                    // One that has gone meanwhile has no place.
+                    let place = |window: Shown| {
+                        let rect = rectangle(window.handle as HWND, "GetWindowRect").ok()?;
+                        Some((window, rect))
+                    };
+                    windows.into_iter().filter_map(place).collect()
+                });
+            });
+            let failed = failed.map(|(call, number)| Error::os("window list", call, number));
+            failed.map_or(found, Err)
+        })
+    }
+
+    /// Clicks the button with this number in a window of the named desktop. For the page driver such a button of Windows
+    /// has no action. It works on a thread of its own, as `place` does.
+    pub fn click(desktop: &str, window: isize, button: i32) -> Result<(), Error> {
+        let name: Vec<u16> = OsStr::new(desktop).encode_wide().chain(Some(0)).collect();
+        on_thread("button click", move || {
+            let mut clicked = Ok(());
+            let failed = attached(&name, || {
+                // SAFETY: Windows checks both handles. The message has no pointers, and nobody waits for it.
+                clicked = unsafe {
+                    let button = GetDlgItem(window as HWND, button);
+                    if button.is_null() {
+                        Err(("GetDlgItem", last_number()))
+                    } else if IsWindowVisible(button) == 0 {
+                        Err(("IsWindowVisible button", 0))
+                    } else if PostMessageW(button, BM_CLICK, 0, 0) == 0 {
+                        Err(("PostMessageW BM_CLICK", last_number()))
+                    } else {
+                        Ok(())
+                    }
+                };
+            });
+            failed
+                .map_or(clicked, Err)
+                .map_err(|(call, number)| Error::os("button click", call, number))
+        })
+    }
+    /// The active window of the thread that owns this window of the named desktop, if it has one. That one gets the
+    /// keyboard when the program is in front. Which program is in front cannot be seen on a desktop that nobody looks at.
+    /// It works on a thread of its own, as `place` does.
+    pub fn active(desktop: &str, window: isize) -> Result<Option<isize>, Error> {
+        let name: Vec<u16> = OsStr::new(desktop).encode_wide().chain(Some(0)).collect();
+        on_thread("active window", move || {
+            let mut active = Ok(None);
+            let failed = attached(&name, || {
+                let mut info = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                // SAFETY: Both calls only ask, and the structure is writable and says its size. A window that has gone has
+                // no thread.
+                active = unsafe {
+                    let owner = GetWindowThreadProcessId(window as HWND, ptr::null_mut());
+                    if owner == 0 {
+                        Err(("GetWindowThreadProcessId", last_number()))
+                    } else if GetGUIThreadInfo(owner, &mut info) == 0 {
+                        Err(("GetGUIThreadInfo", last_number()))
+                    } else {
+                        Ok((!info.hwndActive.is_null()).then_some(info.hwndActive as isize))
+                    }
+                };
+            });
+            failed
+                .map_or(active, Err)
+                .map_err(|(call, number)| Error::os("active window", call, number))
+        })
+    }
+    /// Does short work that waits for no window on a new thread.
+    fn on_thread<T: Send + 'static>(
+        step: &'static str,
+        work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let thread = thread::Builder::new().name(step.into()).spawn(work);
+        let thread = thread.map_err(|error| {
+            let number = error.raw_os_error().unwrap_or(0) as u32;
+            Error::os(step, "CreateThread", number)
+        })?;
+        let ended = thread.join();
+        ended.unwrap_or_else(|_| Err(Error::data(step, "a thread that does not panic")))
+    }
+
     /// Covers `lower` with `upper` (when `move_upper`) and reads both back, on a short-lived thread of its own that
     /// attaches itself to the named desktop: window messages do not cross desktops, and the kit's other threads stay on
     /// the caller's desktop. The thread returns to its own desktop and closes the opened handle before it ends. If
@@ -629,4 +721,4 @@ mod windows {
     }
 }
 #[cfg(windows)]
-pub use windows::{Desktop, Enumeration, place, shown, spread};
+pub use windows::{Desktop, Enumeration, active, click, place, shown, shown_on, spread};
