@@ -1,6 +1,6 @@
 # Protocol contract 0.21
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 21.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 22.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -643,7 +643,10 @@ shell is one more value. A process answers a value that it does not have with
 -32602. Test-child command-line modes separately cover loader
 failure, native failures, busy loops, held locks, long calls, stdout flooding,
 grandchildren and clock writing. This contract defines the names of those modes,
-not what they do.
+not what they do. Shell A alone serves `diag.clockMapping` and
+`diag.clockChannel`, which compare the ways of the clock record to a page
+([shell.md](shell.md)); shell B refuses them as it refuses every diagnostic
+method.
 
 Each process writes English rolling logs from startup. The keys and levels of a
 line are listed in [logs.md](logs.md) alone; the contract has no type for a

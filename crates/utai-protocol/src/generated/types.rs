@@ -507,6 +507,20 @@ pub struct DiagInject {
     #[serde(rename = "fault")]
     pub fault: Fault,
 }
+/// Candidate: Settled by the measurement of the clock paths.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClockMapping {
+    #[serde(rename = "handle")]
+    pub handle: String,
+    #[serde(rename = "writerPid")]
+    pub writer_pid: u32,
+}
+/// Candidate: Settled by the measurement of the clock paths.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagClockChannel {
+    #[serde(rename = "channel")]
+    pub channel: String,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Armed {
     #[serde(rename = "armed")]

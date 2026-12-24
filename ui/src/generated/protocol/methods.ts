@@ -35,6 +35,10 @@ interface Definitions {
 "diag.kill": {params:T.DiagKill; result:T.Killed; notification:false};
   // Candidate: Settled by process supervision and restart measurements.
 "diag.inject": {params:T.DiagInject; result:T.Armed; notification:false};
+  // Candidate: Shell A only. Settled by the measurement of the clock paths.
+"diag.clockMapping": {params:T.Empty; result:T.ClockMapping; notification:false};
+  // Candidate: Shell A only. Settled by the measurement of the clock paths.
+"diag.clockChannel": {params:T.DiagClockChannel; result:T.Empty; notification:false};
   // Candidate: Settled by the audio engine prototype and recovery measurements.
 "transport.stopAll": {params:T.StopAll; result:T.Stopped; notification:false};
   // Candidate: Settled by the two shell prototypes and window isolation measurements.
@@ -160,6 +164,8 @@ export const JOB_PROCESSES = "job.processes" as const;
 export const DIAG_JOB_MEMBERS = "diag.jobMembers" as const;
 export const DIAG_KILL = "diag.kill" as const;
 export const DIAG_INJECT = "diag.inject" as const;
+export const DIAG_CLOCK_MAPPING = "diag.clockMapping" as const;
+export const DIAG_CLOCK_CHANNEL = "diag.clockChannel" as const;
 export const TRANSPORT_STOP_ALL = "transport.stopAll" as const;
 export const CLOCK_DESCRIBE = "clock.describe" as const;
 export const DOC_GET_SNAPSHOT = "doc.getSnapshot" as const;
@@ -242,6 +248,8 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "diag.jobMembers": ["Empty", "JobMembers"],
 "diag.kill": ["DiagKill", "Killed"],
 "diag.inject": ["DiagInject", "Armed"],
+"diag.clockMapping": ["Empty", "ClockMapping"],
+"diag.clockChannel": ["DiagClockChannel", "Empty"],
 "transport.stopAll": ["StopAll", "Stopped"],
 "clock.describe": ["Empty", "ClockDescription"],
 "doc.getSnapshot": ["Empty", "DocSnapshot"],

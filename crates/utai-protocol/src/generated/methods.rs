@@ -181,6 +181,24 @@ impl Method for DiagInjectMethod {
     const NAME: &'static str = DIAG_INJECT;
     const NOTIFICATION: bool = false;
 }
+/// Candidate: Shell A only. Settled by the measurement of the clock paths.
+pub const DIAG_CLOCK_MAPPING: &str = "diag.clockMapping";
+pub struct DiagClockMappingMethod;
+impl Method for DiagClockMappingMethod {
+    type Params = Empty;
+    type Result = ClockMapping;
+    const NAME: &'static str = DIAG_CLOCK_MAPPING;
+    const NOTIFICATION: bool = false;
+}
+/// Candidate: Shell A only. Settled by the measurement of the clock paths.
+pub const DIAG_CLOCK_CHANNEL: &str = "diag.clockChannel";
+pub struct DiagClockChannelMethod;
+impl Method for DiagClockChannelMethod {
+    type Params = DiagClockChannel;
+    type Result = Empty;
+    const NAME: &'static str = DIAG_CLOCK_CHANNEL;
+    const NOTIFICATION: bool = false;
+}
 /// Candidate: Settled by the audio engine prototype and recovery measurements.
 pub const TRANSPORT_STOP_ALL: &str = "transport.stopAll";
 pub struct TransportStopAllMethod;
@@ -721,6 +739,8 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (DIAG_JOB_MEMBERS, "Empty", Some("JobMembers")),
     (DIAG_KILL, "DiagKill", Some("Killed")),
     (DIAG_INJECT, "DiagInject", Some("Armed")),
+    (DIAG_CLOCK_MAPPING, "Empty", Some("ClockMapping")),
+    (DIAG_CLOCK_CHANNEL, "DiagClockChannel", Some("Empty")),
     (TRANSPORT_STOP_ALL, "StopAll", Some("Stopped")),
     (CLOCK_DESCRIBE, "Empty", Some("ClockDescription")),
     (DOC_GET_SNAPSHOT, "Empty", Some("DocSnapshot")),

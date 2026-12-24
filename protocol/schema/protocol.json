@@ -699,6 +699,32 @@
       },
       "note": "Goes over the link to the process that shall have the fault. A setting of a fault would be an optional field."
     },
+    "ClockMapping": {
+      "kind": "object",
+      "fields": {
+        "handle": {
+          "type": "string",
+          "note": "A handle of the process writerPid to the section behind the shared buffer, with which it can read and write; decimal."
+        },
+        "writerPid": {
+          "type": "u32",
+          "note": "The process that serves the clock pipe."
+        }
+      },
+      "candidate": true,
+      "note": "Settled by the measurement of the clock paths."
+    },
+    "DiagClockChannel": {
+      "kind": "object",
+      "fields": {
+        "channel": {
+          "type": "string",
+          "note": "How Tauri writes a channel that the page has made: __CHANNEL__:<id>."
+        }
+      },
+      "candidate": true,
+      "note": "Settled by the measurement of the clock paths."
+    },
     "Armed": {
       "kind": "object",
       "fields": {
@@ -3268,6 +3294,26 @@
       "note": "Settled by process supervision and restart measurements."
     },
     {
+      "name": "diag.clockMapping",
+      "params": "Empty",
+      "result": "ClockMapping",
+      "notification": false,
+      "route": "ui->shell",
+      "diagnostic": true,
+      "candidate": true,
+      "note": "Shell A only. Settled by the measurement of the clock paths."
+    },
+    {
+      "name": "diag.clockChannel",
+      "params": "DiagClockChannel",
+      "result": "Empty",
+      "notification": false,
+      "route": "ui->shell",
+      "diagnostic": true,
+      "candidate": true,
+      "note": "Shell A only. Settled by the measurement of the clock paths."
+    },
+    {
       "name": "transport.stopAll",
       "params": "StopAll",
       "result": "Stopped",
@@ -4137,7 +4183,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 21,
+      "value": 22,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

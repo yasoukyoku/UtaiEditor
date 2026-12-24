@@ -2,6 +2,8 @@
 //! The clock record on its way from audio to the pages (ADR-0003 item 7b). A thread takes the records from audio's pipe
 //! and copies each into a buffer that all windows of an engine share. The main thread makes that buffer and gives it to
 //! each new page; it does nothing else for the clock.
+#[cfg(feature = "diag")]
+pub mod diag;
 use crate::link::{Timing, backoff, permanent};
 use crate::{SHELL, hop, log, relay, views};
 use serde_json::{Value, json};
@@ -163,6 +165,9 @@ pub fn start(run: &RunId) {
 trait Host {
     fn connect(&mut self) -> Result<PipeStream, ErrorObject>;
     fn take(&mut self, record: ClockRecord);
+    /// The process that serves the pipe, once a connection has brought a record.
+    #[cfg(feature = "diag")]
+    fn writer(&mut self, pid: u32);
     /// A connection that brought records has ended.
     fn gone(&mut self);
     fn log(&mut self, name: &str, fields: Value);
@@ -180,6 +185,8 @@ impl Host for Audio {
     fn take(&mut self, record: ClockRecord) {
         let anchor = record.anchor_qpc;
         slot().take(record);
+        #[cfg(feature = "diag")]
+        diag::changed();
         if hop::diagnostics() {
             let now = relay::qpc();
             let micros = (now.qpc as f64 - anchor as f64) / now.qpc_frequency as f64 * 1e6;
@@ -188,8 +195,14 @@ impl Host for Audio {
             }
         }
     }
+    #[cfg(feature = "diag")]
+    fn writer(&mut self, pid: u32) {
+        diag::writer(Some(pid));
+    }
     fn gone(&mut self) {
         slot().forget();
+        #[cfg(feature = "diag")]
+        diag::writer(None);
     }
     fn log(&mut self, name: &str, fields: Value) {
         log::event(name, fields);
@@ -248,6 +261,8 @@ impl<H: Host> Link<H> {
                         self.host.take(record);
                         records += 1;
                         if records == 1 {
+                            #[cfg(feature = "diag")]
+                            self.host.writer(server);
                             since = Instant::now();
                             let fields = json!({"attempts": self.attempts, "serverPid": server});
                             self.host.log("clock.connected", fields);
@@ -421,6 +436,10 @@ mod tests {
         fn take(&mut self, record: ClockRecord) {
             let _ = self.told.send(("record".into(), json!(record.epoch)));
         }
+        #[cfg(feature = "diag")]
+        fn writer(&mut self, pid: u32) {
+            let _ = self.told.send(("writer".into(), json!(pid)));
+        }
         fn gone(&mut self) {
             let _ = self.told.send(("gone".into(), Value::Null));
         }
@@ -473,6 +492,8 @@ mod tests {
         output.write_all(&good(2), by()).unwrap();
         assert_eq!(next(), ("record".into(), json!(2)));
         let pid = std::process::id();
+        #[cfg(feature = "diag")]
+        assert_eq!(next(), ("writer".into(), json!(pid)));
         let connected = json!({"attempts": 2, "serverPid": pid});
         assert_eq!(next(), ("clock.connected".into(), connected));
         output.write_all(&wrong, by()).unwrap();
@@ -488,6 +509,8 @@ mod tests {
         let (_input, mut output, _) = accept().split();
         output.write_all(&good(4), by()).unwrap();
         assert_eq!(next(), ("record".into(), json!(4)));
+        #[cfg(feature = "diag")]
+        assert_eq!(next(), ("writer".into(), json!(pid)));
         let connected = json!({"attempts": 2, "serverPid": pid});
         assert_eq!(next(), ("clock.connected".into(), connected));
         drop((_input, output));

@@ -101,7 +101,8 @@ test("every method of the ui has a target and no other is passed on", () => {
   const own = ["engine.loadProject", "clock.describe", "audition.keepAlive", "transport.stopAll"];
   const expected = ({ name, route, diagnostic }: Method) => {
     const [from = "", to = from] = route.split("->");
-    if (from === "ui") return to === "shell" ? "shell" : diagnostic ? "refused" : "core";
+    // Shell B serves no diagnostic method, also not those of shell A.
+    if (from === "ui") return diagnostic ? "refused" : to === "shell" ? "shell" : "core";
     if (from.includes("shell") && to === "audio" && !own.includes(name)) return "core";
     return ["task.cancel", "task.list"].includes(name) ? "core" : "refused";
   };

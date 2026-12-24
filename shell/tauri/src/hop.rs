@@ -107,7 +107,7 @@ pub const FROM_CORE: &[&str] = &[
     TASK_UPDATED,
 ];
 
-/// Whether the diagnostic methods are passed on: they need the `diag` feature and UTAI_DIAG=1 (docs/dev/protocol.md).
+/// Whether the diagnostic methods are served: they need the `diag` feature and UTAI_DIAG=1 (docs/dev/protocol.md).
 static DIAG: AtomicBool = AtomicBool::new(false);
 pub fn enable_diagnostics(enabled: bool) {
     DIAG.store(cfg!(feature = "diag") && enabled, Ordering::Relaxed);
@@ -128,6 +128,7 @@ pub fn target(method: &str) -> Target {
 fn route(method: &str, diag: bool) -> Target {
     match method {
         SHELL_QPC_SYNC | SHELL_OPEN_WINDOW => Target::Shell,
+        DIAG_CLOCK_MAPPING | DIAG_CLOCK_CHANNEL if diag => Target::Shell,
         DOC_NEW_TEST_PROJECT if !diag => Target::Refused,
         m if TO_CORE.contains(&m) => Target::Core,
         _ => Target::Refused,
@@ -320,8 +321,8 @@ mod tests {
             ];
             let diag = cfg!(feature = "diag");
             let expected = match (from, to) {
-                ("ui", "shell") => Target::Shell,
                 ("ui", _) if diagnostic && !diag => Target::Refused,
+                ("ui", "shell") => Target::Shell,
                 ("ui", _) => Target::Core,
                 (from, "audio") if from.contains("shell") && !own.contains(&name) => Target::Core,
                 _ if [TASK_CANCEL, TASK_LIST].contains(&name) => Target::Core,
