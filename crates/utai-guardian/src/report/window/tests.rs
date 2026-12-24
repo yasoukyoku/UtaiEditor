@@ -482,6 +482,95 @@ fn every_text_has_the_room_that_it_needs_in_every_scaling() {
     });
 }
 
+#[test]
+fn buttons_that_have_no_room_beside_each_other_go_into_a_further_row() {
+    on_desktop(|| {
+        for language in LANGUAGES {
+            let (window, _) = window_in(language, || Situation::AtWork);
+            for facts in fullest() {
+                window.show(view(facts));
+                let shown = window.shown.borrow();
+                let Shown { view, words, .. } = shown.as_ref().unwrap();
+                let fonts = window.fonts.borrow();
+                let laid_out = |room| layout(view, words, language, &fonts, 96, room);
+                let rows = |layout: &Layout| {
+                    let mut tops: Vec<_> = layout.buttons.iter().map(|(_, at)| at.top).collect();
+                    tops.dedup();
+                    tops.len()
+                };
+                let whole = laid_out(i32::MAX);
+                assert!(rows(&whole) <= 1);
+                let exact = laid_out(whole.size.cx);
+                assert_eq!((rows(&exact), exact.size.cx), (rows(&whole), whole.size.cx));
+                let mut before = rows(&whole);
+                for room in (120..whole.size.cx).rev().step_by(9) {
+                    let small = laid_out(room);
+                    let order: Vec<_> = small.buttons.iter().map(|(button, _)| *button).collect();
+                    assert_eq!(order, view.buttons(), "{language:?} {room}");
+                    let widest = small
+                        .buttons
+                        .iter()
+                        .map(|(_, at)| at.width)
+                        .max()
+                        .unwrap_or(0);
+                    assert!(
+                        small.size.cx <= room.max(widest + 40),
+                        "{language:?} {room}"
+                    );
+                    for (at, (_, area)) in small.buttons.iter().enumerate() {
+                        let (right, bottom) = (area.left + area.width, area.top + area.height);
+                        assert!(area.left >= 20 && right <= small.size.cx - 20);
+                        assert!(area.top >= small.words.top + small.words.height);
+                        assert!(bottom <= small.size.cy - 20);
+                        for (_, other) in &small.buttons[..at] {
+                            let is_beside =
+                                area.top == other.top && area.left >= other.left + other.width;
+                            assert!(is_beside || area.top >= other.top + other.height);
+                        }
+                    }
+                    let now = rows(&small);
+                    assert!(now >= before, "fewer rows with less room");
+                    before = now;
+                }
+                assert!(before > 1 || view.buttons().len() < 2);
+            }
+        }
+    });
+}
+
+#[test]
+fn the_window_is_not_wider_than_its_screen() {
+    on_desktop(|| {
+        let (window, _) = window_in(Language::Japanese, || Situation::AtWork);
+        window.show(view(fullest().remove(3)));
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        // SAFETY: The output is live.
+        unsafe {
+            let monitor = MonitorFromWindow(window.frame, MONITOR_DEFAULTTONEAREST);
+            assert_ne!(GetMonitorInfoW(monitor, &mut screen), 0);
+        }
+        let work = screen.rcWork.right - screen.rcWork.left;
+        // A row of four Japanese buttons needs more than 500 at a scaling of 100 %.
+        scale_to(&window, (work * 96 / 500) as usize);
+        let area = place(window.frame);
+        assert!(area.right - area.left <= work);
+        let shown = window.shown.borrow();
+        let buttons = shown.as_ref().unwrap().view.buttons();
+        assert_eq!(buttons.len(), 4);
+        let mut tops = vec![];
+        for button in buttons {
+            let button = place(window.control(id(button)));
+            assert!(button.left >= area.left && button.right <= area.right);
+            tops.push(button.top);
+        }
+        tops.dedup();
+        assert!(tops.len() > 1);
+    });
+}
+
 /// Tells the window that it is on a screen with this scaling now.
 fn scale_to(window: &Window, dpi: usize) {
     let area = place(window.frame);

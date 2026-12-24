@@ -162,7 +162,8 @@ is held by another program for 200 ms, or says `system`, it is the first display
 its tag: `ja`, `zh`, else English.
 
 Every text gets the room that it needs in the message font of Windows at the scaling of its screen, and the window changes
-its size with the text. The row of buttons decides its width.
+its size with the text. The row of buttons decides its width. If the screen is not wide enough for the row, as on a small
+one with large texts, the buttons that do not fit go into a further row below it.
 
 ## Libraries
 
