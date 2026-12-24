@@ -157,6 +157,20 @@ fn describe(name: &str) -> (Level, &'static str) {
         "page.answerDropped" => (Info, "The page that asked is gone; its answer was dropped."),
         "page.notReached" => (Warn, "A message could not be handed to a page."),
         "guardian.notSent" => (Warn, "A message for the guardian could not be sent."),
+        "clock.buffer" => (
+            Info,
+            "The pages of this engine have a buffer for the clock.",
+        ),
+        "clock.posted" => (Info, "A page was given the buffer of the clock."),
+        "clock.bufferFailed" => (Warn, "A page could not be given the buffer of the clock."),
+        "clock.connected" => (Info, "The first clock record of audio came."),
+        // Not a warning: audio does not serve this pipe yet.
+        "clock.unreachable" => (Info, "No clock record comes from audio."),
+        "clock.lost" => (Warn, "The connection to audio's clock ended."),
+        "clock.copied" => (
+            Info,
+            "The time from audio's clock to the buffer of the pages.",
+        ),
         "core.disabled" => (Warn, "The shell runs without a link to core."),
         "core.linkNotStarted" => (Error, "The link thread could not be started."),
         "core.linkFailed" => (Error, "The link thread ended by a fault of its own."),
@@ -321,6 +335,7 @@ mod tests {
     #[test]
     fn every_event_of_the_shell_is_described() {
         let sources = [
+            include_str!("clock.rs"),
             include_str!("core_relay.rs"),
             include_str!("crash.rs"),
             include_str!("engine.rs"),

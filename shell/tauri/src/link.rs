@@ -256,7 +256,7 @@ struct Link<C, P> {
 
 /// A cause that the next attempt will meet again: another protocol version or a missing capability, a peer that says it
 /// is not core or belongs to another run, a malformed handshake, or a pipe of another owner or integrity level.
-fn permanent(error: &ErrorObject) -> bool {
+pub fn permanent(error: &ErrorObject) -> bool {
     match error.code.as_str() {
         PROTOCOL_VERSION_MISMATCH | PROTOCOL_CAPABILITY_MISSING | IPC_FRAME_MALFORMED => true,
         IPC_CONNECTION_FAILED => error.params.get("os_error") == Some(&json!(5)),
@@ -265,7 +265,7 @@ fn permanent(error: &ErrorObject) -> bool {
 }
 /// The pause before the next attempt, and the count of failures after it. `failures` counts the failures since the link
 /// was last stable; `stayed_up` is how long the connection that just ended was up, or None after a failed attempt.
-fn backoff(
+pub fn backoff(
     timing: &Timing,
     failures: usize,
     permanent: bool,

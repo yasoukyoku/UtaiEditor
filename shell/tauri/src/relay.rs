@@ -2,6 +2,7 @@
 //! Handles the messages of the pages: answers those for the shell, passes those for core on, and passes core's answers
 //! and notifications back. Runs on the main thread; the connection to core has a thread of its own (link.rs), and what
 //! to do with each message is decided in core_relay.rs.
+use crate::clock;
 use crate::core_relay::{Action, CORE, CoreSender, LinkEvent, Relay, SEND_WAIT_MS};
 use crate::guardian;
 use crate::hop::{self, Target, target};
@@ -136,11 +137,12 @@ pub fn init(config: CoreConfig, diag: bool) {
     RELAY.set(Some(Relay::new(Instant::now(), off)));
 }
 
-/// Starts the link to core, after the main window has passed its engine check.
+/// Starts the links to core and to audio's clock, after the main window has passed its engine check.
 pub fn start_link(app: &AppHandle) {
     let Some((run, hello)) = STARTING.take() else {
         return;
     };
+    clock::start(&run);
     let timing = Timing::default();
     let pipe = PipeToCore {
         name: PipeName::new(&run, PipeSuffix::Core),
@@ -312,10 +314,13 @@ pub fn receive(label: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode 
             json!({"view": label, "count": count}),
         );
     }
-    if received.is_new
-        && let Some(link) = with_relay(|relay| Some(relay.core_link()))
-    {
-        answer(label, page, &link);
+    if received.is_new {
+        if let Some(link) = with_relay(|relay| Some(relay.core_link())) {
+            answer(label, page, &link);
+        }
+        if let Some(webview) = with_view(label, |view| view.webview.clone()) {
+            clock::post(label, &webview);
+        }
     }
     in_turn(|| {
         for event in received.events {

@@ -362,6 +362,12 @@ fn build(
     Ok(window)
 }
 
+/// The number of the engine that shows the window with this label.
+pub fn engine_of(label: &str) -> u32 {
+    let number = label.rsplit(':').next();
+    number.and_then(|n| n.parse().ok()).unwrap_or_default()
+}
+
 /// Whether the start waits for the page of this window: the main one, until it is on the screen.
 pub fn is_awaited(label: &str) -> bool {
     label.split(':').next() == Some(MAIN) && start::open_step().is_some()
@@ -418,6 +424,7 @@ fn connect(
     if let Some(place) = place {
         place.apply(window).map_err(|e| failed("place", e))?;
     }
+    let muted = wire::is_muted(&webview).map_err(|e| failed("engine", e))?;
     let (address, id, kind) = (spec.address(), spec.id(), spec.kind.clone());
     let engine = with_shell(|shell| {
         let view = View {
@@ -431,7 +438,7 @@ fn connect(
     });
     // SAFETY: a live webview of this thread and a null-terminated string.
     unsafe { webview.Navigate(&HSTRING::from(address.as_str())) }.map_err(|e| failed("page", e))?;
-    let fields = json!({"window": id, "kind": kind, "engine": engine});
+    let fields = json!({"window": id, "kind": kind, "engine": engine, "muted": muted});
     start::log("window.opened", fields, Some("page"));
     Ok(())
 }
@@ -609,6 +616,11 @@ mod tests {
         let detail = "the engine cannot be read: Error { code: HRESULT(0x80070005) }";
         assert_eq!(refusal, Refusal::window(detail));
         assert_eq!(refusal.exit_code, 1);
+    }
+
+    #[test]
+    fn a_label_names_the_engine_of_its_window() {
+        assert_eq!((engine_of("main:1"), engine_of("w12:30")), (1, 30));
     }
 
     #[test]
