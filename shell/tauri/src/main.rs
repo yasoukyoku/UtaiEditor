@@ -3,6 +3,8 @@
 //! environment described in docs/dev/shell.md. It owns the windows and passes messages on; it keeps no document state.
 #![windows_subsystem = "windows"]
 #![deny(clippy::undocumented_unsafe_blocks)]
+#[cfg(all(feature = "unmuted-control", not(debug_assertions)))]
+compile_error!("unmuted-control can be heard and must never be built for release.");
 mod clock;
 mod core_relay;
 mod crash;

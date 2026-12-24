@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A page of a muted window plays a tone: does the engine report it (ADR-0015 item 11 gate 11)? A gate that waits for
 //! such a report during other tests is worth something only if the engine gives one under the mute at all.
+//!
+//! Its control is a shell that does not mute its windows: only there can it be seen that a leak would be noticed.
 use crate::{
     Check, Error, Status, app_judge,
     application::{self, Page as _, RealPage, retain},
     desktop::Desktop,
     engine, held,
     processes::{self, Identity},
+    recorder::Recorder,
     sessions::{Seen, Watch},
-    shell_layout::Layout,
+    shell_layout::{Layout, UNMUTED_TITLE},
+    sound::{QUIET, Recording},
     stacked,
 };
 use serde_json::json;
@@ -46,6 +50,8 @@ pub struct Evidence {
     pub before: Option<usize>,
     pub after: Option<usize>,
     pub sessions: Option<Result<Seen, Error>>,
+    /// The highest sample that the processes of the shell played. Only the control listens to them.
+    pub loopback: Option<Result<f32, Error>>,
 }
 impl Evidence {
     /// Whether the page plays a tone. A context is `running` without any sound too.
@@ -55,9 +61,10 @@ impl Evidence {
     }
 }
 
-/// Whether the engine called the window of this `window.opened` muted when the shell asked it.
-pub fn opened_muted(opened: &Line) -> bool {
-    opened.value["f"]["muted"] == true
+/// Whether the engine called the window of this `window.opened` muted when the shell asked it, and not muted in the
+/// control. A line without an answer is neither.
+pub fn opened_as_meant(opened: &Line, unmuted: bool) -> bool {
+    opened.value["f"]["muted"] == !unmuted
 }
 
 /// The lines with which the shell reports a page that plays sound.
@@ -84,7 +91,9 @@ pub fn without_own_reports(lines: &[Line], before: Option<usize>) -> Vec<Line> {
         .collect()
 }
 
-pub fn judge(evidence: &Evidence) -> Vec<Check> {
+/// A muted shell must report the tone and have no active session. In the control, `unmuted`, each witness must notice the
+/// tone: one that does not is worth nothing in the runs of the muted shell, which is no finding on the shell.
+pub fn judge(evidence: &Evidence, unmuted: bool) -> Vec<Check> {
     let playing = evidence.plays();
     let mut checks = vec![Check::new(
         "SILENCE_TONE",
@@ -103,11 +112,15 @@ pub fn judge(evidence: &Evidence) -> Vec<Check> {
     if playing {
         let (status, detail) = match (evidence.before, evidence.after) {
             (Some(before), Some(after)) if after > before => {
-                (Status::Pass, "the engine reported the tone of a muted page")
+                (Status::Pass, "the engine reported the tone")
             }
             (Some(_), Some(_)) => (
-                Status::Finding,
-                "the engine did not report the tone of a muted page within two seconds",
+                if unmuted {
+                    Status::CouldNotJudge
+                } else {
+                    Status::Finding
+                },
+                "the engine did not report the tone within two seconds",
             ),
             _ => (Status::CouldNotJudge, "the shell's log was not read"),
         };
@@ -117,13 +130,12 @@ pub fn judge(evidence: &Evidence) -> Vec<Check> {
         None => (Status::CouldNotJudge, "nobody looked".into()),
         Some(Err(error)) => (Status::CouldNotJudge, error.to_string()),
         Some(Ok(seen)) => (
-            if seen.heard() {
-                Status::Finding
-            } else if seen.looks > seen.failed {
+            match (unmuted, seen.heard()) {
+                (true, true) => Status::Pass,
+                (false, true) => Status::Finding,
                 // The tone is longer than many looks, so a few that failed, as when a device goes away, hide nothing.
-                Status::Pass
-            } else {
-                Status::CouldNotJudge
+                (false, false) if seen.looks > seen.failed => Status::Pass,
+                _ => Status::CouldNotJudge,
             },
             format!(
                 "{} active audio session of the shell; {} looks, {} failed, {} owners unknown{}",
@@ -137,11 +149,40 @@ pub fn judge(evidence: &Evidence) -> Vec<Check> {
             ),
         ),
     };
-    checks.push(Check::new("SILENCE_MUTE", status, detail));
+    let code = if unmuted {
+        "SILENCE_SESSION"
+    } else {
+        "SILENCE_MUTE"
+    };
+    checks.push(Check::new(code, status, detail));
+    if unmuted {
+        let (status, detail) = match &evidence.loopback {
+            None => (Status::CouldNotJudge, "nobody listened".into()),
+            Some(Err(error)) => (Status::CouldNotJudge, error.to_string()),
+            Some(Ok(peak)) => (
+                if *peak > QUIET {
+                    Status::Pass
+                } else {
+                    Status::CouldNotJudge
+                },
+                format!("highest sample that the processes of the shell played: {peak:.4}"),
+            ),
+        };
+        checks.push(Check::new("SILENCE_LOOPBACK", status, detail));
+    }
     checks
 }
 
-/// Plays the tone of the fixture page in the main window, which the shell has muted.
+/// The highest sample of a recording that is whole.
+pub fn loudest(recording: Recording) -> Result<f32, Error> {
+    if let Some(error) = recording.errors.into_iter().next() {
+        return Err(error);
+    }
+    let samples = recording.packets.iter().flat_map(|packet| &packet.samples);
+    Ok(samples.fold(0.0, |peak, sample| sample.abs().max(peak)))
+}
+
+/// Plays the tone of the fixture page in the main window. The shell has muted it, unless the layout says otherwise.
 pub fn run(root: &Path, layout: &Layout) -> utai_harness::Result<application::Outcome> {
     let page = root.join("app").join(env!("CARGO_PKG_VERSION")).join("ui");
     if !fs::read_to_string(page.join("index.html")).is_ok_and(|page| page.contains(MARKER)) {
@@ -167,7 +208,7 @@ fn run_inner(
 ) -> utai_harness::Result<application::Outcome> {
     let overall = Deadline::after(
         "silence case",
-        "the report of a tone in a muted window",
+        "the report of a tone",
         Duration::from_secs(180),
     );
     let root =
@@ -220,6 +261,9 @@ fn run_inner(
     })?;
     *did_start = true;
     let mut page = RealPage::default();
+    if layout.unmuted {
+        page.title = UNMUTED_TITLE;
+    }
     // Stays until the guardian has ended, so that no log tells of a lost client.
     let mut core = None::<Client>;
     let mut evidence = Evidence::default();
@@ -236,16 +280,19 @@ fn run_inner(
         wav::fixture(&source, smoke::DEFAULT_FRAMES as usize, &overall)?;
         smoke::new_project(core, &source, smoke::DEFAULT_FRAMES, &overall)?;
         let shell: Identity = application::identity(&app, "shell", &overall)?;
-        // Nobody may hear the tone. Both shells mute a window before they load its page, ask the engine whether it is
-        // muted and log the answer, so without a yes there is no press. Whether the mute holds, the watch sees.
+        // Nobody may hear the tone of a muted shell. Both shells mute a window before they load its page, ask the engine
+        // whether it is muted and log the answer, so without a yes there is no press. The control without a mute needs a
+        // no: with any other answer it is no control. Whether the mute holds, the watch sees.
         let opened = app.wait_event(
             "shell",
             "window.opened",
             |line| line["f"]["window"] == "main",
             &overall,
         )?;
-        if !opened_muted(&opened) {
-            return Err(overall.fail("the engine did not call the main window muted"));
+        if !opened_as_meant(&opened, layout.unmuted) {
+            let meant = if layout.unmuted { "unmuted" } else { "muted" };
+            let detail = format!("the engine did not call the main window {meant}");
+            return Err(overall.fail(detail));
         }
         let main = page
             .attach(&media, shell.pid, Some(&desktop.hidden_name), &overall)?
@@ -253,6 +300,17 @@ fn run_inner(
             .ok_or_else(|| overall.fail("main handle missing"))?
             .clone();
         let watch = Watch::start(shell).map_err(|error| overall.fail(error.to_string()))?;
+        let mut recorder = None;
+        if layout.unmuted {
+            match Recorder::of_tree(shell.pid) {
+                Ok(started) => recorder = Some(started),
+                // Without this witness the control has failed already, so nobody needs to hear the tone.
+                Err(error) => {
+                    evidence.loopback = Some(Err(error));
+                    return Ok(());
+                }
+            }
+        }
         let mut stage = Running {
             app: &app,
             page: &mut page,
@@ -261,8 +319,9 @@ fn run_inner(
             watch: &watch,
             wait: &overall,
         };
-        let played = play(&mut stage, &mut evidence, &overall);
+        let played = play(&mut stage, &mut evidence, layout.unmuted, &overall);
         evidence.sessions = Some(watch.finish());
+        evidence.loopback = recorder.map(|mut recorder| recorder.finish().and_then(loudest));
         played
     }));
     match steps {
@@ -295,7 +354,7 @@ fn run_inner(
         "PROCESS_SCAN",
         &mut findings,
     );
-    let mut checks = judge(&evidence);
+    let mut checks = judge(&evidence, layout.unmuted);
     checks.extend(remaining.as_ref().map(|rows| {
         Check::new(
             "PROCESS_END_EMPTY",
@@ -373,6 +432,7 @@ fn run_inner(
         .map(|process| application::process_json(process, root_text))
         .collect();
     let mut result = json!({"runId":run,"case":"silence","exitCode":exit_code,"checks":checks.iter().map(application::check_json).collect::<Vec<_>>(),"findings":findings.iter().map(Finding::json).collect::<Vec<_>>(),"notAsked":not_asked,"tone":evidence.tone,"peak":evidence.peak,"reports":{"before":evidence.before,"after":evidence.after},"sessions":sessions,"pinVersions":versions,"survivors":survivors});
+    result["unmuted"] = layout.unmuted.into();
     app_judge::record_shell(&mut result, description.name);
     application::save(&media, "result.json", &result, &cleanup)?;
     Ok(application::Outcome {
@@ -420,18 +480,19 @@ impl Stage for Running<'_> {
 }
 
 /// Presses Tone on, waits until the page says that it plays, and gives the engine the time of the tone to report it. An
-/// active session of the shell means that the mute does not hold and that a person may hear the tone, so it returns at
-/// once and the case ends the application. Tone off would need a page that still answers.
+/// active session of a muted shell means that the mute does not hold and that a person may hear the tone, so it returns
+/// at once and the case ends the application. Tone off would need a page that still answers.
 pub fn play(
     stage: &mut impl Stage,
     evidence: &mut Evidence,
+    unmuted: bool,
     overall: &Deadline,
 ) -> utai_harness::Result<()> {
     evidence.before = Some(stage.reports()?);
     stage.press()?;
     let playing = overall.capped("tone", "a page that plays", PLAYING);
     loop {
-        if stage.heard() {
+        if stage.heard() && !unmuted {
             return Ok(());
         }
         evidence.tone = Some(stage.read("tone-state")?);
@@ -445,7 +506,7 @@ pub fn play(
     }
     let report = overall.capped("tone report", "the end of the tone", REPORT);
     while report.pause().is_ok() {
-        if stage.heard() {
+        if stage.heard() && !unmuted {
             return Ok(());
         }
     }

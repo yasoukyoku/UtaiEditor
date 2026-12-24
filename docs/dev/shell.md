@@ -267,7 +267,8 @@ Two diagnostic methods compare this way of the records with others. `clock/diag.
 It cannot call Tauri's commands (the shell declares no capability), open a window other than through `shell.openWindow`,
 leave the UI's page, download a file, show a script dialog, or get a permission such as the microphone. Every window is
 muted, `muted` in `window.opened` is what the engine answered when it was asked after that, and a page that plays sound
-anyway is reported as `UI_AUDIO_EMITTED`.
+anyway is reported as `UI_AUDIO_EMITTED`. Only a debug build with the feature `unmuted-control` mutes none, and the title
+of its windows says so ([drill-kit.md](drill-kit.md#without-the-mute)).
 
 The engine has no network: its arguments let no name and no address resolve and use no proxy. This matters on runtime 158
 even for what the shell blocks. A blocked navigation still sends its request, and the first request that a page makes after

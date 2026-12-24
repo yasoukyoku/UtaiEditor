@@ -11,8 +11,10 @@ from support import CheckTest, ROOT
 
 DEV = ROOT / 'tools/dev'
 sys.path.insert(0, str(DEV))
+from app_root import UNMUTED
 from electron_checks import parser, refused_variables
 from electron_package import assemble, module_fault, unpack
+from electron_unmuted import CHANGES, unmuted
 
 # The drive of a path of no machine. It stands apart so that the privacy check does not take the text for a path.
 DRIVE = 'X:'
@@ -108,6 +110,33 @@ class AssembleTests(CheckTest):
                 self.assertEqual(raised.exception.code, 2)
                 self.assertIn(f'the module {module} is not a file', errors.getvalue())
                 self.assertFalse((base / 'work').exists())
+
+
+class UnmutedTests(CheckTest):
+    """electron_unmuted.py changes only a script whose every place it knows."""
+
+    SCRIPT = 'a.setAudioMuted(true);new B({show:!1,title: "UtaiEditor",width:1})'
+
+    def test_the_mute_and_the_title_are_changed(self):
+        self.assertEqual(unmuted(self.SCRIPT),
+                         f'a.setAudioMuted(false);new B({{show:!1,title: "{UNMUTED}",width:1}})')
+
+    def test_a_place_that_is_not_there_exactly_once_stops_it_before_anything_is_written(self):
+        base = self.scratch()
+        build = base / 'build'
+        build.mkdir()
+        module = Path(os.environ['SystemRoot']) / 'System32/kernel32.dll'
+        for old in CHANGES:
+            for count, script in ((0, self.SCRIPT.replace(old, 'x')), (2, self.SCRIPT + old)):
+                with self.subTest(old=old, count=count):
+                    (build / 'main.cjs').write_text(script, encoding='utf-8')
+                    result = subprocess.run(
+                        [sys.executable, '-I', '-B', DEV / 'electron_unmuted.py', '--electron', base / 'electron.zip',
+                         '--package', base, '--build', build, '--module', module, '--work', base / 'work'],
+                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f'main.cjs holds {old} {count} times and not once', result.stderr)
+                    self.assertFalse((base / 'work').exists())
 
 
 class VariablesTests(unittest.TestCase):

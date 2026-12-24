@@ -287,6 +287,8 @@ pub struct RealPage {
     shell_pid: u32,
     first_window_limit: Duration,
     script: &'static str,
+    /// The windows are found by it.
+    pub title: &'static str,
 }
 impl Default for RealPage {
     fn default() -> Self {
@@ -301,6 +303,7 @@ impl RealPage {
             shell_pid: 0,
             first_window_limit,
             script,
+            title: "UtaiEditor",
         }
     }
     pub fn ping(&mut self, text: &str, wait: &Deadline) -> Result<String> {
@@ -397,9 +400,10 @@ impl RealPage {
         without: &[String],
         wait: &Deadline,
     ) -> Result<Vec<String>> {
+        let title = self.title;
         let reply = self.driver(wait)?.command(
             "windows",
-            json!({"pid":shell,"title":"UtaiEditor","count":count,"without":without}),
+            json!({"pid":shell,"title":title,"count":count,"without":without}),
             Duration::from_secs(30),
             wait,
         )?;

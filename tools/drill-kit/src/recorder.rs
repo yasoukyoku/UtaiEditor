@@ -112,7 +112,8 @@ mod windows {
         time::Duration,
     };
     use wasapi::{
-        DeviceEnumerator, Direction, Role, SampleType, StreamMode, WasapiError, WaveFormat,
+        AudioClient, DeviceEnumerator, Direction, Role, SampleType, StreamMode, WasapiError,
+        WaveFormat,
     };
     use windows_sys::Win32::{
         System::{
@@ -183,7 +184,17 @@ mod windows {
         thread: Option<thread::JoinHandle<()>>,
     }
     impl Recorder {
+        /// Records what the default device plays.
         pub fn start() -> Result<Self, Error> {
+            Self::with(default_device)
+        }
+        /// Records what a process and all processes below it play, on any device. Needs Windows 11 or build 20348.
+        pub fn of_tree(pid: u32) -> Result<Self, Error> {
+            Self::with(move || process_tree(pid))
+        }
+        fn with(
+            open: impl FnOnce() -> Result<Source, Error> + Send + 'static,
+        ) -> Result<Self, Error> {
             let stop = Arc::new(AtomicBool::new(false));
             let flag = stop.clone();
             let (ready, wait) = mpsc::channel();
@@ -191,7 +202,7 @@ mod windows {
             let thread = thread::Builder::new()
                 .name("loopback".into())
                 .spawn(move || {
-                    let captured = collect(&flag, &ready);
+                    let captured = collect(open, &flag, &ready);
                     if let Err(error) = &captured {
                         let _ = ready.send(Err(error.clone()));
                     }
@@ -282,13 +293,13 @@ mod windows {
         assert_eq!(error.limit_ms, 0);
     }
 
-    fn collect(
-        stop: &AtomicBool,
-        ready: &mpsc::Sender<Result<(), Error>>,
-    ) -> Result<Recording, Error> {
-        let _mta = MtaGuard::join()?;
-        // SAFETY: Read a scalar system metric without pointer inputs.
-        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    /// What is recorded, not initialized yet.
+    struct Source {
+        client: AudioClient,
+        format: WaveFormat,
+        endpoint_id: String,
+    }
+    fn default_device() -> Result<Source, Error> {
         let enumerator = wasapi(
             "CoCreateInstance MMDeviceEnumerator",
             DeviceEnumerator::new(),
@@ -298,22 +309,52 @@ mod windows {
             enumerator.get_default_device_for_role(Direction::Render, Role::Console),
         )?;
         let endpoint_id = wasapi("IMMDevice GetId", device.get_id())?;
-        let mut client = wasapi("IMMDevice Activate IAudioClient", device.get_iaudioclient())?;
+        let client = wasapi("IMMDevice Activate IAudioClient", device.get_iaudioclient())?;
         let mix = wasapi("IAudioClient GetMixFormat", client.get_mixformat())?;
-        let rate = mix.get_samplespersec();
-        let channels = mix.get_nchannels();
-        let wave = WaveFormat::new(
+        let format = WaveFormat::new(
             32,
             32,
             SampleType::Float,
-            rate as usize,
-            usize::from(channels),
+            mix.get_samplespersec() as usize,
+            usize::from(mix.get_nchannels()),
             Some(mix.get_dwchannelmask()),
         );
+        Ok(Source {
+            client,
+            format,
+            endpoint_id,
+        })
+    }
+    /// This source has no device and no format of its own, and no answer to the question for its buffer.
+    fn process_tree(pid: u32) -> Result<Source, Error> {
+        Ok(Source {
+            client: wasapi(
+                "ActivateAudioInterfaceAsync process loopback",
+                AudioClient::new_application_loopback_client(pid, true),
+            )?,
+            format: WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None),
+            endpoint_id: String::new(),
+        })
+    }
+
+    fn collect(
+        open: impl FnOnce() -> Result<Source, Error>,
+        stop: &AtomicBool,
+        ready: &mpsc::Sender<Result<(), Error>>,
+    ) -> Result<Recording, Error> {
+        let _mta = MtaGuard::join()?;
+        // SAFETY: Read a scalar system metric without pointer inputs.
+        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+        let Source {
+            mut client,
+            format,
+            endpoint_id,
+        } = open()?;
+        let channels = format.get_nchannels();
         wasapi(
             "IAudioClient Initialize loopback",
             client.initialize_client(
-                &wave,
+                &format,
                 Direction::Capture,
                 StreamMode::EventsShared {
                     autoconvert: true,
@@ -323,7 +364,6 @@ mod windows {
             ),
         )?;
         let _event = wasapi("IAudioClient SetEventHandle", client.set_get_eventhandle())?;
-        let size = wasapi("IAudioClient GetBufferSize", client.get_buffer_size())?;
         let capture = wasapi(
             "IAudioClient GetService IAudioCaptureClient",
             client.get_audiocaptureclient(),
@@ -338,7 +378,7 @@ mod windows {
         }
         let mut recording = Recording {
             frequency: frequency as u64,
-            rate,
+            rate: format.get_samplespersec(),
             channels,
             endpoint_id,
             remote,
@@ -346,7 +386,7 @@ mod windows {
             errors: Vec::new(),
             packets: Vec::new(),
         };
-        let mut bytes = vec![0; size as usize * usize::from(channels) * 4];
+        let mut bytes = Vec::new();
         wasapi("IAudioClient Start", client.start_stream())?;
         let mut first = true;
         let collected = (|| {
@@ -364,6 +404,7 @@ mod windows {
                     thread::sleep(Duration::from_millis(1));
                     continue;
                 }
+                bytes.resize(available as usize * usize::from(channels) * 4, 0);
                 let (count, info) = wasapi(
                     "IAudioCaptureClient GetBuffer ReleaseBuffer",
                     capture.read_from_device(&mut bytes),
@@ -371,7 +412,10 @@ mod windows {
                 let arrival_qpc = counter()?;
                 let length = count as usize * usize::from(channels) * 4;
                 let Some(data) = bytes.get(..length) else {
-                    return Err(Error::data("recorder", "packet fits the reported buffer"));
+                    return Err(Error::data(
+                        "recorder",
+                        "a packet of the size that was told",
+                    ));
                 };
                 let samples = data
                     .as_chunks::<4>()

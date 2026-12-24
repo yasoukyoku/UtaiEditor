@@ -36,7 +36,7 @@ class CrateGraphTests(CheckTest):
     def test_resolved_default_diagnostic_features_are_rejected(self):
         result = self.cli('check_crate_graph.py', root=FIXTURES / 'graph-default-diagnostics')
         self.assert_cli_finding(result, 'GRAPH_DEFAULT_DIAGNOSTICS')
-        self.assertIn('diag, leak-samples', result.stdout)
+        self.assertIn('diag, leak-samples, unmuted-control', result.stdout)
 
     def test_a_diagnostic_feature_enabled_only_by_a_development_dependency_is_rejected(self):
         root = self.scratch() / 'graph'

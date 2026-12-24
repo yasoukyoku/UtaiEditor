@@ -1,5 +1,5 @@
 """Check audio and ML-runtime boundaries, guardian dependencies and licence direction, that no workspace member reaches
-the test harness through normal or build dependencies (GRAPH_HARNESS), and that no member has diag or leak-samples
+the test harness through normal or build dependencies (GRAPH_HARNESS), and that no member has a feature of DIAGNOSTICS
 enabled without feature options (GRAPH_DEFAULT_DIAGNOSTICS)."""
 import re
 import sys
@@ -10,6 +10,7 @@ from _common import Report, command, entries, metadata, parser, run
 BANNED = {'cpal', 'wasapi', 'coreaudio-rs', 'symphonia', 'creek', 'asio-sys', 'rodio', 'kira',
           'utai-audio-device', 'utai-audio-decode'}
 ML_BANNED = {'utai-ort-sys', 'ort', 'ort-sys', 'onnxruntime', 'onnxruntime-sys'}
+DIAGNOSTICS = {'diag', 'leak-samples', 'unmuted-control'}
 
 
 def tree_names(text):
@@ -75,8 +76,8 @@ def check(root):
             report.add(manifest, 1, 'GRAPH_HARNESS',
                        f'{source["name"]} reaches the test-only harness through normal or build dependencies')
         # Metadata without feature options unifies the features that every member's normal, build and development
-        # dependencies enable, so this refuses diag or leak-samples enabled by default or through any of them.
-        enabled = set(nodes.get(package_id, {}).get('features', [])) & {'diag', 'leak-samples'}
+        # dependencies enable, so this refuses a diagnostic feature enabled by default or through any of them.
+        enabled = set(nodes.get(package_id, {}).get('features', [])) & DIAGNOSTICS
         if enabled:
             report.add(manifest, 1, 'GRAPH_DEFAULT_DIAGNOSTICS',
                        f'{source["name"]} has diagnostic features enabled by default or through a dependency: ' + ', '.join(sorted(enabled)))

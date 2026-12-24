@@ -109,7 +109,10 @@ endpoint, captures shared float32 loopback at the endpoint format, and polls
 every millisecond. It reports ready after the first packet-size poll, treats
 silent-flag packets as zeros and retains all channels in memory. It changes
 no device, volume or default setting. Stop has a two-second wait limit. The
-collector itself contains no acoustic thresholds.
+collector itself contains no acoustic thresholds. For the
+[tone without the mute](#without-the-mute) it records a process and those below
+it instead, at 48 kHz in stereo; a `machine` test does that with a process that
+plays nothing.
 Errors after Start preserve collected packets and the failing call/status;
 Stop and Reset are still attempted. An incomplete recording or a collector
 that times out, panics or ends without sending gives `SOUND_RECORDER_EARLY`
@@ -755,6 +758,50 @@ The report of the case's own tone is an error line in the shell's log. The case 
 unexpected events; a report before the press or of another window stays a finding. Links and the containment by the job
 are not asked here. The case needs a machine that permits the hidden desktop and real shell windows and does not run in
 CI.
+
+### Without the mute
+
+```sh
+slice-e2e engine --case silence --unmuted --i-was-told-to YYYY-MM-DD --app-root ROOT [--shell tauri|electron]
+```
+
+This is the control of the case itself: the same press of the same button with a shell that does not mute its windows.
+Only there can it be seen that a tone that gets out would be noticed. Whoever is near the machine can hear it for two
+seconds, although the window is on the hidden desktop, so the command asks for the day of the leave, as
+[the checks on the shown desktop](#checks-on-the-shown-desktop) do. Only the command with that day takes such a shell:
+every other command of the kit refuses its ROOT. A shell that mutes its windows is refused in turn.
+
+`SILENCE_TONE` is judged as above. Each of the others is a witness that must notice the tone. One that does not is worth
+nothing, in the runs of the muted shell too, so it could not judge, which is no finding on the shell:
+
+| Code | What it says |
+| --- | --- |
+| `SILENCE_REPORT` | the shell's log has a new `shell.uiAudioEmitted` |
+| `SILENCE_SESSION` | a look found an active audio session of the shell. It does not end the case here |
+| `SILENCE_LOOPBACK` | the highest sample that the shell and the processes below it played is above 0.001, on whatever device. If this recording cannot start, the tone is not pressed. It needs Windows 11 or a server from build 20348 on |
+
+Neither shell has a switch for this. Both have to be built for it, and the title of their windows is then
+`UtaiEditor (unmuted control)`, by which the scripts know them:
+
+- Shell A gets the feature `unmuted-control`: `cargo build --locked -p utai-shell-tauri --features unmuted-control`. The
+  compiler refuses it in a release build, and `check_crate_graph.py` refuses it as a default. The program takes the place
+  of the ordinary `utai-ui.exe` in the target folder, so build it into another one, with guardian, core and audio.
+- For shell B, `tools/dev/electron_unmuted.py` takes the options of `electron_checks.py`, changes the mute and the title
+  in a copy of the bundled scripts, each of which it must find there exactly once, and assembles NEW/electron from them.
+
+```sh
+python tools/dev/app_root.py --unmuted-control --shell tauri --out ROOT --programs PROGRAMS --runtime RUNTIME --ui WORK/gates-page
+python tools/dev/app_root.py --unmuted-control --shell electron --out ROOT --programs PROGRAMS --runtime NEW/electron --ui WORK/gates-page
+```
+
+PROGRAMS holds the diagnostic builds of guardian, core and audio, as for every run of the case, which connects to core as
+a client from outside.
+
+Without `--unmuted-control` the script refuses these shells, and with it all others. ROOT must not exist, so that no
+such shell lies in a folder where somebody expects another one, and the file `unmuted-control.txt` in the program folder
+names it. `check_test_fixture.py --tree` refuses such a root as `FIXTURE_UNMUTED`. Delete ROOT after the run. If the
+command was ended from outside, such as with Ctrl-C, the shell still runs on the hidden desktop: end `UtaiEditor.exe` of
+ROOT first, which takes the other processes with it.
 
 ## Clock record
 

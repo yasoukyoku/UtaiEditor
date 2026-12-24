@@ -11,6 +11,10 @@ the folder is not whole.
 Hard-linked files share one access list with the unpacked runtime and with every other root linked to it, so to see the
 guardian give shell A's runtime access, use another volume.
 
+A shell that does not mute its windows is refused without --unmuted-control, and with it goes only into a folder OUT that
+does not exist yet, so that no such shell lies where somebody expects another one. UNMUTED_FILE in OUT/app/<version> says
+that it is one. Only a control of the drill kit needs it (docs/dev/drill-kit.md).
+
 The drill kit reads the shell entry of plan.json. Its exe, args and stdout fields are an interface shared with the kit.
 """
 import argparse
@@ -28,6 +32,9 @@ AUDIO = 'audio.exe'
 SHELL = 'utai-ui.exe'
 # The folder of the web engine in the program folder, and the files that show that it is the right one.
 ENGINES = {'tauri': ('webview2', ('msedgewebview2.exe',)), 'electron': ('electron', (SHELL, 'resources/app.asar'))}
+# The title of the windows that are not muted, which their program holds as it stands here, and the file that names them.
+UNMUTED = 'UtaiEditor (unmuted control)'
+UNMUTED_FILE = 'unmuted-control.txt'
 
 
 def link_or_copy(source, target):
@@ -58,13 +65,19 @@ def launch_plan(folder, shell):
     return {'children': children}
 
 
-def assemble(out, programs, shell, runtime, ui):
+def assemble(out, programs, shell, runtime, ui, unmuted=False):
     copied = [CORE, AUDIO, *([SHELL] if shell == 'tauri' else [])]
     engine, parts = ENGINES[shell]
     for needed in (*(programs / name for name in (GUARDIAN, *copied)), *(runtime / part for part in parts),
                    ui / 'index.html'):
         if not needed.is_file():
             raise SystemExit(f'app root: {needed} is missing')
+    code = programs / SHELL if shell == 'tauri' else runtime / 'resources/app.asar'
+    if (UNMUTED.encode() in code.read_bytes()) != unmuted:
+        raise SystemExit('app root: this shell mutes its windows, so it is not for --unmuted-control' if unmuted else
+                         'app root: this shell does not mute its windows; only --unmuted-control takes it')
+    if unmuted and out.exists():
+        raise SystemExit(f'app root: {out} exists already; a shell that is not muted needs a folder of its own')
     version = tomllib.loads((REPO / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
     folder = out / 'app' / version
     out.mkdir(parents=True, exist_ok=True)
@@ -75,6 +88,9 @@ def assemble(out, programs, shell, runtime, ui):
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
+    if unmuted:
+        # Before the shell, so that it never lies here without it, not even if this script ends early.
+        (folder / UNMUTED_FILE).write_text('The windows of this shell can be heard.\n', encoding='utf-8', newline='\n')
     for program in copied:
         shutil.copy2(programs / program, folder / program)
     shutil.copytree(ui, folder / 'ui')
@@ -95,8 +111,11 @@ def main():
     parser.add_argument('--runtime', type=Path, required=True,
                         help='the unpacked WebView2 Fixed Version folder, or the folder that electron_package.py made')
     parser.add_argument('--ui', type=Path, required=True, help='a build of the UI or of a test page')
+    parser.add_argument('--unmuted-control', action='store_true',
+                        help='take a shell that does not mute its windows, and nothing else')
     args = parser.parse_args()
-    folder = assemble(args.out.resolve(), args.programs.resolve(), args.shell, args.runtime.resolve(), args.ui.resolve())
+    folder = assemble(args.out.resolve(), args.programs.resolve(), args.shell, args.runtime.resolve(), args.ui.resolve(),
+                      args.unmuted_control)
     files = sum(1 for path in folder.rglob('*') if path.is_file())
     print(f'app root: {GUARDIAN} and {files} files in app/{folder.name}')
     return 0

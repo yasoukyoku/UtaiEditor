@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,9 @@ sys.path.insert(0, str(ROOT / 'tools/dev'))
 import app_root
 
 SCRIPT = ROOT / 'tools/dev/app_root.py'
+sys.path.insert(0, str(SCRIPT.parent))
+from app_root import UNMUTED, UNMUTED_FILE, assemble, launch_plan
+
 PROGRAMS = ('UtaiEditor.exe', 'utai-core.exe', 'audio.exe', 'utai-ui.exe')
 
 
@@ -131,6 +135,49 @@ class AppRootTests(CheckTest):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         shell = json.loads((base / 'root/app/1.2.3/plan.json').read_text(encoding='utf-8'))['children'][2]
         self.assertEqual(shell['args'], ['--user-data-dir=webview/electron-46'])
+
+    def test_a_shell_that_can_be_heard_needs_its_option_and_a_folder_of_its_own(self):
+        for shell, runtime, code in (('tauri', 'runtime', 'build/utai-ui.exe'),
+                                     ('electron', 'electron', 'electron/resources/app.asar')):
+            with self.subTest(shell):
+                base = self.inputs()
+                self.engine(base, 'utai-ui.exe', 'resources/app.asar')
+
+                def attempt(*more):
+                    return self.assemble(base, '--shell', shell, *more, runtime=runtime)
+
+                result = attempt('--unmuted-control')
+                self.assertIn('this shell mutes its windows', result.stderr)
+                (base / code).write_bytes(b'\0' + UNMUTED.encode() + b'\0')
+                result = attempt()
+                self.assertIn('this shell does not mute its windows', result.stderr)
+                self.assertFalse((base / 'root').exists())
+
+                (base / 'root').mkdir()
+                result = attempt('--unmuted-control')
+                self.assertIn('exists already', result.stderr)
+                self.assertEqual(list((base / 'root').iterdir()), [])
+                (base / 'root').rmdir()
+                result = attempt('--unmuted-control')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                folder = next((base / 'root/app').iterdir())
+                self.assertTrue((folder / UNMUTED_FILE).is_file())
+
+    def test_a_shell_that_can_be_heard_is_never_there_without_its_mark(self):
+        base = self.inputs()
+        (base / 'build/utai-ui.exe').write_bytes(UNMUTED.encode())
+        # The disk is full after the guardian.
+        with mock.patch('shutil.copy2', side_effect=[None, OSError]), self.assertRaises(OSError):
+            assemble(base / 'root', base / 'build', 'tauri', base / 'runtime', base / 'ui', unmuted=True)
+        folder = next((base / 'root/app').iterdir())
+        self.assertEqual([path.name for path in folder.iterdir()], [UNMUTED_FILE])
+
+    def test_all_that_look_for_a_shell_that_can_be_heard_know_its_name(self):
+        for name in ('shell/tauri/src/views.rs', 'tools/ci/check_test_fixture.py',
+                     'tools/drill-kit/src/shell_layout.rs'):
+            self.assertRegex((ROOT / name).read_text(encoding='utf-8'), '["\']' + re.escape(UNMUTED) + '["\']', name)
+        kit = (ROOT / 'tools/drill-kit/src/shell_layout.rs').read_text(encoding='utf-8')
+        self.assertIn(f'"{UNMUTED_FILE}"', kit)
 
     def test_the_guardian_is_tested_with_the_plans_that_it_writes(self):
         # The guardian's test of these plans reads this file.

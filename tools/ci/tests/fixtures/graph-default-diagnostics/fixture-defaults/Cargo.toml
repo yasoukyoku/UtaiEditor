@@ -5,6 +5,7 @@ publish = false
 license = "GPL-3.0-or-later"
 version.workspace = true
 [features]
-default = ["diag", "leak-samples"]
+default = ["diag", "leak-samples", "unmuted-control"]
 diag = []
 leak-samples = []
+unmuted-control = []
