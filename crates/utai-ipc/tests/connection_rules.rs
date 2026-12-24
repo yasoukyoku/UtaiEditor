@@ -11,14 +11,14 @@ mod rules;
 #[path = "support/runner.rs"]
 mod suite;
 mod support;
-use rules::{Peer, fill, heartbeat_seq, join_within, pairs, served, until};
+use rules::{Peer, heartbeat_seq, join_within, pairs, served, until};
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex, MutexGuard},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use suite::{heartbeat, hello, run_id};
+use suite::{fill, heartbeat, hello, run_id};
 use utai_ipc::{Endpoint, *};
 use utai_protocol::{constants, methods::*, types::*};
 
