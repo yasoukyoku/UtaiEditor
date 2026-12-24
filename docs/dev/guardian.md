@@ -1,9 +1,12 @@
 # Guardian and process supervision
 
-`UtaiEditor.exe --plan <path> [--app-root <absolute path>] [--run-id <32 lowercase hex digits>]`
+`UtaiEditor.exe [--plan <path>] [--app-root <absolute path>] [--run-id <32 lowercase hex digits>]`
 
-The plan is required. The app root defaults to the executable's folder and the
-run id defaults to `RunId::generate`. Invalid arguments and every other failure
+A user starts it without arguments. The app root defaults to the executable's folder, the
+run id to `RunId::generate`, and the plan to the one of the current version (below).
+An app root whose path is not valid Unicode, which Windows allows, is refused like an
+invalid argument: the children and the logs get the path as a text.
+Invalid arguments and every other failure
 before the first child exit with 1, and a window tells the user of them if
 somebody is there to see it ([report-window.md](report-window.md)). With
 `--report` as its first argument the program is no guardian but the process of
@@ -20,6 +23,31 @@ the one that writes the dumps. A panic is in its log as `guardian.panic`.
 
 A test harness chooses its own run id and passes `--run-id`, so it knows the
 pipe names before the guardian starts. This use of an explicit run id is settled.
+
+The current version (ADR-0018 item 15a) is the one that `app/current.json` below the app root names. Without `--plan`
+the guardian reads this file and takes the plan `app/<version>/plan.json`:
+
+```json
+{"version": "0.0.0"}
+```
+
+`tools/dev/app_root.py` writes the file. The guardian ignores other fields. It takes a file of at most 64 KiB, with or
+without a byte order mark, and a version that is one name of a folder (`check_name` of
+[utai-storage](storage.md#names)), so nobody can lead it out of `app` with that file. Another program that holds the
+file has 1 s to let go of it.
+
+The guardian never looks for another version, because nobody has said that one is whole. Until it has found the plan it
+makes nothing on the disk, neither a folder nor a log: the program can lie alone in a folder that is no app root. So if
+the file is missing or damaged, or if the plan is missing, the window is all that the user has. It says that a part of
+UtaiEditor is missing, or, if Windows did not let the guardian read the file, which file that is and the number of the
+error ([report-window.md](report-window.md#a-guardian-that-could-not-start)). What `app/current.json` holds and the
+names in `app/` tell the rest of the cases apart. A program that started the guardian with streams reads all of it on
+stderr.
+
+Once the plan is there, and always with `--plan`, the guardian makes its folders and its log before it reads the plan.
+So that log says what is wrong with a damaged one.
+
+A plan names the children in the order of their start:
 
 ```json
 {"children":[{"role":"test","instance":"first","exe":"test-child.exe","args":["connect","--done-after-ms","200"],"env":{},"connects":true,"readyTimeoutMs":30000}]}
@@ -881,7 +909,6 @@ the first file and the last three, and the retention of 30 days and 256 MiB are 
 | `proc.notRestarted` only under `onFailure`, `clean` at info; a restart has no `proc.readyTimeout` | What core and the pages need of these lines. |
 | Core hears the last word about each instance at its readiness; no `error` after a clean exit, and one after every other end or failed start after which the instance stays off; no `pid` if no start of it succeeded | What core and the pages need of these messages (ADR-0013, the open question on how the UI learns that audio is restarting). |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
-| Generated run id when `--run-id` is absent | Launcher integration; later. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
 | Spawned/InJob/Running/Ready/Ended lifecycle, readiness at the handshake and for a shell at `shell.ready` | Restart measurements of the shell; later. |
 | 5 s for the processes that a shell left running; every end below a shell at info before `shell.ready`, and after it only one with a code that is not 0 | Restart measurements of the shell, and the logs of real starts; later. |
@@ -898,6 +925,6 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-The packaged default plan remains outside this implementation. Starting again and the end of a child that
+Starting again and the end of a child that
 hangs are there, but no plan of the assembled application asks for them (`restart: never`); only a child stuck in its own
 crash is ended there too.

@@ -3,7 +3,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 from support import CheckTest, ROOT
+
+sys.path.insert(0, str(ROOT / 'tools/dev'))
+import app_root
 
 SCRIPT = ROOT / 'tools/dev/app_root.py'
 PROGRAMS = ('UtaiEditor.exe', 'utai-core.exe', 'audio.exe', 'utai-ui.exe')
@@ -23,6 +27,14 @@ class AppRootTests(CheckTest):
         return subprocess.run([sys.executable, '-I', '-B', script, *arguments], capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=60)
 
+    def folder(self, base):
+        """The folder of the version that a start without arguments takes. Nothing else lies beside it."""
+        app = base / 'root/app'
+        current = json.loads((app / 'current.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(current), ['version'])
+        self.assertEqual({path.name for path in app.iterdir()}, {'current.json', current['version']})
+        return app / current['version']
+
     def engine(self, base, *names):
         """The folder that electron_package.py makes, with these of its files."""
         (base / 'electron/resources').mkdir(parents=True)
@@ -38,7 +50,7 @@ class AppRootTests(CheckTest):
         for _ in range(2):
             result = self.assemble(base)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            folder = next((base / 'root/app').iterdir())
+            folder = self.folder(base)
             (folder / 'old.txt').write_text('old', encoding='utf-8')
         self.assemble(base)
         self.assertFalse((folder / 'old.txt').exists())
@@ -52,6 +64,25 @@ class AppRootTests(CheckTest):
         copied = [(base / 'root' / child['exe']).read_text(encoding='utf-8') for child in children]
         self.assertEqual(copied, [f'build/{program}' for program in PROGRAMS[1:]])
 
+    def test_no_version_is_current_while_its_folder_is_not_whole(self):
+        base = self.inputs()
+
+        def ends_at(name):
+            """A run that ends at this call."""
+            with mock.patch(name, side_effect=PermissionError), self.assertRaises(PermissionError):
+                app_root.assemble(base / 'root', base / 'build', 'tauri', base / 'runtime', base / 'ui')
+
+        for name in ('shutil.rmtree', 'app_root.launch_plan', 'pathlib.Path.replace'):
+            self.assertEqual(self.assemble(base).returncode, 0)
+            folder = self.folder(base)
+            # The guardian of this root still runs, so its program cannot be replaced, and nothing changes.
+            ends_at('shutil.copy2')
+            self.assertEqual(self.folder(base), folder)
+            ends_at(name)
+            self.assertFalse((base / 'root/app/current.json').exists(), name)
+        # The rename is the last step: the plan, the last file of the folder, is there before it.
+        self.assertTrue((folder / 'plan.json').is_file())
+
     def test_shell_b_lies_in_the_folder_of_its_engine(self):
         base = self.inputs()
         # A cargo build has the program of shell A or not; shell B does not need it.
@@ -64,7 +95,7 @@ class AppRootTests(CheckTest):
         (base / 'electron/resources/app.asar').write_text('code', encoding='utf-8')
         result = self.assemble(base, '--shell', 'electron', runtime='electron')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        folder = next((base / 'root/app').iterdir())
+        folder = self.folder(base)
         self.assertEqual(sorted(path.name for path in folder.iterdir()),
                          ['audio.exe', 'electron', 'plan.json', 'ui', 'utai-core.exe'])
         # The folder of the engine is several hundred MB; on the volume of its source it is linked, not copied.
@@ -103,10 +134,8 @@ class AppRootTests(CheckTest):
 
     def test_the_guardian_is_tested_with_the_plans_that_it_writes(self):
         # The guardian's test of these plans reads this file.
-        sys.path.insert(0, str(ROOT / 'tools/dev'))
-        from app_root import launch_plan
         tested = ROOT / 'crates/utai-guardian/tests/fixtures/app-root-plans.json'
-        self.assertEqual({shell: launch_plan('app/0.0.0', shell) for shell in ('tauri', 'electron')},
+        self.assertEqual({shell: app_root.launch_plan('app/0.0.0', shell) for shell in ('tauri', 'electron')},
                          json.loads(tested.read_text(encoding='utf-8')))
 
     def test_a_missing_program_changes_nothing(self):

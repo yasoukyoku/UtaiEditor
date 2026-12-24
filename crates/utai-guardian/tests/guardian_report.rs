@@ -7,9 +7,10 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    ffi::{OsStr, c_void},
+    ffi::{OsStr, OsString, c_void},
     fs, io,
     os::windows::{
+        ffi::OsStringExt,
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
@@ -154,11 +155,16 @@ impl Started {
         environment: Option<&[(&str, &str)]>,
         job: Option<&OwnedHandle>,
     ) -> Self {
-        let line = [program.to_str().unwrap()]
+        let mut line = OsString::new();
+        for part in [program.as_os_str()]
             .into_iter()
-            .chain(args.iter().copied());
-        let line: Vec<_> = line.map(|part| format!("\"{part}\"")).collect();
-        let mut line = wide(line.join(" "));
+            .chain(args.iter().map(OsStr::new))
+        {
+            line.push("\"");
+            line.push(part);
+            line.push("\" ");
+        }
+        let mut line = wide(line);
         let mut desktop = wide(desktop);
         let block: Option<Vec<u16>> = environment.map(|values| {
             let system = std::env::var("SystemRoot").unwrap();
@@ -404,10 +410,11 @@ fn a_guardian_that_cannot_start_says_so_and_ends_with_1() {
         fs::remove_dir_all(&logs).unwrap();
     };
 
-    // Somebody has started it by hand. There is no log folder to open.
+    // Somebody has given it an option that it does not know. There is no log folder to open.
     choose(&root, "ja");
     let general = ["report-not-started", "report-not-started.detail"];
-    assert_eq!(told(&[], &[EXIT], exit), says(general, "ja"));
+    let wrong = ["--unknown", "value"];
+    assert_eq!(told(&wrong, &[EXIT], exit), says(general, "ja"));
     assert!(events(&root, "guardian").is_empty());
 
     // The plan is not there, and then it is damaged. The close box is an exit as well.
@@ -452,20 +459,144 @@ fn a_guardian_that_cannot_start_says_so_and_ends_with_1() {
     remove_folder(&root);
 }
 
-/// Whoever gives the arguments is told what is wrong with them. A program that reads the streams gets no window.
+/// Every file and folder below this one, in order.
+fn everything(folder: &Path) -> Vec<PathBuf> {
+    let mut found = vec![];
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(everything(&entry.path()));
+        }
+        found.push(entry.path());
+    }
+    found.sort();
+    found
+}
+
+/// As a double-click starts it: without arguments and streams, and in the folder of another program. The path of the app
+/// root has a space and a letter that the code pages of Western Europe and of Japan do not have.
 #[test]
-fn wrong_arguments_are_told_to_the_program_that_gave_them() {
+fn a_start_without_arguments_takes_the_version_that_is_current() {
+    if runs_elsewhere("a_start_without_arguments_takes_the_version_that_is_current") {
+        return;
+    }
+    let here = desktop();
+    let root = new_root(|run| format!("\u{142} {}", &run.as_str()[..2]));
+    assert_ne!(std::env::current_dir().unwrap(), root);
+    let program = root.join("UtaiEditor.exe");
+    fs::copy(env!("CARGO_BIN_EXE_UtaiEditor"), &program).unwrap();
+    choose(&root, "en");
+    let current = root.join(r"app\current.json");
+    // What the window says. The start leaves nothing behind, and there is no log folder to open.
+    let told = || {
+        let before = everything(&root);
+        let started = Started::new(&program, &[], &here, DIAG, None);
+        let report = Report::of(started.pid).shown();
+        let words = report.words();
+        assert_eq!(report.buttons(), [EXIT], "{words}");
+        report.press(EXIT);
+        assert_eq!(started.code(LIMIT), 1);
+        assert_eq!(everything(&root), before);
+        words
+    };
+    let incomplete = ["report-not-started", "report-refused.detail"].map(|id| text(id, "en"));
+    // The program lies alone.
+    assert_eq!(told(), incomplete.join("\n"));
+    let folder = root.join(r"app\1.2.3");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&current, r#"{"version": "1.2.3"}"#).unwrap();
+    assert_eq!(told(), incomplete.join("\n"));
+    let plan = folder.join("plan.json");
+    let children = json!({"children": [entry("only", &["exitCode", "0"], false)]});
+    fs::write(&plan, children.to_string()).unwrap();
+    fs::write(&current, r#"{"version": "1.2.4"}"#).unwrap();
+    assert_eq!(told(), incomplete.join("\n"));
+    // Another program holds the file, so the parts of UtaiEditor are all there.
+    fs::write(&current, r#"{"version": "1.2.3", "later": true}"#).unwrap();
+    let mut open = fs::OpenOptions::new();
+    let held = open.read(true).share_mode(0).open(&current).unwrap();
+    let words = told();
+    assert!(words.contains(current.to_str().unwrap()), "{words}");
+    assert!(words.ends_with(text("error-storage-cannot-read.action", "en")));
+    drop(held);
+
+    let run = RunId::generate().unwrap();
+    let elsewhere = Path::new(env!("CARGO_BIN_EXE_UtaiEditor"));
+    let given = [
+        "--app-root",
+        root.to_str().unwrap(),
+        "--run-id",
+        run.as_str(),
+    ];
+    for (program, args) in [(&*program, &[][..]), (elsewhere, &given)] {
+        let started = Started::new(program, args, &here, DIAG, None);
+        assert_eq!(started.code(LIMIT), 0);
+        let lines = events(&root, "guardian");
+        let started = &one(&lines, "guardian.started")["f"];
+        assert_eq!(started["planPath"], json!(plan));
+        assert_eq!(started["appRoot"], json!(root));
+        assert_eq!(started["runId"] == run.as_str(), !args.is_empty());
+        assert_eq!(one(&lines, "proc.ended")["f"]["instance"], "only");
+        fs::remove_dir_all(root.join("logs")).unwrap();
+    }
+    remove_folder(&root);
+}
+
+/// Windows allows names that are not valid Unicode, and no child could read the path of such an app root. The user hears
+/// of it although the root is whole.
+#[test]
+fn a_start_in_a_folder_whose_path_is_no_text_is_refused() {
+    if runs_elsewhere("a_start_in_a_folder_whose_path_is_no_text_is_refused") {
+        return;
+    }
+    let parent = new_folder();
+    // Half of a surrogate pair.
+    let root = parent.join(OsString::from_wide(&[0xd800]));
+    let version = root.join(r"app\1.2.3");
+    fs::create_dir_all(&version).unwrap();
+    fs::write(version.join("plan.json"), r#"{"children":[]}"#).unwrap();
+    fs::write(root.join(r"app\current.json"), r#"{"version":"1.2.3"}"#).unwrap();
+    let program = root.join("UtaiEditor.exe");
+    fs::copy(env!("CARGO_BIN_EXE_UtaiEditor"), &program).unwrap();
+    choose(&root, "en");
+    let before = everything(&parent);
+    let started = Started::new(&program, &[], &desktop(), DIAG, None);
+    let report = Report::of(started.pid).shown();
+    let general = ["report-not-started", "report-not-started.detail"].map(|id| text(id, "en"));
+    assert_eq!(report.words(), general.join("\n"));
+    report.press(EXIT);
+    assert_eq!(started.code(LIMIT), 1);
+    assert_eq!(everything(&parent), before);
+    remove_folder(&parent);
+}
+
+/// Whoever starts it with streams gets no window, but the reason. There is no log for either.
+#[test]
+fn a_program_that_starts_it_is_told_why_it_could_not_start() {
     let test = Test::new(60);
-    let mut command = Command::new(env!("CARGO_BIN_EXE_UtaiEditor"));
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let started = test.spawn(&mut command);
-    assert_eq!(started.wait(&test, LIMIT).code(), Some(1));
-    let mut stderr = started.0.lock().unwrap().stderr.take().unwrap();
-    let said = io::read_to_string(&mut stderr).unwrap();
-    assert_eq!(said, "--plan is required\n");
+    let root = new_folder();
+    let before = everything(&root);
+    let said = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_UtaiEditor"));
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let started = test.spawn(&mut command);
+        assert_eq!(started.wait(&test, LIMIT).code(), Some(1));
+        let mut stderr = started.0.lock().unwrap().stderr.take().unwrap();
+        io::read_to_string(&mut stderr).unwrap()
+    };
+    assert_eq!(said(&["--plan"]), "option needs a value\n");
+    let root_argument = ["--app-root", root.to_str().unwrap()];
+    let current = json!(root.join(r"app\current.json"));
+    let why = format!(
+        "A file that says what to start could not be read. {{\"os_error\":3,\"path\":{current}}}\n"
+    );
+    assert_eq!(said(&root_argument), why);
+    assert_eq!(everything(&root), before);
+    remove_folder(&root);
 }
 
 /// A program that is not there to look would wait for ever.

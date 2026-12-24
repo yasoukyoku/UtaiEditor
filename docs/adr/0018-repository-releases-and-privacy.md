@@ -77,6 +77,9 @@ Items 16 and 17 describe the signed catalogue that the owner has agreed to but d
 
 14. The canonical artefact is a portable zip. It holds a small, stable launcher, which is the guardian (ADR-0002): it supervises the app and starts updates. It also holds versioned program folders `app/<version>/`. An optional thin installer only picks the folder, creates a Start menu entry and writes an uninstall registry entry; ADR-0014 lists both entries among the writes that cannot be redirected. Its default folder is not on the system drive (ADR-0014).
 15. Updates use A/B switching, started by the guardian: download the signed catalogue, verify it, fetch only changed files, verify each hash, stage, switch on the next start, keep the previous version, and roll back automatically if the new version fails its start-up self-check. Zip and installer copies update the same way. The update path needs no administrator rights and writes nothing to the registry.
+
+15a. `app/current.json` names the version that the launcher starts. A switch and a rollback replace this file. (settled on 2026-12-24)
+
 16. Our own signed catalogue covers the program, component packs, the plugin index and the mirror list. Signatures are Ed25519 (minisign). One offline root key, encrypted and backed up in two places, signs time-limited online keys. The client pins the root key, accepts key rotation signed by it, and rejects version rollback and expired metadata.
 17. Every mirror is untrusted transport; only bytes whose hash matches are accepted. Component packs can be imported offline from a local file with the same checks. Large packs are split into parts of at most about 1.9 GiB.
 18. Build order, once Authenticode signing exists: sign executables first, then compute hashes, then sign the catalogue.

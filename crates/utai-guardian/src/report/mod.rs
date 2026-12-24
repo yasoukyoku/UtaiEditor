@@ -17,6 +17,7 @@ pub use state::tests::refusal;
 pub use state::{Facts, Shell, State, View, state};
 use std::{
     cell::{Cell, OnceCell},
+    io::{self, Write},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -64,6 +65,11 @@ pub struct NotStarted {
 impl NotStarted {
     /// Shows the window if somebody is there to see it, and returns once the user has closed it.
     pub fn tell(self) {
+        if let (None, Some(error)) = (&self.shared, &self.error) {
+            // Without a log nobody else has the reason, and the window says less.
+            let params = json!(error.params);
+            let _ = writeln!(io::stderr(), "{} {params}", error.english_detail);
+        }
         if let Err(error) = self.show() {
             let error = call_error(error);
             self.log(

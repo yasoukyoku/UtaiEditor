@@ -22,13 +22,14 @@ This covers every failure before the first child: wrong arguments, a folder of t
 plan that cannot be read or is corrupt, the job and the pipe server. There is no child yet that a fault could harm, and
 one could not even be started without a log folder. Below its headline the window says one of three things:
 
-- If the plan is missing or damaged, that a part of UtaiEditor is, and that a new installation helps. The plan is a file
-  of the program, and the messages about files give advice for those of a user. Its path is in the log.
+- If the plan or the file that names [the current version](guardian.md) is missing or damaged, that a part of UtaiEditor
+  is, and that a new installation helps. These are files of the program, and the messages about files give advice for
+  those of a user. The path is in the log, or on stderr if there is no log yet.
 - Else the message of the error, if it is one of the [few that it knows](#words-and-language).
 - Else, as for wrong arguments, to start UtaiEditor again and to report what keeps happening.
 
 The button for the log folder is there if that folder is. What is wrong with arguments also stands on stderr, for whoever
-gave them. The guardian exits with 1 once the user has closed the window.
+gave them, and so does an error for which there is no log. The guardian exits with 1 once the user has closed the window.
 
 It shows no window, and exits with 1 at once, where nobody would see it. Windows tells which case it is:
 
@@ -195,7 +196,7 @@ the linker and to `window.rs`.
 | `report.exiting` | info | The process | `exitCode` |
 
 The process also writes `crash.capture`, `crash.channelFailed`, `crash.panicDump` and `link.stats`. A guardian that could
-not open its log has none, so there only the window tells what happened.
+not open its log has none, so there only the window or stderr tells what happened.
 
 ## Tests
 
