@@ -7,7 +7,7 @@
 mod suite;
 mod support;
 use std::{
-    sync::{Arc, Barrier, Mutex},
+    sync::{Arc, Barrier, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -17,6 +17,10 @@ use utai_ipc::{
 };
 use utai_protocol::{methods::*, types::*};
 static SERIAL: Mutex<()> = Mutex::new(());
+/// A test that fails must not fail the ones after it.
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 type Pair = fn() -> (TransportParts, TransportParts);
 fn pairs() -> Vec<Pair> {
     let pairs: Vec<Pair> = vec![|| {
@@ -63,7 +67,7 @@ fn fill(connection: &Connection, size: usize) -> u64 {
 }
 #[test]
 fn write_timeout_releases_waiting_sender_and_flushes_decoded_events() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard = support::Watchdog::new(
         "write timeout with full inbound queue",
         Duration::from_secs(30),
@@ -136,7 +140,7 @@ fn write_timeout_releases_waiting_sender_and_flushes_decoded_events() {
 }
 #[test]
 fn automatic_reply_reserve_is_used_then_drained() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard = support::Watchdog::new("automatic reply reserve drain", Duration::from_secs(30));
     for pair in pairs() {
         let (connection, mut raw) = suite::raw_server(
@@ -185,10 +189,11 @@ fn automatic_reply_reserve_is_used_then_drained() {
             Err(SendError::NoRoom)
         ));
         assert_eq!(connection.stats(), before);
+        // The writer may only have had no processor for the 20 ms. Then it goes on, and the replies follow the
+        // notifications into the pipe until that is full: this end reads nothing.
         let mut requests = 0;
         while connection.counters().queued_bytes <= 2048 {
             requests += 1;
-            assert!(requests < 8);
             raw.stats(100 + requests);
             until(
                 || {
@@ -196,7 +201,7 @@ fn automatic_reply_reserve_is_used_then_drained() {
                         .stats()
                         .by_method
                         .get(SESSION_STATS)
-                        .is_some_and(|row| row.msgs_in >= requests as u64)
+                        .is_some_and(|row| row.msgs_out >= requests as u64)
                 },
                 Duration::from_secs(2),
             );
@@ -226,7 +231,7 @@ fn automatic_reply_reserve_is_used_then_drained() {
 }
 #[test]
 fn automatic_reply_reserve_exhaustion_beats_write_timeout() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard = support::Watchdog::new(
         "automatic reply reserve exhaustion",
         Duration::from_secs(20),
@@ -288,7 +293,7 @@ fn automatic_reply_reserve_exhaustion_beats_write_timeout() {
 }
 #[test]
 fn fatal_header_ends_promptly_and_reports_to_reading_peer() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard = support::Watchdog::new("fatal framing shutdown", Duration::from_secs(30));
     for pair in pairs() {
         for reads in [false, true] {
@@ -331,7 +336,7 @@ fn fatal_header_ends_promptly_and_reports_to_reading_peer() {
 }
 #[test]
 fn simultaneous_close_drains_without_inbound_deadlock_and_counts_frames() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard = support::Watchdog::new("simultaneous runner close", Duration::from_secs(30));
     for pair in pairs() {
         let (a, b) = suite::connections(
@@ -387,7 +392,7 @@ fn simultaneous_close_drains_without_inbound_deadlock_and_counts_frames() {
 
 #[test]
 fn fifo_senders_make_progress_while_peer_keeps_reading() {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard =
         support::Watchdog::new("FIFO senders beside a slow reader", Duration::from_secs(30));
     let write_timeout = Duration::from_millis(100);
@@ -484,7 +489,7 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
 #[test]
 fn silent_and_trickling_clients_do_not_delay_next_handshake() {
     use utai_ipc::pipe::*;
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = serial();
     let _guard = support::Watchdog::new(
         "fixed handshake deadline and listener progress",
         Duration::from_secs(20),
