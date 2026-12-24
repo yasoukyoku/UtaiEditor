@@ -379,6 +379,17 @@ impl RealPage {
             )?
             .writing_qpc)
     }
+    /// Closes a window as its button for that does.
+    pub fn close_window(&mut self, window: &str, wait: &Deadline) -> Result<()> {
+        let pid = self.shell_pid;
+        self.driver(wait)?.command(
+            "close",
+            json!({"pid":pid,"window":window}),
+            Duration::from_secs(15),
+            wait,
+        )?;
+        Ok(())
+    }
     pub fn refresh_windows(
         &mut self,
         shell: u32,
@@ -474,14 +485,7 @@ impl Page for RealPage {
         _guardian: &mut Client,
         wait: &Deadline,
     ) -> Result<()> {
-        let pid = self.shell_pid;
-        self.driver(wait)?.command(
-            "close",
-            json!({"pid":pid,"window":window}),
-            Duration::from_secs(15),
-            wait,
-        )?;
-        Ok(())
+        self.close_window(window, wait)
     }
     fn finish(&mut self, wait: &Deadline) -> Result<()> {
         if let Some(mut driver) = self.driver.take() {

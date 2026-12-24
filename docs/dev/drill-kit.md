@@ -6,7 +6,7 @@ harness, WAV, IPC and protocol crates, plus serde_json, wasapi, windows-sys and
 windows, and static_vcruntime for its build script: its two programs, `slice-e2e`
 and `shell-screen`, also have to start on a clean Windows
 ([building.md](building.md)). The windows crate is only for the interfaces of the
-text services, which windows-sys does not have.
+text services and of the capture of a window, which windows-sys does not have.
 Its registry packages must already exist in the root lock with the same version
 and checksum. Licence and source policies are compared as parsed TOML values.
 The product workspace cannot reach a package in this workspace, through normal,
@@ -373,7 +373,7 @@ window still requires a machine with WebView2 or shell B.
 `pages/gates/` is the test fixture of the shell gates, a page that does on purpose what no page of the product may do
 ([ui-audio-lint.md](ui-audio-lint.md#the-test-fixture-of-the-shell-gates)). `run_ui.py` builds it into `WORK/gates-page`,
 and `app_root.py --ui WORK/gates-page` puts it in the place of the UI's pages. `check_test_fixture.py` keeps it out of
-the product. It has two parts:
+the product. It has three parts:
 
 - The control of the gate for input methods: the lyric test page of the UI ([shell.md](shell.md#running-it)) with another
   key handler, which commits on every key down of the Enter key, so on the one that confirms a composition too.
@@ -381,6 +381,10 @@ the product. It has two parts:
   the page's audio context, and `tone-peak` the highest sample since the press on the way to the page's output, 0.0100
   for a whole tone. Both are needed: a context is `running` without any sound too. The context stays open after the tone
   until `tone-off` closes it; without one the outputs show `none` and 0.0000.
+- A picture: a canvas over the whole window with the dark colours of the theme, drawn anew on every frame. The button
+  `picture-normal` shows it, `picture-black` and `picture-frozen` make it black or let it stand still, and the output
+  `picture-state` names what was last drawn (`none` before the first press). `picture-open` opens another window, which
+  shows the normal picture at once. The canvas covers the buttons, and UI Automation presses them all the same.
 
 ## Application runs
 
@@ -1138,9 +1142,12 @@ shell-screen facts [--pid PID]
 shell-screen compose --machine NAME --language ja|zh
 shell-screen ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control]
 shell-screen alt --machine NAME --app-root ROOT --shell tauri|electron
+shell-screen picture --app-root ROOT --card VENDOR:DEVICE --rounds NUMBER --i-was-told-to YYYY-MM-DD
+shell-screen picture --app-root ROOT --card VENDOR:DEVICE --rounds NUMBER --rehearsal --machine NAME
 ```
 
-`shell-screen` is for the checks that need the shown desktop and real key input.
+`shell-screen` is for the checks that need the shown desktop, and most of them need
+real key input.
 It is a program of its own, in `src/screen`, so neither the library nor
 `slice-e2e` can send a key. `tests/screen.rs` looks for the calls of Windows and
 .NET that send input in `src` and in both folders of scripts, and allows them in
@@ -1155,9 +1162,15 @@ also when the disk starts another machine, so `SystemProductName` under
 `HKLM\HARDWARE\DESCRIPTION\System\BIOS`, which Windows writes anew at each start,
 must be `Virtual Machine` too. Otherwise a command with keys ends with 3 before it
 reads anything else, makes a window or starts an application. Only `guard::permit`
-makes a `Permit`, and the key sender, the window, the activation of an input method
-and an application on the shown desktop (`page::run_shown`) cannot be had without
-one. A new command that sends anything takes the same way.
+makes a `Permit`, and the key sender, the window and the activation of an input
+method cannot be had without one. A new command that sends anything takes the same
+way.
+
+An application on the shown desktop (`page::run_shown`) needs a `Permit` too, or the
+leave of the person who works on the machine. For that the command takes the day on
+which it was given, as `--i-was-told-to 2020-02-29`. A day that has not come yet, or
+that is more than a week ago, is refused with 3, so an old command that somebody
+finds starts nothing (`src/leave.rs`).
 
 `facts` sends nothing and shows no window, so it runs anywhere. It says whether
 
@@ -1311,6 +1324,88 @@ sound of the shell is a finding all the same.
 `result.json` holds the checks `ALT_ROUND` and `ALT_SOUND`, how many letters counted
 (`counted`) and whose the sounds were (`sounds`).
 
+### Black windows
+
+`picture` is gate 7 of ADR-0015 item 11: no window of shell B turns black while it
+changes its size or its state, or when another one opens. The gate asks for 50 rounds
+at a local screen of the wanted graphics card. ROOT is an app root of shell B with
+`WORK/gates-page`, the [fixture page](#fixture-page). The program sends no key and
+moves no mouse. A round of about twenty seconds has these steps:
+
+1. Ten sizes within a second, down to 800 x 600 and back. The program does not wait
+   for each, but looks whether the window got as small as that.
+2. Maximise and restore, then minimise for a second and restore.
+3. To another screen and back, if there is one.
+4. Another window with the page opens, and closes again.
+
+**It judges pictures of the windows of the application and of nothing else.**
+Windows.Graphics.Capture gives them as the window manager composes them, also for a
+window behind others, and draws a yellow border around the window meanwhile. They do
+not show what the screen does with them. In the first round and every second one after
+it, pictures are taken all the time; in the others only after each step, because a
+capture that runs can change how Windows shows the window.
+
+Ten samples follow each step, 100 ms apart, after 500 ms in which nothing is judged.
+Between the sizes there is one sample for each. A sample is the newest picture of each
+window: its content, less the frame of the window and 8 pixels on each side. The rest
+of the surface that it lies in can hold anything and is left out. A sample is the
+first of these that holds (`src/screen/frames.rs`):
+
+- **black**: at least 99 of 100 pixels have no red, no green and no blue. Alpha does
+  not count. A window that was black and gives no new picture is black.
+- **stale**: there is no new picture since the last sample, although the page draws on
+  every frame.
+- **blank**: at least 99 of 100 pixels have one other colour.
+- **good**.
+
+One black sample is a finding. The first five pictures of black windows are kept in
+the folder of the run as `black-1.bmp` and so on; no other picture is. The run is 4 if
+more than a tenth
+
+- of the samples after the steps are stale,
+- of those pictures have another size than the window, since their judged part is the
+  wrong one then,
+- of the rounds did not show the window in its smallest size.
+
+Blank samples change no verdict, but the last line of a pass gives their number and
+that of the stale ones.
+
+Three controls of twenty samples run before the first round and after the last one:
+the black ground of the page must be black each time, the normal one never and good at
+least 18 times, and the one that stands still must be stale each time. The look before
+those twenty does not count, because its picture can be one from before the ground
+changed. If a control fails, the run ends with 4.
+
+**A remote session can use the same card, so before the start and before each round
+everything must hold that makes a local screen** (`src/screen/display.rs`):
+
+- Windows does not call the session a remote one (`remoteSession`, `remoteMetric`),
+  its protocol is that of the console, and it is the one that the console and the
+  screens show (`console`). It is active and not locked.
+- The window lies on a screen at HDMI, DisplayPort, DVI, VGA or LVDS, or on one that
+  is built in (`output`), and the graphics card behind it is `--card`, whose two
+  numbers have four hexadecimal digits each (`card`).
+- Before a round: the engine's process for graphics has loaded the driver of NVIDIA
+  and no other one (`driver`).
+
+Otherwise the program says which fact is bad and ends with 3. A black sample from an
+earlier round is a finding all the same.
+
+`--rehearsal` runs in the test machine NAME, whatever these facts say, and **always
+ends with 4**: the last line says how the run would have ended. It shows that the
+controls hold, that every step works and that the pictures have the size of the
+windows. The screen stays on during the run without a change of the settings. Whoever
+closes the main window stops it. It ends after three minutes, and 45 seconds more for
+each round, at the latest. After Ctrl-C the application stays, as after
+[`ime`](#the-lyric-field-of-a-shell).
+
+`result.json` holds the checks `PICTURE_ROUNDS`, `PICTURE_BLACK`, `PICTURE_STALE`,
+`PICTURE_SIZE` and `PICTURE_RESIZE`, the samples of each control (`controls`), those
+between the sizes (`moving`) and after the steps (`settled`), where the first black
+one was, and how long the longest look at the windows took (`slowestLookMs`). It must
+stay well below 100 ms, so build the program with `--release` for this check: without
+that a look at a maximised window takes about as long.
+
 ### Verdict and script
 
 The last line is the verdict:
@@ -1326,29 +1421,38 @@ The last line is the verdict:
 1 for one sound of it or a finding on the application, and with 3 and 4 as `ime`; 4
 also stands for a sound that is not covered or whose program is not known.
 
+`picture` ends with 0 if all rounds were done and no sample was black, and with 1 for
+one black sample or a finding on the application. 3 stands for a missing leave, a ROOT
+that is not right, or a screen that may not be judged, and 4 for rounds that could not
+be done or judged, and for every rehearsal.
+
 `screen/run.ps1` runs all this in a test machine, as the user who is logged on and
 without elevation. It asks for the machine as the program does, before it starts
 anything. Beside it lie
 
-- `shell-screen.exe`,
+- `shell-screen.exe`, built with `--release` for `picture`,
 - `machine.txt`, whose first line is the name of the machine,
-- for `ime` and `alt`, the app roots `electron` and `tauri`, or one of them, and the
-  pages `pages/lyric` and `pages/gates`. The script puts the page of each round into
-  the root itself.
+- for the commands with a shell, the app roots `electron` and `tauri`, or one of them,
+  and the pages `pages/lyric` and `pages/gates`. The script puts the page of each round
+  into the root itself.
 
 It runs `facts`, `compose` for each language, and then for each shell and language
 the trial, after all trials the controls, and after those the full rounds. `alt`
-comes after the trials of each shell.
+comes after the trials of each shell. At the end comes `picture` for shell B, with two
+rounds: once without `--rehearsal`, which must be refused with 3, and once with it,
+which must end with 4 and say in its last line that it ended with `Pass`.
 
 The script writes each step, how each run ended and why. The output of each run goes
 to the folder `out` beside the script. So do the logs and the `media.*` folders of
 each root without their sound, after each run, so that they are there also if the
 script is ended from outside. A run of `compose` that does not end within five minutes
 hangs, or hardly any of its keys gets an answer; the script ends it, counts it as 4
-and goes on. The limit is the same for `alt` and twelve minutes for `ime`, always
-longer than the one of the program itself, which ends the application too. The exit
-code of the script is 1 if a run has a finding, otherwise 3, which also means that the
-script could not go on, otherwise 4, otherwise 0.
+and goes on. The limit is the same for `alt`, eight minutes for `picture` and twelve
+for `ime`, always longer than the one of the program itself, which ends the
+application too. The exit code of the script is 1 if a run has a finding, otherwise 3,
+which also means that the script could not go on, otherwise 4, otherwise 0. The run of
+`picture` that must be refused counts as 0 if it was, and the rehearsal if it ended as
+said above. Either counts as 1 if it ended with 0.
 
 The machine is not as before then: the input method stays activated for the session,
 and the folder `ui` of each root holds another page. So the script is for a machine

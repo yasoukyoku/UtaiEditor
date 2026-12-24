@@ -15,7 +15,13 @@
     <button id="tone-off" type="button">Tone off</button>
     <output id="tone-state" aria-label="State of the tone" aria-live="off">none</output>
     <output id="tone-peak" aria-label="Peak of the tone" aria-live="off">0.0000</output>
+    <button id="picture-normal" type="button">Picture</button>
+    <button id="picture-black" type="button">Black picture</button>
+    <button id="picture-frozen" type="button">Frozen picture</button>
+    <button id="picture-open" type="button">Picture in another window</button>
+    <output id="picture-state" aria-label="State of the picture" aria-live="off">none</output>
     <div id="root"></div>
+    <canvas id="picture" hidden></canvas>
     <script type="module" src="./gates.ts"></script>
   </body>
 </html>
