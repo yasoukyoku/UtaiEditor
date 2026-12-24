@@ -139,6 +139,23 @@ The last two are refusals: the shell has read a fact and it is wrong, so the nex
 cannot be read, because access to a file is denied or the browser process is gone, for example, nothing was found wrong,
 and the exit code is `1`: another start may work.
 
+## The priority of a page
+
+The engine gives the renderer of a window that is not on the screen idle priority, and a window of ours is hidden until
+its page has loaded. On a machine whose processors are all busy such a page waits, and the user sees nothing. So both
+shells start the engine with `--disable-renderer-backgrounding`: the renderer then has normal priority from its first
+moment. Loading the first page, from the first line of the log, with all processors busy with other programs, three to
+five starts of each in turns:
+
+| | Without the switch | With it |
+| --- | --- | --- |
+| Shell A | 3.9 to 5.4 s | 1.9 to 3.6 s |
+| Shell B | 37 to 46 s | 1.6 to 3.2 s |
+
+The price is that the renderer of a minimised window of shell B keeps normal priority too. In shell A it has that
+without the switch as well. A minimised window of shell B draws nothing in either case. That of shell A goes on drawing in
+both, because its engine is not told that the window is minimised.
+
 ## When a process of the engine ends
 
 | Process | Answer of the shell |

@@ -36,6 +36,9 @@ export function prepare(): void {
   // found no tree in it. Without the tracking a covered window keeps drawing; a minimized one still stops.
   app.commandLine.appendSwitch("disable-features", DISABLED_FEATURES.join(","));
   log("shell.engineFeatures", { disabled: DISABLED_FEATURES });
+  // The engine gives the renderer of a window that is not on the screen idle priority. Our windows are hidden until
+  // their page has loaded, so on a busy machine a page would wait for its turn.
+  app.commandLine.appendSwitch("disable-renderer-backgrounding");
   // For every window, whatever its options say.
   app.enableSandbox();
   // Electron has a menu of its own, whose shortcuts reload pages and zoom.

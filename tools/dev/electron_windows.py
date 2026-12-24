@@ -122,6 +122,12 @@ def command_line(pid):
     return ctypes.wstring_at(ctypes.addressof(buffer) + 16, int.from_bytes(buffer.raw[:2], 'little') // 2)
 
 
+def priority(pid):
+    """The priority class of a process, 0 if it is gone."""
+    with opened(pid, 0x1000) as handle:
+        return kernel.GetPriorityClass(handle)
+
+
 def private_bytes(pid):
     with opened(pid, 0x1000) as handle:
         counters = (ctypes.c_size_t * 10)(80)
@@ -643,6 +649,15 @@ const ticking = setInterval(async () => {
             self.case('the other window waits at most 500 ms for an answer', run, longest is not None and longest <= 500)
             self.case('main grows by at most 300 MiB', run, answered and grown <= 300)
 
+    def hidden_page(self):
+        """A window is hidden until its page has loaded. With idle priority the page would wait on a busy machine."""
+        with Run(self, self.shell, 'say("there");\n') as run:
+            seen, until = set(), time.monotonic() + LIMIT
+            while not run.count('window.shown') and time.monotonic() < until:
+                seen |= {priority(pid) for pid in run.helpers('renderer')} - {0}
+            print(f'  priority classes of the renderers while the window was hidden: {sorted(map(hex, seen))}')
+            self.case('a page that is not shown yet has normal priority', run, seen == {0x20})
+
     def second_shell(self):
         with Run(self, self.shell, 'say("there");\n') as first:
             first.saw('there')
@@ -773,8 +788,8 @@ const ticking = setInterval(async () => {
 def run_parts(args):
     checks = WindowChecks(args)
     parts = [checks.pages, checks.guards, checks.blank, checks.network, checks.sound, checks.lost_processes,
-             checks.windows_and_core, checks.busy_page, checks.second_shell, checks.signed_out, checks.faults,
-             checks.sandbox]
+             checks.windows_and_core, checks.busy_page, checks.hidden_page, checks.second_shell, checks.signed_out,
+             checks.faults, checks.sandbox]
     for part in parts:
         if args.only is None or part.__name__ in args.only.split(','):
             part()

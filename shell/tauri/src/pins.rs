@@ -284,7 +284,7 @@ mod tests {
         "--webview-exe-name=utai-ui.exe --webview-exe-version=0.0.0 ",
         r#"--user-data-dir="\\?\APP ROOT\webview\158\EBWebView" --noerrdialogs "#,
         "--embedded-browser-webview-dpi-awareness=2 --edge-webview-disable-crash-reporting=1 ",
-        "--disable-features=msWebOOUI,msPdfOOUI ",
+        "--disable-features=msWebOOUI,msPdfOOUI --disable-renderer-backgrounding ",
         r#"--host-resolver-rules="MAP * ^NOTFOUND" --no-proxy-server "#,
         "--edge-webview-host-pid=100 --mojo-named-platform-channel-pipe=100.200.300 ",
         "/pfhostedapp:0123456789abcdef0123456789abcdef01234567",
@@ -436,6 +436,11 @@ mod tests {
         let behind = |more: &str| format!("{PROXY} {more}");
         for (from, to, detail) in [
             (FEATURES, "", "--disable-features is missing"),
+            (
+                "--disable-renderer-backgrounding",
+                "",
+                "--disable-renderer-backgrounding is missing",
+            ),
             (RULES, "", "--host-resolver-rules is missing"),
             (PROXY, "", "--no-proxy-server is missing"),
             // The engine joins equal switches: a foreign one stands in the place of ours (measured on 158).

@@ -22,7 +22,10 @@ use windows::core::{Error, HRESULT, HSTRING, Interface, Owned, PWSTR, Result};
 /// The browser arguments of every window. Passing any replaces the default ones of wry, so its two features that draw
 /// Edge's own interface over the page stay switched off here.
 ///
-/// The engine has no business on the network, and the other two arguments keep it off: no name or address resolves, and
+/// Without `--disable-renderer-backgrounding` the engine gives the renderer of a window that is not on the screen idle
+/// priority. Our windows are hidden until their page has loaded, so on a busy machine a page would wait for its turn.
+///
+/// The engine has no business on the network, and the last two arguments keep it off: no name or address resolves, and
 /// no proxy is asked. Without them a navigation that the shell blocks still sends its request, and the request that
 /// follows a blocked popup goes past the shell to port 80 of this machine (both measured on 158). Files of the UI are
 /// not affected, because the shell answers for its origin before any name is looked up.
@@ -32,7 +35,7 @@ use windows::core::{Error, HRESULT, HSTRING, Interface, Owned, PWSTR, Result};
 ///
 /// After the start, pins.rs compares these switches with the command line of the browser process.
 pub const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI \
-    --host-resolver-rules=\"MAP * ^NOTFOUND\" --no-proxy-server";
+    --disable-renderer-backgrounding --host-resolver-rules=\"MAP * ^NOTFOUND\" --no-proxy-server";
 
 /// Sets the variables of the loader for the data folder and the browser arguments to what `create` passes.
 ///

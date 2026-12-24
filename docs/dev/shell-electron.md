@@ -52,7 +52,8 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   checked once the engine is ready, after the report, so a refused module shows `shell.pinCheck` with `ok: true`
   followed by `shell.refused` with `check: module`.
 - Then the crash reporter (dumps in `webview/electron-45/Crashpad`, nothing uploaded), the switches that leave the
-  engine without a network, `disable-features=CalculateNativeWinOcclusion` (logged as `shell.engineFeatures`), the
+  engine without a network, `disable-features=CalculateNativeWinOcclusion` (logged as `shell.engineFeatures`),
+  `disable-renderer-backgrounding` (see "The priority of a page" in [shell.md](shell.md#the-priority-of-a-page)), the
   sandbox for every renderer, the scheme of the pages and no application menu. The engine's native occlusion tracking
   takes a window that another one covers completely for a hidden one; with it, of two windows stacked exactly, the one
   whose renderer was lost first, close to the other's loss, reloaded a page that worked and talked to main, but UI
@@ -324,8 +325,9 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
   `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the first lines, the accessibility
   features at the start and at the main window's close, the pages' guards, the network, sound, lost renderers, a lost
-  GPU process and the name of its service, two windows sharing core, a page that sends without a pause, a second shell, a
-  logoff, faults (one of them in the link's own code, after which the windows stay) and the sandbox.
+  GPU process and the name of its service, two windows sharing core, a page that sends without a pause, the priority of
+  a page that is not shown yet, a second shell, a logoff, faults (one of them in the link's own code, after which the
+  windows stay) and the sandbox.
 
 `tools/dev/electron_unmuted.py`, with the options of `electron_checks.py`, starts nothing. It assembles into NEW/electron
 the shell whose windows are not muted, which one control of the drill kit needs (see "Without the mute" in
