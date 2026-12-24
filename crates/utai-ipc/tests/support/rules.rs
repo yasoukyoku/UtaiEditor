@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Transports, a hand-driven peer, bounded waits and an allocation counter for
 //! the connection rule tests. Uses the common suite for hellos and heartbeats.
-use crate::suite::{heartbeat, hello, ready, run_id};
+use crate::suite::{TRANSPORT_BYTES, heartbeat, hello, ready, run_id};
 use serde_json::json;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -20,9 +20,8 @@ use utai_protocol::{methods::*, types::*};
 
 pub type Pair = fn() -> (TransportParts, TransportParts);
 
-/// A memory pair with small buffers, so that a peer that does not read stalls the writer soon.
 pub fn memory() -> (TransportParts, TransportParts) {
-    let (a, b) = MemoryTransport::pair_with_capacity(4096);
+    let (a, b) = MemoryTransport::pair_with_capacity(TRANSPORT_BYTES);
     (a.into_parts(), b.into_parts())
 }
 /// A connected pipe pair; the first part is the client end.
@@ -192,38 +191,6 @@ pub fn answer_hello(peer: &mut Peer, id: Id, max: u32) {
     peer.write(&bytes);
 }
 
-/// Queue heartbeats with NoWait until the first NoRoom; returns how many were queued.
-fn queue_until_no_room(connection: &Connection, first_seq: u64, size: usize) -> u64 {
-    let mut count = 0;
-    loop {
-        match connection
-            .sender()
-            .send_notification::<SessionHeartbeatMethod>(
-                &heartbeat(first_seq + count, size),
-                SendWait::NoWait,
-            ) {
-            Ok(()) => count += 1,
-            Err(SendError::NoRoom) => return count,
-            error => panic!("fill failed: {error:?}"),
-        }
-    }
-}
-/// Fill the outbound queue behind a peer that does not read, until the writer is stuck:
-/// nothing more fits and nothing has moved for a while. Returns how many were queued.
-pub fn fill(connection: &Connection, first_seq: u64, size: usize) -> u64 {
-    let mut count = 0;
-    let mut last = None;
-    loop {
-        count += queue_until_no_room(connection, first_seq + count, size);
-        let counters = connection.counters();
-        let now = (counters.completed_frames, counters.queued_bytes);
-        if last == Some(now) {
-            return count;
-        }
-        last = Some(now);
-        thread::sleep(Duration::from_millis(30));
-    }
-}
 /// Wait until a NoWait send says the connection is closing.
 pub fn until_closing(connection: &Connection) {
     until("close has begun", Duration::from_secs(5), || {

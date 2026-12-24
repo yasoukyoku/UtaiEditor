@@ -11,6 +11,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use suite::fill;
 use utai_ipc::{
     transport::{Transport, TransportParts},
     *,
@@ -24,7 +25,7 @@ fn serial() -> MutexGuard<'static, ()> {
 type Pair = fn() -> (TransportParts, TransportParts);
 fn pairs() -> Vec<Pair> {
     let pairs: Vec<Pair> = vec![|| {
-        let (a, b) = MemoryTransport::pair_with_capacity(4096);
+        let (a, b) = MemoryTransport::pair_with_capacity(suite::TRANSPORT_BYTES);
         (a.into_parts(), b.into_parts())
     }];
     #[cfg(windows)]
@@ -48,22 +49,6 @@ fn until(mut condition: impl FnMut() -> bool, duration: Duration) {
         assert!(Instant::now() < deadline, "condition deadline exceeded");
         thread::sleep(Duration::from_millis(1));
     }
-}
-fn fill(connection: &Connection, size: usize) -> u64 {
-    let mut count = 0;
-    loop {
-        match connection
-            .sender()
-            .send_notification::<SessionHeartbeatMethod>(
-                &suite::heartbeat(count, size),
-                SendWait::NoWait,
-            ) {
-            Ok(()) => count += 1,
-            Err(SendError::NoRoom) => break,
-            error => panic!("fill failed: {error:?}"),
-        }
-    }
-    count
 }
 #[test]
 fn write_timeout_releases_waiting_sender_and_flushes_decoded_events() {
@@ -151,33 +136,19 @@ fn automatic_reply_reserve_is_used_then_drained() {
                 ..Default::default()
             },
         );
-        assert!(fill(&connection, 0) > 0);
+        // Two of these leave no room for a third, and several replies still fit below the bound.
+        assert!(fill(&connection, 0, 400) > 0);
         let sender = connection.sender();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let sender_stop = stop.clone();
         let waiter = thread::spawn(move || {
-            while !sender_stop.load(std::sync::atomic::Ordering::Acquire) {
-                sender.send_notification::<SessionHeartbeatMethod>(
-                    &suite::heartbeat(999, 0),
-                    SendWait::UntilEnd,
-                )?;
-            }
-            Ok::<_, SendError>(())
+            sender.send_notification::<SessionHeartbeatMethod>(
+                &suite::heartbeat(999, 0),
+                SendWait::UntilEnd,
+            )
         });
-        let mut completed = connection.counters().completed_frames;
-        let mut stable = Instant::now();
         until(
-            || {
-                let counters = connection.counters();
-                if counters.completed_frames != completed || counters.waiting_senders == 0 {
-                    completed = counters.completed_frames;
-                    stable = Instant::now();
-                }
-                counters.waiting_senders > 0 && stable.elapsed() >= Duration::from_millis(20)
-            },
+            || connection.counters().waiting_senders == 1,
             Duration::from_secs(5),
         );
-        stop.store(true, std::sync::atomic::Ordering::Release);
         let before = connection.stats();
         assert!(matches!(
             connection
@@ -189,11 +160,10 @@ fn automatic_reply_reserve_is_used_then_drained() {
             Err(SendError::NoRoom)
         ));
         assert_eq!(connection.stats(), before);
-        // The writer may only have had no processor for the 20 ms. Then it goes on, and the replies follow the
-        // notifications into the pipe until that is full: this end reads nothing.
         let mut requests = 0;
         while connection.counters().queued_bytes <= 2048 {
             requests += 1;
+            assert!(requests < 8);
             raw.stats(100 + requests);
             until(
                 || {
@@ -246,7 +216,7 @@ fn automatic_reply_reserve_exhaustion_beats_write_timeout() {
                 ..Default::default()
             },
         );
-        fill(&connection, 800);
+        fill(&connection, 0, 800);
         let started = Instant::now();
         let mut requests = 0;
         loop {
@@ -307,7 +277,7 @@ fn fatal_header_ends_promptly_and_reports_to_reading_peer() {
                 },
             );
             if !reads {
-                fill(&connection, 800);
+                fill(&connection, 0, 800);
             }
             let mut bytes = raw
                 .endpoint
@@ -329,7 +299,8 @@ fn fatal_header_ends_promptly_and_reports_to_reading_peer() {
             }
             let reason = suite::ended(&connection);
             assert!(matches!(reason, EndReason::FatalFraming(_)), "{reason:?}");
-            assert!(start.elapsed() < Duration::from_millis(1500));
+            // The writer has a second to say why.
+            assert!(start.elapsed() < Duration::from_secs(3));
             connection.close(Duration::ZERO);
         }
     }
@@ -349,8 +320,11 @@ fn simultaneous_close_drains_without_inbound_deadlock_and_counts_frames() {
         );
         suite::ready(&a);
         suite::ready(&b);
-        assert!(fill(&a, 30000) > 2);
-        assert!(fill(&b, 30000) > 2);
+        for connection in [&a, &b] {
+            let mut queued = Vec::new();
+            suite::queue_until_no_room(connection, 0, 30000, &mut queued);
+            assert!(queued.len() > 2);
+        }
         let barrier = Arc::new(Barrier::new(3));
         let first = {
             let a = a.clone();
@@ -395,7 +369,7 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
     let _serial = serial();
     let _guard =
         support::Watchdog::new("FIFO senders beside a slow reader", Duration::from_secs(30));
-    let write_timeout = Duration::from_millis(100);
+    let write_timeout = Duration::from_millis(500);
     for pair in pairs() {
         let (connection, mut raw) = suite::raw_server(
             pair(),
@@ -406,7 +380,8 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
                 ..Default::default()
             },
         );
-        // About 250 KB in all, enough to keep a line beyond what a pipe buffers.
+        // About 440 KB in all. The small ones alone are more than a pipe and the queue hold, so there is a line
+        // also when they are faster than the large ones.
         let mut senders = Vec::new();
         for group in 0..4 {
             let sender = connection.sender();
@@ -416,7 +391,7 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
                         .send_notification::<SessionHeartbeatMethod>(
                             &suite::heartbeat(
                                 group * 1000 + seq,
-                                if group == 0 { 3500 } else { 0 },
+                                if group == 0 { 3500 } else { 1000 },
                             ),
                             SendWait::UntilEnd,
                         )
@@ -424,20 +399,27 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
                 }
             }));
         }
-        until(
-            || connection.counters().waiting_senders >= 2,
-            Duration::from_secs(3),
-        );
         let started = Instant::now();
         let mut counts = [0; 4];
         // The peer is slow but never stops reading for long: small pieces with a short
-        // pause each, so that every frame write ends far within the write timeout.
+        // pause each, so that every frame write ends far within the write timeout. All
+        // of it takes more than three times that timeout.
         let mut piece = [0; 512];
         let mut events = std::collections::VecDeque::new();
         let mut waiting_after_timeout = 0;
         while counts.iter().sum::<u64>() < 256 {
             let Some(event) = events.pop_front() else {
-                thread::sleep(Duration::from_millis(1));
+                thread::sleep(Duration::from_millis(2));
+                // Until a line was seen after the write timeout, slow senders get a little time to form one.
+                let patience = Instant::now() + Duration::from_millis(50);
+                let mut waiting = connection.counters().waiting_senders;
+                while waiting_after_timeout < 2 && waiting < 2 && Instant::now() < patience {
+                    thread::sleep(Duration::from_millis(1));
+                    waiting = connection.counters().waiting_senders;
+                }
+                if started.elapsed() > write_timeout {
+                    waiting_after_timeout = waiting_after_timeout.max(waiting);
+                }
                 let n = raw
                     .parts
                     .reader
@@ -445,10 +427,6 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
                     .unwrap();
                 assert_ne!(n, 0, "raw peer ended before expected message");
                 events.extend(raw.endpoint.feed(&piece[..n]));
-                if started.elapsed() > write_timeout {
-                    waiting_after_timeout =
-                        waiting_after_timeout.max(connection.counters().waiting_senders);
-                }
                 continue;
             };
             let Event::Message(message) = event else {
@@ -459,7 +437,7 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
             assert_eq!(value.seq % 1000, counts[group]);
             assert_eq!(
                 value.busy.unwrap().reason.len(),
-                if group == 0 { 3500 } else { 0 }
+                if group == 0 { 3500 } else { 1000 }
             );
             counts[group] += 1;
         }

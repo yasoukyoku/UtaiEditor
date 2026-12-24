@@ -164,6 +164,85 @@ pub fn raw_server(
     ready(&server);
     (server, raw)
 }
+/// What each transport of the tests holds in one direction for a peer that does not read. The pipe asks Windows for
+/// as much.
+pub const TRANSPORT_BYTES: usize = 65536;
+/// A heartbeat in the queue of a connection.
+pub struct Queued {
+    wire_bytes: usize,
+    /// Without the header, as the connection counts.
+    body_bytes: usize,
+}
+/// Queue heartbeats with NoWait until the first NoRoom. Their numbers go on from those `queued` already.
+pub fn queue_until_no_room(
+    connection: &Connection,
+    first_seq: u64,
+    size: usize,
+    queued: &mut Vec<Queued>,
+) {
+    let mut encoder = Endpoint::new(TRANSPORT_BYTES, 0, "test", None);
+    loop {
+        let value = heartbeat(first_seq + queued.len() as u64, size);
+        match connection
+            .sender()
+            .send_notification::<SessionHeartbeatMethod>(&value, SendWait::NoWait)
+        {
+            Ok(()) => {
+                let wire = encoder
+                    .send_notification::<SessionHeartbeatMethod>(&value)
+                    .unwrap();
+                let header = wire.windows(4).position(|it| it == b"\r\n\r\n").unwrap() + 4;
+                queued.push(Queued {
+                    wire_bytes: wire.len(),
+                    body_bytes: wire.len() - header,
+                });
+            }
+            Err(SendError::NoRoom) => return,
+            error => panic!("fill failed: {error:?}"),
+        }
+    }
+}
+/// Fill the outbound queue behind a peer that has read everything so far and now reads nothing, until nothing more
+/// fits and the writer cannot go on: it has taken more from the queue than the transport holds. Returns how many were
+/// queued. Time cannot tell this: a writer that does nothing for a while may only lack a processor.
+pub fn fill(connection: &Connection, first_seq: u64, size: usize) -> u64 {
+    let limit = Instant::now() + Duration::from_secs(20);
+    let pause = || {
+        assert!(Instant::now() < limit, "the writer is not stuck after 20 s");
+        thread::sleep(Duration::from_millis(1));
+    };
+    // The answer to the hello may have arrived before the writer counted it.
+    loop {
+        let counters = connection.counters();
+        if counters.completed_frames == counters.queued_frames {
+            break;
+        }
+        pause();
+    }
+    let mut queued = Vec::new();
+    loop {
+        queue_until_no_room(connection, first_seq, size, &mut queued);
+        // The newest ones are still in the queue.
+        let mut in_queue = connection.counters().queued_bytes;
+        let mut taken = queued.len();
+        while in_queue > 0 {
+            taken -= 1;
+            in_queue -= queued[taken].body_bytes;
+        }
+        if queued[..taken]
+            .iter()
+            .map(|it| it.wire_bytes)
+            .sum::<usize>()
+            > TRANSPORT_BYTES
+        {
+            break;
+        }
+        pause();
+    }
+    // The writer may have taken its last frame after the queue was filled.
+    queue_until_no_room(connection, first_seq, size, &mut queued);
+    queued.len() as u64
+}
 #[cfg(windows)]
 fn qpc() -> i64 {
     let mut counter = 0;
