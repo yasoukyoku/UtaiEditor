@@ -126,12 +126,50 @@ exactly the core request and cleanup paths. The dispatcher releases admission
 when it handles Ended; a reconnecting client retries refusals for up to two
 seconds in the tests.
 
-The core session ending stops transport at its current position, changes the
-generation, finishes any active tap, and cancels exports without notifications,
-with the commit rule below.
-The project remains loaded, and another core session may connect. It hears from
-`engine.describe` how the exports ended ("Tap and exports" below). Late export
-completions for removed tasks are discarded.
+The end of a session ends nothing else. Playback, exports and an active tap go on, and
+the project stays loaded. Requests that audio had received are still carried out, but
+their answers are dropped. The next core learns from `engine.describe` what plays and
+runs and how the last exports ended ("Tap and exports" below), takes it over and sends its
+project ([core.md](core.md#taking-audio-over)). A load of the same project is not heard.
+
+Playback does not go on without a core for ever. If a session that was ready has ended and no
+other one has become ready for `CORE_AWAY_MS` (5 s), playback is held at its position with
+`AUDIO_CORE_AWAY {seconds}` (`src/away.rs`):
+
+- A connection that is refused, or that never becomes ready, is no core: it does not end this
+  time, and its own end does not begin it. Each end of a session that was ready begins it anew.
+- Only playback is held. A paused, stopped or held transport stays as it is, and exports go on.
+- It never goes on by itself, as after the loss of an output (ADR-0008 item 13), also not when a
+  core comes. The next core finds the reason in `engine.describe`, and the next Play goes on from
+  there. Core has the only session, so there is nobody to send the notice to when it happens.
+- The dispatcher looks for it at each tick. The real-time thread has no part in it.
+
+These are all the ways in which playback or the process ends without a command of the user:
+
+| What happens | Playback and exports | The process |
+| --- | --- | --- |
+| Core crashes or is ended, or its link ends | go on; after 5 s playback is held | stays |
+| Core ends because the guardian sent it `session.shutdown` | core stops playback and cancels the exports | stays |
+| The output fails | playback is held, exports go on | stays |
+| The guardian sends audio `session.shutdown` | playback stops, exports are cancelled | exits 0 |
+| The link to the guardian ends | the same | exits 1 |
+| The process of the guardian ends | end with audio | ended at once by the job object of the guardian |
+| Audio panics or crashes | end with audio | exits 101 after a panic, otherwise with the code of the crash |
+| Audio hangs | end with audio, if it is ended | ended by the guardian only under `restart: onFailure` or in its own crash ([guardian.md](guardian.md), "A child that hangs") |
+| Audio cannot start | there are none | exits 1 |
+
+In these cases nothing ends the sound:
+
+- Core hangs. It still has its session, so the 5 s do not begin, and no command of a window
+  arrives. That lasts until the guardian ends core, which it does under the same conditions as
+  for audio.
+- The dispatcher of audio hangs. The threads that render and play need nothing of it for what is
+  loaded, and nobody looks at the 5 s.
+- The last window is closed. Core and audio live on without one.
+
+When the application quits, the end of core ends the sound and the exports, but not the process
+of audio. For that audio needs a `session.shutdown` of its own. The guardian sends none to audio
+or core yet, so only the end of the guardian itself ends audio at once.
 
 Guardian's `session.shutdown {reason, deadlineMs}` stops transport, finishes an
 active tap (waiting at most 500 ms; control's own shutdown finishes it
@@ -319,8 +357,8 @@ no notice.
   end. It preserves position and state, including Held.
 
 Invalid Seek or SetLoop answers `accepted: false`. Pause, Stop, Seek, playing
-SetLoop, output reopen, and a project rate change change generation. A loss
-while playing changes it too. The dispatcher publishes generation and playing
+SetLoop, output reopen, and a project rate change change generation. So does
+every hold. The dispatcher publishes generation and playing
 bit in one atomic value under the render snapshot lock before replying.
 
 The render thread restarts at the generation start, rather than its discarded
@@ -337,10 +375,11 @@ Every dispatcher tick checks output failure for devices and the diagnostic null
 form. A playing transport holds at its last published position, logs the raw
 HRESULT with `AUDIO_OUTPUT_LOST`, and sends a Held notice using the last accepted
 command's sequence. The notice precedes the bounded tap finish. Held results,
-notices and `engine.describe` retain that same `hold.error` until Play, Pause,
-Stop or session end changes the state. A non-playing loss closes the output
-without a transport notice. The event timeout detector takes at most 750 ms,
-plus a dispatcher tick; the coded notice is intended to arrive within one second.
+notices and `engine.describe` retain that same `hold.error` until Play, Pause
+or Stop changes the state. A hold without a core goes the same way. A non-playing
+loss closes the output without a transport notice. The event timeout detector takes
+at most 750 ms, plus a dispatcher tick; the coded notice is intended to arrive within
+one second.
 
 ## Output and real-time rules
 
@@ -477,8 +516,8 @@ logger guards against the static level being dropped later.
 
 ## Tap and exports
 
-The diagnostic tap starts with the first Play and ends with the following Stop
-or Pause, or process end. Shutdown and guardian-loss cleanup finish it before
+The diagnostic tap starts with the first Play and ends with the following Stop,
+Pause or hold, or process end. Shutdown and guardian-loss cleanup finish it before
 cancelling exports, waiting at most 500 ms; control's shutdown finishes it as a
 fallback. A device loss sends its Held notice before this bounded finish. If
 the tap's Play cannot relaunch the device thread, Play is refused and the
@@ -572,6 +611,7 @@ for that. Four running exports always fit, as no path that Windows takes is long
 | `AUDIO_OUTPUT_UNAVAILABLE` | Other refused Play cases, including a closed null output or failed tap relaunch; no parameters. |
 | `AUDIO_OUTPUT_OPEN_FAILED` | Device opening or Start failed, or control timed out; `step`, `hresult`. |
 | `AUDIO_OUTPUT_LOST` | An open stream failed; a playing transport holds; `hresult`. |
+| `AUDIO_CORE_AWAY` | Playback was without a core for `seconds` and is held. |
 | `AUDIO_NO_PROJECT` | An export names a revision that is not loaded, and the last load did not fail; no parameters. |
 | `EXPORT_FORMAT_UNSUPPORTED` | Unsupported container or integer/float width; `format`, `bit_depth`, `sample_format`. |
 | `EXPORT_RANGE_EMPTY` | Negative start or start at/past end; no parameters. |
@@ -592,6 +632,7 @@ normal termination ends with `audio.exiting {exitCode}`. Events include `link.st
 `render.converter`, `render.ecoQos`, `audio.loaded` (debug,
 revision, clip count and decodedFiles), `audio.loadRefused` with its code,
 `audio.sessionAccepted`, `audio.sessionRefused`, `audio.sessionEnded`,
+`audio.coreAway` (playback is held without a core: `frame`),
 `export.started` (task id and revision), `export.ended`, `audio.shutdown`,
 `audio.guardianEnded`,
 `rt.counters`, `tap.overflow`, `tap.failed`, `listener.acceptFailed`,
@@ -676,7 +717,7 @@ panic-abort profile.
 | Null initially 48000 Hz stereo; period and device buffer both 512 frames | Headless timing measurements; this is not a project default. |
 | One system-random nonzero epoch per process | Restart and clock consumers. |
 | Core admission, diagnostic test admission, sole place | Core reconnection and supervision policy. |
-| Keep the project and current stopped position after core loss | Reconciliation with a restarted core. |
+| Playback goes on for 5 s without a core | Crash drill and the times of a restart of core. |
 | Whole-file cache by canonical path, size, last-write time, current-project retention | Disk streaming, memory accounting and source replacement tests. |
 | Refuse differing source rates | Import/cache rate-conversion design. |
 | Frame-derived fades, ordered buses, gain cap and balance pan | Listening tests and golden mixes. |
@@ -731,11 +772,14 @@ panic-abort profile.
   or level meters. The live bus and that Hold are not designed: a live bus
   cannot share the render thread's resampler, and a copy-only device thread
   cannot fade on an empty ring.
+- No voice has a state of its own yet. Once one has, a load of the same project
+  must not end it (ADR-0008 item 16 speaks of the voices of the previous project):
+  every core that takes over sends its project once more.
 - Sources decode whole into memory without a deadline or cancellation path
   (ADR-0008 item 32). Large loads can exceed core's ten-second request timeout;
   whole-file allocation exhaustion is not recoverable. Exit uses a short loader
   join deadline rather than waiting indefinitely.
-- Pause, Stop, playing SetLoop, core loss and reopen can read position before
+- Pause, Stop, playing SetLoop, a hold without a core and reopen can read position before
   the device loop sees the new generation. Stored position can lag by one chunk
   of 512 output frames, about `512 * fe / fd` project frames, which may repeat
   on resume. Clock integration remains later work.

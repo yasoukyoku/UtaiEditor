@@ -87,7 +87,8 @@ last job, `End` ("The thread" below). After half of the deadline core waits for 
 longer, and logs `core.journalNotDone`. What has no answer then may be in the journal or not,
 and the new document may be there or not, which is also all that the sender knows of it.
 
-Core then sends cancellation requests for running exports,
+Core then sends cancellation requests for running exports and, if audio is described, a
+`stop`, because audio lives on without core ([audio.md](audio.md#sessions-and-shutdown)). It
 drains audio for at most 500 ms or a third of the remaining deadline, and closes
 all session connections in parallel under one shared drain of at most one
 second or half the remaining deadline. It then sends `session.done`, drains
@@ -659,8 +660,9 @@ their stop flags, which it does when it shuts down or exits.
 ### Taking audio over
 
 An audio process outlives core, so the one at the other end of a new link can play a
-project and write exports that another core began. The pure part of what follows is
-`crates/utai-core/src/takeover.rs`; it has no clock and no link.
+project and write exports that another core began. Playback that had no core for more than
+5 s is held by then ([audio.md](audio.md#sessions-and-shutdown)). The pure part of what
+follows is `crates/utai-core/src/takeover.rs`; it has no clock and no link.
 
 1. **Describe first.** `engine.describe` is the first request on every link, and until
    its answer is there core sends nothing else. Notices that come before the answer are
@@ -955,10 +957,10 @@ Only core clients are admitted; another role gets `utai_ipc::malformed` naming
 that role. The server finishes and closes each connection before accepting
 again, so another core waits in its handshake. Its hello uses the real PID,
 creation time and QPC frequency. It stores load-project parameters, answers
-apply-edits at block 0 and describes zero counters. Like the real process it keeps the
-loaded revision, the transport and its exports when a connection ends, so the next core
-can take them over; but playback stops with the connection, and so do its exports, which it
-then describes as cancelled. Transport
+apply-edits at block 0 and describes zero counters. As with the real process, the end of a
+connection changes nothing: the next core can take over the loaded revision, the transport
+and the exports, which go on and tell the core that is there. Unlike it, the stand-in never
+holds playback by itself, however long no core comes. Transport
 starts stopped at frame 0; play/pause/stop change state, seek changes frame,
 setLoop stores the loop, and missing seek/loop fields return accepted false.
 Every accepted answer precedes its state-changed notice; held commands act when a
@@ -977,8 +979,9 @@ export, removes the temporary file and reports cancelled after the cancel
 answer. Cancellation is decided under the exports lock. Before its final
 cancellation check, export marks itself committing under that lock; cancellation
 then returns accepted false, as it does for missing entries. Completed exports
-send exactly the configured number of progress notices and finish at the total. Connection loss also
-stops exports and removes temporary files. Unknown requests use the protocol's
+send exactly the configured number of progress notices and finish at the total, if a core is
+connected all the time. Stopping the stand-in cancels the exports that run and removes their
+temporary files. Unknown requests use the protocol's
 method-not-found response.
 
 ## Provisional choices and remaining work

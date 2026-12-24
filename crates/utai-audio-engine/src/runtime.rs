@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dispatcher: session lifecycle, ordered requests and asynchronous load/export completions.
 use crate::{
+    away::Away,
     config::{Config, OutputKind},
     control, convert, crash, export,
     links::{self, Control},
@@ -115,6 +116,7 @@ pub(crate) fn write_log(
         "audio.sessionAccepted" => "Audio admitted a session.",
         "audio.sessionRefused" => "Audio refused the peer identity or session limit.",
         "audio.sessionEnded" => "The core session ended.",
+        "audio.coreAway" => "Playback went on without a core for too long and is held.",
         "export.started" => "An export was accepted.",
         "export.ended" => "An export reached a terminal state.",
         "audio.shutdown" => "Audio is shutting down.",
@@ -159,6 +161,7 @@ struct Audio {
     guardian_pid: u32,
     guardian_drops: Drops,
     sessions: BTreeMap<u64, Session>,
+    away: Away,
     count: Arc<AtomicUsize>,
     accept: Arc<Control>,
     closer: PipeCloser,
@@ -321,6 +324,7 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         guardian_pid,
         guardian_drops: Drops::default(),
         sessions: BTreeMap::new(),
+        away: Away::default(),
         count,
         accept,
         closer,
@@ -388,20 +392,33 @@ impl Audio {
         self.output_open = false;
         self.log(Level::Warn,"stream.lost",json!({"hresult":utai_audio_device::hresult_text(failure),"state":self.state,"frame":decision.frame}),Some("AUDIO_OUTPUT_LOST"));
         if let Some(hold) = decision.hold {
-            self.position = decision.frame;
-            self.state = TransportState::Held;
-            self.hold = Some(hold);
-            self.bump();
-            #[cfg(not(feature = "leak-samples"))]
-            self.notice::<TransportStateChangedMethod>(&self.changed());
-            #[cfg(feature = "leak-samples")]
-            self.notice::<TransportStateChangedMethod>(&crate::leak::with_samples(
-                self.project.as_deref(),
-                self.changed(),
-            ));
-            // The notice precedes the bounded tap finish, so it cannot delay the loss report.
-            self.output.finish_tap_within(TAP_FINISH_LIMIT);
+            self.hold(decision.frame, hold);
         }
+    }
+    fn apply_away(&mut self, now: Instant) {
+        if let Some(hold) = self.away.decide(&self.state, now) {
+            let frame = self.current_position();
+            let code = hold.error.code.clone();
+            let fields = json!({"frame":frame});
+            self.log(Level::Warn, "audio.coreAway", fields, Some(&code));
+            self.hold(frame, hold);
+        }
+    }
+    /// Playback waits at this frame for the next Play.
+    fn hold(&mut self, frame: i64, hold: Hold) {
+        self.position = frame;
+        self.state = TransportState::Held;
+        self.hold = Some(hold);
+        self.bump();
+        #[cfg(not(feature = "leak-samples"))]
+        self.notice::<TransportStateChangedMethod>(&self.changed());
+        #[cfg(feature = "leak-samples")]
+        self.notice::<TransportStateChangedMethod>(&crate::leak::with_samples(
+            self.project.as_deref(),
+            self.changed(),
+        ));
+        // The notice precedes the bounded tap finish, so it cannot delay the report.
+        self.output.finish_tap_within(TAP_FINISH_LIMIT);
     }
     fn log(&self, level: Level, event: &str, fields: Value, code: Option<&str>) {
         write_log(&self.log, level, event, fields, code);
@@ -536,6 +553,7 @@ impl Audio {
         loop {
             self.accept.registry.report_closed(&self.log);
             self.apply_loss();
+            self.apply_away(Instant::now());
             let eco = self.shared.render_ecoqos.load(Ordering::Acquire);
             if !eco_logged && eco != 0 {
                 self.log(Level::Info,"render.ecoQos",json!({"result":if eco==1 { "off".into() } else { format!("unknown (HRESULT {})",utai_audio_device::hresult_text(eco)) }}),None);
@@ -689,7 +707,7 @@ impl Audio {
                                     outcome: Outcome::Failed,
                                     error: Some(export::thread_failed(&e)),
                                 };
-                                self.export_ended(job, finished, true);
+                                self.export_ended(job, finished);
                             }
                         }
                     }
@@ -718,7 +736,7 @@ impl Audio {
                         if let Some(t) = job.thread.take() {
                             join_until(t, Instant::now() + Duration::from_millis(100));
                         }
-                        self.export_ended(job, f, true);
+                        self.export_ended(job, f);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return 1,
@@ -754,6 +772,7 @@ impl Audio {
             (Source::Session(id), ConnectionEvent::Ready(_)) => {
                 if let Some(s) = self.sessions.get_mut(&id) {
                     s.ready = true;
+                    self.away.ready();
                     let metadata = s.metadata.lock().unwrap().clone();
                     if let Some((hello, _)) = metadata {
                         self.log(
@@ -774,13 +793,10 @@ impl Audio {
                         .unwrap()
                         .as_ref()
                         .is_some_and(|(_, yes)| *yes);
+                    // Playback and exports go on: the next core takes them over.
                     if admitted {
                         self.count.fetch_sub(1, Ordering::AcqRel);
-                        self.position = self.current_position();
-                        self.state = TransportState::Stopped;
-                        self.bump();
-                        self.output.finish_tap();
-                        self.cancel_exports(false, Instant::now() + Duration::from_secs(1));
+                        self.away.ended(s.ready, Instant::now());
                         self.log(Level::Info, "audio.sessionEnded", json!({}), None);
                     }
                 }
@@ -849,7 +865,7 @@ impl Audio {
                         outcome: Outcome::Cancelled,
                         error: None,
                     };
-                    self.export_ended(job, finished, true);
+                    self.export_ended(job, finished);
                 }
             }
             ENGINE_COUNTERS => self.reply::<EngineCountersMethod>(session, id, &self.counters()),
@@ -1072,7 +1088,7 @@ impl Audio {
             },
         }
     }
-    fn cancel_exports(&mut self, notify: bool, deadline: Instant) {
+    fn cancel_exports(&mut self, deadline: Instant) {
         // Every job is marked before any wait.
         let jobs: Vec<_> = std::mem::take(&mut self.exports)
             .into_iter()
@@ -1109,11 +1125,11 @@ impl Audio {
                     }
                 })
             };
-            self.export_ended(job, finished, notify);
+            self.export_ended(job, finished);
         }
     }
     /// Every end of an export comes through here, so that `engine.describe` can still tell it.
-    fn export_ended(&mut self, job: export::Job, finished: ExportFinished, notify: bool) {
+    fn export_ended(&mut self, job: export::Job, finished: ExportFinished) {
         self.log(
             Level::Info,
             "export.ended",
@@ -1126,17 +1142,13 @@ impl Audio {
             // queue must not hold a committed worker before terminal.
             let range = &job.request.range_frames;
             rendered = (range.end_frame - range.start_frame) as u64;
-            if notify {
-                self.notice::<ExportProgressMethod>(&ExportProgress {
-                    task_id: finished.task_id.clone(),
-                    rendered_frames: rendered,
-                    total_frames: rendered,
-                });
-            }
+            self.notice::<ExportProgressMethod>(&ExportProgress {
+                task_id: finished.task_id.clone(),
+                rendered_frames: rendered,
+                total_frames: rendered,
+            });
         }
-        if notify {
-            self.notice::<ExportFinishedMethod>(&finished);
-        }
+        self.notice::<ExportFinishedMethod>(&finished);
         self.outcomes.add(ExportState {
             run: job.request,
             rendered_frames: rendered,
@@ -1156,7 +1168,7 @@ impl Audio {
         self.bump();
         // Before the exports, under its own limit; control's shutdown finishes it as a fallback.
         self.output.finish_tap_within(TAP_FINISH_LIMIT);
-        self.cancel_exports(true, deadline);
+        self.cancel_exports(deadline);
         self.output.shutdown_until(deadline);
         self.accept.registry.seal();
         let connections = self.accept.registry.sessions();

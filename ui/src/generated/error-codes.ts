@@ -341,6 +341,12 @@ export const errorCodes = {
       "hresult"
     ],
     "fluentId": "error-audio-output-lost"
+  },
+  "AUDIO_CORE_AWAY": {
+    "params": [
+      "seconds"
+    ],
+    "fluentId": "error-audio-core-away"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;

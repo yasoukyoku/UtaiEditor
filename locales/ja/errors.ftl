@@ -160,3 +160,6 @@ error-audio-output-open-failed = オーディオ出力を開けませんでし�
 
 error-audio-output-lost = オーディオ出力が失われたため、再生を中断しました（エラー { $hresult }）。
     .action = 出力デバイスが接続されたまま Windows で有効になっているか確認してから、もう一度再生してください。詳しい情報はログファイルにあります。
+
+error-audio-core-away = UtaiEditor の一部が { $seconds } 秒を超えて停止していたため、再生を一時停止しました。
+    .action = 続きを再生するには、再生を押してください。

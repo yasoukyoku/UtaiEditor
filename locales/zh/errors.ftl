@@ -160,3 +160,6 @@ error-audio-output-open-failed = 无法打开音频输出（步骤 { $step }，�
 
 error-audio-output-lost = 音频输出已丢失，播放已中断（错误 { $hresult }）。
     .action = 请确认输出设备仍然连接并在 Windows 中启用，然后再按一次播放。详细信息在日志文件中。
+
+error-audio-core-away = UtaiEditor 的一个组成部分停止工作超过 { $seconds } 秒，因此播放已暂停。
+    .action = 按“播放”即可从暂停的位置继续。

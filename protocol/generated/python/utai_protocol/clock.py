@@ -125,6 +125,8 @@ FLAGS_LOOP_ENABLED = 0
 FLAGS_DEVICE_LOST = 1
 FLAGS_PUBLISHER_PAUSED = 2
 HOLD_REASONS_NONE = 0
+HOLD_REASONS_AUDIO_OUTPUT_LOST = 1
+HOLD_REASONS_AUDIO_CORE_AWAY = 2
 class DecodeError(ValueError):
     pass
 def decode_clock(b: bytes) -> dict[str, object]:

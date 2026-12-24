@@ -4087,10 +4087,12 @@
         "publisherPaused": 2
       },
       "holdReasons": {
-        "none": 0
+        "none": 0,
+        "audioOutputLost": 1,
+        "audioCoreAway": 2
       },
       "candidate": true,
-      "note": "Settled by shared-buffer and binary-message shell measurements."
+      "note": "Each reason to hold has the name of the error code of the hold in TransportChanged. Settled by shared-buffer and binary-message shell measurements."
     }
   ],
   "spdx": "MIT OR Apache-2.0",
@@ -4101,7 +4103,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 19,
+      "value": 20,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
@@ -4138,7 +4140,7 @@
     "coreAwayMs": {
       "value": 5000,
       "candidate": true,
-      "note": "How long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments."
+      "note": "How long playback goes on without core, and how long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments."
     },
     "heartbeatIntervalMs": {
       "value": 1000,

@@ -160,3 +160,6 @@ error-audio-output-open-failed = The audio output could not be opened (step { $s
 
 error-audio-output-lost = Playback was interrupted: the audio output was lost (error { $hresult }).
     .action = Check that the output device is still connected and enabled in Windows, then press Play again. The details are in the log files.
+
+error-audio-core-away = Playback was paused because a part of UtaiEditor was away for more than { $seconds } seconds.
+    .action = Press Play to go on.

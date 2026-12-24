@@ -37,7 +37,7 @@ pub const INTERNAL_ERROR: i32 = -32603;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const PROTOCOL_MAJOR: u64 = 0;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-pub const PROTOCOL_MINOR: u64 = 19;
+pub const PROTOCOL_MINOR: u64 = 20;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 5000;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -50,7 +50,7 @@ pub const RESTART_MAX: u64 = 3;
 pub const RESTART_WINDOW_SEC: u64 = 300;
 /// Candidate: An instance stays off after this many starts in a row that failed or ended before it was ready, however long they took. Settled by supervision and recovery experiments.
 pub const NEVER_READY_STARTS: u64 = 4;
-/// Candidate: How long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments.
+/// Candidate: How long playback goes on without core, and how long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments.
 pub const CORE_AWAY_MS: u64 = 5000;
 /// Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 pub const HEARTBEAT_INTERVAL_MS: u64 = 1000;

@@ -158,8 +158,18 @@ fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
             .find(|line| line["f"]["peer"] == "audio")
             .unwrap();
         let row = &audio["f"]["stats"]["byMethod"]["transport.command"];
-        assert_eq!(row["msgsOut"], 1, "audio transport.command request count");
-        assert_eq!(row["msgsIn"], 1, "audio transport.command response count");
+        // A core that is asked to end sends audio a stop, and does not wait for its answer.
+        let stops = u64::from(end == "client" || end == "shutdown");
+        let answers = row["msgsIn"].as_u64().unwrap();
+        assert_eq!(
+            row["msgsOut"],
+            1 + stops,
+            "audio transport.command request count"
+        );
+        assert!(
+            (1..=1 + stops).contains(&answers),
+            "audio transport.command response count {answers}"
+        );
         assert!(row["bytesOut"].as_u64().unwrap() > 0);
         assert!(row["bytesIn"].as_u64().unwrap() > 0);
         if end != "guardian" {
@@ -941,7 +951,7 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
             test.run.clone(),
             Options {
                 hold_transport: true,
-                export_steps: 50,
+                export_steps: 20,
                 ..Default::default()
             },
         )
@@ -974,9 +984,6 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     let reconnect_deadline = Instant::now() + Duration::from_secs(3);
     let error = client.answer(&held, 3);
     assert!(matches!(error,Envelope::Error{error,..} if error.data.code==IPC_PEER_GONE));
-    // The lost link does not say what became of the export. Audio does, with the next one.
-    let ended = client.terminal(&task.task_id);
-    assert_eq!((ended.state, ended.error), (TaskState::Cancelled, None));
     assert_eq!(
         client.notice::<EngineStatusMethod>(3).state,
         EngineState::Down
@@ -991,6 +998,9 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
         || audio.received().into_iter().filter(|r| is_load(r)).count() == 2,
         5,
     );
+    // The export went on without the link, and core hears its end over the next one.
+    let ended = client.terminal(&task.task_id);
+    assert_eq!((ended.state, ended.error), (TaskState::Completed, None));
     test.shutdown();
 }
 
