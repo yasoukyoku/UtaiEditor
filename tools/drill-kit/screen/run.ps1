@@ -87,7 +87,8 @@ foreach ($round in 'trial', 'control', 'full', 'picture') {
         # The pictures are a question to shell B only.
         if ($round -eq 'picture' -and $shell -ne 'electron') { continue }
         $root = Join-Path $PSScriptRoot $shell
-        $ui = Join-Path (Get-Item -Path (Join-Path $root 'app\*')).FullName 'ui'
+        # Beside the folder of the version lies the file that names it.
+        $ui = Join-Path (Get-ChildItem -LiteralPath (Join-Path $root 'app') -Directory).FullName 'ui'
         Remove-Item -LiteralPath $ui -Recurse -Force
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "pages\$page") -Destination $ui -Recurse
         Write-Output "$shell has the page $page"
