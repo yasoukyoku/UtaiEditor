@@ -578,10 +578,13 @@ the start of crash capture (`shutdown` of `utai-crash`):
 So the interface is to go first, while the others are still there for its goodbye, and
 then the guardian, whose job takes core and audio along. With one level for all, Windows
 ended audio first, before any goodbye of the shell, at each of six sign-outs (measured on
-Windows 10 and 11 with both shells). Two things have not been measured yet: the order
-with the levels of the table, and whether the web engine of a shell sets a level of its
-own. A child takes over neither the level nor the flag of its parent, so a new process
-has the default until it has set its own.
+Windows 10 and 11 with both shells). With the levels of the table the shell said goodbye
+first at each of four sign-outs, one for each shell on Windows 10 and on Windows 11. The
+guardian then asked core and audio to end, and no process stayed behind. Windows ended the
+guardian itself before it was done: its log never came to `guardian.exiting`. It has the
+clean end of core all four times and that of audio three times. Whether the web engine of a
+shell sets a level of its own has not been measured. A child takes over neither the level
+nor the flag of its parent, so a new process has the default until it has set its own.
 
 `shutdown.level` in the logs of the guardian, the report process, core and audio says
 what holds: `level`, `flags` and `osError`. If Windows refused the call, `osError` is its
