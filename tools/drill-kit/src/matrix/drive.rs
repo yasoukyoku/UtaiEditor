@@ -134,6 +134,21 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         child.connects = true;
         child
     };
+    // A child that is started again after each end but a clean one, and the file with its commands. Each process of it reads
+    // them from their start.
+    let commanded = |text: &str| -> Result<(Program, PathBuf)> {
+        let commands = root.join("child.commands");
+        fs::write(&commands, text).map_err(|error| wait.os("WriteFile commands", error))?;
+        let path = commands
+            .to_str()
+            .ok_or_else(|| wait.fail("the root is not UTF-8"))?;
+        let waits = WAITS.as_millis().to_string();
+        let args = ["connect", "--commands", path, "--exit-after-ms", &waits];
+        let mut child = child(&copy("test-child.exe")?, CHILD, &args);
+        child.connects = true;
+        child.restart = Some(ON_FAILURE.into());
+        Ok((child, commands))
+    };
     // Neither core nor audio ends by itself. If the kit is gone, the first child ends the guardian and with it both.
     let product = || -> Result<Vec<Program>> {
         let mut core = Program::new(copy("utai-core.exe")?, "core", CORE);
@@ -247,19 +262,23 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
                 start.finish()
             }));
         }
+        Act::ShellEnded => {
+            // Each process of it says that its window is there.
+            let (mut shell, _) = commanded("ready\n")?;
+            shell.role = "shell".into();
+            let run = Run::new(folder, &guardian, vec![shell], Begin::Asked);
+            seen.push(run.act(|start| {
+                start.ready()?;
+                start.end_children(&[CHILD], Some(END_TASK))?;
+                start.follow_instance(CHILD, GIVE_UP)?;
+                for number in 2..=STARTS {
+                    start.end_restarted(CHILD, number)?;
+                }
+                start.finish()
+            }));
+        }
         Act::Hang => {
-            // The commands of each process of the child, which reads them from their start: silence for the first one.
-            let commands = root.join("child.commands");
-            fs::write(&commands, "silent\n")
-                .map_err(|error| wait.os("WriteFile commands", error))?;
-            let path = commands
-                .to_str()
-                .ok_or_else(|| wait.fail("the root is not UTF-8"))?;
-            let waits = WAITS.as_millis().to_string();
-            let args = ["connect", "--commands", path, "--exit-after-ms", &waits];
-            let mut silent = child(&copy("test-child.exe")?, CHILD, &args);
-            silent.connects = true;
-            silent.restart = Some(ON_FAILURE.into());
+            let (mut silent, commands) = commanded("silent\n")?;
             silent.heartbeat_timeout_ms = Some(HEARTBEAT_LIMIT_MS);
             let run = Run::new(folder, &guardian, vec![silent], Begin::Start);
             seen.push(run.act(|start| {

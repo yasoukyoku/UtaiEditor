@@ -1168,6 +1168,7 @@ leaves each crash to Windows (ADR-0027).
 | `coreEnded` | as in `product`, once core has its link to audio, the guardian ends core with code 1, as "End task" does (`errorExit`). It is not started again (`restart: never`, the plan of the product). Audio lives on until it is ended, and notices that its link to core has ended |
 | `audioEnded` | the same for audio under `restart: onFailure`, the plan of the product, and the guardian ends each process of it as soon as it is ready. It starts it again three times and not a fourth time. Core lives on until it is ended, and hears each end, each restart and that audio stays off (`PROC_RESTART_BUDGET_SPENT`) |
 | `audioRestarted` | the same for one process of audio, after core has made a project: core hears the end, the restart and the next start, and the next process of audio loads the project from core. Then the kit ends the guardian through its handle, because audio would be started again after each end |
+| `shellEnded` | a test-child in the role of the shell says that its window is there, under `restart: onFailure`, the plan of the product, and the guardian ends each process of it with code 1 as soon as it has said so. It starts it again three times and not a fourth time |
 | `hang` | a test-child connects and stops its heartbeats under `restart: onFailure` with the shortest limit, 3 seconds. The guardian writes a dump of it from outside (`hangWatchdog`), ends it with 0x20550010 (`hang`) when the dump is over, and starts it again; the next process ends in order, since the kit adds `done` to the commands after the first end |
 
 Each start of a guardian is judged by these checks:
@@ -1229,8 +1230,8 @@ child makes the guardian crash after 45 seconds. In `hang` every process of
 test-child ends after 45 seconds, and the guardian starts it again at most three
 times. On one development machine nothing was left 46 seconds later in the cells
 that were tried, `product` and two about the guardian among them. With debug builds
-`audioEnded` took 7 seconds there, because the guardian waits 1 and 5 seconds
-before two of its restarts, `hang` took 4 and the other 26 cells together about 8.
+`audioEnded` and `shellEnded` took 7 seconds each there, because the guardian waits 1
+and 5 seconds before two of the restarts, `hang` took 4 and the other 26 cells together about 8.
 
 The kit does not ask a guardian to crash unless its log says that it forbids
 error reports; only the third child of the cells with core and the audio engine does not look. test-child refuses

@@ -71,6 +71,9 @@ pub enum Act {
     /// As in `Product`, but the guardian ends core first with the code of "End task", and starts it no more. Audio lives
     /// on and notices that its link has ended.
     CoreEnded,
+    /// test-child is ready in the place of the shell, under `restart: onFailure` as in the plan of the product, and the
+    /// guardian ends each process of it with the code of "End task", until it starts none again.
+    ShellEnded,
     /// test-child stops its heartbeats under `restart: onFailure` with the shortest limit. The guardian writes a dump of
     /// it, ends it and starts it again, and the next process ends in order.
     Hang,
@@ -207,6 +210,7 @@ pub const CELLS: &[Cell] = &[
     Cell { name: "audioEnded", act: Act::AudioEnded, end: plain(END_TASK) },
     Cell { name: "audioRestarted", act: Act::AudioRestarted, end: plain(END_TASK) },
     Cell { name: "coreEnded", act: Act::CoreEnded, end: plain(END_TASK) },
+    Cell { name: "shellEnded", act: Act::ShellEnded, end: plain(END_TASK) },
     Cell { name: "hang", act: Act::Hang, end: End {
         exit: HANG_TERMINATED, name: "HANG_TERMINATED_EXIT", class: "hang", leaves: Leaves::HangDump } },
 ];
@@ -312,6 +316,10 @@ impl Cell {
                 captures: product,
                 news: Some(news(CORE, &ONCE, Some(&[]), 0)),
                 ..start(vec![(CORE, self.end), (AUDIO, self.end), (TIMER, self.end)])
+            }],
+            Act::ShellEnded => vec![Expected {
+                news: Some(news(CHILD, &UNTIL_THE_LAST, None, 0)),
+                ..start(vec![(CHILD, self.end)])
             }],
             Act::Hang => vec![Expected {
                 within: HANG_ENDS_WITHIN,

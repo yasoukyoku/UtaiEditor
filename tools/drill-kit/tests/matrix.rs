@@ -626,6 +626,30 @@ fn the_dump_of_a_hang_names_no_code_and_proc_ended_does_not_name_it() {
 }
 
 #[test]
+fn a_shell_that_goes_on_ending_is_started_again_three_times() {
+    let expected = &cell("shellEnded").expected()[0];
+    let mut good = good();
+    good.dumps.clear();
+    good.records.clear();
+    let end = json!({"instance": "child", "pid": PID, "exitCode": "0x00000001", "exitCodeName": "unknown",
+        "endClass": "errorExit"});
+    good.children[0].exit = Exit::Ended(end);
+    let with_restarts = |restarts: usize| {
+        let mut said = ["proc.started", "proc.ended", "proc.restarting"].repeat(restarts);
+        said.extend(["proc.started", "proc.ended", "proc.notRestarted"]);
+        let mut evidence = good.clone();
+        let of_child = |event: &&str| told("guardian", event, "child");
+        evidence.told = said.iter().map(of_child).collect();
+        failed(expected, &evidence)
+    };
+    assert_eq!(with_restarts(3), []);
+    for restarts in [0, 2, 4] {
+        let finding = [("CELL_NEWS", Status::Finding)];
+        assert_eq!(with_restarts(restarts), finding, "{restarts}");
+    }
+}
+
+#[test]
 fn a_window_of_another_program_is_no_finding() {
     let mut evidence = good();
     evidence.windows = Ok(vec![window(9, Some("notepad.exe")), window(8, None)]);
