@@ -16,6 +16,8 @@ export interface KeyDown {
   readonly keyCode: number;
   readonly isComposing: boolean;
   readonly altKey: boolean;
+  /** Whether the lyric field had the focus. */
+  readonly inField: boolean;
 }
 
 export interface LyricView {
@@ -68,9 +70,10 @@ export class LyricEntry {
   keyDown(event: KeyboardEvent, field: { value: string } | null): void {
     const { code, key, keyCode, isComposing, altKey } = event;
     const taken = keyCode === 229;
+    const count = (this.#view.lastKey?.count ?? 0) + 1;
     this.#change({
       processKeys: this.#view.processKeys + (taken ? 1 : 0),
-      lastKey: { count: (this.#view.lastKey?.count ?? 0) + 1, code, key, keyCode, isComposing, altKey },
+      lastKey: { count, code, key, keyCode, isComposing, altKey, inField: field !== null },
     });
     if (field === null) return;
     if (this.#commits(event)) {

@@ -87,12 +87,15 @@ foreach ($round in 'trial', 'control', 'full') {
         Remove-Item -LiteralPath $ui -Recurse -Force
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "pages\$page") -Destination $ui -Recurse
         Write-Output "$shell has the page $page"
+        $application = '--machine', "`"$machine`"", '--app-root', "`"$root`"", '--shell', $shell
         foreach ($language in 'ja', 'zh') {
-            $arguments = 'ime', '--machine', "`"$machine`"", '--app-root', "`"$root`"", '--shell', $shell, '--language', $language
+            $arguments = @('ime') + $application + '--language', $language
             if ($round -ne 'full') { $arguments += "--$round" }
             # The program ends the application by itself after ten minutes.
             Invoke-Screen "ime-$shell-$language-$round" $arguments 12
         }
+        # This needs no input method, but the page of its round. The program ends the application after three minutes.
+        if ($round -eq 'trial') { Invoke-Screen "alt-$shell" (@('alt') + $application) }
     }
 }
 

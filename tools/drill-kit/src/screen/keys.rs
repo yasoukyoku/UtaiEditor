@@ -59,26 +59,26 @@ impl<S: Sink> Keyboard<S> {
     pub fn sent(&self) -> u32 {
         self.sent
     }
-    /// Both halves go in one call, so that no other input comes between them.
-    pub fn press(&mut self, key: u16) -> Result<(), Failure> {
-        // Noted before the call, so that a panic in it leaves the key to `drop`.
-        self.down.push(key);
-        let sent = self
-            .sink
-            .send(&[Stroke { key, up: false }, Stroke { key, up: true }]);
-        if !matches!(sent, Err((0, _))) {
-            self.sent += 1;
-        }
-        match sent {
-            Err((1, failure)) => {
-                self.release();
-                Err(failure)
-            }
-            sent => {
-                self.down.pop();
-                sent.map_err(|(_, failure)| failure)
-            }
-        }
+    /// The keys go down in this order and come up in the opposite one. All of it goes in one call, so that no other input
+    /// comes between.
+    pub fn press(&mut self, keys: &[u16]) -> Result<(), Failure> {
+        // Noted before the call, so that a panic in it leaves the keys to `drop`.
+        self.down.extend(keys);
+        let strokes = |up| move |key: &u16| Stroke { key: *key, up };
+        let all: Vec<_> = keys
+            .iter()
+            .map(strokes(false))
+            .chain(keys.iter().rev().map(strokes(true)))
+            .collect();
+        let (taken, ended) = match self.sink.send(&all) {
+            Ok(()) => (all.len(), Ok(())),
+            Err((taken, failure)) => (taken, Err(failure)),
+        };
+        let down = taken.min(keys.len());
+        self.sent += down as u32;
+        self.down.truncate(down - (taken - down));
+        self.release();
+        ended
     }
     fn release(&mut self) {
         while let Some(key) = self.down.pop() {
@@ -238,9 +238,31 @@ mod tests {
     #[test]
     fn a_press_is_the_key_down_and_up() {
         let made = Made::default();
-        Keyboard::new(made.clone()).press(0x4B).unwrap();
+        Keyboard::new(made.clone()).press(&[0x4B]).unwrap();
         let expected = [false, true].map(|up| Stroke { key: 0x4B, up });
         assert_eq!(*made.taken.borrow(), expected);
+    }
+
+    /// Alt with Q. If Windows takes only a part of it, the rest that is down comes up all the same.
+    #[test]
+    fn a_held_key_goes_down_first_and_comes_up_last() {
+        for taken in 0..=4 {
+            let made = Made {
+                bad: (taken < 4).then_some((1, Some(taken))),
+                ..Made::default()
+            };
+            let mut keyboard = Keyboard::new(made.clone());
+            assert_eq!(keyboard.press(&[0x12, 0x51]).is_ok(), taken == 4);
+            assert_eq!(keyboard.sent(), taken.min(2) as u32, "{taken}");
+            let whole = [(0x12, false), (0x51, false), (0x51, true), (0x12, true)]
+                .map(|(key, up)| Stroke { key, up });
+            let expected = match taken {
+                0 => vec![],
+                1 => vec![whole[0], whole[3]],
+                _ => whole.to_vec(),
+            };
+            assert_eq!(*made.taken.borrow(), expected, "{taken}");
+        }
     }
 
     #[test]
@@ -250,8 +272,8 @@ mod tests {
             ..Made::default()
         };
         let mut keyboard = Keyboard::new(made.clone());
-        keyboard.press(0x4B).unwrap();
-        assert_eq!(keyboard.press(0x41).unwrap_err().number, 5);
+        keyboard.press(&[0x4B]).unwrap();
+        assert_eq!(keyboard.press(&[0x41]).unwrap_err().number, 5);
         assert_eq!(made.taken.borrow().len(), 4);
         assert!(still_down(&made.taken.borrow()).is_empty());
         // Both went down, and that counts also where the press failed.
@@ -267,7 +289,7 @@ mod tests {
                 blocked,
                 ..Made::default()
             };
-            assert!(Keyboard::new(made.clone()).press(0x4B).is_err());
+            assert!(Keyboard::new(made.clone()).press(&[0x4B]).is_err());
             still_down(&made.taken.borrow())
         };
         assert!(press(Duration::from_millis(200)).is_empty());
@@ -283,7 +305,7 @@ mod tests {
             ..Made::default()
         };
         let mut keyboard = Keyboard::new(made.clone());
-        let ended = catch_unwind(AssertUnwindSafe(move || keyboard.press(0x4B)));
+        let ended = catch_unwind(AssertUnwindSafe(move || keyboard.press(&[0x4B])));
         assert!(ended.is_err());
         assert_eq!(made.taken.borrow().len(), 2);
         assert!(still_down(&made.taken.borrow()).is_empty());
@@ -296,7 +318,7 @@ mod tests {
             ..Made::default()
         };
         let mut keyboard = Keyboard::new(made.clone());
-        assert!(keyboard.press(0x4B).is_err());
+        assert!(keyboard.press(&[0x4B]).is_err());
         assert_eq!(keyboard.sent(), 0);
         drop(keyboard);
         assert!(made.taken.borrow().is_empty());

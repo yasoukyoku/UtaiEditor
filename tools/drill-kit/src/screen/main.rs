@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `shell-screen`: the checks that need the shown desktop of a test machine, such as keys for an input method. It is a
 //! program of its own, so that `slice-e2e` can never send a key (docs/dev/drill-kit.md).
+mod alt;
 mod compose;
 mod facts;
 mod guard;
@@ -8,6 +9,7 @@ mod ime;
 mod keys;
 mod methods;
 mod page;
+mod sounds;
 mod typing;
 mod window;
 
@@ -16,7 +18,7 @@ use serde_json::{Value, json};
 use std::{ffi::OsString, fmt, panic};
 use windows_sys::Win32::Foundation::GetLastError;
 
-const USAGE: &str = "arguments: facts [--pid PID], compose --machine NAME --language ja|zh or ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control] is required";
+const USAGE: &str = "arguments: facts [--pid PID], compose --machine NAME --language ja|zh, ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control] or alt --machine NAME --app-root ROOT --shell tauri|electron is required";
 
 /// A call of Windows that failed, with its Win32 error or its HRESULT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,20 @@ impl fmt::Display for Failure {
 /// The text in a buffer up to its first zero.
 pub fn text(buffer: &[u16]) -> String {
     String::from_utf16_lossy(buffer.split(|unit| *unit == 0).next().unwrap_or(&[]))
+}
+
+/// The values behind these names, in the order of the names. Each name must be there once, and nothing else.
+fn named<'a, const N: usize>(arguments: &[&'a str], names: [&str; N]) -> Option<[&'a str; N]> {
+    let (pairs, rest) = arguments.as_chunks::<2>();
+    if !rest.is_empty() || pairs.len() != N {
+        return None;
+    }
+    let mut values = [""; N];
+    for (value, name) in values.iter_mut().zip(names) {
+        // As many pairs as names, and one for each name: so none is there twice.
+        *value = pairs.iter().find(|pair| pair[0] == name)?[1];
+    }
+    Some(values)
 }
 
 /// How a command ends. The numbers are the exit codes.
@@ -83,6 +99,10 @@ fn run(arguments: &[OsString], print: &mut dyn FnMut(Value)) -> End {
             Some(order) => ime::run(order, print),
             None => (Verdict::CouldNotBegin, USAGE.into()),
         },
+        ["alt", ref rest @ ..] => match alt::Order::parse(rest) {
+            Some(order) => alt::run(order, print),
+            None => (Verdict::CouldNotBegin, USAGE.into()),
+        },
         _ => (Verdict::CouldNotBegin, USAGE.into()),
     }
 }
@@ -101,4 +121,28 @@ fn main() {
         json!({"verdict": format!("{verdict:?}"), "exitCode": verdict as i32, "reason": reason})
     );
     std::process::exit(verdict as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_values_are_all_there_and_none_twice() {
+        let parse = |line: &str| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            named(&words, ["--a", "--b"]).map(|values| values.map(str::to_string))
+        };
+        assert_eq!(parse("--b 2 --a 1"), Some(["1", "2"].map(String::from)));
+        for wrong in [
+            "",
+            "--a 1",
+            "--a 1 --b",
+            "--a 1 --a 1",
+            "--a 1 --b 2 --a 1",
+            "--a 1 --c 2",
+        ] {
+            assert_eq!(parse(wrong), None, "{wrong}");
+        }
+    }
 }

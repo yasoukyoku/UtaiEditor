@@ -366,6 +366,19 @@ impl RealPage {
             )?
             .value)
     }
+    /// Presses a button of the page, and gives the time at which the driver was asked to.
+    pub fn press_button(&mut self, window: &str, id: &str, wait: &Deadline) -> Result<i64> {
+        let pid = self.shell_pid;
+        Ok(self
+            .driver(wait)?
+            .command(
+                "press",
+                json!({"pid":pid,"window":window,"idOfControl":id}),
+                Duration::from_secs(15),
+                wait,
+            )?
+            .writing_qpc)
+    }
     pub fn refresh_windows(
         &mut self,
         shell: u32,
@@ -422,16 +435,7 @@ impl Page for RealPage {
         _core: &mut Client,
         wait: &Deadline,
     ) -> Result<i64> {
-        let pid = self.shell_pid;
-        Ok(self
-            .driver(wait)?
-            .command(
-                "press",
-                json!({"pid":pid,"window":window,"idOfControl":id}),
-                Duration::from_secs(15),
-                wait,
-            )?
-            .writing_qpc)
+        self.press_button(window, id, wait)
     }
     fn set_export(&mut self, window: &str, path: &Path, wait: &Deadline) -> Result<()> {
         let pid = self.shell_pid;

@@ -58,6 +58,9 @@ export function LyricPage({
       <div className="field">
         <label htmlFor="lyric">Lyric</label>
         <input id="lyric" ref={field} autoFocus />
+        <button id="leave-field" type="button" onClick={(event) => event.currentTarget.focus()}>
+          Leave the field
+        </button>
       </div>
       <Reading id="attempt" label="Attempt">
         {view.attempt}
