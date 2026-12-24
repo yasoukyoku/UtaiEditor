@@ -51,22 +51,46 @@ pub(crate) struct Opening {
     pub before: Option<ErrorObject>,
     /// Whether the journal thread puts a new journal in the place of the old one, as the user chose.
     pub new: bool,
+    /// Whether core has opened the journal again by itself, now or before.
+    pub tried: bool,
+    /// When it is time for that if this one, which the user wants, does not help.
+    pub again: Option<Instant>,
     pub early: Early,
 }
 
 /// There is no document.
 pub(crate) struct Closed {
     pub error: ErrorObject,
+    /// When core tries again by itself.
     again: Option<Instant>,
+    /// Whether core has tried again by itself already.
+    tried: bool,
 }
 impl Closed {
-    pub fn new(error: ErrorObject, now: Instant) -> Self {
+    /// `tried` and `again` are those of the opening that has ended so.
+    pub fn new(error: ErrorObject, now: Instant, tried: bool, again: Option<Instant>) -> Self {
         // Whatever keeps core from reading the file can go away. A damaged or a newer file stays what it is.
         let held = error.code == ErrorCode::StorageCannotRead.as_str();
         Self {
             error,
-            again: held.then(|| now + AGAIN),
+            again: held.then(|| again.unwrap_or(now + AGAIN)),
+            tried,
         }
+    }
+    /// The opening that begins with this job. One that the user wants does not put off that of core.
+    pub fn opening(&self, job: &Job) -> Opening {
+        let by_itself = matches!(job, Job::Open { again: false });
+        Opening {
+            before: Some(self.error.clone()),
+            new: matches!(job, Job::New | Job::Before),
+            tried: self.tried || by_itself,
+            again: self.again.filter(|_| !by_itself),
+            early: Early::default(),
+        }
+    }
+    /// Whether the document can be there in a moment, as when a virus scanner looks at the journal.
+    pub fn is_brief(&self) -> bool {
+        self.again.is_some() && !self.tried
     }
     /// Whether core has to try again by itself now.
     fn is_due(&self, now: Instant) -> bool {
@@ -741,13 +765,38 @@ mod tests {
             (&not_replayed(true), false, true),
             (&not_replayed(false), false, false),
         ] {
-            let closed = Closed::new(error(fault, false), now);
+            // Audio is left alone only until core has tried again once.
+            assert!(!Closed::new(error(fault, false), now, true, None).is_brief());
+            let closed = Closed::new(error(fault, false), now, false, None);
+            assert_eq!(closed.is_brief(), tries, "{fault:?}");
             assert_eq!(closed.has_before(), before, "{fault:?}");
             let mut closed = State::Closed(closed);
             let early = closed.due(now + again - Duration::from_millis(1));
             assert!(early.is_none());
             let due = matches!(closed.due(now + again), Some(Job::Open { again: false }));
             assert_eq!(due, tries, "{fault:?}");
+        }
+        // The tries of the user do not put off that of core, and do not hide that it has failed.
+        let fails = |closed: Closed, job, at: Instant| {
+            let opening = closed.opening(&job);
+            Closed::new(error(&read, false), at, opening.tried, opening.again)
+        };
+        let mut closed = Closed::new(error(&read, false), now, false, None);
+        for (own, time) in [(false, 5), (true, 11)] {
+            for second in 1..5 {
+                let at = now + Duration::from_secs(time - 5 + second);
+                closed = fails(closed, Job::Open { again: true }, at);
+                assert!(!closed.is_due(at));
+                assert_eq!(closed.is_brief(), !own);
+            }
+            let due = now + Duration::from_secs(time);
+            assert!(closed.is_due(due));
+            // This try takes a second.
+            closed = fails(
+                closed,
+                Job::Open { again: false },
+                due + Duration::from_secs(1),
+            );
         }
         let params = json!({"path":"journal","starts":2,"before":true});
         let refused = code(error(&not_replayed(true), false));

@@ -984,7 +984,13 @@ impl Core {
         let State::Opening(opening) = &mut self.document else {
             return;
         };
-        let Opening { before, early, .. } = std::mem::take(opening);
+        let Opening {
+            before,
+            tried,
+            again,
+            early,
+            ..
+        } = std::mem::take(opening);
         let (state, result) = match opened {
             Ok(document) => {
                 self.document_number += u64::from(new);
@@ -1012,7 +1018,8 @@ impl Core {
                 } else if before.as_ref() != Some(&error) {
                     self.log(Level::Error, "core.noDocument", fields, Some(&error.code));
                 }
-                (State::Closed(Closed::new(why, Instant::now())), Err(error))
+                let closed = Closed::new(why, Instant::now(), tried, again);
+                (State::Closed(closed), Err(error))
             }
         };
         // Core tries a held file again and again, and that is no news.
@@ -1062,11 +1069,7 @@ impl Core {
     }
     fn open_again(&mut self, job: Job) {
         if let State::Closed(closed) = &self.document {
-            self.document = State::Opening(Opening {
-                before: Some(closed.error.clone()),
-                new: matches!(job, Job::New | Job::Before),
-                early: Early::default(),
-            });
+            self.document = State::Opening(closed.opening(&job));
             self.record(Some(job));
         }
     }
@@ -1611,29 +1614,37 @@ impl Core {
         // Loads take their time in audio, and Play does not wait for them.
         let another = self.plan().contains(&Step::Empty)
             || self.is_pending(|kind| matches!(kind, PendingKind::Clear));
-        if self.audio_plays && !another {
-            return None;
-        }
         match &self.document {
-            State::Opening(opening) => opening.before.clone().or_else(|| {
+            // Audio can still have the project of the core before, but nobody knows whether it is the document.
+            State::Closed(Closed { error, .. })
+            | State::Opening(Opening {
+                before: Some(error),
+                ..
+            }) => Some(error.clone()),
+            _ if self.audio_plays && !another => None,
+            State::Opening(_) => {
                 let detail =
                     "The request was not sent to audio: the journal is still being opened.";
                 Some(utai_ipc::timeout("core", 0, detail))
-            }),
+            }
             State::Open(_) => self.engine.error.clone().or_else(|| {
                 let detail = "The request was not sent to audio: it still has another document.";
                 another.then(|| utai_ipc::timeout("audio", 0, detail))
             }),
-            State::Closed(closed) => Some(closed.error.clone()),
         }
     }
     fn is_pending(&self, kind: impl Fn(&PendingKind) -> bool) -> bool {
         self.pending.values().any(|pending| kind(&pending.kind))
     }
-    /// Compares what audio has with the recorded document. While the journal is being opened, audio goes on with what it
-    /// has.
+    /// Compares what audio has with the recorded document. While the journal is being opened, or is only held for a moment,
+    /// audio goes on with what it has.
     fn plan(&self) -> Vec<Step> {
-        if !self.described || matches!(self.document, State::Opening(_)) {
+        let waits = match &self.document {
+            State::Opening(_) => true,
+            State::Closed(closed) => closed.is_brief(),
+            State::Open(_) => false,
+        };
+        if !self.described || waits {
             return vec![];
         }
         let document = self.document();
