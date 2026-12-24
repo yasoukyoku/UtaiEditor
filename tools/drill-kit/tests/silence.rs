@@ -10,6 +10,7 @@ use utai_drill_kit::{
     sessions::{Seen, Session},
     shell_layout::{Layout, ShellKind},
     silence::{self, Evidence, Stage},
+    sound::{Packet, QUIET, Recording},
     stacked,
 };
 use utai_harness::{Deadline, logs::Line, plan::Stdout};
@@ -21,7 +22,38 @@ fn good() -> Evidence {
         before: Some(0),
         after: Some(1),
         sessions: Some(Ok(seen([Ok(vec![])]))),
+        loopback: None,
     }
+}
+/// What the control sees when each witness notices the tone.
+fn noticed() -> Evidence {
+    Evidence {
+        sessions: Some(Ok(own_session(true))),
+        loopback: Some(Ok(0.01)),
+        ..good()
+    }
+}
+/// A look that found a session of the shell.
+fn own_session(active: bool) -> Seen {
+    let shell = Identity {
+        pid: 10,
+        start: 100,
+    };
+    let own = Session {
+        pid: shell.pid,
+        active,
+    };
+    let list = vec![Process {
+        pid: shell.pid,
+        parent: 1,
+        start: Ok(shell.start),
+        name: "made-up.exe".into(),
+        image: Ok("made-up.exe".into()),
+    }];
+    let mut owned = Seen::default();
+    owned.add(shell, Ok(vec![own]), || Ok(list));
+    assert_eq!(owned.owners.len(), 1);
+    owned
 }
 /// The looks at a machine that lists no process.
 fn seen<const N: usize>(looks: [Result<Vec<Session>, Error>; N]) -> Seen {
@@ -37,7 +69,10 @@ fn seen<const N: usize>(looks: [Result<Vec<Session>, Error>; N]) -> Seen {
 }
 /// The exit code of the case, and the codes and results of its checks.
 fn judged(evidence: &Evidence) -> (u8, Vec<(&'static str, Status)>) {
-    let checks = silence::judge(evidence);
+    judged_as(evidence, false)
+}
+fn judged_as(evidence: &Evidence, unmuted: bool) -> (u8, Vec<(&'static str, Status)>) {
+    let checks = silence::judge(evidence, unmuted);
     let results = checks.iter().map(|check| (check.code, check.status));
     (stacked::round_exit(&checks), results.collect())
 }
@@ -48,26 +83,8 @@ fn a_reported_tone_passes_unless_the_shell_has_an_active_session() {
     let passed = codes.map(|code| (code, Status::Pass)).to_vec();
     assert_eq!(judged(&good()), (0, passed.clone()));
     let with_session = |active| {
-        let shell = Identity {
-            pid: 10,
-            start: 100,
-        };
-        let own = Session {
-            pid: shell.pid,
-            active,
-        };
-        let list = vec![Process {
-            pid: shell.pid,
-            parent: 1,
-            start: Ok(shell.start),
-            name: "made-up.exe".into(),
-            image: Ok("made-up.exe".into()),
-        }];
-        let mut owned = Seen::default();
-        owned.add(shell, Ok(vec![own]), || Ok(list));
-        assert_eq!(owned.owners.len(), 1);
         judged(&Evidence {
-            sessions: Some(Ok(owned)),
+            sessions: Some(Ok(own_session(active))),
             ..good()
         })
     };
@@ -76,6 +93,101 @@ fn a_reported_tone_passes_unless_the_shell_has_an_active_session() {
     let mut heard = passed;
     heard[2].1 = Status::Finding;
     assert_eq!(with_session(true), (1, heard));
+}
+
+#[test]
+fn the_control_passes_only_if_each_witness_noticed_the_tone() {
+    let codes = [
+        "SILENCE_TONE",
+        "SILENCE_REPORT",
+        "SILENCE_SESSION",
+        "SILENCE_LOOPBACK",
+    ];
+    let passed = codes.map(|code| (code, Status::Pass)).to_vec();
+    assert_eq!(judged_as(&noticed(), true), (0, passed.clone()));
+    let late = || Error::timeout("made up", "an answer", 5000);
+    let missed = [
+        (
+            1,
+            Evidence {
+                after: Some(0),
+                ..noticed()
+            },
+        ),
+        (
+            1,
+            Evidence {
+                after: None,
+                ..noticed()
+            },
+        ),
+    ];
+    let sessions = [
+        None,
+        Some(Err(late())),
+        Some(Ok(seen([Ok(vec![])]))),
+        Some(Ok(own_session(false))),
+    ];
+    let loopbacks = [None, Some(Err(late())), Some(Ok(0.0)), Some(Ok(QUIET))];
+    let missed = missed
+        .into_iter()
+        .chain(sessions.map(|sessions| {
+            let evidence = Evidence {
+                sessions,
+                ..noticed()
+            };
+            (2, evidence)
+        }))
+        .chain(loopbacks.map(|loopback| {
+            let evidence = Evidence {
+                loopback,
+                ..noticed()
+            };
+            (3, evidence)
+        }));
+    for (witness, evidence) in missed {
+        // A witness that noticed nothing is worth nothing, but it is no finding on the shell.
+        let mut void = passed.clone();
+        void[witness].1 = Status::CouldNotJudge;
+        assert_eq!(judged_as(&evidence, true), (4, void), "{evidence:?}");
+    }
+    // No tone, so no report is asked for.
+    let mut silent = passed;
+    silent[0].1 = Status::CouldNotJudge;
+    silent.remove(1);
+    let evidence = Evidence {
+        tone: Some("suspended".into()),
+        ..noticed()
+    };
+    assert_eq!(judged_as(&evidence, true), (4, silent));
+}
+
+#[test]
+fn the_loudest_sample_counts_with_either_sign_and_only_in_a_whole_recording() {
+    let loudest = |packets: &[&[f32]], errors| {
+        let packets = packets.iter().map(|samples| Packet {
+            arrival_qpc: 0,
+            device_hns: 0,
+            flags: 0,
+            samples: samples.to_vec(),
+        });
+        silence::loudest(Recording {
+            frequency: 1,
+            rate: 48_000,
+            channels: 2,
+            endpoint_id: String::new(),
+            remote: false,
+            finished: true,
+            errors,
+            packets: packets.collect(),
+        })
+        .ok()
+    };
+    let samples: &[&[f32]] = &[&[0.0, 0.1], &[-0.4, 0.2], &[]];
+    assert_eq!(loudest(samples, vec![]), Some(0.4));
+    assert_eq!(loudest(&[], vec![]), Some(0.0));
+    let lost = Error::data("recorder", "a whole recording");
+    assert_eq!(loudest(samples, vec![lost]), None);
 }
 
 #[test]
@@ -91,6 +203,7 @@ fn an_app_root_with_another_page_is_refused_before_anything_starts() {
         stdout: Stdout::Text,
         user_data: None,
         description: ShellDescription::tauri(),
+        unmuted: false,
     };
     let refused = || match silence::run(&root, &layout) {
         Ok(_) => panic!("the case began"),
@@ -156,9 +269,13 @@ impl MadeUp {
     }
     /// Plays the tone within the limit and gives what the case saw.
     fn play(&mut self, limit: Duration) -> Evidence {
+        self.play_as(limit, false)
+    }
+    fn play_as(&mut self, limit: Duration, unmuted: bool) -> Evidence {
         let mut evidence = Evidence::default();
         let overall = Deadline::after("silence case", "the made-up tone", limit);
-        silence::play(self, &mut evidence, &overall).unwrap_or_else(|error| panic!("{error}"));
+        silence::play(self, &mut evidence, unmuted, &overall)
+            .unwrap_or_else(|error| panic!("{error}"));
         evidence
     }
 }
@@ -193,6 +310,14 @@ fn an_active_session_of_the_shell_ends_the_wait_at_once() {
         assert_eq!((stage.pressed, stage.asked), (1, heard_from));
         assert_eq!((evidence.before, evidence.after), (Some(0), None));
     }
+}
+
+#[test]
+fn the_control_plays_the_whole_tone_although_a_session_is_active() {
+    let mut stage = MadeUp::new(1);
+    let evidence = stage.play_as(Duration::from_secs(60), true);
+    assert_eq!(stage.pressed, 1);
+    assert_eq!((evidence.before, evidence.after), (Some(0), Some(1)));
 }
 
 #[test]
@@ -270,22 +395,24 @@ fn line(number: usize, role: &str, event: &str, window: &str) -> Line {
 }
 
 #[test]
-fn only_a_window_that_the_engine_calls_muted_may_play_the_tone() {
-    let opened = |muted: serde_json::Value| {
+fn the_tone_is_played_only_in_a_window_that_the_engine_calls_what_it_is_meant_to_be() {
+    let opened = |muted: serde_json::Value, unmuted| {
         let mut line = line(1, "shell", "window.opened", "main");
         line.value["f"] = json!({"window":"main","kind":"main","engine":1,"muted":muted});
-        silence::opened_muted(&line)
+        silence::opened_as_meant(&line, unmuted)
     };
-    assert!(opened(json!(true)));
-    for no in [json!(false), json!(null), json!("true")] {
-        assert!(!opened(no));
+    assert!(opened(json!(true), false));
+    assert!(opened(json!(false), true));
+    // A shell that mutes is no control, and one that does not mute may play nothing outside of it.
+    assert!(!opened(json!(true), true));
+    assert!(!opened(json!(false), false));
+    let without = line(1, "shell", "window.opened", "main");
+    for unmuted in [false, true] {
+        for no in [json!(null), json!("true"), json!("false"), json!(0)] {
+            assert!(!opened(no, unmuted));
+        }
+        assert!(!silence::opened_as_meant(&without, unmuted));
     }
-    assert!(!silence::opened_muted(&line(
-        1,
-        "shell",
-        "window.opened",
-        "main"
-    )));
 }
 
 #[test]

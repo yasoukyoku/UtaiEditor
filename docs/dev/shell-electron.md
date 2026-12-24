@@ -307,6 +307,10 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   GPU process and the name of its service, two windows sharing core, a page that sends without a pause, a second shell, a
   logoff, faults (one of them in the link's own code, after which the windows stay) and the sandbox.
 
+`tools/dev/electron_unmuted.py`, with the options of `electron_checks.py`, starts nothing. It assembles into NEW/electron
+the shell whose windows are not muted, which one control of the drill kit needs (see "Without the mute" in
+[drill-kit.md](drill-kit.md#without-the-mute)).
+
 ## What shell B cannot do
 
 - The pipe module checks the pipe as shell A does: a pipe of another owner or with a lower label is refused, and its

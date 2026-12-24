@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 # Accepts the diagnostic methods of the contract; never in a release.
 diag = ["windows/Win32_System_Memory"]
+# Mutes no window, so that a tone shows whether a leak would be noticed (docs/dev/drill-kit.md); never in a release.
+unmuted-control = []
 
 [dependencies]
 serde_json.workspace = true

@@ -7,8 +7,9 @@ even name the drill kit, because a path can be put together from its parts. The 
 exception to the lint is for one. A path that names neither, such as a pattern, is not found here but by --tree.
 
 --tree DIR checks a built UI or an app root instead: no file there holds the marker, as UTF-8 or as UTF-16, and no file
-or folder has the name of the fixture. Every file is read, the programs too, but a compressed one is not unpacked, so
-DIR is checked before it is packed. --control DIR is the control of --tree: DIR is the build of the fixture itself, and
+or folder has the name of the fixture. A shell that does not mute its windows, for which the fixture is made too, tells
+by the title of its windows, UNMUTED. Every file is read, the programs too, but a compressed one is not unpacked, so DIR
+is checked before it is packed. --control DIR is the control of --tree: DIR is the build of the fixture itself, and
 the marker must be found in its page and in a script of it.
 """
 import mmap
@@ -26,6 +27,7 @@ PRODUCT = ('ui/', 'shell/', 'crates/')
 # Its documents, its checks and the drill kit itself.
 MAY_NAME = ('docs/', 'tools/ci/', 'tools/drill-kit/')
 MARKER = 'utai-test-fixture'
+UNMUTED = 'UtaiEditor (unmuted control)'
 NAMED = re.compile(re.escape(MARKER).encode() + rb'|drill-kit[\\/]+pages', re.IGNORECASE)
 # A comment of the product may point to the document drill-kit.md.
 KIT_NAMED = re.compile(re.escape(MARKER).encode() + rb'|drill-kit(?!\.md)', re.IGNORECASE)
@@ -34,11 +36,11 @@ KIT_NAMED = re.compile(re.escape(MARKER).encode() + rb'|drill-kit(?!\.md)', re.I
 SHIPPED_NAME = re.compile(r'gates(?:[-.].*)?', re.IGNORECASE)
 
 
-def holds_marker(path):
+def holds(path, text):
     if path.stat().st_size == 0:
         return False  # an empty file cannot be mapped
     with path.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as content:
-        return any(content.find(MARKER.encode(encoding)) >= 0 for encoding in ('utf-8', 'utf-16-le'))
+        return any(content.find(text.encode(encoding)) >= 0 for encoding in ('utf-8', 'utf-16-le'))
 
 
 def check(root):
@@ -68,7 +70,7 @@ def check_tree(tree, control=False):
     paths = [path for path in sorted(tree.rglob('*')) if path.is_file()]
     if not paths:
         report.error(f'no file in {tree.name}')
-    marked = [path.relative_to(tree) for path in paths if holds_marker(path)]
+    marked = [path.relative_to(tree) for path in paths if holds(path, MARKER)]
     if control:
         for kind, suffix in (('page', '.html'), ('script', '.js')):
             if not any(path.suffix == suffix for path in marked):
@@ -77,6 +79,9 @@ def check_tree(tree, control=False):
         return report
     for path in marked:
         report.add(path, 1, 'FIXTURE_SHIPPED', 'holds the marker of the test fixture')
+    for path in paths:
+        if holds(path, UNMUTED):
+            report.add(path.relative_to(tree), 1, 'FIXTURE_UNMUTED', 'is of a shell that does not mute its windows')
     for path in (path.relative_to(tree) for path in paths):
         if any(SHIPPED_NAME.fullmatch(part) for part in path.parts):
             report.add(path, 1, 'FIXTURE_SHIPPED', 'has the name of the test fixture')

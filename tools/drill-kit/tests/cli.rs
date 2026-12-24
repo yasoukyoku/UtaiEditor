@@ -208,3 +208,45 @@ fn the_options_of_the_clock_case_are_refused_where_they_mean_nothing() {
         assert!(!text.contains("arguments:"), "{args}: {text}");
     }
 }
+
+/// No case here has a day that is good now, so none can go on to a tone that a person hears.
+#[test]
+fn the_control_without_a_mute_needs_a_leave_and_the_silence_case() {
+    let usage = "silence also takes --unmuted --i-was-told-to YYYY-MM-DD";
+    let old = ["--i-was-told-to", "2020-02-29"];
+    let cases: [(&[&str], &str); 8] = [
+        (&["silence", "--unmuted"], usage),
+        (&["silence", old[0], old[1]], usage),
+        (
+            &["silence", "--unmuted", "--unmuted", old[0], old[1]],
+            usage,
+        ),
+        (
+            &["silence", "--unmuted", old[0], old[1], old[0], old[1]],
+            usage,
+        ),
+        (&["silence", "--unmuted", old[0]], usage),
+        (&["browser", "--unmuted", old[0], old[1]], usage),
+        (
+            &["silence", "--unmuted", old[0], old[1]],
+            "older than a week",
+        ),
+        (&["silence", "--unmuted", old[0], "today"], "is required"),
+    ];
+    for (rest, reason) in cases {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_slice-e2e"));
+        command.args(["engine", "--app-root", "absent", "--case"]);
+        command.args(rest);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let output = command.output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{rest:?}: {text}");
+        assert!(text.contains(reason), "{rest:?}: {text}");
+        // The root is not looked at before the leave.
+        assert!(!text.contains("app root:"), "{rest:?}: {text}");
+    }
+}

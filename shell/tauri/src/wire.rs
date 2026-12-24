@@ -163,7 +163,7 @@ fn guard_audio(label: &str, webview: &ICoreWebView2) -> Result<()> {
     // SAFETY: a live webview of this thread; the handler owns its label.
     unsafe {
         let audio: ICoreWebView2_8 = webview.cast()?;
-        audio.SetIsMuted(true)?;
+        audio.SetIsMuted(!cfg!(feature = "unmuted-control"))?;
         audio.add_IsDocumentPlayingAudioChanged(&changed, &mut token)
     }
 }

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Read the assembled shell entry without modifying the application's plan.
-use crate::application::ShellDescription;
+use crate::{application::ShellDescription, leave::Leave};
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 use utai_harness::plan::Stdout;
+
+/// The title of the windows of a shell that does not mute them, and the file in the program folder that
+/// `tools/dev/app_root.py` writes for such a shell.
+pub const UNMUTED_TITLE: &str = "UtaiEditor (unmuted control)";
+const UNMUTED_FILE: &str = "unmuted-control.txt";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellKind {
@@ -46,6 +51,8 @@ pub struct Layout {
     pub stdout: Stdout,
     pub user_data: Option<String>,
     pub description: ShellDescription,
+    /// Its windows are not muted.
+    pub unmuted: bool,
 }
 
 impl Layout {
@@ -54,7 +61,21 @@ impl Layout {
     }
 }
 
+/// Refuses a shell that does not mute its windows.
 pub fn read(root: &Path, version: &str, kind: ShellKind) -> Result<Layout, String> {
+    read_root(root, version, kind, false)
+}
+/// Takes only a shell that does not mute its windows. Somebody can hear them, hence the leave.
+pub fn read_unmuted(
+    root: &Path,
+    version: &str,
+    kind: ShellKind,
+    _: &Leave,
+) -> Result<Layout, String> {
+    read_root(root, version, kind, true)
+}
+
+fn read_root(root: &Path, version: &str, kind: ShellKind, unmuted: bool) -> Result<Layout, String> {
     let error = |what: &str| {
         format!(
             "app root: {what}; assemble it with tools/dev/app_root.py --shell {}",
@@ -84,6 +105,13 @@ pub fn read(root: &Path, version: &str, kind: ShellKind) -> Result<Layout, Strin
     }
     if !programs.join(marker).is_file() {
         return Err(error(&format!("{marker} missing")));
+    }
+    match (programs.join(UNMUTED_FILE).exists(), unmuted) {
+        (true, false) => return Err(error("the shell does not mute its windows")),
+        (false, true) => {
+            return Err(error("the shell mutes its windows") + " --unmuted-control");
+        }
+        _ => {}
     }
     let bytes = fs::read(programs.join("plan.json")).map_err(|_| error("cannot read plan.json"))?;
     let plan: Value = serde_json::from_slice(&bytes).map_err(|_| error("invalid plan.json"))?;
@@ -137,5 +165,6 @@ pub fn read(root: &Path, version: &str, kind: ShellKind) -> Result<Layout, Strin
         stdout: description.stdout,
         user_data,
         description,
+        unmuted,
     })
 }

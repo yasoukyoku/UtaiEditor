@@ -24,6 +24,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::HSTRING;
 
 const MAIN: &str = "main";
+/// An unmuted build must not be taken for another one.
+const TITLE: &str = if cfg!(feature = "unmuted-control") {
+    "UtaiEditor (unmuted control)"
+} else {
+    "UtaiEditor"
+};
 /// What a new window gets from the one that opened it travels in its address.
 const MAX_PARAMS_BYTES: usize = 16 * 1024;
 
@@ -337,7 +343,7 @@ fn build(
 ) -> tauri::Result<WebviewWindow> {
     let blank = Url::parse("about:blank").map_err(tauri::Error::InvalidUrl)?;
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
-        .title("UtaiEditor")
+        .title(TITLE)
         .inner_size(1280.0, 800.0)
         .visible(false)
         .with_environment(environment)

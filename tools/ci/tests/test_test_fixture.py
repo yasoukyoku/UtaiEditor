@@ -89,6 +89,19 @@ class OutputTests(CheckTest):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(sorted(findings(result)), [(name, 'FIXTURE_SHIPPED') for name in shipped])
 
+    def test_a_shell_that_does_not_mute_its_windows(self):
+        tree = self.scratch()
+        write(tree, 'app/utai-ui.exe', b'\0UtaiEditor\0')
+        self.assertEqual(self.cli('check_test_fixture.py', '--tree', str(tree)).returncode, 0)
+        title = 'UtaiEditor (unmuted control)'
+        unmuted = {'app/electron/app.asar': b'title: "' + title.encode() + b'"',
+                   'app/utai-ui.exe': b'\0' + title.encode('utf-16-le')}
+        for name, content in unmuted.items():
+            write(tree, name, content)
+        result = self.cli('check_test_fixture.py', '--tree', str(tree))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(sorted(findings(result)), [(name, 'FIXTURE_UNMUTED') for name in unmuted])
+
     def test_the_control_needs_the_marker_in_the_page_and_in_a_script(self):
         page, script = b'<meta name="utai-test-fixture">', b'x("utai-test-fixture")'
         for contents, status in (((page, script), 0), ((page, b'x()'), 1), ((b'<p>', script), 1)):

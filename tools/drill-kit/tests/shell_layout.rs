@@ -4,11 +4,15 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use utai_drill_kit::shell_layout::{
-    self,
-    ShellKind::{self, Electron, Tauri},
+use utai_drill_kit::{
+    leave::Leave,
+    shell_layout::{
+        self,
+        ShellKind::{self, Electron, Tauri},
+    },
 };
 use utai_harness::plan::Stdout;
+use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -17,6 +21,14 @@ fn rejected(root: &Path, kind: ShellKind) -> String {
     assert!(!error.contains(root.to_str().unwrap()));
     assert!(!error.contains(&root.to_string_lossy().replace('\\', "/")));
     error
+}
+/// A leave of today. Nothing is started here.
+fn today() -> Leave {
+    let mut now = SYSTEMTIME::default();
+    // SAFETY: A writable time.
+    unsafe { GetLocalTime(&mut now) };
+    let day = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
+    Leave::given(&day).unwrap_or_else(|error| panic!("{error}"))
 }
 
 #[test]
@@ -62,6 +74,23 @@ fn assembled_shell_entries_and_single_change_refusals() {
         assert_eq!(layout.description.args, layout.args);
         assert_eq!(layout.description.stdout, layout.stdout);
         assert_eq!(layout.description.name, kind.name());
+        assert!(!layout.unmuted);
+
+        // A shell that can be heard is taken only by the call that needs the leave, and no other shell by that call.
+        let leave = today();
+        let unmuted = || shell_layout::read_unmuted(&canonical, VERSION, kind, &leave);
+        let refused = unmuted().unwrap_err();
+        assert!(refused.contains("the shell mutes its windows"), "{refused}");
+        assert!(refused.ends_with(" --unmuted-control"), "{refused}");
+        let mark = programs.join("unmuted-control.txt");
+        fs::write(&mark, []).unwrap();
+        let refused = rejected(&root, kind);
+        assert!(refused.contains("does not mute its windows"), "{refused}");
+        let same = unmuted().unwrap();
+        assert!(same.unmuted);
+        assert_eq!((same.exe, same.args), (layout.exe, layout.args.clone()));
+        fs::remove_file(mark).unwrap();
+
         let other = if kind == Tauri { Electron } else { Tauri };
         assert_eq!(
             rejected(&root, other),

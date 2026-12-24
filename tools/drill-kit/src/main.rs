@@ -5,13 +5,15 @@ use std::{
 };
 use utai_drill_kit::application::{self, Mode, Options, RealPage};
 use utai_drill_kit::{
-    Error, clock, processes, recorder,
+    Error, clock,
+    leave::{self, Leave},
+    processes, recorder,
     shell_layout::{self, ShellKind},
     sound,
 };
 
 const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
-const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence|clock-stress|clock --app-root ROOT [--shell tauri|electron]; clock also takes --minutes 2..60 and, for shell tauri, --channel or --no-diag";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence|clock-stress|clock --app-root ROOT [--shell tauri|electron]; silence also takes --unmuted --i-was-told-to YYYY-MM-DD; clock also takes --minutes 2..60 and, for shell tauri, --channel or --no-diag";
 const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close, stacked-reload, silence, clock-stress or clock";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
@@ -170,9 +172,12 @@ fn run_application(arguments: &[String]) -> Result<u8, String> {
 }
 
 fn engine_case(arguments: &[String]) -> Result<u8, String> {
+    let (flags, arguments): (Vec<_>, Vec<_>) =
+        arguments.iter().partition(|name| *name == "--unmuted");
     let mut root = None;
     let mut case = None;
     let mut kind = None;
+    let mut told = None;
     let mut minutes = None;
     let (mut channel, mut no_diag) = (false, false);
     let mut rest = arguments.iter();
@@ -188,6 +193,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
                         kind = Some(ShellKind::parse(value).ok_or(ENGINE_USAGE)?)
                     }
                     "--case" if case.is_none() => case = Some(value.as_str()),
+                    leave::ARGUMENT if told.is_none() => told = Some(value.as_str()),
                     "--minutes" if minutes.is_none() => {
                         let value = value.parse().ok().filter(|value| (2..=60).contains(value));
                         minutes = Some(value.ok_or(ENGINE_USAGE)?);
@@ -212,12 +218,18 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     {
         return Err(ENGINE_USAGE.into());
     }
+    let leave = match (flags.len(), told, case) {
+        (0, None, _) => None,
+        (1, Some(day), "silence") => Some(Leave::given(day)?),
+        _ => return Err(ENGINE_USAGE.into()),
+    };
     let root = root.ok_or("arguments: engine requires --app-root ROOT")?;
-    let layout = shell_layout::read(
-        &root,
-        env!("CARGO_PKG_VERSION"),
-        kind.unwrap_or(ShellKind::Tauri),
-    )?;
+    let version = env!("CARGO_PKG_VERSION");
+    let kind = kind.unwrap_or(ShellKind::Tauri);
+    let layout = match &leave {
+        Some(leave) => shell_layout::read_unmuted(&root, version, kind, leave),
+        None => shell_layout::read(&root, version, kind),
+    }?;
     let beside = |name: &str| -> Result<PathBuf, String> {
         let executable = std::env::current_exe().map_err(|error| {
             format!(

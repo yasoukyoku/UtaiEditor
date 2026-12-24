@@ -9,6 +9,20 @@ fn loopback_ready_and_bounded_stop() {
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
 
+/// This process plays nothing, so whatever the machine plays meanwhile must not be in the recording.
+#[test]
+fn the_loopback_of_a_process_tree_hears_only_that_tree() {
+    let mut recorder = utai_drill_kit::recorder::Recorder::of_tree(std::process::id())
+        .unwrap_or_else(|error| panic!("{error}"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    let recording = recorder.finish().unwrap_or_else(|error| panic!("{error}"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!((recording.rate, recording.channels), (48_000, 2));
+    let peak = utai_drill_kit::silence::loudest(recording);
+    assert_eq!(peak.unwrap_or_else(|error| panic!("{error}")), 0.0);
+}
+
 /// Compares the watch with a reading of this test's own, for each program that has a session at the moment. It makes no
 /// sound, and nothing is printed of the programs.
 #[test]
