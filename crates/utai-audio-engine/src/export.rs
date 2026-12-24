@@ -239,7 +239,7 @@ pub(crate) fn committed(
         }
     }
 }
-pub(crate) fn remove_temp(path: &str, log: &Logger) {
+fn remove_temp(path: &str, log: &Logger) {
     remove_temp_until(path, log, Instant::now() + PATIENCE);
 }
 pub(crate) fn remove_temp_until(path: &str, log: &Logger, deadline: Instant) {
