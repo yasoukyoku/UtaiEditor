@@ -1122,10 +1122,14 @@ Known gaps: only a test page shows that there is no document or that a file was 
 under another name, and offers `doc.recover`. After a restart of core in the same run that
 page can go on showing what the core before it said. A document whose
 `engine.loadProject` is longer than one message (1 MiB) cannot be played or exported,
-because audio gets the whole project at once. The requests that waited for the opening are
-carried out in one turn of the dispatcher, and each command copies the document: with
-10,000 clips the 1024 that may wait would take almost 3 s without a heartbeat. No page
-sends commands yet. The contract
+because audio gets the whole project at once. Audio does not tell of which document its
+project is. If the journal gets another document while no core runs, or if a core ends after
+it took one over and before audio let the old one go, the next core takes the project in
+audio for an earlier state of its own document, unless its revision is higher. The old one
+then sounds until the new project is loaded, and also after that if the load fails. The
+requests that waited for the opening are carried out in one turn of the dispatcher, and each
+command copies the document: with 10,000 clips the 1024 that may wait would take almost 3 s
+without a heartbeat. No page sends commands yet. The contract
 snapshot exposes only track ids and names, not kind, clips or mix fields.
 `clientSeq` has no effect beyond logging. Transport sequence ownership needs
 revisiting if the shell talks directly to audio. An export that failed or was lost with
