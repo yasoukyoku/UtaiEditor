@@ -597,6 +597,7 @@ const ticking = setInterval(async () => {
       await later(50);
     }
     say(`longest ${Math.ceil(longest)}`);
+    say("measured");
   }
 })();
 """
@@ -614,9 +615,11 @@ const ticking = setInterval(async () => {
             took = time.monotonic() - start
             done.set()
             sampler.join()
-            other = run.wait('page.messageDropped', limit=30, view='w2:1')
-            said = re.search(r'longest (\d+)$', other[0]['error']['englishDetail']) if other else None
-            longest = int(said.group(1)) if said else None
+            # The page says also which notifications it got, so its number is not the first thing that it says.
+            run.saw('measured', limit=30, window='w2')
+            said = [re.search(r' longest (\d+)$', line['f']['error']['englishDetail']) for line in list(run.lines)
+                    if matches(line, 'page.messageDropped', {'view': 'w2:1'})]
+            longest = next((int(found.group(1)) for found in said if found), None)
             grown = (max(sizes) - sizes[0]) >> 20
             # Main drops each of them with a line of its own, since a settings.changed without its key is malformed. The
             # page asks for the clock behind them, so once it is answered, main has taken them all.
