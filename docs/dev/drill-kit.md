@@ -1148,10 +1148,13 @@ that one with a broken guard could not reach the user either.
 **It sends keys only in the virtual machine that the caller names.** The value
 `VirtualMachineName` under
 `HKLM\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters`, which Hyper-V writes
-into a guest, must be exactly NAME. Otherwise `compose` ends with 3 before it
-reads anything else or makes a window. Only `guard::permit` makes a `Permit`, and
-the key sender, the window and the activation of an input method cannot be had
-without one. A new command that sends anything takes the same way.
+into a guest, must be exactly NAME. That value stays on the disk of the guest,
+also when the disk starts another machine, so `SystemProductName` under
+`HKLM\HARDWARE\DESCRIPTION\System\BIOS`, which Windows writes anew at each start,
+must be `Virtual Machine` too. Otherwise `compose` ends with 3 before it reads
+anything else or makes a window. Only `guard::permit` makes a `Permit`, and the
+key sender, the window and the activation of an input method cannot be had without
+one. A new command that sends anything takes the same way.
 
 `facts` sends nothing and shows no window, so it runs anywhere. It says whether
 
@@ -1163,20 +1166,33 @@ without one. A new command that sends anything takes the same way.
 
 `compose` types into an edit field in a window of its own, so its answer is about
 Windows and the input method and not about a web engine. It begins only if the
-facts about the language are good. It tries two ways to the input method:
+facts about the language are good. Then it asks its window to change to the
+keyboard layout that Windows has loaded for the language, and
+`ITfInputProcessorProfileMgr::ActivateProfile` activates the input method for the
+session. Only `S_OK` counts. `S_FALSE` means that the user has not enabled it, and
+the method of the windows crate reports that as a success, so `methods.rs` calls
+the interface itself. If Windows does not name the wanted input method as the
+active one then, nothing is typed.
 
-- `default`: the input method that the window has from its start, which is the
-  default of the user;
-- `activated`: the window is asked to change to the keyboard layout that Windows
-  has loaded for the language, and `ITfInputProcessorProfileMgr::ActivateProfile`
-  activates the input method for the session. Only `S_OK` counts. `S_FALSE` means
-  that the user has not enabled it, and the method of the windows crate reports
-  that as a success, so `methods.rs` calls the interface itself.
+It types a word 20 times: `VK_IME_ON` and K A T U for Japanese, N I H A O for
+Chinese, and Enter, which ends the composition. Every second attempt presses Space
+before Enter in Japanese, and instead of Enter in Chinese. A key that comes too
+early is swallowed without an error or goes past the input method, so
+`src/screen/typing.rs` sends no key before the field shows the one before it, and
+an attempt begins with two signs:
 
-It types only if Windows names the wanted input method as the active one then,
-three times for each way: `VK_IME_ON` and K A T U for Japanese, N I H A O for
-Chinese. If a composition starts within two seconds, Enter ends it. The second
-attempt presses Space before Enter in Japanese, and instead of Enter in Chinese.
+- The field gets keys. Home, which changes nothing in it, is pressed until one
+  arrives, at most five times: once before the field is emptied and once after it.
+- The input method is ready. A composition begins with the first letter. If none
+  begins, the letter is pressed again. If it arrived as itself, Backspace takes it
+  away first. After five times without a composition the attempt ends.
+
+**An attempt is good only if its text is the one that the plan of its keys gives,
+and the input method took each key after the first letter.** The text alone is not
+enough: Pinyin gives the letters back for Enter, so a letter that went past it
+does not show. For Space in Japanese the text is the kana or one of a few words
+with that reading, because the dictionary of the machine decides which comes first.
+
 Both halves of a key press go to Windows in one call, with the virtual key and the
 scan code. A key that went down comes up even if the program panics. If Windows
 does not take its release for a second, the reason in the last line names the key
@@ -1184,41 +1200,47 @@ that is still down. Before each key the field must have the focus in the window 
 front. If it does not, the run ends with 4 and says whether another window was in
 front, of which class, or only the focus was missing. A title is never read.
 
-Each fact, each way and each attempt is one JSON line. In the line of a way
-`profile` is what gets the keys then: its kind (`inputMethod`, or `layout` for a
-keyboard layout alone), its language and whether it is the wanted one, `null` if
-Windows says that there is none, or the call that failed. An attempt has
+Each fact and each attempt is one JSON line. In the fact `active` `profile` is what
+gets the keys: its kind (`inputMethod`, or `layout` for a keyboard layout alone),
+its language and whether it is the wanted one, `null` if Windows says that there is
+none, or the call that failed. An attempt has
 
-- `open` and `conversion`: whether the input method was on for the letters, and its
-  conversion mode. The bit 0x0001 (`IME_CMODE_NATIVE`) stands for Kana or Chinese;
-  without it the mode is the one for letters. The program does not switch Pinyin,
+- `good`,
+- `presses`: how often Home was pressed after the attempt before (`afterAttempt`)
+  and after the field was emptied (`afterClear`), and the first letter until a
+  composition began with it (`first`). Where nothing is swallowed all are 1,
+- `amiss`: the keys after the first letter that the input method did not take, each
+  with `Lost` (it never arrived) or `Raw` (it arrived as itself),
+- `open` and `conversion`: whether the input method said right before the first key,
+  which for Japanese is `VK_IME_ON`, that it was on, and its conversion mode. The bit
+  0x0001 (`IME_CMODE_NATIVE`) stands for Kana or Chinese; without it the mode is the
+  one for letters. The program does not switch Pinyin,
 - `profile`, read again after the attempt,
 - how many compositions started and ended,
 - how many keys were sent, also if the attempt stopped early, how many arrived and
   how many of those the input method took,
-- the length of the text and which fixed sample it is: `letters`, `kana`, `han`,
+- the length of the text and which fixed sample it is: `letters`, `kana`, `word`,
   `other` or `none`. The text itself is not written.
 
 The last line is the verdict:
 
 | Exit code | `facts` | `compose` |
 | --- | --- | --- |
-| 0 | every fact is good | in one of the ways each attempt started a composition |
-| 1 | a fact is bad | keys were typed, and no way worked each time |
+| 0 | every fact is good | all attempts are good |
+| 1 | a fact is bad | an attempt is not good |
 | 3 | wrong arguments | wrong arguments, not the named machine, or a fact is bad or unknown |
-| 4 | a fact could not be read | the input method became active in neither way, the field lost the front or the focus, or Windows did not take a key |
+| 4 | a fact could not be read | the input method did not become active, no Home arrived, the field lost the front or the focus, or Windows did not take a key |
 
-`screen/run.ps1` runs both commands in a test machine, as the user who is logged on
-and without elevation. `shell-screen.exe` and `machine.txt`, whose first line is
-the name of the machine, lie beside it. It asks for the machine as the program
-does, before it changes anything. Then it runs `compose` for each language, once
-with that language's input method as the default of the user
-(`Set-WinDefaultInputMethodOverride`) and once with the other one, which leaves
-only `activated`. The output of each run goes to the folder `out` beside the
-script. A run that does not end within three minutes hangs; the script ends it,
-counts it as 4 and goes on. The exit code of the script is 1 if a run has a
-finding, otherwise 3, otherwise 4, otherwise 0. It does not set the default back,
-so it is for a machine that goes back to a checkpoint.
+`screen/run.ps1` runs `facts` and then `compose` for each language in a test
+machine, as the user who is logged on and without elevation. `shell-screen.exe`
+and `machine.txt`, whose first line is the name of the machine, lie beside it. It
+asks for the machine as the program does, before it starts anything. The output of
+each run goes to the folder `out` beside the script, which also writes how each run
+ended and why. A run that does not end within five minutes hangs, or hardly any of
+its keys gets an answer; the script ends it, counts it as 4 and goes on. The exit
+code of the script is 1 if a run has a finding, otherwise 3, otherwise 4, otherwise
+0. The input method stays activated for the session, so the script is for a machine
+that goes back to a checkpoint.
 
 ## Start expectations and durable results
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A window of our own with one edit field, which counts what an input method tells it.
-use crate::{Failure, guard::Permit, keys::Injected};
+use crate::{Failure, guard::Permit, keys::Injected, typing::Target};
 use std::{
     ptr,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
@@ -72,6 +72,8 @@ pub enum Stop {
     Behind(String),
     /// Our window is in front, but its field does not have the focus.
     NoFocus,
+    /// The field has the focus, but no key arrives in it.
+    Deaf,
     Failed(Failure),
 }
 
@@ -140,18 +142,6 @@ impl Field {
         Self { window: edit, edit }
     }
 
-    /// Whether a key would go to the field now.
-    pub fn ready(&self) -> Result<(), Stop> {
-        // SAFETY: Plain queries.
-        let (front, focus) = unsafe { (GetForegroundWindow(), GetFocus()) };
-        if front != self.window {
-            Err(Stop::Behind(class(front)))
-        } else if focus != self.edit {
-            Err(Stop::NoFocus)
-        } else {
-            Ok(())
-        }
-    }
     /// Windows can keep another window in front, so this asks more than once.
     pub fn come_to_front(&self, input: &Injected) -> Result<(), Stop> {
         for _ in 0..3 {
@@ -203,6 +193,27 @@ impl Field {
     pub fn clear(&self) {
         // SAFETY: A live window and a terminated text.
         unsafe { SetWindowTextW(self.edit, w!("")) };
+    }
+}
+impl Target for Field {
+    const ARRIVAL: Duration = Duration::from_secs(1);
+    fn ready(&self) -> Result<(), Stop> {
+        // SAFETY: Plain queries.
+        let (front, focus) = unsafe { (GetForegroundWindow(), GetFocus()) };
+        if front != self.window {
+            Err(Stop::Behind(class(front)))
+        } else if focus != self.edit {
+            Err(Stop::NoFocus)
+        } else {
+            Ok(())
+        }
+    }
+    fn counts(&mut self) -> Result<Counts, Stop> {
+        Ok(Counts::now())
+    }
+    fn rest(&mut self) {
+        let before = Counts::now();
+        pump(Duration::from_millis(20), || Counts::now() != before);
     }
 }
 impl Drop for Field {

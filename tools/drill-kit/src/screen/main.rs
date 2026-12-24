@@ -6,6 +6,7 @@ mod facts;
 mod guard;
 mod keys;
 mod methods;
+mod typing;
 mod window;
 
 use methods::Language;
