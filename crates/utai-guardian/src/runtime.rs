@@ -52,6 +52,7 @@ use utai_supervise::{
     Beat, Child, DRAIN_GRACE, EndFailure, EndReport, Job, LATE, Process, Spawn, Stopped, Suspended,
     environment::Environment, exit_code_name, exit_code_text,
 };
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
 /// How often the supervision loop looks after its children while nothing happens.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
@@ -656,8 +657,8 @@ pub fn run(
         Ok(())
     }
 }
-/// Ends a process that hangs. A test can take another one.
-type EndHung = fn(&Process) -> utai_supervise::Result<()>;
+/// Ends a process that hangs, or one that does not end with the program. A test can take another one.
+type EndProcess = fn(&Process) -> utai_supervise::Result<()>;
 /// Whether a debugger or a suspension holds a process now.
 type IsStopped = fn(&Process) -> Option<Stopped>;
 /// Ends what the processes of a shell left running. A test can take another one.
@@ -675,7 +676,8 @@ struct Hooks {
     write_dump: WriteDump,
     /// How long the dump of a process that hangs may take.
     dump_limit: Duration,
-    end_hung: EndHung,
+    end_hung: EndProcess,
+    end_overdue: EndProcess,
     is_stopped: IsStopped,
     /// How long a process that was ended may take to go.
     not_ending: Duration,
@@ -720,6 +722,7 @@ impl Default for Hooks {
             ),
             dump_limit: Duration::from_millis(DUMP_WAIT_MS.into()),
             end_hung: |process| process.terminate(HANG_TERMINATED_EXIT as u32),
+            end_overdue: |process| process.terminate(1),
             is_stopped: |process| process.stopped().ok().flatten(),
             not_ending: NOT_ENDING,
             restart_window: restart::WINDOW,
@@ -812,6 +815,7 @@ fn supervise(
         let_run: hooks.let_run,
         wait: hooks.wait,
         end_hung: hooks.end_hung,
+        end_overdue: hooks.end_overdue,
         is_stopped: hooks.is_stopped,
         not_ending: hooks.not_ending,
         end_left: hooks.end_left,
@@ -965,7 +969,8 @@ struct Supervision<'a> {
     slow_creation: Duration,
     let_run: LetRun,
     wait: Wait,
-    end_hung: EndHung,
+    end_hung: EndProcess,
+    end_overdue: EndProcess,
     is_stopped: IsStopped,
     not_ending: Duration,
     end_left: EndLeft,
@@ -1307,8 +1312,10 @@ impl Supervision<'_> {
                 record.fields(),
                 None,
             );
-            if let Err(error) = record.process.terminate(1)
-                && record.process.is_running().unwrap_or(true)
+            // A process that Windows takes down already cannot be ended once more: the call then fails with this number,
+            // although the handle has every right. On a busy machine that lasts for seconds.
+            if let Err(error) = (self.end_overdue)(&record.process)
+                && error.os_error != ERROR_ACCESS_DENIED
             {
                 shared.failed_call(call_error(error));
             }
@@ -4054,6 +4061,36 @@ mod tests {
         assert_eq!(shell.process.exit_code().unwrap(), Some(1));
         drop(shell);
         child.end();
+    }
+
+    #[test]
+    fn a_shell_that_windows_takes_down_when_its_time_is_over_is_no_failure() {
+        fn refused(os_error: u32) -> utai_supervise::Result<()> {
+            Err(utai_supervise::Error {
+                call: "TerminateProcess",
+                os_error,
+                cleanup: vec![],
+            })
+        }
+        // What Windows says of a process that it takes down already, and another failure as the control.
+        for (end_overdue, failures) in [
+            ((|_| refused(5)) as EndProcess, 0),
+            ((|_| refused(6)) as EndProcess, 1),
+        ] {
+            let hooks = Hooks {
+                shell_wait: Duration::from_millis(100),
+                end_overdue,
+                ..Hooks::default()
+            };
+            let child = Supervised::with(hooks, "ready\n", json!({"role": "shell"}));
+            child.command("goodbye");
+            until("the loop goes on", || {
+                child.supervising.is_finished().then_some(())
+            });
+            assert_eq!(child.all("proc.overdue").len(), 1);
+            assert_eq!(child.all("guardian.failed").len(), failures);
+            child.end();
+        }
     }
 
     /// Core, and an audio process that connects once the test has made the file `now`.
