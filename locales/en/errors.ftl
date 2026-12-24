@@ -169,3 +169,6 @@ error-audio-core-away = Playback was paused because a part of UtaiEditor was awa
 
 error-audio-restarting = The sound stopped unexpectedly. UtaiEditor is bringing it back.
     .action = Wait a moment.
+
+error-audio-load-ended = The sound stopped { $times } times while UtaiEditor prepared this project for playback, so it is not prepared again for now. You can go on editing.
+    .action = If you can still save your work, save it. Then restart UtaiEditor.

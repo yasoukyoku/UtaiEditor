@@ -6,6 +6,8 @@ use utai_protocol::types::{TransportChanged, TransportState};
 
 /// How long core says that audio comes back.
 const AWAY_LIMIT: Duration = Duration::from_secs(30);
+/// After so many ends of audio in a row core does not load the project again by itself.
+const LOAD_ENDS: u32 = 2;
 
 /// The project of the recorded document. A document without a format has none.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -13,6 +15,29 @@ pub(crate) struct Ours {
     pub revision: u64,
     /// Whether what audio has was an earlier state of this document. A lower revision alone does not say that.
     pub same: bool,
+    /// Whether it has ended audio too often, so that core keeps it back.
+    pub ends_audio: bool,
+}
+/// How often audio has ended in a row before it had answered to a load of the recorded document.
+#[derive(Default)]
+pub(crate) struct LoadEnds {
+    count: u32,
+    /// Whether that is so of the last link, and nobody knows yet whether audio ended with it.
+    is_open: bool,
+}
+impl LoadEnds {
+    /// The link has ended before the answer to a load.
+    pub fn link_ended(&mut self) {
+        self.is_open = true;
+    }
+    /// Audio is there again. If it is a new process, the one before has ended.
+    pub fn audio_came(&mut self, is_new: bool) {
+        self.count += u32::from(std::mem::take(&mut self.is_open) && is_new);
+    }
+    /// How often, if that was too often.
+    pub fn too_often(&self) -> Option<u32> {
+        (self.count >= LOAD_ENDS).then_some(self.count)
+    }
 }
 /// Where an audio process that is new begins: where the sound of the one before ended, and silent.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,7 +87,7 @@ pub(crate) fn plan(ours: Option<Ours>, theirs: Option<u64>, resume: Option<Resum
         plan.push(Step::Seek(resume.frame));
         plan.extend(resume.is_paused.then_some(Step::Pause));
     }
-    if ours.is_some() {
+    if ours.is_some_and(|ours| !ours.ends_audio) {
         plan.push(Step::Project);
     }
     plan
@@ -97,7 +122,13 @@ mod tests {
     fn audio_gets_the_document_and_never_goes_on_with_another_one() {
         use Step::*;
         type Row<'a> = (&'a str, Option<Ours>, Option<u64>, &'a [Step]);
-        let ours = |revision, same| Some(Ours { revision, same });
+        let ours = |revision, same| {
+            Some(Ours {
+                revision,
+                same,
+                ends_audio: false,
+            })
+        };
         let all = [Stop, Empty, Project];
         let table: [Row; 11] = [
             ("nothing to take away", ours(5, true), None, &[Project]),
@@ -126,6 +157,35 @@ mod tests {
                 let all: Vec<_> = taken.chain(place).chain(project).copied().collect();
                 assert_eq!(plan(ours, theirs, Some(resume)), all, "{what}");
             }
+            // One that ends audio stays away, and what audio has of another document goes all the same.
+            let ours = ours.map(|ours| Ours {
+                ends_audio: true,
+                ..ours
+            });
+            let taken = expected.iter().filter(|step| **step != Project);
+            let taken: Vec<_> = taken.copied().collect();
+            assert_eq!(plan(ours, theirs, None), taken, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_project_ends_audio_if_a_new_process_comes_after_a_link_that_ended_in_its_load() {
+        let mut ends = LoadEnds::default();
+        for (is_open, is_new, expected) in [
+            // Only the link was gone, or audio ended for another reason.
+            (true, false, None),
+            (false, true, None),
+            (true, true, None),
+            (true, false, None),
+            (false, true, None),
+            (true, true, Some(2)),
+            (false, true, Some(2)),
+        ] {
+            if is_open {
+                ends.link_ended();
+            }
+            ends.audio_came(is_new);
+            assert_eq!(ends.too_often(), expected);
         }
     }
 

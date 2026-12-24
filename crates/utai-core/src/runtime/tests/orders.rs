@@ -25,11 +25,13 @@ enum Happens {
     TalksLate,
     Loads,
     RefusesToLoad,
+    /// The user changes the document.
+    Edits,
     AnotherDocument,
     /// Longer than each limit of core but the thirty seconds after which it no longer says that audio comes back.
     TimePasses,
 }
-const ALL: [Happens; 16] = [
+const ALL: [Happens; 17] = [
     Play,
     Pause,
     Stop,
@@ -44,9 +46,12 @@ const ALL: [Happens; 16] = [
     TalksLate,
     Loads,
     RefusesToLoad,
+    Edits,
     AnotherDocument,
     TimePasses,
 ];
+/// The number of a document in the scene, and its revision.
+type Project = (usize, u64);
 
 /// The transport of the real audio, without a thread and without a sound.
 struct Audio {
@@ -56,9 +61,9 @@ struct Audio {
     play_start: i64,
     seq: u64,
     stops: u32,
-    /// The revision of its project, or 0. No two documents of the test have one in common.
-    project: u64,
-    loads: VecDeque<(Id, u64)>,
+    /// The project that it has. The one without tracks is none.
+    project: Option<Project>,
+    loads: VecDeque<(Id, Option<Project>)>,
     /// Where core has to bring it before the first project.
     place: Option<(TransportState, i64)>,
 }
@@ -124,6 +129,12 @@ struct Scene<'a> {
     wants_sound: bool,
     asked: Vec<Asked>,
     has_refused: bool,
+    /// The loads of this document that core has sent over this link and has no answer to.
+    loading: Vec<Id>,
+    /// Whether there were some when the last link of this audio ended.
+    ended_in_a_load: bool,
+    /// How many processes have ended so in a row.
+    load_ends: u32,
 }
 impl Scene<'_> {
     fn can(&self, happens: Happens) -> bool {
@@ -189,9 +200,21 @@ impl Scene<'_> {
                 let (id, error) = (Some(id), RpcError::application(error));
                 self.said.push(Envelope::Error { id, error });
             }
+            Edits => {
+                let document = self.alone.core.document().unwrap();
+                let command = match document.sample_rate_hz() {
+                    None => set_format(),
+                    Some(_) if document.tracks().is_empty() => add_track(),
+                    Some(_) => gain(0.5),
+                };
+                self.alone.records(command);
+            }
             AnotherDocument => {
                 self.document += 1;
                 self.takes_back();
+                self.loading.clear();
+                self.ended_in_a_load = false;
+                self.load_ends = 0;
                 if let Some(audio) = &mut self.audio {
                     audio.place = None;
                 }
@@ -241,13 +264,18 @@ impl Scene<'_> {
             asked.is_over = true;
         }
     }
+    /// What audio has to have. A document without a format has nothing to load.
+    fn project(&self) -> Option<Project> {
+        let document = self.alone.core.document().unwrap();
+        let revision = document.sample_rate_hz().map(|_| document.revision());
+        revision.map(|revision| (self.document, revision))
+    }
     fn links(&mut self, takes: Option<u8>) {
         if self.audio.is_none() {
             self.epoch += 1;
             // Without a project core has nothing to compare, and begins at the beginning with the next link.
-            let has_project = self.documents[self.document].revision() != 0;
             let last = self.alone.core.shown_transport();
-            let last = last.filter(|_| has_project);
+            let last = last.filter(|_| self.project().is_some());
             self.audio = Some(Audio {
                 epoch: self.epoch,
                 state: Stopped,
@@ -255,7 +283,7 @@ impl Scene<'_> {
                 play_start: 0,
                 seq: 0,
                 stops: self.stops,
-                project: 0,
+                project: None,
                 loads: VecDeque::new(),
                 place: last.map(|last| {
                     if last.stops < self.stops {
@@ -275,9 +303,27 @@ impl Scene<'_> {
         self.said.clear();
         if !self.alone.has_let_audio_go() {
             // The next link is the same one, and must not bring what this one has lost.
-            self.alone.asks_audio();
+            self.core_asks();
         }
+        self.ended_in_a_load |= !self.loading.is_empty();
+        self.loading.clear();
         self.alone.link_ends();
+    }
+    fn core_asks(&mut self) -> Vec<Envelope> {
+        let requests = self.alone.asks_audio();
+        for request in &requests {
+            if let Envelope::Request { id, method, params } = request
+                && method == ENGINE_LOAD_PROJECT
+                && params["revision"] != 0
+            {
+                assert!(
+                    self.load_ends < 2,
+                    "core sends a project again that has ended audio twice"
+                );
+                self.loading.push(id.clone());
+            }
+        }
+        requests
     }
     fn audio_ends(&mut self) {
         self.audio = None;
@@ -293,6 +339,7 @@ impl Scene<'_> {
             self.core_hears();
             self.link_ends();
         }
+        self.load_ends += u32::from(std::mem::take(&mut self.ended_in_a_load));
     }
     fn says<M: Method>(&mut self, params: &M::Params) {
         self.said.push(Envelope::Notification {
@@ -309,6 +356,13 @@ impl Scene<'_> {
     }
     fn core_hears(&mut self) {
         for message in std::mem::take(&mut self.said) {
+            if let Envelope::Response { id, .. } | Envelope::Error { id: Some(id), .. } = &message
+                && self.loading.contains(id)
+            {
+                self.loading.retain(|loading| loading != id);
+                self.ended_in_a_load = false;
+                self.load_ends = 0;
+            }
             self.alone.hears_audio(message);
         }
     }
@@ -321,7 +375,7 @@ impl Scene<'_> {
             if self.alone.has_let_audio_go() {
                 return self.link_ends();
             }
-            let requests = self.alone.asks_audio();
+            let requests = self.core_asks();
             if requests.is_empty() && (is_late || self.said.is_empty()) {
                 return;
             }
@@ -348,7 +402,8 @@ impl Scene<'_> {
         let audio = self.audio.as_mut().unwrap();
         match method.as_str() {
             ENGINE_DESCRIBE => {
-                let mut said = audio::told(audio.project, Stopped, json!([])).unwrap();
+                let revision = audio.project.map_or(0, |(_, revision)| revision);
+                let mut said = audio::told(revision, Stopped, json!([])).unwrap();
                 said.epoch = audio.epoch;
                 said.transport = audio.transport();
                 let result = json!(said);
@@ -359,7 +414,10 @@ impl Scene<'_> {
                 if let Some(place) = audio.place.take() {
                     assert_eq!((audio.state.clone(), audio.frame), place);
                 }
-                audio.loads.push_back((id, project.revision));
+                // Core has sent it since the last event, so it is of the document that is there now.
+                let is_one = project.revision != 0;
+                let project = is_one.then_some((self.document, project.revision));
+                audio.loads.push_back((id, project));
             }
             TRANSPORT_COMMAND => {
                 let command: TransportCommand = decode(params);
@@ -401,9 +459,9 @@ impl Scene<'_> {
                 self.wants_sound,
                 "audio plays what the user did not ask for"
             );
-            let ours = [0, self.documents[self.document].revision()];
+            let of = audio.project.map(|(document, _)| document);
             assert!(
-                ours.contains(&audio.project),
+                of.is_none_or(|document| document == self.document),
                 "audio plays another document"
             );
         }
@@ -420,7 +478,7 @@ impl Scene<'_> {
             assert_eq!(shown, transport);
         }
     }
-    /// Audio comes back and does what it is asked for. Then all is well.
+    /// Audio comes back and does what it is asked for. Then all is well: a Play is heard, or the window hears why not.
     fn ends_well(mut self) -> Alone {
         let works = |scene: &mut Self| {
             while let Some(next) = [Links, Loads].into_iter().find(|next| scene.can(*next)) {
@@ -430,13 +488,21 @@ impl Scene<'_> {
         works(&mut self);
         self.goes_on(TimePasses);
         works(&mut self);
+        self.goes_on(Play);
         let audio = self.audio.as_ref().unwrap();
         let core = &self.alone.core;
         assert_eq!(core.engine.state, EngineState::Running);
-        if core.engine.error.is_none() {
-            assert_eq!(audio.project, self.documents[self.document].revision());
-        } else {
+        let error = core.engine.error.as_ref().map(|error| error.code.as_str());
+        if self.load_ends >= 2 && self.project().is_some() {
+            assert_eq!(error, Some("AUDIO_LOAD_ENDED"));
+            assert_eq!(audio.project, None);
+            assert_ne!(audio.state, Playing);
+        } else if error.is_some() {
             assert!(self.has_refused);
+            assert_eq!(error, Some("AUDIO_OUTPUT_UNAVAILABLE"));
+        } else {
+            assert_eq!(audio.project, self.project());
+            assert_eq!(audio.state, Playing);
         }
         assert!(core.pending.is_empty());
         let (status, transport) = (core.engine.clone(), core.shown_transport());
@@ -513,6 +579,9 @@ fn try_all(document: Arc<Document>, first: &[Happens], length: usize) {
             wants_sound: false,
             asked: vec![],
             has_refused: false,
+            loading: vec![],
+            ended_in_a_load: false,
+            load_ends: 0,
         };
         for happens in &events {
             scene.goes_on(*happens);
@@ -527,24 +596,20 @@ fn try_all(document: Arc<Document>, first: &[Happens], length: usize) {
     println!("{count} orders after {first:?}");
 }
 
+// Only two tests, because each needs a processor for itself, and others beside them wait with a real clock.
 #[test]
-fn no_order_of_events_after_the_start_gives_a_sound_that_the_user_did_not_ask_for() {
+fn no_order_of_events_gives_a_sound_that_the_user_did_not_ask_for() {
     try_all(sounds(5), &[], 3);
-}
-#[test]
-fn no_order_of_events_during_the_first_load_gives_a_sound_that_the_user_did_not_ask_for() {
     try_all(sounds(5), &[Links], 3);
+    // One end of audio in a load, and two of them.
+    try_all(sounds(5), &[Links, AudioEnds, Links], 3);
+    try_all(sounds(5), &[Links, AudioEnds, Links, AudioEnds, Links], 2);
 }
 #[test]
-fn no_order_of_events_while_it_plays_gives_a_sound_that_the_user_did_not_ask_for() {
+fn no_order_of_events_after_a_play_gives_a_sound_that_the_user_did_not_ask_for() {
     try_all(sounds(5), &[Links, Loads, Play], 3);
-}
-#[test]
-fn no_order_of_events_while_silence_plays_gives_a_sound_that_the_user_did_not_ask_for() {
-    let has_no_format = Arc::new(made_by(&[]));
-    try_all(has_no_format, &[Links, Play], 3);
-}
-#[test]
-fn no_order_of_events_while_a_play_waits_gives_a_sound_that_the_user_did_not_ask_for() {
+    // The Play waits.
     try_all(sounds(5), &[Links, Loads, Play, AudioEnds, Play], 3);
+    // Nothing sounds in a document without a format.
+    try_all(Arc::new(made_by(&[])), &[Links, Play], 3);
 }

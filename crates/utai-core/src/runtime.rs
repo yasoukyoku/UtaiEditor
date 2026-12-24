@@ -12,7 +12,7 @@ use crate::{
     logs, platform,
     records::{self, Record, Records, Remains, Stage},
     settings::Settings,
-    takeover::{self, Ours, Resume, Step},
+    takeover::{self, LoadEnds, Ours, Resume, Step},
 };
 use serde_json::{Value, json};
 use std::{
@@ -208,6 +208,7 @@ struct Core {
     cleared_at: u64,
     /// Whether audio surely has a project of the recorded document, so that Play is heard.
     audio_plays: bool,
+    load_ends: LoadEnds,
     sessions: BTreeMap<u64, Session>,
     count: Arc<AtomicUsize>,
     document: State,
@@ -397,6 +398,7 @@ fn serve(
         audio_revision: None,
         cleared_at: 0,
         audio_plays: false,
+        load_ends: LoadEnds::default(),
         sessions: BTreeMap::new(),
         count,
         document: State::Opening(Default::default()),
@@ -1362,9 +1364,10 @@ impl Core {
         );
         // The windows never see the number go back when another core takes over.
         self.transport_seq = self.transport_seq.max(audio.transport.seq);
+        let lived_on = self.audio_epoch.replace(audio.epoch) == Some(audio.epoch);
+        self.load_ends.audio_came(!lived_on);
         // What this core has sent can still be on its way in an audio that lived on.
-        let has_sent = self.audio_epoch.replace(audio.epoch) == Some(audio.epoch)
-            && self.audio_revision.is_some();
+        let has_sent = lived_on && self.audio_revision.is_some();
         // So can the project of the core before. But without a command audio plays nothing.
         let untouched = audio.loaded_revision == 0 && audio.transport.seq == 0 && !has_sent;
         self.audio_revision = (!untouched).then_some(audio.loaded_revision);
@@ -1385,7 +1388,7 @@ impl Core {
             self.log(Level::Info, "core.transportRestored", fields, None);
         }
         if !is_new {
-            self.runs(None);
+            self.runs(self.kept_back());
         }
         if resume.is_none() {
             self.transport_changed(audio.transport);
@@ -1648,6 +1651,11 @@ impl Core {
         if self.described && self.transport_seq > self.cleared_at {
             self.audio_revision.get_or_insert(0);
         }
+        self.load_ends = LoadEnds::default();
+        if self.engine.state == EngineState::Running {
+            // An error was of the load of the one before.
+            self.runs(None);
+        }
         let waiting = self.line.take_commands();
         self.take_back(waiting, TransportState::Stopped);
         self.rewind();
@@ -1840,10 +1848,14 @@ impl Core {
                     "The request was not sent to audio: the journal is still being opened.";
                 Some(utai_ipc::timeout("core", 0, detail))
             }
-            State::Open(_) => self.engine.error.clone().or_else(|| {
-                let detail = "The request was not sent to audio: it still has another document.";
-                another.then(|| utai_ipc::timeout("audio", 0, detail))
-            }),
+            State::Open(_) => {
+                let known = self.kept_back().or_else(|| self.engine.error.clone());
+                known.or_else(|| {
+                    let detail =
+                        "The request was not sent to audio: it still has another document.";
+                    another.then(|| utai_ipc::timeout("audio", 0, detail))
+                })
+            }
         }
     }
     fn is_pending(&self, kind: impl Fn(&PendingKind) -> bool) -> bool {
@@ -1868,6 +1880,7 @@ impl Core {
         let ours = document.map(|document| Ours {
             revision: document.revision(),
             same: self.audio_document == Some(self.document_number),
+            ends_audio: self.load_ends.too_often().is_some(),
         });
         takeover::plan(ours, self.audio_revision, resume)
     }
@@ -1911,10 +1924,19 @@ impl Core {
                 }
             }
         }
-        if self.described && project.is_none() {
-            // An error of a load belongs to a document that is not there any more.
-            self.runs(None);
+        let kept_back = self.kept_back();
+        if self.described && (project.is_none() || kept_back.is_some()) {
+            // No load will tell this. Without a project an error of one belongs to a document that is not there any more.
+            self.runs(kept_back);
         }
+    }
+    /// Why core does not send the recorded project, although there is one.
+    fn kept_back(&self) -> Option<ErrorObject> {
+        self.document()?.sample_rate_hz()?;
+        let times = self.load_ends.too_often()?;
+        let detail = "Audio ended each time before it answered to a load of the project, so core keeps the project back.";
+        let params = json!({"times":times});
+        Some(app_error(ErrorCode::AudioLoadEnded, params, detail))
     }
     fn next(&mut self, op: TransportOp, frame: Option<i64>) -> TransportCommand {
         self.transport_seq += 1;
@@ -1941,6 +1963,12 @@ impl Core {
     /// not after the guardian has told that audio ended.
     fn is_current(&self, document: u64) -> bool {
         self.described && document == self.document_number
+    }
+    /// Audio has answered to a load of this document, whatever it says, so it did not end in it.
+    fn load_answered(&mut self, document: u64) {
+        if document == self.document_number {
+            self.load_ends = LoadEnds::default();
+        }
     }
     fn load_error(&mut self, error: ErrorObject) {
         self.forward_failed(ENGINE_LOAD_PROJECT, &error);
@@ -1976,9 +2004,14 @@ impl Core {
                 self.not_cleared();
                 self.link_again();
             }
-            PendingKind::Load(document) if self.is_current(document) => self.load_error(error),
+            PendingKind::Load(document) => {
+                self.load_answered(document);
+                if self.is_current(document) {
+                    self.load_error(error);
+                }
+            }
             // What an export waits for is the matter of its state.
-            PendingKind::Load(_) | PendingKind::Export(_) | PendingKind::Cancel(_) => {}
+            PendingKind::Export(_) | PendingKind::Cancel(_) => {}
         }
     }
     fn audio_message(&mut self, message: Envelope) {
@@ -1993,16 +2026,18 @@ impl Core {
                     }
                     // Not from an audio that has ended, or whose link core has let go because it stays off.
                     PendingKind::Describe if !self.audio_ended => self.describe(decode(result)),
-                    PendingKind::Load(document) if self.is_current(document) => {
-                        self.audio_plays = true;
-                        self.runs(None);
-                        self.ask_again();
+                    PendingKind::Load(document) => {
+                        self.load_answered(document);
+                        if self.is_current(document) {
+                            self.audio_plays = true;
+                            self.runs(None);
+                            self.ask_again();
+                        }
                     }
                     PendingKind::Kept(_)
                     | PendingKind::Resume
                     | PendingKind::Describe
-                    | PendingKind::Clear
-                    | PendingKind::Load(_) => {}
+                    | PendingKind::Clear => {}
                     PendingKind::Export(task) => {
                         let TaskCancelResult { accepted } = decode(result);
                         let taken = accepted.then_some(()).ok_or_else(exports::failed);
@@ -2079,6 +2114,9 @@ impl Core {
                 PendingKind::Forward(_) => self.pending_error(pending, gone()),
                 PendingKind::Kept(command) => kept.push(command),
                 PendingKind::Clear => self.not_cleared(),
+                PendingKind::Load(document) if document == self.document_number => {
+                    self.load_ends.link_ended();
+                }
                 _ => {}
             }
         }
@@ -2260,6 +2298,9 @@ impl Core {
         // The link can have ended meanwhile, and the next one tells first what audio has.
         if !self.described {
             return Err(self.unavailable());
+        }
+        if let Some(error) = self.kept_back() {
+            return Err(error);
         }
         // Without an edit nothing else loads the project again, so every export after a failed load would fail.
         let loading = self.is_pending(|kind| matches!(kind, PendingKind::Load(_)));

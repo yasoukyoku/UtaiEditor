@@ -736,7 +736,8 @@ recorded when it came.
   has no project. Audio would count on in silence and begin to sound whenever the journal
   is open;
 - the error of the load if audio has no state of the document because the load failed or
-  takes longer than 10 s;
+  takes longer than 10 s, or `AUDIO_LOAD_ENDED` if core keeps the project back ("While audio is
+  away");
 - `IPC_TIMEOUT` (component audio, timeout_ms 0) as long as audio has not confirmed that it
   let another document go. Audio loads on a thread of its own and takes Play at once, so a
   Play behind the project without tracks could still sound the old one.
@@ -776,7 +777,8 @@ comes from the guardian or the shells. What is decided without a clock and a lin
      load that was refused. A Play and an export wait for that, in the line and with its limit; other
      requests go to audio behind the place. If the load has no answer after 10 s, the status is
      `running` with `IPC_TIMEOUT`, and only the wait is over: when the answer comes, the status
-     loses the error and a Play is heard. Without a project to send the status is `running` at once.
+     loses the error and a Play is heard. If there is no project to send, or core keeps it back, the
+     status is `running` at once.
 
    A new audio process never plays by itself: it plays only for a Play that it gets.
 
@@ -789,6 +791,16 @@ count of Stops of the report window than core knows (`stops`), the user has pres
 the transport stays `stopped` at 0 too. Lost with the process are its loop and the place to which a
 `stop` returns, so a `stop` returns to 0 before the next Play. Core keeps the place in its memory
 only: if core ends too, the transport is stopped at 0.
+
+**A project that ends audio.** If audio ends before it has answered to a load of the recorded
+document, the load may be the reason. After two such ends in a row core keeps the project back: it
+does not send it again by itself, also not after a change or over the next link, so that audio is
+not started and ended until the guardian gives it up. Audio is there for the rest and gets its
+place. The status is `running` with `AUDIO_LOAD_ENDED {times: 2}`, a Play and an export get that
+error, and editing goes on. An end counts when the next audio names another epoch, so the end of a
+link alone does not, and it counts also if the load was open for more than its 10 s. Every answer to
+a load of the document, also a refusal, sets the count to 0. So does another document, whose project
+core sends at once. Core has the count in its memory only.
 
 What had been sent to audio gets `IPC_PEER_GONE`, whose detail says that audio may have carried it
 out. Core never sends it again. What comes while audio is away:
@@ -816,9 +828,10 @@ out. Core never sends it again. What comes while audio is away:
 ### Project and transport
 
 With format set, every connection and every group of recorded changes sends the whole
-`engine.loadProject`; core does not use `engine.applyEdits`. Its answer supplies
-the epoch. Engine notifications suppress identical states, epochs and errors;
-load errors report running with any known epoch and the error.
+`engine.loadProject`, unless core keeps the project back ("While audio is away"); core does not
+use `engine.applyEdits`. Its answer supplies the epoch. Engine notifications suppress identical
+states, epochs and errors; load errors report running with any known epoch and the error, until a
+load succeeds or another document takes the place of this one.
 
 Core assigns transport sequence numbers across all sessions and audio
 reconnections. A client's own `seq` has no meaning outside that client. Commands
@@ -875,7 +888,8 @@ document; audio renders no other ([audio.md](audio.md)). If a load failed or
 could not be sent and none has been sent since, core sends the project again
 before `export.run`, so an export works as soon as the cause is gone. If that
 cannot be sent either, `export.start` gets the error of the send and audio gets
-no `export.run`. The same goes for a link that has ended while the record was written.
+no `export.run`. The same goes for a link that has ended while the record was written, and for a
+project that core keeps back (`AUDIO_LOAD_ENDED`).
 
 Audio writes the partial file `<output file name>.<first eight hexadecimal task-id
 digits>.utai-partial` beside the new file, and gives it the name of the new one at the end, in
@@ -1203,6 +1217,7 @@ not settled by this implementation.
 | Audio request limit 10 seconds; 1024 requests for transport, and to cancel one export, without an answer | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | A request waits up to 5 seconds for audio, in the first 5 seconds of core until their end; after 30 seconds audio counts as gone | Starts of core and of audio after a crash, measured on slow machines. |
+| A project is kept back after two ends of audio in its load | Ends of audio with large and with damaged files. |
 | Export defaults to the entire content; temporary sibling naming above; 10 seconds for a record and for a look at a partial file; at a start 64 records of the 256 newest; 30 days for a record that only waits for its partial file | Later export policy; exports to slow drives. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Journal: groups of 1 MiB, lines up to 4 MiB, started anew after 4 MiB or the length of its base; an opening counts for 30 s | Opening times of large real projects. |

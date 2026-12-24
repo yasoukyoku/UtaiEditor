@@ -169,3 +169,6 @@ error-audio-core-away = UtaiEditor の一部が { $seconds } 秒を超えて停�
 
 error-audio-restarting = 音が突然止まりました。UtaiEditor が元に戻しています。
     .action = 少しお待ちください。
+
+error-audio-load-ended = このプロジェクトの再生を準備しているときに音が { $times } 回止まったため、準備を見合わせています。編集は続けられます。
+    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。

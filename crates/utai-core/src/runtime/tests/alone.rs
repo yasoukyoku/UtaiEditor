@@ -96,6 +96,7 @@ fn begun(
         audio_revision: None,
         cleared_at: 0,
         audio_plays: false,
+        load_ends: LoadEnds::default(),
         sessions: BTreeMap::new(),
         count: Arc::default(),
         document: State::Opening(Default::default()),
@@ -144,9 +145,9 @@ pub(super) struct Alone {
     /// How many ids of requests its connection knows.
     ids: usize,
     run: RunId,
-    _inputs: mpsc::Receiver<Input>,
+    inputs: mpsc::Receiver<Input>,
     _jobs: mpsc::Receiver<Job>,
-    _root: Root,
+    root: Root,
 }
 impl Alone {
     /// A core that has just started. It has opened the document that these commands made, and a window.
@@ -178,9 +179,9 @@ impl Alone {
             ops: vec![],
             ids: 0,
             run,
-            _inputs: inputs,
+            inputs,
             _jobs: jobs,
-            _root: root,
+            root,
         };
         alone.begins(Arc::new(made_by(commands)));
         assert_eq!(alone.told()[0], "down");
@@ -264,8 +265,44 @@ impl Alone {
     }
     /// The journal gives this document after an opening, in the place of the one before if it is `new`.
     pub fn opens(&mut self, document: Arc<Document>, new: bool) {
-        self.core.document = State::Opening(Default::default());
+        self.begins_to_open();
         self.core.opened(Ok(document), None, new);
+    }
+    pub fn begins_to_open(&mut self) {
+        self.core.document = State::Opening(Default::default());
+    }
+    /// Somebody who does not wait for the answer asks for an export.
+    pub fn exports(&mut self) {
+        let State::Open(open) = &self.core.document else {
+            panic!("no document");
+        };
+        let document = open.document().clone();
+        let asker = Asker {
+            session: 0,
+            id: Id::Number(0),
+        };
+        let request = ExportStart {
+            output_path: self.root.0.join("out.wav").to_string_lossy().into(),
+            format: ExportFormat::Wav,
+            bit_depth: 24,
+            sample_format: SampleFormat::Int,
+            range_frames: None,
+            include_metronome: false,
+        };
+        let export = Export {
+            asker,
+            at: Instant::now(),
+            request,
+        };
+        self.core.ask_audio(Waiting::Export(export, document));
+    }
+    /// The record of the export is on the disk.
+    pub fn export_is_recorded(&mut self) {
+        let Input::Record(answer) = self.inputs.recv_timeout(DEADLINE).unwrap() else {
+            panic!("not of the records");
+        };
+        assert!(matches!(*answer, records::Answer::Begun(_, Ok(()))));
+        self.core.record_answer(*answer);
     }
     /// A command that nobody waits for is on the disk.
     pub fn records(&mut self, command: DocCommand) {
@@ -371,6 +408,7 @@ impl Alone {
             let word = match method.as_str() {
                 ENGINE_DESCRIBE => "describe".to_owned(),
                 ENGINE_LOAD_PROJECT => format!("load {}", params["revision"]),
+                EXPORT_RUN => format!("export {}", params["revision"]),
                 TRANSPORT_COMMAND => {
                     let command: TransportCommand = decode(params);
                     let frame = command.frame.map(|frame| format!(" {frame}"));

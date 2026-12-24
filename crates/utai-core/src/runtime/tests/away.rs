@@ -337,6 +337,69 @@ fn what_a_window_asked_for_goes_with_it_but_not_its_stop() {
 }
 
 #[test]
+fn a_play_waits_for_the_opening_but_not_that_of_a_window_that_is_gone_and_a_seek_does_not_wait() {
+    let mut core = Alone::new(&[]);
+    core.begins_to_open();
+    core.links(Stopped, 0, 1);
+    core.asks(Play);
+    core.opens_a_window();
+    core.asks(Seek);
+    core.asks(Play);
+    assert_eq!(core.asked_for(), ["Seek 5"]);
+    core.opens(Arc::new(made_by(&[set_format()])), false);
+    assert_eq!(core.asked_for(), ["Play", "load 1"]);
+}
+
+#[test]
+fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came() {
+    let mut core = Alone::new(&[]);
+    core.begins_to_open();
+    let play = |core: &mut Alone, stops| core.asks_with(Play, None, stops);
+    let says = |stops, epoch| {
+        let mut said = audio::told(0, Stopped, json!([])).unwrap();
+        (said.epoch, said.transport.epoch) = (epoch, epoch);
+        said.transport.stops = stops;
+        said
+    };
+    // It comes to a new core that has not heard of audio.
+    play(&mut core, None);
+    core.links_and_says(says(0, 1));
+    core.audio_says::<TransportStateChangedMethod>(&says(3, 1).transport);
+    play(&mut core, None);
+    // The page may know less than core.
+    play(&mut core, Some(1));
+    // Another audio process has heard of more Stops, and the next Play comes before it.
+    core.link_ends();
+    play(&mut core, None);
+    core.links_and_says(says(5, 2));
+    core.opens(Arc::new(made_by(&[set_format()])), false);
+    let asked = core.asks_audio().into_iter();
+    let stops = asked.filter_map(|request| match request {
+        Envelope::Request { method, params, .. } if method == TRANSPORT_COMMAND => {
+            Some(decode::<TransportCommand>(params).stops)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        stops.collect::<Vec<_>>(),
+        [Some(0), Some(3), Some(1), Some(3)]
+    );
+}
+
+#[test]
+fn an_export_that_waited_for_audio_leaves_audio_with_the_newest_changes() {
+    let mut core = Alone::new(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    core.exports();
+    core.records(gain(-3.0));
+    core.links(Stopped, 0, 1);
+    let (id, word) = core.asked().pop().unwrap();
+    assert_eq!(word, "load 4");
+    core.answers::<EngineLoadProjectMethod>(id, &Epoch { epoch: 1 });
+    core.export_is_recorded();
+    assert_eq!(core.asked_for(), ["load 3", "export 3", "load 4"]);
+}
+
+#[test]
 fn the_line_has_an_end_and_a_stop_finds_room_all_the_same() {
     let mut core = playing_at(1400);
     core.link_ends();

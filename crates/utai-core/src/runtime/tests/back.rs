@@ -370,6 +370,179 @@ fn a_document_does_not_go_on_with_the_transport_of_the_one_before() {
 }
 
 #[test]
+fn a_project_that_ends_audio_twice_is_not_loaded_again_by_itself() {
+    const KEPT_BACK: &str = "running AUDIO_LOAD_ENDED";
+    let mut core = playing_at(1400);
+    core.link_ends();
+    comes_back(&mut core, 2);
+    assert_eq!(core.asked_for(), ["Seek 1400", "Pause", "load 1"]);
+    core.link_ends();
+    core.asks(Play);
+    core.told();
+    comes_back(&mut core, 3);
+    // Audio is there for the rest, and nothing waits for a load that does not come.
+    assert_eq!(core.asked_for(), ["Seek 1400", "Pause"]);
+    assert_eq!(core.told(), [KEPT_BACK, "Play: AUDIO_LOAD_ENDED"]);
+    let error = core.core.engine.error.clone().unwrap();
+    assert_eq!(json!(error.params), json!({"times":2}));
+    core.asks(Play);
+    core.asks(Seek);
+    assert_eq!(core.told(), ["Play: AUDIO_LOAD_ENDED"]);
+    assert_eq!(core.asked_for(), ["Seek 5"]);
+
+    // Neither a change nor another link nor a third audio is a reason to try it again.
+    says(&mut core, Paused, 1400, 3);
+    core.told();
+    core.records(add_track());
+    core.records(set_format());
+    assert_eq!(core.told(), NOTHING);
+    assert_eq!(core.asked_for(), NOTHING);
+    for epoch in [3, 4] {
+        core.link_ends();
+        core.asks(Play);
+        core.told();
+        comes_back(&mut core, epoch);
+        let told = core.told();
+        assert_eq!(told[0], KEPT_BACK);
+        assert_eq!(told.last().unwrap(), "Play: AUDIO_LOAD_ENDED");
+        let asked = core.asked_for();
+        let is_place = |word: &String| word.starts_with("Seek") || word == "Pause";
+        assert!(asked.iter().all(is_place), "{asked:?}");
+    }
+
+    // While the journal is opened once more core does not know of a project, and a Play waits.
+    core.link_ends();
+    let document = core.core.document().unwrap().clone();
+    core.core.document = State::Opening(Default::default());
+    comes_back(&mut core, 5);
+    core.asks(Play);
+    core.told();
+    core.opens(document, false);
+    assert_eq!(core.told(), ["Play: AUDIO_LOAD_ENDED", KEPT_BACK]);
+
+    // Another document has ended nothing, and what core said was not of it.
+    core.asked();
+    core.opens(Arc::new(made_by(&[set_format(), add_track()])), true);
+    assert_eq!(core.told()[0], "running");
+    load(core.asked());
+}
+
+#[test]
+fn only_ends_in_a_row_without_an_answer_to_a_load_of_the_document_count() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Between {
+        Nothing,
+        Loaded,
+        Refused,
+        /// The load has no answer after 10 s. It is still open.
+        TooLong,
+        AnotherDocument,
+        AnotherFormat,
+        /// The process lives on.
+        LinkBroke,
+    }
+    use Between::*;
+    for (between, is_loaded) in [
+        (Nothing, false),
+        (Loaded, true),
+        (Refused, true),
+        (TooLong, false),
+        (AnotherDocument, true),
+        (AnotherFormat, false),
+        (LinkBroke, false),
+    ] {
+        let mut core = Alone::new(&[set_format()]);
+        comes_back(&mut core, 1);
+        core.link_ends();
+        core.asked();
+        comes_back(&mut core, 2);
+        let mut asked = core.asked();
+        let (id, _) = asked.pop().unwrap();
+        for (id, _) in asked {
+            let accepted = TransportResult {
+                seq: 0,
+                accepted: true,
+                state: Stopped,
+            };
+            core.answers::<TransportCommandMethod>(id, &accepted);
+        }
+        match between {
+            Nothing => {}
+            Loaded => core.answers::<EngineLoadProjectMethod>(id, &Epoch { epoch: 2 }),
+            Refused => {
+                let error = app_error(ErrorCode::AudioOutputUnavailable, json!({}), "");
+                let (id, error) = (Some(id), RpcError::application(error));
+                core.hears_audio(Envelope::Error { id, error });
+            }
+            TooLong => core.pass(11 * SECOND),
+            AnotherDocument => core.opens(Arc::new(made_by(&[set_format()])), true),
+            AnotherFormat => core.records(set_format()),
+            LinkBroke => {
+                core.link_ends();
+                core.asked();
+                comes_back(&mut core, 2);
+                // An end of the link alone does not count, and does not take the count away.
+                load(core.asked());
+            }
+        }
+        // Also after an answer a load is open again when this one ends.
+        core.records(add_track());
+        core.link_ends();
+        core.asked();
+        comes_back(&mut core, 3);
+        let asked = core.asked_for();
+        let has_load = asked.iter().any(|word| word.starts_with("load"));
+        assert_eq!(has_load, is_loaded, "{between:?}: {asked:?}");
+    }
+
+    // A load of the document before says nothing of this one.
+    let mut core = Alone::new(&[set_format()]);
+    comes_back(&mut core, 1);
+    core.opens(Arc::new(made_by(&[])), true);
+    core.link_ends();
+    core.asked();
+    comes_back(&mut core, 2);
+    core.records(set_format());
+    core.link_ends();
+    core.asked();
+    comes_back(&mut core, 3);
+    load(core.asked());
+}
+
+#[test]
+fn the_whole_core_keeps_a_project_back_that_ends_audio_twice() {
+    let (mut core, mut client) = Running::with(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    // The stand-in answers in order, so after this the first audio has answered to its loads too.
+    let pause = audio::ask(&client, Pause);
+    client.result::<TransportCommandMethod>(&pause, 5).unwrap();
+    for epoch in 2..=4 {
+        core.audio.stop();
+        let options = Options {
+            epoch,
+            unanswered: vec![ENGINE_LOAD_PROJECT],
+            ..Options::default()
+        };
+        core.audio = utai_stand_in_audio::start(core.run.clone(), options).unwrap();
+        if epoch < 4 {
+            until(|| !core.sent_to_audio().is_empty());
+        }
+    }
+    until(|| core.engine_status().epoch == Some(4));
+    let ended = ("AUDIO_LOAD_ENDED".to_owned(), json!({"times":2}));
+    let error = core.engine_status().error.unwrap();
+    assert_eq!((error.code, json!(error.params)), ended);
+    let export = core.export(&client);
+    assert_eq!(refusal(&mut client, &export), ended);
+    assert_eq!(core.sent_to_audio(), []);
+    // The user goes on.
+    apply(&mut client, &gain(1.0));
+    let play = audio::ask(&client, Play);
+    assert_eq!(refusal(&mut client, &play), ended);
+    assert_eq!(core.sent_to_audio(), []);
+    core.end();
+}
+
+#[test]
 fn the_whole_core_brings_the_sound_back() {
     let (mut core, mut client) = Running::with(&[set_format()]);
     let mut changed = audio::told(0, Playing, json!([])).unwrap().transport;

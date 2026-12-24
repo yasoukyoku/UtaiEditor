@@ -20,7 +20,7 @@ fn export_of_another_core(task: &str) -> Value {
         "format":"wav","bitDepth":24,"sampleFormat":"int","rangeFrames":{"startFrame":100,"endFrame":1100},
         "includeMetronome":false,"startedAt":"2026-01-01T00:00:00.000+00:00"})
 }
-fn ask(client: &Client, op: TransportOp) -> Id {
+pub(super) fn ask(client: &Client, op: TransportOp) -> Id {
     client.send::<TransportCommandMethod>(&TransportCommand {
         seq: 0,
         frame: (op == TransportOp::Seek).then_some(5),
@@ -93,77 +93,6 @@ fn audio_tells_first_then_what_waited_goes_on_and_then_it_gets_the_document() {
     // Now audio has the document of core.
     let play = ask(&client, TransportOp::Play);
     assert_eq!(taken(&mut client, &play), 44);
-    core.end();
-}
-
-#[test]
-fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came() {
-    let ours = made_by(&[set_format(), add_track(), add_clip(CLIP, 10)]);
-    let audio = Options {
-        unanswered: vec![ENGINE_DESCRIBE],
-        ..Default::default()
-    };
-    let (core, open) = opening_beside(audio, &journal_of(OTHER_DOCUMENT, &ours));
-    let mut client = Client::connect(&core.run, "shell", None).unwrap();
-    let play = |client: &Client, stops| {
-        client.send::<TransportCommandMethod>(&TransportCommand {
-            seq: 0,
-            op: TransportOp::Play,
-            frame: None,
-            r#loop: None,
-            stops,
-        })
-    };
-    // It comes to a new core that has not heard of audio.
-    let mut plays = vec![play(&client, None)];
-    client.call::<TaskListMethod>(&Empty {}).unwrap();
-    core.asks(&["describe"]);
-    let answers = |options: &mut Options| options.unanswered.clear();
-    core.audio.set_options(answers).unwrap();
-    core.audio.end_connection();
-    let mut changed = client.notice::<TransportStateChangedMethod>(5);
-    assert_eq!(changed.stops, 0);
-    changed.stops = 3;
-    core.audio.notify::<TransportStateChangedMethod>(&changed);
-    assert_eq!(client.notice::<TransportStateChangedMethod>(5), changed);
-    plays.push(play(&client, None));
-    // The page may know less than core.
-    plays.push(play(&client, Some(1)));
-    // Another audio process has heard of more Stops, and the next Play comes before it.
-    let mut next = told(0, TransportState::Stopped, json!([])).unwrap();
-    next.transport.seq = 0;
-    next.transport.stops = 5;
-    core.audio
-        .set_options(|options| options.unanswered.push(ENGINE_DESCRIBE))
-        .unwrap();
-    core.audio.end_connection();
-    until(|| core.asked_of_audio().len() == 3);
-    let at_rest = client.notice::<TransportStateChangedMethod>(5);
-    assert_eq!(at_rest.stops, 3);
-    plays.push(play(&client, None));
-    client.call::<TaskListMethod>(&Empty {}).unwrap();
-    core.audio
-        .set_options(|options| {
-            options.unanswered.clear();
-            options.describe = Some(next);
-        })
-        .unwrap();
-    core.audio.end_connection();
-    assert_eq!(client.notice::<TransportStateChangedMethod>(5).stops, 5);
-
-    drop(open);
-    for play in &plays {
-        taken(&mut client, play);
-    }
-    let received = core.audio.received().into_iter();
-    let counts = received.filter_map(|request| match request {
-        Received::Transport(command) => Some(command.stops),
-        _ => None,
-    });
-    assert_eq!(
-        counts.collect::<Vec<_>>(),
-        [Some(0), Some(3), Some(1), Some(3)]
-    );
     core.end();
 }
 
@@ -619,50 +548,6 @@ fn a_load_that_takes_too_long_is_an_error_only_until_audio_has_the_project() {
     let play = ask(&client, TransportOp::Play);
     assert_eq!(taken(&mut client, &play), 1);
     core.asks(&["describe", "load 3", "Play 1"]);
-    core.end();
-}
-
-#[test]
-fn a_play_waits_for_the_opening_but_not_that_of_a_window_that_is_gone_and_a_seek_does_not_wait() {
-    let ours = made_by(&[set_format(), add_track(), add_clip(CLIP, 10)]);
-    let (core, open) = opening(&journal_of(OTHER_DOCUMENT, &ours));
-    let (mut client, mut other) = (core.client(), core.client());
-    let play = ask(&client, TransportOp::Play);
-    ask(&other, TransportOp::Play);
-    let seek = ask(&other, TransportOp::Seek);
-    assert_eq!(taken(&mut other, &seek), 1);
-    client.call::<TaskListMethod>(&Empty {}).unwrap();
-    drop(other);
-    until(|| core.root.logged("core.sessionEnded").len() == 1);
-    core.asks(&["describe", "Seek 1"]);
-    drop(open);
-    assert_eq!(taken(&mut client, &play), 2);
-    core.asks(&["describe", "Seek 1", "Play 2", "load 3"]);
-    core.end();
-}
-
-#[test]
-fn an_export_that_waited_for_audio_leaves_audio_with_the_newest_changes() {
-    let ours = made_by(&[set_format(), add_track(), add_clip(CLIP, 10)]);
-    let audio = Options {
-        unanswered: vec![ENGINE_DESCRIBE],
-        ..Default::default()
-    };
-    let (core, open) = opening_beside(audio, &journal_of(OTHER_DOCUMENT, &ours));
-    drop(open);
-    let mut client = Client::connect(&core.run, "shell", None).unwrap();
-    client.settle();
-    let export = core.export(&client);
-    let change = send(&client, &gain(-3.0));
-    client.result::<DocApplyMethod>(&change, 5).unwrap();
-    core.asks(&["describe"]);
-    let answers = |options: &mut Options| options.unanswered.clear();
-    core.audio.set_options(answers).unwrap();
-    core.audio.end_connection();
-    client.result::<ExportStartMethod>(&export, 5).unwrap();
-    core.asks(&[
-        "describe", "describe", "load 4", "load 3", "export 3", "load 4",
-    ]);
     core.end();
 }
 

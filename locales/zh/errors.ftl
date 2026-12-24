@@ -169,3 +169,6 @@ error-audio-core-away = UtaiEditor 的一个组成部分停止工作超过 { $se
 
 error-audio-restarting = 声音意外中断，UtaiEditor 正在恢复。
     .action = 请稍等。
+
+error-audio-load-ended = 准备播放此工程时声音中断了 { $times } 次，因此暂时不再准备。您可以继续编辑。
+    .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。

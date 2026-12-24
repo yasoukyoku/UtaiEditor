@@ -890,7 +890,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   `transport.position` to itself (docs/dev/core.md); it drops the other
   notifications of audio, `device.changed` and the glitch notifications among
   them. Once a format is set, it sends the whole `engine.loadProject` after
-  each recorded group of edits and whenever audio connects, and does not use
+  each recorded group of edits and whenever audio connects, unless audio ended
+  twice in a row while it loaded that project, and does not use
   `engine.applyEdits`. Of the answer to `engine.describe` it does not use the counters.
 - Clock: the audio process publishes no clock record yet, so nobody but the test
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).

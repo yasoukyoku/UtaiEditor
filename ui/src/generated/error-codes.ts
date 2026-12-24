@@ -357,6 +357,12 @@ export const errorCodes = {
   "AUDIO_RESTARTING": {
     "params": [],
     "fluentId": "error-audio-restarting"
+  },
+  "AUDIO_LOAD_ENDED": {
+    "params": [
+      "times"
+    ],
+    "fluentId": "error-audio-load-ended"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;
