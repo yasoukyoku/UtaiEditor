@@ -195,8 +195,8 @@ the linker and to `window.rs`.
 | `report.panic` | error | The process | Those of a panic ([crash-capture.md](crash-capture.md)) |
 | `report.exiting` | info | The process | `exitCode` |
 
-The process also writes `crash.capture`, `crash.channelFailed`, `crash.panicDump` and `link.stats`. A guardian that could
-not open its log has none, so there only the window or stderr tells what happened.
+The process also writes `crash.capture`, `crash.channelFailed`, `crash.panicDump`, `shutdown.level` and `link.stats`. A
+guardian that could not open its log has none, so there only the window or stderr tells what happened.
 
 ## Tests
 

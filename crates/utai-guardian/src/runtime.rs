@@ -30,7 +30,9 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime},
 };
-use utai_crash::{AfterPanic, DUMP_WAIT_MS, PanicEvent, SOCKET_VARIABLE, StartReport};
+use utai_crash::{
+    AfterPanic, DUMP_WAIT_MS, PanicEvent, SOCKET_VARIABLE, StartReport, shutdown::ShutdownLevel,
+};
 use utai_errors::ErrorCode;
 use utai_ipc::SendWait;
 use utai_log::{Level, Logger};
@@ -460,6 +462,12 @@ fn log_capture(shared: &Shared, capture: &StartReport) {
         None,
     );
 }
+/// For the guardian and for its report process.
+pub fn log_shutdown_level(log: &Logger, shutdown: ShutdownLevel) {
+    let level = shutdown.os_error.map_or(Level::Info, |_| Level::Warn);
+    let msg = "When Windows ends this process at a sign-out.";
+    write_log(log, level, "shutdown.level", msg, shutdown.fields(), None);
+}
 /// Deletes the logs of old runs, once, before any child starts (docs/dev/logs.md). The start goes on in every case.
 fn sweep_logs(shared: &Shared, folder: &std::path::Path) {
     let begun = Instant::now();
@@ -555,7 +563,11 @@ pub enum Failure {
     /// A child has failed.
     Child,
 }
-pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
+pub fn run(
+    options: Options,
+    capture: &StartReport,
+    shutdown: ShutdownLevel,
+) -> Result<(), Failure> {
     // First: the user waits from here on.
     let hooks = Hooks::default();
     let not_started = |error, incomplete, shared| {
@@ -581,6 +593,7 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
     report_panics(&shared);
     shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":plan,"diagnostics":shared.diag}),None);
     log_capture(&shared, capture);
+    log_shutdown_level(&shared.log, shutdown);
     sweep_logs(&shared, &logs);
     let plan = read_plan(&plan, &options.app_root)
         .map_err(|(error, incomplete)| failed(error, incomplete))?;
@@ -2192,7 +2205,7 @@ mod tests {
         let _ = fs::remove_dir_all(folder);
     }
     #[test]
-    fn a_crash_capture_that_lacks_something_is_a_warning() {
+    fn a_start_that_lacks_something_is_a_warning() {
         let (folder, _, shared) = shared(LOG_ROTATION_BYTES);
         let mut capture = StartReport {
             inherited_error_mode: 0,
@@ -2203,14 +2216,23 @@ mod tests {
         log_capture(&shared, &capture);
         capture.handler = Err("the test has none".into());
         log_capture(&shared, &capture);
+        let mut shutdown = ShutdownLevel::now();
+        log_shutdown_level(&shared.log, shutdown);
+        shutdown.os_error = Some(5);
+        log_shutdown_level(&shared.log, shutdown);
         let text = fs::read_to_string(shared.log.current_path().unwrap()).unwrap();
-        let levels: Vec<_> = text
+        let lines: Vec<_> = text
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|line| line["evt"] == "crash.capture")
-            .map(|line| line["lvl"].clone())
             .collect();
-        assert_eq!(levels, ["info", "warn"]);
+        for event in ["crash.capture", "shutdown.level"] {
+            let levels: Vec<_> = lines
+                .iter()
+                .filter(|line| line["evt"] == event)
+                .map(|line| &line["lvl"])
+                .collect();
+            assert_eq!(levels, ["info", "warn"], "{event}");
+        }
         drop(shared);
         let _ = fs::remove_dir_all(folder);
     }

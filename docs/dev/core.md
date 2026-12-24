@@ -55,9 +55,11 @@ configuration, startup or guardian-link failure exits 1; a panic logs
 `core.panic`, asks for a dump and exits 101, also when a shutdown or the loss
 of the guardian ends core's work meanwhile; `core.exiting` is then not logged.
 
-The first statement of `main` starts crash capture. Startup then reads the
-configuration, opens the rolling log, writes `core.started` and
-`crash.capture`, creates the core listener and connects to the
+The first statement of `main` starts crash capture, and the second one sets the
+level at which Windows ends core at a sign-out ([guardian.md](guardian.md)).
+Startup then reads the
+configuration, opens the rolling log, writes `core.started`,
+`crash.capture` and `shutdown.level`, creates the core listener and connects to the
 guardian. The listener therefore exists before the
 guardian sees core Ready. Core's hello reports its actual PID, process creation
 FILETIME and QPC frequency, protocol version constants, no capabilities,
@@ -857,8 +859,8 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `task.started`, `task.ended`, `core.forwardFailed`, `core.fanoutDropped`,
 `settings.changed`, `settings.setAside`, `settings.refused`, `storage.held`,
 `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
-`crash.capture`, `crash.channelFailed` and `crash.panicDump`, plus received process
-lifecycle event names.
+`crash.capture`, `crash.channelFailed`, `crash.panicDump` and `shutdown.level`, plus
+received process lifecycle event names.
 
 - `core.audioUp {epoch}`: audio has answered `engine.describe` on this link.
 - `core.audioDown {reason}`: the link ended, for this reason. A link that ended before it

@@ -24,7 +24,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use utai_crash::StartReport;
+use utai_crash::{StartReport, shutdown::ShutdownLevel};
 use utai_doc::Document;
 use utai_errors::ErrorCode;
 use utai_ipc::{
@@ -222,7 +222,8 @@ struct Core {
 }
 
 /// Runs on the process's main thread, which is the single apply point. `capture` is what the start of crash capture did.
-pub fn run(config: Config, capture: &StartReport) -> i32 {
+/// Both it and `shutdown` are only for the log.
+pub fn run(config: Config, capture: &StartReport, shutdown: ShutdownLevel) -> i32 {
     if fs::create_dir_all(&config.log_dir).is_err() {
         eprintln!("UTAI_LOG_DIR could not be created");
         return 1;
@@ -248,6 +249,8 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
         None,
     );
     crash::log_start(&log, capture);
+    let level = shutdown.os_error.map_or(Level::Info, |_| Level::Warn);
+    write_log(&log, level, "shutdown.level", shutdown.fields(), None);
     let store = journal::Files::new(config.data_root.clone());
     serve(config, log, store)
 }
@@ -527,6 +530,7 @@ pub(crate) fn write_log(
         "crash.capture" => "Core prepared for a crash.",
         "crash.channelFailed" => "Core could not connect to the dump server and runs without it.",
         "crash.panicDump" => "The request for the dump of a panic ended.",
+        "shutdown.level" => "When Windows ends core at a sign-out.",
         _ => "Core received a process lifecycle notification.",
     };
     let fields = fields.as_object().expect("log fields").clone();

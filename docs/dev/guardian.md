@@ -525,7 +525,7 @@ says so once, and it goes on without one.
 The end of the program (ADR-0002 item 3a) begins with the goodbye of a shell, its
 `session.done`, whatever the shell does after it. An end of a shell without a goodbye is
 an end like that of every other child. But while Windows signs the user out or shuts down
-(`SM_SHUTTINGDOWN`), it ends the processes in an order of its own, and the end of any
+(`SM_SHUTTINGDOWN`), it ends the processes itself, and the end of any
 child then begins the end of the program too. It also begins with an exit in
 the report window. `quit.begun` (info) says it once, with the `source`: `shell` for the
 goodbye, `sessionEnd` for the sign-out, `report` for the exit in the report window, and
@@ -562,6 +562,30 @@ engine after its 15 s; and a dump that is still being written. So does a shell t
 said goodbye, together with its web engine: after an exit in the report window while the
 interface hangs or its start is slow, both end as soon as core and audio have gone, and what
 the pages stored last can be lost. Nobody asks the user before an export is cancelled.
+
+At a sign-out, a restart and a shutdown Windows ends the processes of the user from high
+levels to low (documented at `SetProcessShutdownParameters`) and promises no order between
+those of one level. The guardian, core and audio set theirs at their start, right after
+the start of crash capture (`shutdown` of `utai-crash`):
+
+| Process | Level | Flag |
+| --- | --- | --- |
+| The shell | Our code sets none; the default is 0x280 | None |
+| The report window | 0x280, the default | None |
+| The guardian | 0x27E | `SHUTDOWN_NORETRY`: no dialog of Windows if it does not go |
+| Core, audio | 0x27D | None |
+
+So the interface is to go first, while the others are still there for its goodbye, and
+then the guardian, whose job takes core and audio along. With one level for all, Windows
+ended audio first, before any goodbye of the shell, at each of six sign-outs (measured on
+Windows 10 and 11 with both shells). Two things have not been measured yet: the order
+with the levels of the table, and whether the web engine of a shell sets a level of its
+own. A child takes over neither the level nor the flag of its parent, so a new process
+has the default until it has set its own.
+
+`shutdown.level` in the logs of the guardian, the report process, core and audio says
+what holds: `level`, `flags` and `osError`. If Windows refused the call, `osError` is its
+error and the line is a warning. The process then goes on with the default.
 
 A guardian that dies takes everything with it at once, because the job closes with it. Only
 while Windows creates a process for it, that call keeps the process of the guardian and with
@@ -670,7 +694,7 @@ clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
-`guardian.panic`, `crash.capture`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
+`guardian.panic`, `crash.capture`, `shutdown.level`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
 `proc.notRestarted`, `proc.startAgain`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,

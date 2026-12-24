@@ -112,6 +112,7 @@ Events that more than one program writes:
 | `link.stats` | `info` | Each end of a link, when the link has ended |
 | `listener.acceptFailed` | `warn` | The guardian, core and audio |
 | `<program>.started`, `.exiting`, `.failed`, `.panic` | On the program's page | Each program that has them |
+| `shutdown.level` | `info`; `warn` if Windows refused the level | The guardian, its report process, core and audio, at their start ([guardian.md](guardian.md)) |
 | `proc.started`, `proc.ended`, `proc.restarting` | `info`; in core an end with an `error` is `warn` | The guardian, and core for each one that the guardian sends it |
 
 The guardian's line of a `proc.*` event is the record; core's line of the same name is its receipt of the guardian's

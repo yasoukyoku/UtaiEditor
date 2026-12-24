@@ -61,6 +61,9 @@ without an exception, a pid or a thread list is not refused; those facts are the
 3. It connects to the guardian's dump server, whose path is in `UTAI_CRASH_SOCKET`. A process without that variable has no
    server.
 
+The crate also has `shutdown`, the call that says when Windows ends the process at a sign-out
+([guardian.md](guardian.md)). It is nothing of crash capture, and the guardian, core and audio make it right after `start`.
+
 `start` never fails. It returns a `StartReport`, whose `fields` are those of the event `crash.capture` in every process:
 `inheritedErrorMode`, `errorMode`, `handler`, `channel` and `leavesDumps`. The event is a warning when `complete` is
 false, that is, when something that was asked for is missing. `leavesDumps` says in one word whether a crash that reaches

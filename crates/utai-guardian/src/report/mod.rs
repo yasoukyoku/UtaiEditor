@@ -7,7 +7,7 @@ mod window;
 
 use crate::{
     plan::Entry,
-    runtime::{Shared, call_error, diagnostics, io_error, write_log},
+    runtime::{Shared, call_error, diagnostics, io_error, log_shutdown_level, write_log},
     server,
 };
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 use texts::Language;
-use utai_crash::{AfterPanic, DumpOutcome, PanicEvent, StartReport};
+use utai_crash::{AfterPanic, DumpOutcome, PanicEvent, StartReport, shutdown::ShutdownLevel};
 use utai_ipc::{
     Connection, ConnectionEvent, ConnectionOptions, Envelope, Event as Incoming, PeerHello, RunId,
     SendWait, envelope,
@@ -247,6 +247,7 @@ pub fn run(capture: &StartReport) -> i32 {
         None,
     );
     log_capture(&log, capture);
+    log_shutdown_level(&log, ShutdownLevel::now());
     let code = serve(&config, &log).unwrap_or_else(|error| {
         log_failure(&log, &error);
         1
