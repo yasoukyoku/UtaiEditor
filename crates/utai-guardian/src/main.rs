@@ -19,6 +19,7 @@ mod tree;
 use report::NotStarted;
 use runtime::Failure;
 use std::{ffi::OsString, io::Write, path::PathBuf};
+use utai_crash::shutdown::{self, ShutdownLevel};
 use utai_ipc::RunId;
 
 struct Options {
@@ -78,8 +79,10 @@ fn main() {
     // Before anything else: every child inherits the error mode (ADR-0027 item 1). There is no socket, because the
     // guardian is the one that writes the dumps of the others and has nobody to write its own.
     let capture = utai_crash::start(utai_crash::Start { socket: None });
+    // Not above: the report window goes with the interface.
+    let level = ShutdownLevel::set(shutdown::GUARDIAN);
     let outcome = match parse(args) {
-        Ok(options) => runtime::run(options, &capture),
+        Ok(options) => runtime::run(options, &capture, level),
         Err(reason) => {
             // For whoever gave them. There is no log yet, and the window has nothing of it for a user.
             let _ = writeln!(std::io::stderr(), "{reason}");

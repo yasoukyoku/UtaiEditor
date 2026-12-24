@@ -21,7 +21,7 @@ use utai_audio_engine::{
     config::{Config, OutputKind},
     unwind,
 };
-use utai_crash::{SOCKET_VARIABLE, Start};
+use utai_crash::{SOCKET_VARIABLE, Start, shutdown::ShutdownLevel};
 use utai_crash_format::Trigger;
 use utai_ipc::RunId;
 
@@ -68,7 +68,12 @@ fn child() {
         .name("test-worker".into())
         .spawn(panics)
         .unwrap();
-    process::exit(utai_audio_engine::run(config, &capture));
+    // As if Windows had refused the level.
+    let level = ShutdownLevel {
+        os_error: Some(5),
+        ..ShutdownLevel::now()
+    };
+    process::exit(utai_audio_engine::run(config, &capture, level));
 }
 
 /// The program of this test in the place of audio: `child` with the environment of the command. It panics after this
@@ -237,7 +242,12 @@ fn a_shutdown_waits_for_the_dump_of_a_panic() {
         wait_until(|| server.seen().requests == 1, 5);
         test.shutdown_with(3000, Duration::from_secs(4), code);
 
-        let lines = own_lines(test.log_lines());
+        let lines = test.log_lines();
+        // A level that Windows refuses is a warning, and audio goes on.
+        assert_eq!(lines[2]["evt"], "shutdown.level");
+        assert_eq!(lines[2]["lvl"], "warn");
+        assert_eq!(lines[2]["f"]["osError"], 5);
+        let lines = own_lines(lines);
         let end = [
             "audio.panic",
             "audio.panic",

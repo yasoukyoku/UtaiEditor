@@ -829,6 +829,7 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
     let order = [
         "report.started",
         "crash.capture",
+        "shutdown.level",
         "report.shown",
         "report.pressed",
         "report.pressed",
@@ -918,6 +919,12 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
     let shown = lines.iter().filter(|line| line["evt"] == "report.shown");
     let shown: Vec<_> = shown.map(|line| line["f"]["state"].clone()).collect();
     assert_eq!(shown, ["closed", "away", "closed", "ending"]);
+    // At a sign-out Windows ends the report window like the interface, and the guardian after both: a child takes over
+    // neither the level of the guardian nor its flag.
+    let level = |role| one(&events(&root, role), "shutdown.level")["f"].clone();
+    let says = |level, flags| json!({"level": level, "flags": flags, "osError": null});
+    assert_eq!(level("report"), says("0x280", 0));
+    assert_eq!(level("guardian"), says("0x27E", 1));
     remove_folder(&root);
 }
 

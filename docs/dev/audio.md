@@ -86,9 +86,11 @@ given: printable ASCII (0x20-0x7E) unchanged, every other character as a
 `\u{..}` escape. `--tap` without diagnostics says `--tap is unavailable because
 diagnostics are off`. Stdout is unused.
 
-The first statement of `main` starts crash capture. Startup then opens
-`Logger::new(log_dir, instance, "audio", run)`, writes `audio.started` and
-`crash.capture`, creates the exclusive audio pipe listener, then
+The first statement of `main` starts crash capture, and the second one sets the
+level at which Windows ends audio at a sign-out ([guardian.md](guardian.md)).
+Startup then opens
+`Logger::new(log_dir, instance, "audio", run)`, writes `audio.started`,
+`crash.capture` and `shutdown.level`, creates the exclusive audio pipe listener, then
 starts output control. A null output opens or reports its failure there; a
 device output opens nothing and logs `stream.deferred`. Only then does audio
 connect to guardian, so that startup status is logged before guardian sees Ready.
@@ -643,8 +645,8 @@ error), `export.commitUnfinished` (task id), `export.flushFailed` (path and OS
 error), `storage.held` (a file that another program held: `path`, `tries`,
 `waited_ms`, `os_error`, and in `ok` whether it came free in time),
 `storage.missing` (path and OS error of a source that is not there),
-`audio.failed` for startup/link failures, and `crash.capture`, `crash.channelFailed`,
-`audio.panic` and `crash.panicDump`. Program text and keys are ASCII English; values remain unchanged.
+`audio.failed` for startup/link failures, `shutdown.level`, and `crash.capture`,
+`crash.channelFailed`, `audio.panic` and `crash.panicDump`. Program text and keys are ASCII English; values remain unchanged.
 The real-time thread never logs.
 
 Output HRESULTs are formatted as `0x` plus eight upper-case hex digits, always

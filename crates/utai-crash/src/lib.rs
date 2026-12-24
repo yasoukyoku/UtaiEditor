@@ -5,6 +5,8 @@
 //! to the guardian's dump server. A crash then asks the server for a dump and waits for it. [`report_panics`] does the
 //! same for a panic, which [`recoverable`] can except.
 //!
+//! [`shutdown`] is the other thing that a process of ours says to Windows at its start: when to end it at a sign-out.
+//!
 //! This crate writes no log: every program has its own. [`start`] gives a report to write there, and the panic hook hands
 //! over its events.
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -22,6 +24,7 @@ mod channel;
 mod connection;
 mod handler;
 mod panics;
+pub mod shutdown;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;

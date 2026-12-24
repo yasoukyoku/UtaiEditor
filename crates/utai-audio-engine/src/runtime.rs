@@ -24,7 +24,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use utai_crash::StartReport;
+use utai_crash::{StartReport, shutdown::ShutdownLevel};
 use utai_errors::ErrorCode;
 use utai_ipc::{
     Connection, ConnectionEvent, Envelope, Event, Id, RpcError, SendError, SendWait, envelope,
@@ -125,6 +125,7 @@ pub(crate) fn write_log(
         "crash.capture" => "Audio prepared for a crash.",
         "crash.channelFailed" => "Audio could not connect to the dump server and runs without it.",
         "crash.panicDump" => "The request for the dump of a panic ended.",
+        "shutdown.level" => "When Windows ends audio at a sign-out.",
         "rt.counters" => "Real-time counters changed.",
         "tap.overflow" => "The tap ring overflowed.",
         "tap.failed" => "The tap could not write its file.",
@@ -186,8 +187,9 @@ struct Audio {
     next_export: u64,
     cleaned: bool,
 }
-/// Runs until the shutdown or a failure. `capture` is what the start of crash capture did.
-pub fn run(config: Config, capture: &StartReport) -> i32 {
+/// Runs until the shutdown or a failure. `capture` is what the start of crash capture did. Both it and `shutdown` are only
+/// for the log.
+pub fn run(config: Config, capture: &StartReport, shutdown: ShutdownLevel) -> i32 {
     if fs::create_dir_all(&config.log_dir).is_err() {
         eprintln!("UTAI_LOG_DIR could not be created");
         return 1;
@@ -213,6 +215,8 @@ pub fn run(config: Config, capture: &StartReport) -> i32 {
     };
     write_log(&log, Level::Info, "audio.started", started_fields, None);
     crash::log_start(&log, capture);
+    let level = shutdown.os_error.map_or(Level::Info, |_| Level::Warn);
+    write_log(&log, level, "shutdown.level", shutdown.fields(), None);
     unwind::install_exit_log(log.clone());
     crash::report_panics(log.clone());
     let registry = Arc::new(links::Registry::default());

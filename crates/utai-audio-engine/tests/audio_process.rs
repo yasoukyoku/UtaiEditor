@@ -238,6 +238,11 @@ fn startup_admission_reconnection_and_log() {
         .map(|s| serde_json::from_str(s).unwrap())
         .collect();
     assert_eq!(lines[0]["evt"], "audio.started");
+    // At a sign-out Windows ends audio after the guardian.
+    assert_eq!(lines[2]["evt"], "shutdown.level");
+    assert_eq!(lines[2]["lvl"], "info");
+    let level = serde_json::json!({"level": "0x27D", "flags": 0, "osError": null});
+    assert_eq!(lines[2]["f"], level);
     assert!(
         lines
             .iter()

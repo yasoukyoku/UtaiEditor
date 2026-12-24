@@ -1256,6 +1256,11 @@ fn logs_are_parseable_record_refusals_and_leave_stdout_empty() {
     test.shutdown();
     let lines = log_lines(&test.run, &test.folder.0);
     assert_eq!(lines[0]["evt"], "core.started");
+    // At a sign-out Windows ends core after the guardian.
+    assert_eq!(lines[2]["evt"], "shutdown.level");
+    assert_eq!(lines[2]["lvl"], "info");
+    let level = json!({"level": "0x27D", "flags": 0, "osError": null});
+    assert_eq!(lines[2]["f"], level);
     assert!(lines.iter().any(|l| l["evt"] == "core.sessionRefused"
         && l["code"] == "CORE_PEER_REFUSED"
         && l["f"]["role"] == "worker"));

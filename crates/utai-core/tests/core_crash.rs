@@ -18,7 +18,7 @@ use std::{
 };
 use support::{Answer, TestServer, socket_path};
 use utai_core::config::Config;
-use utai_crash::{SOCKET_VARIABLE, Start};
+use utai_crash::{SOCKET_VARIABLE, Start, shutdown::ShutdownLevel};
 use utai_crash_format::Trigger;
 use utai_ipc::RunId;
 
@@ -53,7 +53,12 @@ fn child() {
         .name("test-worker".into())
         .spawn(panics)
         .unwrap();
-    process::exit(utai_core::run(config, &capture));
+    // As if Windows had refused the level.
+    let level = ShutdownLevel {
+        os_error: Some(5),
+        ..ShutdownLevel::now()
+    };
+    process::exit(utai_core::run(config, &capture, level));
 }
 
 /// The program of this test in the place of core: `child` with the environment of the command. It panics after this event.
@@ -143,7 +148,7 @@ fn a_panic_is_logged_then_dumped_and_ends_core() {
     let server = TestServer::start_at(socket_path(sockets()), &folder.0, &[Answer::Dump]);
     let run = RunId::generate().unwrap();
     // It has no guardian and looks for one for some seconds.
-    let mut command = panicking(&core_command(&run, &folder.0, false), "crash.capture");
+    let mut command = panicking(&core_command(&run, &folder.0, false), "shutdown.level");
     command.env(SOCKET_VARIABLE, &server.path);
     let ended = children::run(command);
     assert_eq!(ended.code(), 101, "{}", ended.errors);
@@ -155,19 +160,20 @@ fn a_panic_is_logged_then_dumped_and_ends_core() {
         [
             "core.started",
             "crash.capture",
+            "shutdown.level",
             "core.panic",
             "crash.panicDump"
         ]
     );
-    let panicked = &lines[2];
+    let panicked = &lines[3];
     assert_eq!(panicked["lvl"], "error");
     assert_eq!(panicked["f"]["message"], LOGGED_TEXT);
     let location = panicked["f"]["location"].as_str().unwrap();
     assert!(location.contains("core_crash.rs"), "{location}");
     assert_eq!(panicked["f"]["thread"], "test-worker");
     assert_eq!(panicked["f"]["dump"], "asked");
-    assert_eq!(lines[3]["lvl"], "info");
-    assert_eq!(lines[3]["f"]["outcome"], "acknowledged");
+    assert_eq!(lines[4]["lvl"], "info");
+    assert_eq!(lines[4]["f"]["outcome"], "acknowledged");
 
     let seen = server.seen();
     let [(announcement, text)] = &seen.announced[..] else {
@@ -193,6 +199,10 @@ fn a_shutdown_during_the_dump_of_a_panic_does_not_hide_it() {
     test.shutdown_with(101);
 
     let mut lines = log_lines(&test.run, &test.folder.0);
+    // A level that Windows refuses is a warning, and core goes on.
+    assert_eq!(lines[2]["evt"], "shutdown.level");
+    assert_eq!(lines[2]["lvl"], "warn");
+    assert_eq!(lines[2]["f"]["osError"], 5);
     let end = [
         "core.panic",
         "core.shutdown",
