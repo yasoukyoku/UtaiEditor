@@ -17,7 +17,7 @@ INTERNAL_ERROR = -32603
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 PROTOCOL_MAJOR = 0
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-PROTOCOL_MINOR = 19
+PROTOCOL_MINOR = 20
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HANDSHAKE_TIMEOUT_MS = 5000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -30,7 +30,7 @@ RESTART_MAX = 3
 RESTART_WINDOW_SEC = 300
 # Candidate: An instance stays off after this many starts in a row that failed or ended before it was ready, however long they took. Settled by supervision and recovery experiments.
 NEVER_READY_STARTS = 4
-# Candidate: How long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments.
+# Candidate: How long playback goes on without core, and how long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments.
 CORE_AWAY_MS = 5000
 # Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 HEARTBEAT_INTERVAL_MS = 1000

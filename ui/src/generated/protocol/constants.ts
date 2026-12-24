@@ -17,7 +17,7 @@ export const INTERNAL_ERROR = -32603;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const PROTOCOL_MAJOR = 0;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
-export const PROTOCOL_MINOR = 19;
+export const PROTOCOL_MINOR = 20;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const HANDSHAKE_TIMEOUT_MS = 5000;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
@@ -30,7 +30,7 @@ export const RESTART_MAX = 3;
 export const RESTART_WINDOW_SEC = 300;
 // Candidate: An instance stays off after this many starts in a row that failed or ended before it was ready, however long they took. Settled by supervision and recovery experiments.
 export const NEVER_READY_STARTS = 4;
-// Candidate: How long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments.
+// Candidate: How long playback goes on without core, and how long a request for the transport waits while core is away or is starting. Settled by supervision and recovery experiments.
 export const CORE_AWAY_MS = 5000;
 // Candidate: Settled by the corresponding shell, supervision, audio and traffic measurements.
 export const HEARTBEAT_INTERVAL_MS = 1000;

@@ -1,6 +1,6 @@
-# Protocol contract 0.19
+# Protocol contract 0.20
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 19.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 20.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -87,7 +87,9 @@ type, offset and bytes, with an optional scalar const. Supported storage types
 are ascii4, u8, u16, u32, i32, i64, f32 and f64. Offsets must be contiguous,
 storage sizes must match, totals must equal recordBytes and every eight-byte
 field must be eight-byte aligned. Named states, flags (bit positions) and hold
-reasons are integer maps. The supported CRC is CRC-32/IEEE, reflected polynomial
+reasons are integer maps. A record in the state `held` names its hold reason: each one but
+`none` stands for the error code of the same name, which `hold.error` of
+`transport.stateChanged` has with its parameters. The supported CRC is CRC-32/IEEE, reflected polynomial
 0xedb88320, initial and final XOR 0xffffffff. End-exclusive ranges are [0,8) and
 [12,120), excluding the two sequence fields and checksum. Sentinel positions and
 values are validated. General binary layouts are not implemented by this revision.
@@ -509,7 +511,9 @@ Core restart replays the recorded commands, describes audio and reconciles trans
 and exports ([core.md](core.md#taking-audio-over)). `engine.describe` lists each export
 that runs, and how the last ones ended, as an `ExportState`: the `export.run` that began
 it, the frames that it has, and the `export.finished` that ended it. So a new core can go
-on with an export, or tell its end, without having begun it. A request for transport or
+on with an export, or tell its end, without having begun it. While no core is there, playback
+goes on for `coreAwayMs` and is then held with `AUDIO_CORE_AWAY`; exports go on
+([audio.md](audio.md#sessions-and-shutdown)). A request for transport or
 an export that comes before core has audio waits at most `coreAwayMs` from the start of
 core; the shells keep a request for a core that is away no longer either. The answer to
 `doc.apply` follows the flush of the journal; a command that cannot be recorded is not
@@ -829,9 +833,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   for audio.
 - Restart: the guardian starts core again only under
   `restart: onFailure`, which the plans of the application do not set. The next
-  core has the document of the journal and takes over the state of audio, but audio
-  stops its transport and its exports when the link to core ends. `clientSeq` is only
-  logged.
+  core has the document of the journal and takes over the state of audio. `clientSeq` is
+  only logged.
 - Snapshots: of the document, `doc.getSnapshot` carries the revision and the tracks'
   ids and names only, which is all the candidate `DocSnapshot` type holds, so a rebuilt
   window cannot refetch track kinds, clips, mix settings, the format, the tempo
@@ -874,6 +877,7 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   Core checks no heartbeat deadline of its sessions. The guardian
   sends core, audio and its report process `session.shutdown`, always with the reason
   `userQuit`, when the end of the program begins (docs/dev/guardian.md, "The end of the program"),
+  audio its own because its process lives on without core ([audio.md](audio.md#sessions-and-shutdown)),
   and no `app.prepareQuit` before it. It logs `shell.pinCheck`,
   `shell.refused` and `shell.rendererGone`, and the report window shows the error of
   `shell.refused`. Nobody sends `shell.uiAudioEmitted`.

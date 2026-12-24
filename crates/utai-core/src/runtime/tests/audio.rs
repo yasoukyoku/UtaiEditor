@@ -676,27 +676,42 @@ fn windows_that_cancel_an_export_share_one_request_and_can_ask_again_after_a_los
         let asked = core.asked_of_audio();
         asked.iter().filter(|asked| *asked == "cancel").count()
     };
-    until(|| cancels() > 0);
+    // Audio takes one request after the other. So with this answer it has passed over the cancel for good.
+    let stop = ask(&client, TransportOp::Stop);
+    taken(&mut client, &stop);
 
-    let runs = json!([{"run":run,"renderedFrames":7}]);
-    let tells = |options: &mut Options| {
-        options.unanswered.clear();
-        options.describe = told(3, TransportState::Stopped, runs);
-    };
-    core.audio.set_options(tells).unwrap();
+    let answers = |options: &mut Options| options.unanswered.clear();
+    core.audio.set_options(answers).unwrap();
     core.audio.end_connection();
     assert_eq!(refusal(&mut client, &first), gone());
     assert_eq!(refusal(&mut other, &second), gone());
     assert_eq!(cancels(), 1);
     while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
-    // This time it is too late: the file gets its name.
+    // The export went on without the link.
     let again = cancel(&client, task);
-    assert!(!is_accepted(&mut client, &again));
+    assert!(is_accepted(&mut client, &again));
     assert_eq!(cancels(), 2);
-    assert_eq!(state_of(&mut client, task), TaskState::Running);
-    core.audio.notify::<ExportFinishedMethod>(&completed(task));
-    assert_eq!(client.terminal(task).state, TaskState::Completed);
+    assert_eq!(client.terminal(task).state, TaskState::Cancelled);
     core.end();
+}
+
+#[test]
+fn a_core_that_is_asked_to_end_ends_the_sound_and_the_exports_too() {
+    let (mut core, mut client) = Running::with(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    let slow = |options: &mut Options| {
+        options.export_steps = 1000;
+        options.export_interval = Duration::from_secs(1);
+    };
+    core.audio.set_options(slow).unwrap();
+    let play = ask(&client, TransportOp::Play);
+    taken(&mut client, &play);
+    let export = core.export(&client);
+    client.result::<ExportStartMethod>(&export, 5).unwrap();
+    send_shutdown(&core.guardian.connection, 3000);
+    core.ended();
+    core.asks(&[
+        "describe", "load 1", "load 2", "load 3", "Play 1", "export 3", "Stop 2", "cancel",
+    ]);
 }
 
 #[test]

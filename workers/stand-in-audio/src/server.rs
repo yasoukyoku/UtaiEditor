@@ -257,6 +257,11 @@ pub fn start(run: RunId, options: Options) -> Result<Handle, ErrorObject> {
                 connection.close(Duration::from_secs(1));
                 *serving.current.lock().unwrap() = None;
             }
+            // Only `stop` ends the exports that still run.
+            let workers = std::mem::take(&mut state.exports.lock().unwrap().workers);
+            for worker in workers {
+                let _ = worker.join();
+            }
         })
         .map_err(|e| {
             utai_ipc::connection_failed(
@@ -333,12 +338,12 @@ impl State {
             exports: Arc::default(),
         }
     }
-    fn describe(&self) -> EngineDescription {
+    fn describe(&self, exports: Vec<ExportState>) -> EngineDescription {
         EngineDescription {
             epoch: self.transport.epoch,
             loaded_revision: self.loaded.as_ref().map_or(0, |p| p.revision),
             transport: self.transport.clone(),
-            exports: self.exports.lock().unwrap().list(),
+            exports,
             counters: Counters {
                 underruns: 0,
                 starvation: 0,
@@ -432,6 +437,7 @@ struct Exports {
     running: BTreeMap<String, ExportEntry>,
     /// The oldest first.
     ended: Vec<ExportState>,
+    workers: Vec<JoinHandle<()>>,
 }
 impl Exports {
     fn list(&self) -> Vec<ExportState> {
@@ -454,10 +460,10 @@ impl Cancel {
         *self.cancelled.lock().unwrap() = true;
         self.changed.notify_all();
     }
-    fn pause(&self, interval: Duration, live: &AtomicBool) -> bool {
+    fn pause(&self, interval: Duration, stopped: &AtomicBool) -> bool {
         let until = Instant::now() + interval;
         let mut cancelled = self.cancelled.lock().unwrap();
-        while !*cancelled && live.load(Ordering::Acquire) {
+        while !*cancelled && !stopped.load(Ordering::Acquire) {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
@@ -481,7 +487,6 @@ fn answer_loop(
 ) -> State {
     let epoch = state.transport.epoch;
     let exports = state.exports.clone();
-    let mut workers: Vec<JoinHandle<()>> = vec![];
     let mut held: VecDeque<(u64, Id, TransportCommand, bool)> = VecDeque::new();
     while live.load(Ordering::Acquire) {
         let options = shared.options.lock().unwrap().clone();
@@ -538,7 +543,9 @@ fn answer_loop(
                 );
             }
             ENGINE_DESCRIBE => {
-                let description = options.describe.unwrap_or_else(|| state.describe());
+                let exports = exports.lock().unwrap();
+                let own = || state.describe(exports.list());
+                let description = options.describe.unwrap_or_else(own);
                 let _ = sender.send_response::<EngineDescribeMethod>(id, &description, wait());
             }
             TRANSPORT_COMMAND => {
@@ -579,10 +586,11 @@ fn answer_loop(
                         },
                     };
                     let task = run.task_id.clone();
-                    exports.lock().unwrap().running.insert(task, entry);
-                    let (sending, active, known) = (sender.clone(), live.clone(), exports.clone());
-                    workers.push(thread::spawn(move || {
-                        export(&sending, &run, &options, &cancel, &active, &known);
+                    let (working, known) = (shared.clone(), exports.clone());
+                    let mut exports = exports.lock().unwrap();
+                    exports.running.insert(task, entry);
+                    exports.workers.push(thread::spawn(move || {
+                        export(&working, &run, &options, &cancel, &known);
                     }));
                 }
             }
@@ -613,32 +621,16 @@ fn answer_loop(
                 }
             }
         }
-        let mut index = 0;
-        while index < workers.len() {
-            if workers[index].is_finished() {
-                let _ = workers.swap_remove(index).join();
-            } else {
-                index += 1;
-            }
-        }
     }
-    // Without a core the real audio process stops, too.
-    for control in exports.lock().unwrap().running.values() {
-        control.cancel.stop();
-    }
-    for worker in workers {
-        let _ = worker.join();
-    }
-    state.transport.state = TransportState::Stopped;
     state
 }
 
+/// Goes on when the connection ends, as in the real audio process.
 fn export(
-    sender: &Sender,
+    shared: &Shared,
     run: &ExportRun,
     options: &Options,
     cancel: &Cancel,
-    live: &AtomicBool,
     exports: &Mutex<Exports>,
 ) {
     let mut outcome = Outcome::Completed;
@@ -650,7 +642,7 @@ fn export(
             .saturating_sub(run.range_frames.start_frame)
             .max(0) as u64;
         for step in 1..=options.export_steps {
-            if cancel.pause(options.export_interval, live) {
+            if cancel.pause(options.export_interval, &shared.stopped) {
                 outcome = Outcome::Cancelled;
                 return Ok(());
             }
@@ -663,7 +655,7 @@ fn export(
             if let Some(entry) = exports.lock().unwrap().running.get_mut(&run.task_id) {
                 entry.state.rendered_frames = progress.rendered_frames;
             }
-            let _ = sender.send_notification::<ExportProgressMethod>(&progress, wait());
+            tell::<ExportProgressMethod>(shared, &progress);
             if options.fail_exports {
                 outcome = Outcome::Failed;
                 return Ok(());
@@ -675,7 +667,7 @@ fn export(
         }
         let cancelled = *cancel.cancelled.lock().unwrap();
         drop(entries);
-        if cancelled || !live.load(Ordering::Acquire) || !sender.can_send() {
+        if cancelled || shared.stopped.load(Ordering::Acquire) {
             outcome = Outcome::Cancelled;
             return Ok(());
         }
@@ -714,15 +706,20 @@ fn export(
         outcome,
         error,
     };
-    {
-        let mut exports = exports.lock().unwrap();
-        if let Some(mut entry) = exports.running.remove(&run.task_id) {
-            entry.state.finished = Some(finished.clone());
-            exports.ended.push(entry.state);
-        }
+    // Under the same lock as the answer to `engine.describe`, so that an answer that says less never comes after this.
+    let mut exports = exports.lock().unwrap();
+    tell::<ExportFinishedMethod>(shared, &finished);
+    if let Some(mut entry) = exports.running.remove(&run.task_id) {
+        entry.state.finished = Some(finished);
+        exports.ended.push(entry.state);
     }
-    if live.load(Ordering::Acquire) {
-        let _ = sender.send_notification::<ExportFinishedMethod>(&finished, wait());
+}
+
+/// Tells the core that is there now. It need not be the one that asked for the export.
+fn tell<M: Method>(shared: &Shared, params: &M::Params) {
+    let connection = shared.current.lock().unwrap().clone();
+    if let Some(connection) = connection {
+        let _ = connection.sender().send_notification::<M>(params, wait());
     }
 }
 

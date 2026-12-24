@@ -123,6 +123,8 @@ export const FLAGS_LOOP_ENABLED = 0;
 export const FLAGS_DEVICE_LOST = 1;
 export const FLAGS_PUBLISHER_PAUSED = 2;
 export const HOLD_REASONS_NONE = 0;
+export const HOLD_REASONS_AUDIO_OUTPUT_LOST = 1;
+export const HOLD_REASONS_AUDIO_CORE_AWAY = 2;
 export interface ClockRecord {
   // Candidate: Settled by shared-buffer and binary-message shell measurements.
 seqBegin: number;

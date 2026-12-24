@@ -89,6 +89,8 @@ External facts (2026-12):
 
 8a. A command is committed when it is recorded as ADR-0007 item 10a says. Core confirms it to the interface, and tells the other windows and the audio process, only after that. (settled on 2026-12-23)
 
+8b. When core dies, playback and running exports go on in the audio process. If no core is connected for 5 seconds, playback is held at its position with an error code; it does not resume by itself. A new core asks the audio process for its state, takes over transport and exports, and sends the project of the replayed document. (settled on 2026-12-24)
+
 ## Consequences
 
 Easier:
@@ -131,7 +133,7 @@ Risks and how we watch them:
 - What the prototype gate expects when the guardian itself is killed. By design every child then ends, so "the UI does not vanish" cannot hold for that case.
 - The macOS equivalent of a kill-on-close job without breakaway. Research names process groups and parent-death watches.
 - Whether update download and verification run in a helper process that the guardian starts, and how the launcher itself is updated, are open in ADR-0018.
-- What happens to playback and to a running export when core dies. Item 8 states the core case for the document only (journal replay). An export is a task that core owns (item 3) and the audio process runs; whether it continues, is taken over by the restarted core, or ends as failed or lost is not stated (the difference between failed and lost is open in ADR-0003). Whether the UI can still control playback and audition while core restarts depends on ADR-0003's open question on a direct UI-to-audio path.
+- Whether the UI can still control playback and audition while core restarts. This depends on ADR-0003's open question on a direct UI-to-audio path.
 - The quit sequence (item 3a): what core flushes, what a quit does while an export runs, and how the workers are ended.
 - Whether a UI start that the shell refuses because its pin check failed (ADR-0015 item 8) is final, so that the guardian does not start the UI again under item 3. Related: ADR-0018 item 15 rolls back automatically when a new version fails its start-up self-check (whether the pin check is part of that self-check is not stated), and the crash budget that would end a restart loop is open in ADR-0013; ADR-0028 owns how such an exit is classified.
 - How the Stop that the guardian's native report window offers (item 3) reaches the audio process while the UI is gone: the guardian sends it to audio directly, or passes it through core. No ADR names the path. The prototype phase builds both and compares them, for example by the time from pressing Stop to silence in a loopback capture.

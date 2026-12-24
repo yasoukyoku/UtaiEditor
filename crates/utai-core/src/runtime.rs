@@ -1529,13 +1529,7 @@ impl Core {
             }
             match step {
                 Step::Stop => {
-                    self.transport_seq += 1;
-                    let stop = TransportCommand {
-                        seq: self.transport_seq,
-                        op: TransportOp::Stop,
-                        frame: None,
-                        r#loop: None,
-                    };
+                    let stop = self.next_stop();
                     self.demand::<TransportCommandMethod>(&stop, PendingKind::Clear);
                 }
                 Step::Empty => {
@@ -1558,6 +1552,15 @@ impl Core {
                 error: None,
                 ..self.engine.clone()
             });
+        }
+    }
+    fn next_stop(&mut self) -> TransportCommand {
+        self.transport_seq += 1;
+        TransportCommand {
+            seq: self.transport_seq,
+            op: TransportOp::Stop,
+            frame: None,
+            r#loop: None,
         }
     }
     /// Sends the project to audio. Returns why it could not be sent.
@@ -1996,6 +1999,11 @@ impl Core {
         }
     }
     fn shutdown(&mut self, deadline: Instant) {
+        if self.described {
+            // Audio lives on without core. A quit must not be heard for as long as it waits for the next one.
+            let stop = self.next_stop();
+            let _ = self.send_audio::<TransportCommandMethod>(&stop, PendingKind::Clear);
+        }
         if let Some(audio) = self.audio.take() {
             let sender = audio.sender();
             for task_id in self.exports.keys().cloned() {

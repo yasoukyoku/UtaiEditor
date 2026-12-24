@@ -123,6 +123,8 @@ pub const FLAGS_LOOP_ENABLED: u16 = 0;
 pub const FLAGS_DEVICE_LOST: u16 = 1;
 pub const FLAGS_PUBLISHER_PAUSED: u16 = 2;
 pub const HOLD_REASONS_NONE: u16 = 0;
+pub const HOLD_REASONS_AUDIO_OUTPUT_LOST: u16 = 1;
+pub const HOLD_REASONS_AUDIO_CORE_AWAY: u16 = 2;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClockRecord {
     /// Candidate: Settled by shared-buffer and binary-message shell measurements.

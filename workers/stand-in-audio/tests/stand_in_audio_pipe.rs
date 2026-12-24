@@ -425,8 +425,9 @@ fn held_answers_do_not_change_transport_until_released() {
 fn the_next_core_hears_of_the_state_and_of_the_exports_of_the_one_before() {
     let mut test = Test::new(Options::default());
     test.load(1);
-    let seek = serde_json::json!({"seq":5,"op":"seek","frame":77});
-    let seek: TransportCommand = serde_json::from_value(seek).unwrap();
+    let command = |command| serde_json::from_value::<TransportCommand>(command).unwrap();
+    let seek = command(serde_json::json!({"seq":5,"op":"seek","frame":77}));
+    test.call::<TransportCommandMethod>(&command(serde_json::json!({"seq":4,"op":"play"})));
     test.call::<TransportCommandMethod>(&seek);
     let done = test.export("done");
     assert!(test.call::<ExportRunMethod>(&done).accepted);
@@ -434,13 +435,13 @@ fn the_next_core_hears_of_the_state_and_of_the_exports_of_the_one_before() {
     test.notices.clear();
     let slow = |options: &mut Options| options.export_steps = 1000;
     test.server.set_options(slow).unwrap();
-    let cut = test.export("cut");
-    assert!(test.call::<ExportRunMethod>(&cut).accepted);
+    let runs = test.export("runs");
+    assert!(test.call::<ExportRunMethod>(&runs).accepted);
     let progress = test.notice::<ExportProgressMethod>();
     let described = test.call::<EngineDescribeMethod>(&Empty {});
     assert_eq!(
         (&described.exports[0].run, &described.exports[0].finished),
-        (&cut, &None)
+        (&runs, &None)
     );
     assert!(described.exports[0].rendered_frames >= progress.rendered_frames);
 
@@ -456,18 +457,27 @@ fn the_next_core_hears_of_the_state_and_of_the_exports_of_the_one_before() {
         ),
         (1, 5, 77)
     );
+    assert_eq!(described.transport.state, TransportState::Playing);
     assert_eq!(described.exports.len(), 2);
-    let first = ExportState {
+    assert_eq!(
+        (&described.exports[0].run, &described.exports[0].finished),
+        (&runs, &None)
+    );
+    let ended = ExportState {
         run: done,
         rendered_frames: 1000,
         finished: Some(finished),
     };
-    assert_eq!(described.exports[0], first);
-    let cancelled = described.exports[1].finished.as_ref().unwrap();
-    assert_eq!(
-        (&described.exports[1].run, &cancelled.outcome),
-        (&cut, &Outcome::Cancelled)
+    assert_eq!(described.exports[1], ended);
+    assert_eq!(test.notice::<ExportProgressMethod>().task_id, "runs");
+    let task_id = "runs".into();
+    assert!(
+        test.call::<TaskCancelMethod>(&TaskCancel { task_id })
+            .accepted
     );
+    let cancelled = test.notice::<ExportFinishedMethod>();
+    assert_eq!(cancelled.outcome, Outcome::Cancelled);
+    test.notices.clear();
 
     // A test can say something else, and it can keep an answer back.
     let other = EngineDescription {
@@ -495,23 +505,39 @@ fn the_next_core_hears_of_the_state_and_of_the_exports_of_the_one_before() {
 }
 
 #[test]
-fn connection_loss_removes_a_slow_exports_temporary_file() {
-    let mut test = Test::new(Options {
-        export_steps: 50,
-        ..Default::default()
-    });
+fn exports_go_on_without_a_connection_until_the_stand_in_stops() {
+    let mut test = Test::new(Options::default());
     test.load(1);
-    let run = test.export("lost");
-    assert!(test.call::<ExportRunMethod>(&run).accepted);
-    let _ = test.notice::<ExportProgressMethod>();
-    assert!(PathBuf::from(&run.temp_path).exists());
+    let unheard = test.export("unheard");
+    assert!(test.call::<ExportRunMethod>(&unheard).accepted);
     test.server.end_connection();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while PathBuf::from(&run.temp_path).exists() {
-        assert!(Instant::now() < deadline, "temporary file cleanup deadline");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !PathBuf::from(&unheard.output_path).exists() {
+        assert!(Instant::now() < deadline, "export deadline");
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(!PathBuf::from(&run.output_path).exists());
+
+    test.connection = connect(&test.run);
+    test.notices.clear();
+    // The file is there a moment before its end is known.
+    let ended = loop {
+        let mut exports = test.call::<EngineDescribeMethod>(&Empty {}).exports;
+        assert!(Instant::now() < deadline, "export deadline");
+        if let Some(finished) = exports.remove(0).finished {
+            break finished;
+        }
+    };
+    assert_eq!(ended.outcome, Outcome::Completed);
+
+    let slow = |options: &mut Options| options.export_steps = 1000;
+    test.server.set_options(slow).unwrap();
+    let cut = test.export("cut");
+    assert!(test.call::<ExportRunMethod>(&cut).accepted);
+    while test.notice::<ExportProgressMethod>().task_id != "cut" {}
+    assert!(PathBuf::from(&cut.temp_path).exists());
+    test.server.stop();
+    assert!(!PathBuf::from(&cut.temp_path).exists());
+    assert!(!PathBuf::from(&cut.output_path).exists());
 }
 
 #[test]

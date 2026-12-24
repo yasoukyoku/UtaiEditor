@@ -4,6 +4,7 @@
 compile_error!(
     "The leak-samples control deliberately sends audio over IPC and must never be built for release."
 );
+mod away;
 pub mod config;
 mod control;
 pub mod convert;

@@ -8,6 +8,11 @@ use support::*;
 use utai_ipc::{ConnectionEvent, Envelope, Event};
 use utai_protocol::{methods::*, types::*};
 
+fn transport(client: &mut Client) -> TransportChanged {
+    let described = client.call::<EngineDescribeMethod>(&Empty {});
+    described.unwrap().transport
+}
+
 #[cfg(feature = "diag")]
 #[test]
 fn a_missing_tap_folder_reports_create_once_and_play_still_runs() {
@@ -852,47 +857,74 @@ fn an_export_renders_the_revision_that_it_names_or_fails_with_the_reason() {
     assert_eq!(named, [1, 2, 3, 1, 3, 1, 4, 1]);
 }
 #[test]
-fn core_loss_cancels_export_and_preserves_project_and_position() {
+fn playback_goes_on_without_core_until_it_is_held() {
+    use utai_ipc::pipe::{self, PipeName, PipeSuffix};
     let f = Fixture::new(false, "null", false);
     let mut c = f.client();
-    let p = mix_project(&f);
-    c.call::<EngineLoadProjectMethod>(&p).unwrap();
-    c.call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    c.call::<TransportCommandMethod>(&command(7, TransportOp::Play, None, None))
         .unwrap();
-    let mut observed = 0;
-    wait_until(
-        || {
-            observed = c
-                .call::<EngineDescribeMethod>(&Empty {})
-                .unwrap()
-                .transport
-                .frame;
-            observed > 0
-        },
-        2,
-    );
-    let run = f.export("interrupted", 300_000_000, SampleFormat::Int, 16);
-    assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
-    wait_until(
-        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
-        3,
-    );
+    wait_until(|| transport(&mut c).frame > 0, 2);
+    let first = transport(&mut c);
     drop(c);
     let mut c = f.reconnect();
-    let description = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
-    assert_eq!(description.transport.state, TransportState::Stopped);
-    assert!(description.transport.frame >= observed);
-    assert!(!std::path::Path::new(&run.temp_path).exists());
-    assert!(!std::path::Path::new(&run.output_path).exists());
+    let next = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+    assert_eq!(next.loaded_revision, 1);
+    let next = next.transport;
+    assert_eq!((next.seq, &next.state), (7, &TransportState::Playing));
+    assert!(next.epoch == first.epoch && next.frame >= first.frame);
+    wait_until(|| transport(&mut c).frame > next.frame, 2);
+    let long = f.export("long", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&long).unwrap().accepted);
+    drop(c);
+
+    // Neither a connection that says nothing nor one that audio refuses is a core.
+    let name = PipeName::new(&f.run, PipeSuffix::Audio);
+    let until = Instant::now() + Duration::from_secs(5);
+    let silent = pipe::connect(&name, "core", Some("audio"), Some(until)).unwrap();
+    assert!(Client::connect(&f.run, "shell", None).is_err());
+    let away = || {
+        let mut lines = f.log_lines();
+        lines.retain(|line| line["evt"] == "audio.coreAway");
+        lines
+    };
+    wait_until(|| !away().is_empty(), 15);
+    drop(silent);
+    let mut c = f.reconnect();
+    let described = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+    // Only playback is held. The export goes on.
+    let [export] = &described.exports[..] else {
+        panic!("{:?}", described.exports)
+    };
+    assert_eq!((&export.run, &export.finished), (&long, &None));
+    c.find(5, |event| {
+        matches!(event, Envelope::Notification { method, params } if method == "export.progress"
+            && params["renderedFrames"].as_u64() > Some(export.rendered_frames))
+    });
+    let held = described.transport;
+    assert_eq!((held.seq, &held.state), (7, &TransportState::Held));
+    assert!(held.frame > next.frame);
+    let error = held.hold.clone().expect("why it is held").error;
+    assert_eq!(error.code, "AUDIO_CORE_AWAY");
     assert_eq!(
-        run_export(
-            &mut c,
-            &f.export("reconnected", 96000, SampleFormat::Float, 32)
-        )
-        .outcome,
-        Outcome::Completed
+        serde_json::json!(error.params),
+        serde_json::json!({"seconds":5})
     );
+
+    // The next core changes nothing. Only a Play goes on, from there.
+    assert_eq!(transport(&mut c), held);
+    c.assert_no_notice("transport.stateChanged");
+    c.call::<TransportCommandMethod>(&command(8, TransportOp::Play, None, None))
+        .unwrap();
+    let playing = c.notice::<TransportStateChangedMethod>(2);
+    assert_eq!(playing.state, TransportState::Playing);
+    assert_eq!((playing.frame, playing.hold), (held.frame, None));
+    wait_until(|| transport(&mut c).frame > held.frame, 2);
     f.shutdown();
+    let away = away();
+    assert_eq!(away.len(), 1);
+    assert_eq!(away[0]["code"], "AUDIO_CORE_AWAY");
+    assert_eq!(away[0]["f"], serde_json::json!({"frame":held.frame}));
 }
 #[test]
 fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core() {
@@ -935,15 +967,43 @@ fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core
     assert!(running[0].1 >= rendered && running[0].1 < 300_000_000);
     assert_eq!(running[1..], ended);
 
-    // It ends when nobody is there to hear of it.
+    // This one ends when nobody is there to hear of it.
+    let frames = 6_000_000;
+    let unheard = f.export("unheard", i64::from(frames), SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&unheard).unwrap().accepted);
     drop(c);
+    let line = |event: &str, task: Option<&str>| {
+        let lines = f.log_lines();
+        lines
+            .iter()
+            .position(|line| line["evt"] == event && line["f"]["taskId"].as_str() == task)
+    };
+    wait_until(|| line("export.ended", Some("unheard")).is_some(), 30);
+    assert!(line("audio.sessionEnded", None) < line("export.ended", Some("unheard")));
+    let bytes = fs::read(&unheard.output_path).unwrap();
+    assert_wav_header(&bytes, 1, 16, 48000, frames);
+    let end = ExportFinished {
+        task_id: "unheard".into(),
+        outcome: Outcome::Completed,
+        error: None,
+    };
+    ended.push((unheard, u64::from(frames), Some(end)));
+
+    // The other one still runs. The next core hears of its progress and can cancel it.
     let mut c = f.reconnect();
     let last = states(&mut c);
-    assert_eq!(last[..2], ended);
-    assert_eq!((last.len(), &last[2].0), (3, &long));
-    let finished = last[2].2.as_ref().expect("the end of the long export");
-    assert_eq!(finished.outcome, Outcome::Cancelled);
+    assert_eq!((&last[0].0, &last[0].2), (&long, &None));
+    assert!(last[0].1 > running[0].1);
+    assert_eq!(last[1..], ended);
+    c.find(5, |event| {
+        matches!(event, Envelope::Notification { method, params } if method == "export.progress"
+            && params["taskId"] == "long" && params["renderedFrames"].as_u64() > Some(last[0].1))
+    });
     c.assert_no_notice("export.finished");
+    let task_id = long.task_id.clone();
+    let cancelled = c.call::<TaskCancelMethod>(&TaskCancel { task_id }).unwrap();
+    assert!(cancelled.accepted);
+    assert_eq!(finished(&mut c, "long").outcome, Outcome::Cancelled);
     f.shutdown();
 }
 #[test]
@@ -1430,19 +1490,57 @@ fn shutdown_finishes_the_tap_before_it_waits_for_a_committing_export() {
     }
     panic!("the tap was finished only after the wait for the committing export");
 }
+/// Each core that takes over sends the same project once more. Nobody hears that, nor that a core has ended.
 #[cfg(feature = "diag")]
 #[test]
-fn core_disconnect_finishes_the_tap_and_keeps_the_process() {
+fn playback_through_loads_and_ends_of_sessions_is_the_export_to_the_bit() {
     let f = Fixture::new(true, "null", true);
     let mut c = f.client();
-    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    // Much longer than what is played here.
+    let frames = 960_000;
+    let format = utai_audio_wav::SampleFormat::Float32;
+    let (source, _) = f.source("long.wav", format, 2, 48000, frames);
+    let mut p = project(&source, frames as i64);
+    p.graph.tracks[0].gain_db = -6.0;
+    p.graph.tracks[0].pan = -0.5;
+    c.call::<EngineLoadProjectMethod>(&p).unwrap();
+    let export = f.export("reference", frames as i64, SampleFormat::Float, 32);
+    assert_eq!(run_export(&mut c, &export).outcome, Outcome::Completed);
     let tap = record_into_tap(&f, &mut c);
-    // No stop, pause or shutdown: the end of the core session has to finish the recording.
+    for _ in 0..3 {
+        drop(c);
+        c = f.reconnect();
+        let loaded_at = transport(&mut c).frame;
+        c.call::<EngineLoadProjectMethod>(&p).unwrap();
+        wait_until(|| transport(&mut c).frame >= loaded_at + 9600, 5);
+    }
+    // The recording has no gaps in it, even if playback had some. Whatever begins the output anew at the same
+    // position drops the blocks that were ready, and audio counts them.
+    let counted = || {
+        let mut lines = f.log_lines();
+        lines.retain(|line| line["evt"] == "rt.counters");
+        lines
+    };
+    let before = counted().len();
+    wait_until(|| counted().len() > before, 15);
+    assert_eq!(counted()[before]["f"]["staleBlocksDropped"], 0);
+    // No stop, pause or shutdown: the hold has to finish the recording.
     drop(c);
-    wait_until(|| tap_is_finished(&tap), 5);
-    assert!(f.audio.0.lock().unwrap().try_wait().unwrap().is_none());
-    let decoded = utai_audio_decode::decode_file(&tap).unwrap();
-    assert!(decoded.frames >= 4800);
+    wait_until(|| tap_is_finished(&tap), 15);
+    // That audio calls it held does not say that it is silent. So it must write nothing between two counts, 10 s apart.
+    let held = counted().len();
+    wait_until(|| counted().len() >= held + 2, 25);
+    let written = |line: usize| counted()[line]["f"]["blocksWritten"].clone();
+    assert_eq!(written(held), written(held + 1));
+    let played = utai_audio_decode::decode_file(&tap).unwrap().samples;
+    let expected = utai_audio_decode::decode_file(&export.output_path)
+        .unwrap()
+        .samples;
+    let shared = played.len().min(expected.len());
+    assert!(shared >= 3 * 9600 * 2);
+    assert_bits(&played[..shared], &expected[..shared]);
+    assert!(played[shared..].iter().all(|s| s.to_bits() == 0));
+    assert_eq!(transport(&mut f.reconnect()).state, TransportState::Held);
     f.shutdown();
 }
 #[test]
@@ -1450,83 +1548,70 @@ fn core_disconnect_with_pending_answers_logs_no_forward_failure() {
     // An attempt proves nothing if this test was stalled for most of a second; see below.
     assert!(
         (0..3).any(|_| closed_core_with_pending_answers_is_not_logged()),
-        "no attempt closed the second core while the dispatcher was still waiting"
+        "no attempt closed core while the dispatcher was still waiting"
     );
 }
-/// One attempt with its own audio process; false when the held file was released too late.
+/// One attempt with its own audio process; false when the held files were released too late.
 fn closed_core_with_pending_answers_is_not_logged() -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
     let f = Fixture::new(false, "null", false);
-    let mut first = f.client();
-    first
-        .call::<EngineLoadProjectMethod>(&mix_project(&f))
+    let mut core = f.client();
+    let format = utai_audio_wav::SampleFormat::Int16;
+    let (source, _) = f.source("held.wav", format, 2, 48000, 8);
+    let run = f.export("held", 8, SampleFormat::Int, 16);
+    fs::write(&run.temp_path, b"").unwrap();
+    // Nobody can read the source, and nobody can delete the temporary file.
+    let held = [(&source, 0), (&run.temp_path, 0x1 | 0x2)].map(|(path, share)| hold(path, share));
+    // How the answers of core are known to be pending when it closes:
+    // - The load waits up to one second for its source, so the export behind it has no worker yet when it is
+    //   cancelled. Then the dispatcher answers the cancel and retries removing the temporary file for up to one
+    //   second. It handles nothing else until that ends. This test relies on that removal running on the
+    //   dispatcher; if it moves elsewhere, the test needs another way to hold the dispatcher.
+    // - Core sends its other requests after the answer to the cancel and closes, and only then are the files
+    //   released.
+    // - The release comes within a second of the load (checked below), so both were still waiting then: the
+    //   dispatcher answers every request of core, and sends its notice, on a link that is already closed.
+    let begun = Instant::now();
+    core.send::<EngineLoadProjectMethod>(&project(&source, 8));
+    core.call::<ExportRunMethod>(&run).unwrap();
+    let task_id = run.task_id.clone();
+    core.call::<TaskCancelMethod>(&TaskCancel { task_id })
         .unwrap();
-    let run = f.export("held", 300_000_000, SampleFormat::Int, 16);
-    assert!(first.call::<ExportRunMethod>(&run).unwrap().accepted);
-    wait_until(
-        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
-        3,
-    );
-    // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE: the worker keeps writing, and
-    // nothing can delete the file while this handle is open.
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0x1 | 0x2)
-        .open(&run.temp_path)
-        .unwrap();
-    // How the second core's answers are known to be pending when it closes:
-    // - When the first core ends, the dispatcher frees its place, then cancels its export and
-    //   retries removing the held file for up to one second, counted from after the first core's
-    //   close. It handles nothing else until that ends. This test relies on that removal running
-    //   on the dispatcher; if it moves elsewhere, the test needs another way to hold the dispatcher.
-    // - The second core is admitted only after that handling has begun, so its requests wait
-    //   behind it. The second core sends them and closes, and only then is the file released.
-    // - The release comes within a second of the first core's close (checked below), so the
-    //   dispatcher was still waiting then: it answers every request of the second core, and sends
-    //   its notice, on a link that is already closed.
-    let first_closed = Instant::now();
-    drop(first);
-    let second = f.reconnect();
     let requests = 64_u64;
     for seq in 1..=requests {
         let frame = seq as i64 * 100;
-        second.send::<TransportCommandMethod>(&command(seq, TransportOp::Seek, Some(frame), None));
+        core.send::<TransportCommandMethod>(&command(seq, TransportOp::Seek, Some(frame), None));
     }
     // The drain only lets the writer finish, so every request has left when the handle closes.
     assert_eq!(
-        second.connection.close(Duration::from_secs(5)),
+        core.connection.close(Duration::from_secs(5)),
         0,
         "requests were left unsent"
     );
     // Audio's reader does not wait for the dispatcher; this gives it time to meet the closed pipe.
     // It is the one step here that is assumed and not checked.
     thread::sleep(Duration::from_millis(200));
-    drop(held);
-    let released = first_closed.elapsed();
+    drop(held.map(|held| held.unwrap()));
+    let released = begun.elapsed();
     if released >= Duration::from_secs(1) {
-        eprintln!("the file was released only {released:?} after the first core closed");
+        eprintln!("the files were released only {released:?} after the load");
         return false;
     }
     let mut answered = 0;
     loop {
-        match second.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+        match core.events.recv_timeout(Duration::from_secs(5)).unwrap() {
             ConnectionEvent::Event(Event::Message(Envelope::Response { .. })) => answered += 1,
             ConnectionEvent::Ended(_) => break,
             _ => {}
         }
     }
     eprintln!(
-        "released {:.3} s after the first core closed; the second read {answered} answers",
+        "released {:.3} s after the load; core read {answered} answers",
         released.as_secs_f64()
     );
-    assert_eq!(answered, 0, "the second core was answered before it closed");
-    drop(second);
-    let mut third = f.reconnect();
-    // Every request of the second core was handled, so its answer and its notice were sent to it.
-    let transport = third
-        .call::<EngineDescribeMethod>(&Empty {})
-        .unwrap()
-        .transport;
+    assert_eq!(answered, 0, "core was answered before it closed");
+    let mut next = f.reconnect();
+    // Every request was handled, so its answer and its notice were sent.
+    let transport = transport(&mut next);
     assert_eq!(
         (transport.seq, transport.frame),
         (requests, requests as i64 * 100)
@@ -1546,7 +1631,7 @@ fn closed_core_with_pending_answers_is_not_logged() -> bool {
             .iter()
             .filter(|v| v["evt"] == "audio.sessionAccepted")
             .count(),
-        3
+        2
     );
     true
 }
