@@ -27,6 +27,11 @@ const EVENTS = {
   "window.opened": ["info", "A window was opened."],
   "window.shown": ["info", "The main window is on the screen for the first time."],
   "window.closed": ["info", "A window was closed."],
+  "window.notOpened": ["warn", "A window that was open before the shell started again could not be opened."],
+  "window.paramsLeftOut": [
+    "warn",
+    "The guardian does not know the parameters of every window, because they are too large for one message.",
+  ],
   "window.notShown": ["warn", "A window could not be shown."],
   "window.navigationBlocked": ["warn", "A page tried to leave the UI."],
   "window.popupBlocked": ["warn", "A page tried to open a window of its own."],
@@ -39,6 +44,7 @@ const EVENTS = {
   "page.answerDropped": ["info", "The page that asked is gone; its answer was dropped."],
   "page.notReached": ["warn", "A message could not be handed to a page."],
   "guardian.notSent": ["warn", "A message for the guardian could not be sent."],
+  "guardian.notAnswered": ["warn", "The guardian did not say which windows were open before."],
   "clock.connected": ["info", "The first clock record of audio came."],
   // Not a warning: audio does not serve this pipe yet.
   "clock.unreachable": ["info", "No clock record comes from audio."],

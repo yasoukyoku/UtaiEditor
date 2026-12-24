@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The link to the guardian. Over it the shell says that the thread that serves its windows runs, that the main window is
-// on the screen, and that the user ended it. A timer of that thread sends the heartbeats, so they stop when the windows
-// stop. The connection of this link is not made again: when it ends, nobody would look after the shell any more, and it
-// ends too.
+// on the screen, which windows are open, and that the user ended it. At its start it asks which windows were open before.
+// A timer of that thread sends the heartbeats, so they stop when the windows stop. The connection of this link is not made
+// again: when it ends, nobody would look after the shell any more, and it ends too.
 import {
   HEARTBEAT_INTERVAL_MS,
   IPC_FRAME_MALFORMED,
   IPC_TIMEOUT,
 } from "../../../../ui/src/generated/protocol/constants.ts";
-import { SESSION_HEARTBEAT } from "../../../../ui/src/generated/protocol/methods.ts";
-import type { ErrorObject, Hello } from "../../../../ui/src/generated/protocol/types.ts";
+import { SESSION_HEARTBEAT, SHELL_WINDOWS_BEFORE } from "../../../../ui/src/generated/protocol/methods.ts";
+import type { ErrorObject, Hello, ShellWindows } from "../../../../ui/src/generated/protocol/types.ts";
 import type { QpcClock } from "./clock.ts";
 import { Connection } from "./connection.ts";
-import type { ConnectionEvent } from "./connection.ts";
+import type { ConnectionEvent, Received, Sending } from "./connection.ts";
+import type { Id } from "./envelope.ts";
 import { errorObject } from "./errors.ts";
 import type { EventName } from "./log.ts";
 import { windowRefusal } from "./pins.ts";
@@ -40,8 +41,10 @@ export class GuardianLink {
   #connection: Connection | undefined;
   /** What was told before the link was up, in its order; undefined when there is nobody to tell. */
   #untold: [method: string, params: object][] | undefined = [];
-  /** The methods of the messages that wait for room, by their tickets. */
-  readonly #waiting = new Map<number, string>();
+  /** What to do when a message that waits for room is not sent, by the tickets. */
+  readonly #waiting = new Map<number, (error: ErrorObject) => void>();
+  /** The one request of the shell, while it has no answer. */
+  #asked: { readonly id: Id; readonly answered: (windows: ShellWindows | ErrorObject) => void } | undefined;
   #isUp = false;
   #isEnding = false;
   #retry: NodeJS.Timeout | undefined;
@@ -92,11 +95,12 @@ export class GuardianLink {
             if (this.#isUp) this.#lost();
             else failed(event.reason.error);
           } else if (event.kind === "waited") {
-            const method = this.#waiting.get(event.ticket);
+            const notSent = this.#waiting.get(event.ticket);
             this.#waiting.delete(event.ticket);
-            if (method !== undefined && event.error !== null) this.#notSent(method, event.error);
+            if (event.error !== null) notSent?.(event.error);
+          } else {
+            this.#take(event.event);
           }
-          // The guardian asks nothing of a shell, so what it sends is not looked at.
         };
         const connection = new Connection(opened.stream, hello, GUARDIAN, run, clock, take, enter);
         this.#connection = connection;
@@ -105,16 +109,40 @@ export class GuardianLink {
     });
   }
 
-  /** Tells the guardian something, if there is one. What is told before the link is up goes out first once it is. */
-  tell(method: string, params: object): void {
+  /**
+   * Tells the guardian something, if there is one. What is told before the link is up goes out first once it is. `notSent`
+   * is called if a message does not leave while the link is up.
+   */
+  tell(method: string, params: object, notSent?: () => void): void {
     if (this.#isEnding) return;
     if (!this.#isUp || this.#connection === undefined) {
       this.#untold?.push([method, params]);
       return;
     }
-    const sending = this.#connection.notify(method, params);
-    if (sending.kind === "waits") this.#waiting.set(sending.ticket, method);
-    if (sending.kind === "refused") this.#notSent(method, sending.error);
+    this.#follow(this.#connection.notify(method, params), (error) => {
+      this.#log("guardian.notSent", { method, error });
+      notSent?.();
+    });
+  }
+
+  /**
+   * Asks which windows the shell before this one had open. Resolves to null without a guardian, and if it does not say,
+   * which the log then has. When the link or the shell ends meanwhile it never resolves.
+   */
+  windowsBefore(): Promise<ShellWindows | null> {
+    const connection = this.#connection;
+    if (!this.#isUp || connection === undefined) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const answered = (answer: ShellWindows | ErrorObject) => {
+        this.#asked = undefined;
+        if ("windows" in answer) return resolve(answer);
+        this.#log("guardian.notAnswered", { method: SHELL_WINDOWS_BEFORE, error: answer });
+        resolve(null);
+      };
+      const { id, sending } = connection.request(SHELL_WINDOWS_BEFORE, {});
+      this.#asked = { id, answered };
+      this.#follow(sending, answered);
+    });
   }
 
   /** Closes the link once all that was told has left, and calls `closed`, at once if there is no link. */
@@ -139,8 +167,19 @@ export class GuardianLink {
     }, HEARTBEAT_INTERVAL_MS);
   }
 
-  #notSent(method: string, error: ErrorObject): void {
-    this.#log("guardian.notSent", { method, error });
+  /** Calls `notSent` once it is known that the message does not leave. */
+  #follow(sending: Sending, notSent: (error: ErrorObject) => void): void {
+    if (sending.kind === "waits") this.#waiting.set(sending.ticket, notSent);
+    if (sending.kind === "refused") notSent(sending.error);
+  }
+
+  /** The guardian asks nothing of a shell, so only the answer to the shell's own question matters. */
+  #take(event: Received): void {
+    if (event.kind !== "message" || this.#asked === undefined) return;
+    const { message } = event;
+    if (message.kind !== "response" && message.kind !== "error") return;
+    if (message.id !== this.#asked.id) return;
+    this.#asked.answered(message.kind === "response" ? (message.result as ShellWindows) : message.error.data);
   }
 }
 

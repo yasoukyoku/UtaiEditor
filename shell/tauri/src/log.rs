@@ -135,6 +135,14 @@ fn describe(name: &str) -> (Level, &'static str) {
         "window.opened" => (Info, "A window was opened."),
         "window.shown" => (Info, "The main window is on the screen for the first time."),
         "window.closed" => (Info, "A window was closed."),
+        "window.notOpened" => (
+            Warn,
+            "A window that was open before the shell started again could not be opened.",
+        ),
+        "window.paramsLeftOut" => (
+            Warn,
+            "The guardian does not know the parameters of every window, because they are too large for one message.",
+        ),
         "window.notShown" => (Warn, "A window could not be shown."),
         "window.notClosed" => (Warn, "A window could not be closed."),
         "window.navigationBlocked" => (Warn, "A page tried to leave the UI."),
@@ -157,6 +165,10 @@ fn describe(name: &str) -> (Level, &'static str) {
         "page.answerDropped" => (Info, "The page that asked is gone; its answer was dropped."),
         "page.notReached" => (Warn, "A message could not be handed to a page."),
         "guardian.notSent" => (Warn, "A message for the guardian could not be sent."),
+        "guardian.notAnswered" => (
+            Warn,
+            "The guardian did not say which windows were open before.",
+        ),
         "clock.buffer" => (
             Info,
             "The pages of this engine have a buffer for the clock.",
@@ -346,6 +358,7 @@ mod tests {
             include_str!("main.rs"),
             include_str!("pages.rs"),
             include_str!("pins.rs"),
+            include_str!("place.rs"),
             include_str!("policies.rs"),
             include_str!("relay.rs"),
             include_str!("retry.rs"),

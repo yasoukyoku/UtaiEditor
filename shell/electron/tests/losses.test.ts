@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { line } from "../src/plain/log.ts";
 import type { Head } from "../src/plain/log.ts";
-import { RendererLosses, exitCodeText, helperGone, rendererUnresponsive } from "../src/plain/losses.ts";
+import { afterLoss, RendererLosses, exitCodeText, helperGone, rendererUnresponsive } from "../src/plain/losses.ts";
 import type { Reason } from "../src/plain/losses.ts";
 import { SHELL_RENDERER_GONE } from "../../../ui/src/generated/protocol/methods.ts";
 import { project } from "../../../ui/src/generated/protocol/runtime.ts";
@@ -37,6 +37,14 @@ test("every window has a budget of its own", () => {
   const [main, second] = [new RendererLosses("main"), new RendererLosses("w2")];
   for (let lost = 0; lost < 4; lost++) main.add("crashed", 1, 0);
   assert.equal(second.add("crashed", 1, 0).action, "reload");
+});
+
+test("no window stays without a page once its budget is spent", () => {
+  for (const [windowId, last] of [["main", "end"], ["w2", "close"]] as const) {
+    const losses = new RendererLosses(windowId);
+    const after = [0, 1, 2, 3].map((now) => afterLoss(losses.add("crashed", 1, now)));
+    assert.deepEqual(after, ["load", "load", "load", last], windowId);
+  }
 });
 
 test("every failure has the name of its constant", () => {

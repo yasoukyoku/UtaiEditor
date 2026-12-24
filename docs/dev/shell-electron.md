@@ -214,8 +214,18 @@ The same as in shell A, by Electron's means: navigations other than to our pages
 window open, and every window is muted (`UI_AUDIO_EMITTED` if a page plays sound anyway). The engine has no network:
 `host-resolver-rules` maps every name to `^NOTFOUND`, no proxy is used, and every window's WebRTC policy is
 `disable_non_proxied_udp`, because the two switches do not cover UDP. `app.enableSandbox()` sandboxes a window even if
-it forgets to ask. A renderer that ends is reloaded within the limits of shell A; when the GPU process ends, the page
-goes on.
+it forgets to ask. A renderer that ends is reloaded within the limits of shell A, with the same end after them; when the
+GPU process ends, the page goes on.
+
+## The windows that were open
+
+The section of the same name in `docs/dev/shell.md` holds. `windows.ts` reads the places and applies them, and
+`src/plain/places.ts` decides what fits into a message and whether a place is on a screen.
+
+- Electron counts places in units of the display's scale, and the shell converts them to pixels and back. At a scale that
+  is no whole number a window can come back a pixel beside its old place.
+- Electron does not say of a window in the taskbar whether it goes back to filling the screen, so the shell takes what it
+  saw last.
 
 ## Assembly
 

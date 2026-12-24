@@ -255,19 +255,36 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
     if browser && !recreated {
         Refusal::window("the browser process ended").exit();
     }
-    // The main window would never come on the screen. One that is there stays, without a page, and the user can close it.
-    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-        && page.is_none()
-        && views::is_awaited(label)
-    {
-        Refusal::window("the renderer of the first page ended again and again").exit();
-    }
     if let Some((webview, address)) = page {
         // Not Reload, which would repeat the empty first page if the renderer ended before ours was there.
         // SAFETY: a live webview of this thread and a null-terminated string; the call returns at once.
         unsafe { webview.Navigate(&HSTRING::from(address.as_str()))? };
+    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        match without_page(label) {
+            Without::Closed => {
+                let label = label.to_string();
+                views::later(move || views::close(&label));
+            }
+            Without::ShellEnds => {
+                Refusal::window("the renderer of the main window ended again and again").exit()
+            }
+        }
     }
     Ok(())
+}
+
+/// What becomes of a window whose renderer keeps failing. None stays without a page (ADR-0015 item 6a).
+#[derive(Debug, PartialEq, Eq)]
+enum Without {
+    Closed,
+    /// The guardian then starts it anew.
+    ShellEnds,
+}
+fn without_page(label: &str) -> Without {
+    match views::is_main(label) {
+        true => Without::ShellEnds,
+        false => Without::Closed,
+    }
 }
 
 #[cfg(test)]
@@ -295,6 +312,13 @@ mod tests {
         assert_eq!(load_result(page, false, cancelled, 0), None);
         assert_eq!(load_result("about:blank", true, unknown, 0), None);
         assert_eq!(load_result("about:blank", false, aborted, 0), None);
+    }
+
+    #[test]
+    fn no_window_stays_without_a_page() {
+        assert_eq!(without_page("main:1"), Without::ShellEnds);
+        assert_eq!(without_page("main:3"), Without::ShellEnds);
+        assert_eq!(without_page("w2:1"), Without::Closed);
     }
 
     #[test]

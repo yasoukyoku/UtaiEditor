@@ -406,7 +406,7 @@ fn serve(label: &str, page: &str, id: Id, message: &Envelope) {
     if let Ok(params) = envelope::typed_params::<ShellOpenWindowMethod>(message, PAGE) {
         let (label, page) = (label.to_string(), page.to_string());
         views::later(move || {
-            let result = views::open_new(params.kind, &params.params)
+            let result = views::open_new(params.kind, params.params)
                 .and_then(|o| envelope::response::<ShellOpenWindowMethod>(id.clone(), &o, SHELL));
             answer(&label, &page, &result.unwrap_or_else(|e| failure(id, e)));
         });

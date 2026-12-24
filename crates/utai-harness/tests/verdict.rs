@@ -500,6 +500,8 @@ fn the_link_of_a_shell_to_the_guardian_is_judged_when_there_is_one() {
         ("shell.refused", vec![]),
         ("shell.rendererGone", vec![]),
         ("proc.ended", vec![]),
+        ("shell.windows", vec![]),
+        ("shell.windowsBefore", vec![]),
         ("proc.started", vec!["LINK_METHOD"]),
     ] {
         // Only the link of core is expected.

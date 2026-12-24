@@ -11,7 +11,7 @@ import { QpcClock } from "../plain/clock.ts";
 import { open } from "../plain/opening.ts";
 import { checkAppRoot, checkArguments, checkEnvironment, judge, windowRefusal } from "../plain/pins.ts";
 import { pipeOpen } from "../plain/pipeOpen.ts";
-import type { PipeModule } from "../plain/pipeOpen.ts";
+import type { Pipe, PipeModule } from "../plain/pipeOpen.ts";
 import { guardianConfig } from "../plain/settings.ts";
 import * as engine from "./engine.ts";
 import { connect } from "./messages.ts";
@@ -60,9 +60,12 @@ async function openWindows(pipe: PipeModule): Promise<void> {
   );
   if (ended()) return;
   if (lost) return refuse(lost);
+  const before = await guardian.windowsBefore();
+  if (ended()) return;
   // Before the first window opens, so that every page has its accessibility tree from the first query.
   engine.startAccessibility(START_MODE);
-  const { windows, startLink } = connect(own, clock, (run, name) => pipeOpen(pipe.connect(run, name), makeSocket));
+  const openPipe = (run: string, name: Pipe) => pipeOpen(pipe.connect(run, name), makeSocket);
+  const { windows, startLink } = connect(own, clock, openPipe, before);
   await open({
     find: () => engine.open(MAIN_ADDRESS),
     ended,

@@ -58,6 +58,15 @@ export class RendererLosses {
   }
 }
 
+/**
+ * What becomes of a window whose renderer has ended. None stays without a page (ADR-0015 item 6a): another window is
+ * closed, and for the main one the shell ends, which the guardian then starts anew.
+ */
+export function afterLoss({ windowId, action }: RendererGone): "load" | "close" | "end" {
+  if (action === "reload") return "load";
+  return windowId === "main" ? "end" : "close";
+}
+
 /** A renderer that does not answer. It may come back, so nothing is done. */
 export function rendererUnresponsive(windowId: string): RendererGone {
   return { windowId, kind: "renderProcessUnresponsive", reason: "unresponsive", action: "none" };

@@ -213,9 +213,13 @@ class Run:
         """The pids of the helper processes of a kind, or of all kinds."""
         return {pid for line, pid in children(self.process.pid).items() if f'--type={kind}' in line}
 
-    def end_helper(self, kind):
+    def youngest_renderer(self):
+        numbered = ((re.search(r'--renderer-client-id=(\d+)', line), pid) for line, pid in children(self.process.pid).items())
+        return max((int(number[1]), pid) for number, pid in numbered if number)[1]
+
+    def end_helper(self, kind, pid=None):
         # Chromium takes exit code 1 for a process that someone ended, as Task Manager does; any other is a crash.
-        with opened(self.helper(kind), 1) as handle:
+        with opened(pid or self.helper(kind), 1) as handle:
             return bool(kernel.TerminateProcess(handle, 1))
 
     def windows(self, hidden=False, every=False):
@@ -472,27 +476,29 @@ say(`load ${times}`);
         with Run(self, self.shell, page) as run:
             run.saw('load 1')
             handle = run.shown()[0][2]
-            reloads = []
             for times in (1, 2, 3):
-                since = time.monotonic()
                 run.end_helper('renderer')
                 back = run.wait('shell.rendererGone', times, kind='renderProcessExited', reason='terminated',
                                 exitCode='0x00000001', action='reload') and run.wait('page.replaced', times)
                 # A page that loads into a new renderer has the same session.
-                back = back and run.saw(f'load {times + 1}')
-                reloads.append(time.monotonic() - since)
-                self.case(f'renderer ended, time {times}: the page comes back', run, back)
+                self.case(f'renderer ended, time {times}: the page comes back', run, back and run.saw(f'load {times + 1}'))
             self.case('in the same window', run, run.windows()[0][2] == handle)
-            # That nothing comes says something only after much longer than a reload takes on this machine, now. A new
-            # renderer shows a reload also before its page speaks.
-            before, waited = run.helpers('renderer'), min(LIMIT, max(2, 5 * max(reloads)))
             run.end_helper('renderer')
             gone = run.wait('shell.rendererGone', action='none')
-            loaded = run.saw('load 5', limit=waited)
-            started = run.helpers('renderer') - before
-            print(f'  a reload took at most {max(reloads):.2f} s; after the fourth loss, within {waited:.1f} s: '
-                  f'{len(started)} new renderers')
-            self.case('a fourth time it does not', run, gone and not loaded and not started)
+            code, _ = run.ended()
+            self.case('a fourth time the shell ends, for the guardian to start it anew', run, gone and code == 1
+                      and run.failure() == 'the renderer of the main window ended again and again')
+        page += 'if (me === "main") void ask("shell.openWindow", { kind: "other", params: {} });\n'
+        with Run(self, self.shell, page) as run:
+            gone = True
+            for times in (1, 2, 3, 4):
+                gone = gone and run.saw(f'load {times}', window='w2')
+                # The renderer of the main window is the older one.
+                run.end_helper('renderer', run.youngest_renderer())
+                gone = gone and run.wait('shell.rendererGone', times, windowId='w2')
+            closed = gone and run.wait('window.closed', window='w2')
+            self.case('another window that loses its renderer as often is closed, and the main window stays', run,
+                      closed and len(run.windows()) == 1 and run.process.poll() is None)
         # The script never ends, so the page never loads, and the window never comes on the screen.
         with Run(self, self.shell, 'for (;;);\n') as run:
             seen = set()
@@ -506,7 +512,7 @@ say(`load ${times}`);
             code, _ = run.ended()
             failed = run.wait('shell.failed', limit=0, step='page')
             self.case('lost as often before the first page has loaded, it ends the shell', run, code == 1 and failed
-                      and run.failure() == 'the renderer of the first page ended again and again')
+                      and run.failure() == 'the renderer of the main window ended again and again')
         # A new word on each tick, since the shell tells each name of a page once, and at most 32 of them.
         page = """say("there");
 let ticks = 0;

@@ -3,6 +3,7 @@
 import { ipcMain } from "electron";
 import { randomUUID } from "node:crypto";
 import { APPLICATION_ERROR } from "../../../../ui/src/generated/protocol/constants.ts";
+import type { ShellWindows } from "../../../../ui/src/generated/protocol/types.ts";
 import type { QpcClock } from "../plain/clock.ts";
 import { ClockRelay } from "../plain/clockRelay.ts";
 import { CoreRelay } from "../plain/coreRelay.ts";
@@ -25,8 +26,13 @@ export interface Messages {
   startLink(): void;
 }
 
-/** `openPipe` makes one attempt to open this pipe of a run. */
-export function connect(own: Own, clock: QpcClock, openPipe: (run: string, pipe: Pipe) => PipeOpen): Messages {
+/** `openPipe` makes one attempt to open this pipe of a run. `before` are the windows of the shell before this one. */
+export function connect(
+  own: Own,
+  clock: QpcClock,
+  openPipe: (run: string, pipe: Pipe) => PipeOpen,
+  before: ShellWindows | null,
+): Messages {
   const core = config(process.env, own);
   if (core.kind === "off") log("core.disabled", { reason: core.reason, given: core.given });
   const relay = new CoreRelay(core.kind === "off" ? core.reason : null);
@@ -51,12 +57,13 @@ export function connect(own: Own, clock: QpcClock, openPipe: (run: string, pipe:
     link?.stop();
   });
 
-  const windows = new Windows(hop, act, () => {
+  const userEnds = () => {
     end(0, () => {
       const generation = relay.stop();
       if (link?.stop()) log("core.closed", { generation });
     });
-  });
+  };
+  const windows = new Windows(hop, act, userEnds, before);
 
   function act(effects: Effect[]): void {
     for (const effect of effects) {

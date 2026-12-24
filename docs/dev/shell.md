@@ -15,6 +15,7 @@ document state. It is a client of core's pipe (see "Core" below) and of the guar
 | `pages.rs` | Serves the UI's files under `http://utai-ui.localhost`; decides which addresses a window may show |
 | `hop.rs` | Takes the numbered batches of a page, answers malformed messages, holds the lists of methods that go to core and come from it, and sends a page's message to core as its generated type |
 | `views.rs` | Opens, closes and remakes the windows, and holds the shell's state |
+| `place.rs` | Reads where a window is and puts it there again; cuts the list of the windows to what fits into a message |
 | `retry.rs` | Tries the first start of the web engine again when WebView2 gave it up or another engine holds the data folder |
 | `wire.rs` | Sets up the engine for one window and handles its events: navigation, sound, failed processes |
 | `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
@@ -128,7 +129,7 @@ its window is shown all the same, so that the user can close it.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The main window was closed, or the user logged off |
-| `1` | The shell could not open a window or load its first page, could not keep its web engine running, lost the guardian, or could not read a fact that a check needs (`SHELL_WINDOW_FAILED`) |
+| `1` | The shell could not open a window or load its first page, could not keep its web engine or the page of its main window running, lost the guardian, or could not read a fact that a check needs (`SHELL_WINDOW_FAILED`) |
 | `0x20550001` | Not the bundled engine: a variable, the version, the data folder, a module, the browser process or one of its arguments differs (`SHELL_PIN_CHECK_FAILED`) |
 | `0x20550002` | The bundled runtime is missing (`SHELL_RUNTIME_MISSING`) |
 
@@ -140,13 +141,32 @@ and the exit code is `1`: another start may work.
 
 | Process | Answer of the shell |
 | --- | --- |
-| Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`; after that it stays empty. If the main window is not on the screen yet, the shell exits with `1` instead |
+| Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`. After that no window stays without a page: another window is closed, and for the main window the shell exits with `1` |
 | Browser process | The shell makes a new engine, checks it, and opens every window again at its old place; within the same limits, after that it exits with `1` |
 | Any of them while a window is being opened | In the first start WebView2 starts another browser process itself. Later the engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the windows on a new engine, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the shell exits with `1` too |
 | Another helper process | Nothing; the engine restarts it |
 
 Each case is logged as `shell.rendererGone`. A page that is loaded again keeps the id, the kind and the parameters of its
 window and nothing else.
+
+## The windows that were open
+
+The guardian remembers for the next start of the shell which windows are open ([guardian.md](guardian.md)).
+
+- As soon as the main window is on the screen, and then once a second with the heartbeat, the shell looks at its windows,
+  and if something has changed it sends the whole list as `shell.windows`: the number, the kind, the parameters and the
+  place of each, the main window first. The place of a window that fills the screen or is in the taskbar is the one to
+  which it goes back, and `maximized` says whether it fills the screen. Nothing says that a window was in the taskbar, so
+  it comes back open. Places are in pixels of the whole desktop and hold the frame of the window.
+- At its start the shell asks with `shell.windowsBefore` which windows the shell before it had open, and waits for the
+  answer. The main window comes up at its old place. Once it is on the screen the others follow, one after the other,
+  each with its number, its kind and its parameters. A new window gets a number that no window of this run has had.
+- A window whose place is on no screen any more comes up where a new one does.
+- A window that cannot be opened is `window.notOpened`, with its id and the error, and is lost. The others come all the
+  same.
+- A list that is too large for one message goes without the parameters of the last windows, as many as it takes, and
+  `window.paramsLeftOut` has their `count`. Such a window comes back without its parameters.
+- If the guardian answers with an error, `guardian.notAnswered` has it, and only the main window opens.
 
 ## Guardian
 
@@ -160,6 +180,7 @@ thread beside the two of its connection: a timer of the main thread, which owns 
 - `shell.ready` says once in the life of the process that the main window is on the screen, at `window.shown`.
 - `shell.pinCheck` and `shell.rendererGone` tell what the lines of the same names say. `shell.refused` comes right before
   an exit with one of the two codes of a refusal.
+- `shell.windows` and `shell.windowsBefore` are described above.
 - `session.done` is the goodbye, when the main window was closed or the user logs off. An exit with `1` has none, and
   neither has a logoff before the main window is made, because Tauri's last event does not come then.
 - Before the process ends, whatever the reason, the shell waits until all of this is on the wire, but at most 1 s, so

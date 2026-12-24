@@ -4,7 +4,7 @@
 use crate::hop::Pages;
 use crate::pins::{self, Engine, Refusal};
 use crate::retry::{self, Failure};
-use crate::{PAGE, engine, guardian, log, pages, relay, start, wire};
+use crate::{PAGE, engine, guardian, log, pages, place, relay, start, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -13,17 +13,24 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use utai_ipc::{Envelope, malformed};
 use utai_protocol::constants::*;
-use utai_protocol::methods::{SHELL_PIN_CHECK, ShellPinCheckMethod, ShellReadyMethod};
-use utai_protocol::types::{Empty, ErrorObject, PinCheck, Policy, WindowOpened};
+use utai_protocol::methods::{
+    SHELL_PIN_CHECK, ShellPinCheckMethod, ShellReadyMethod, ShellWindowsMethod,
+};
+use utai_protocol::types::{
+    Empty, ErrorObject, PinCheck, Policy, ShellWindowState, ShellWindows, WindowOpened, WindowPlace,
+};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 use windows::core::HSTRING;
 
 const MAIN: &str = "main";
+/// The number of the main window. The next ones count from it.
+const MAIN_NUMBER: u32 = 1;
 /// An unmuted build must not be taken for another one.
 const TITLE: &str = if cfg!(feature = "unmuted-control") {
     "UtaiEditor (unmuted control)"
@@ -44,12 +51,12 @@ pub struct Folders {
 pub struct Spec {
     number: u32,
     kind: String,
-    params: String,
+    params: BTreeMap<String, Value>,
 }
 impl Spec {
     pub fn id(&self) -> String {
         match self.number {
-            1 => MAIN.into(),
+            MAIN_NUMBER => MAIN.into(),
             n => format!("w{n}"),
         }
     }
@@ -57,7 +64,7 @@ impl Spec {
         pages::address(&[
             ("window", &self.id()),
             ("kind", &self.kind),
-            ("params", &self.params),
+            ("params", &json!(self.params).to_string()),
         ])
     }
 }
@@ -69,18 +76,58 @@ struct Shell {
     environment: ICoreWebView2Environment,
     /// The windows by their Tauri label, which names the engine too: `main:1` is the main window on the first engine.
     views: HashMap<String, View>,
+    /// The number of the window that was opened last.
     opened: u32,
     engines: u32,
     checked: bool,
     opening: bool,
     recreating: bool,
     losses: VecDeque<Instant>,
+    /// What the shell before this one had open beside the main window and this one has not opened yet.
+    before: VecDeque<ShellWindowState>,
+    /// What the guardian heard last of the windows.
+    told: Option<ShellWindows>,
+}
+impl Shell {
+    /// The windows that are open, the main window first, or nothing if it is not among them: before it is made, and once it
+    /// is closed.
+    fn windows(&mut self) -> Option<ShellWindows> {
+        let mut windows: Vec<_> = self.views.values_mut().map(View::state).collect();
+        windows.sort_by_key(|window| window.number);
+        windows.first().filter(|main| main.number == MAIN_NUMBER)?;
+        windows.extend(self.before.iter().cloned());
+        Some(ShellWindows {
+            windows,
+            next: self.opened + 1,
+        })
+    }
 }
 pub struct View {
     pub spec: Spec,
     pub webview: ICoreWebView2,
     pub pages: Pages,
     pub failures: VecDeque<Instant>,
+    window: HWND,
+    /// Where the window was when it was asked last, or where it is to come up.
+    place: Option<WindowPlace>,
+}
+impl View {
+    fn place(&mut self) -> Option<WindowPlace> {
+        // SAFETY: takes a handle. A hidden window has not come up yet.
+        let is_up = unsafe { IsWindowVisible(self.window) }.as_bool();
+        if is_up && let Ok(place) = place::of(self.window) {
+            self.place = Some(place);
+        }
+        self.place.clone()
+    }
+    fn state(&mut self) -> ShellWindowState {
+        ShellWindowState {
+            number: self.spec.number,
+            kind: self.spec.kind.clone(),
+            params: self.spec.params.clone(),
+            place: self.place(),
+        }
+    }
 }
 
 thread_local! {
@@ -169,10 +216,15 @@ pub fn start(app: &AppHandle, folders: Folders, policies: Vec<Policy>) -> Result
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()
     }
     .map_err(|e| failed("COM", e))?;
+    let before = guardian::windows_before();
     retry::until_open(&mut First {
         app,
         folders,
         policies,
+        before: before.unwrap_or(ShellWindows {
+            windows: Vec::new(),
+            next: MAIN_NUMBER + 1,
+        }),
     })?;
     // Only a shell whose engine passed its check says hello to core.
     relay::start_link(app);
@@ -183,28 +235,34 @@ struct First<'a> {
     app: &'a AppHandle,
     folders: Folders,
     policies: Vec<Policy>,
+    /// What the shell before this one had open.
+    before: ShellWindows,
 }
 impl retry::FirstStart for First<'_> {
     fn open(&mut self, number: u32) -> Result<(), Failure> {
+        let mut before: VecDeque<_> = self.before.windows.clone().into();
+        let main = before.pop_front();
         SHELL.set(Some(Shell {
             app: self.app.clone(),
             folders: self.folders.clone(),
             policies: self.policies.clone(),
             environment: make_engine(&self.folders)?,
             views: HashMap::new(),
-            opened: 1,
+            opened: self.before.next.saturating_sub(1).max(MAIN_NUMBER),
             engines: number,
             checked: false,
             opening: false,
             recreating: false,
             losses: VecDeque::new(),
+            before,
+            told: None,
         }));
         let spec = Spec {
-            number: 1,
+            number: MAIN_NUMBER,
             kind: MAIN.into(),
-            params: "{}".into(),
+            params: BTreeMap::new(),
         };
-        open(spec, None)
+        open(spec, main.and_then(|main| main.place))
     }
     fn clean_up(&mut self) {
         /// Longer than the end of a process takes, and short enough for the heartbeats.
@@ -255,14 +313,13 @@ pub fn fan_out(message: &Envelope) {
 /// Opens a window for a page (shell.openWindow).
 pub fn open_new(
     kind: String,
-    params: &BTreeMap<String, Value>,
+    params: BTreeMap<String, Value>,
 ) -> Result<WindowOpened, ErrorObject> {
     let named = |c: char| c.is_ascii_alphanumeric() || c == '-';
     if kind.is_empty() || kind.len() > 64 || !kind.chars().all(named) {
         return Err(malformed(PAGE, "invalid window kind"));
     }
-    let params = json!(params).to_string();
-    if params.len() > MAX_PARAMS_BYTES {
+    if json!(params).to_string().len() > MAX_PARAMS_BYTES {
         return Err(malformed(PAGE, "window parameters are too large"));
     }
     let token = windows::core::GUID::new().map_err(|e| failed("token", e).error)?;
@@ -286,30 +343,58 @@ pub fn open_new(
     })
 }
 
-/// Where a window was, when it is made again.
-struct Place {
-    position: PhysicalPosition<i32>,
-    size: PhysicalSize<u32>,
-    maximized: bool,
-}
-impl Place {
-    fn of(window: &WebviewWindow) -> Option<Self> {
-        Some(Self {
-            position: window.outer_position().ok()?,
-            size: window.inner_size().ok()?,
-            maximized: window.is_maximized().ok()?,
-        })
+/// Opens the windows that the shell before this one had open beside the main window, one after the other. One that does not
+/// open is lost, and the others come all the same.
+fn open_again() {
+    let next = with_shell(|shell| shell.before.pop_front());
+    let Some(window) = next.flatten() else {
+        return;
+    };
+    let spec = Spec {
+        number: window.number,
+        kind: window.kind,
+        params: window.params,
+    };
+    let id = spec.id();
+    if let Err(failure) = open(spec, window.place) {
+        let fields = json!({"window": id, "error": failure.refusal.error});
+        log::event("window.notOpened", fields);
     }
-    fn apply(&self, window: &WebviewWindow) -> tauri::Result<()> {
-        window.set_position(self.position)?;
-        match self.maximized {
-            true => window.maximize(),
-            false => window.set_size(self.size),
+    later(open_again);
+}
+
+/// Tells the guardian which windows are open and where, if that is not what it heard last. It takes no word of them before
+/// `shell.ready`.
+pub fn tell_windows() {
+    if start::open_step().is_some() {
+        return;
+    }
+    let changed = with_shell(|shell| {
+        // While a window is being opened again on a new engine, others may still be missing.
+        if shell.opening {
+            return None;
         }
+        let windows = shell.windows();
+        if windows == shell.told {
+            return None;
+        }
+        shell.told = windows.clone();
+        windows
+    });
+    let Some(windows) = changed.flatten() else {
+        return;
+    };
+    let (windows, without) = place::fitting(windows);
+    if without > 0 {
+        log::event("window.paramsLeftOut", json!({"count": without}));
+    }
+    if !guardian::tell::<ShellWindowsMethod>(&windows) {
+        with_shell(|shell| shell.told = None);
     }
 }
 
-fn open(spec: Spec, place: Option<Place>) -> Result<(), Failure> {
+/// `place`: where the window comes up, unless that screen is gone.
+fn open(spec: Spec, place: Option<WindowPlace>) -> Result<(), Failure> {
     let (app, environment, user_data, label) = with_shell(|shell| {
         shell.opening = true;
         (
@@ -377,9 +462,13 @@ pub fn engine_of(label: &str) -> u32 {
     number.and_then(|n| n.parse().ok()).unwrap_or_default()
 }
 
+pub fn is_main(label: &str) -> bool {
+    label.split(':').next() == Some(MAIN)
+}
+
 /// Whether the start waits for the page of this window: the main one, until it is on the screen.
-pub fn is_awaited(label: &str) -> bool {
-    label.split(':').next() == Some(MAIN) && start::open_step().is_some()
+fn is_awaited(label: &str) -> bool {
+    is_main(label) && start::open_step().is_some()
 }
 
 /// The page of a window has loaded, or it has not, and then `result` says why. With the first page of the main window that
@@ -404,6 +493,8 @@ pub fn page_loaded(label: &str, result: Result<(), String>) {
     } else if ends_the_start {
         start::log("window.shown", json!({}), None);
         guardian::tell::<ShellReadyMethod>(&Empty {});
+        tell_windows();
+        later(open_again);
     }
 }
 
@@ -411,7 +502,7 @@ fn connect(
     window: &WebviewWindow,
     label: &str,
     spec: Spec,
-    place: Option<Place>,
+    place: Option<WindowPlace>,
 ) -> Result<(), Refusal> {
     let (sender, receiver) = mpsc::channel();
     let name = label.to_string();
@@ -430,8 +521,13 @@ fn connect(
         .map_err(|e| failed("engine", e))?
         .0;
     check_engine(&webview)?;
-    if let Some(place) = place {
-        place.apply(window).map_err(|e| failed("place", e))?;
+    let handle = window.hwnd().map_err(|e| failed("window", e))?;
+    let place = place.filter(place::is_on_a_screen);
+    if let Some(place) = &place {
+        place::put(handle, place).map_err(|e| failed("place", e))?;
+        if place.maximized {
+            window.maximize().map_err(|e| failed("place", e))?;
+        }
     }
     let muted = wire::is_muted(&webview).map_err(|e| failed("engine", e))?;
     let (address, id, kind) = (spec.address(), spec.id(), spec.kind.clone());
@@ -441,6 +537,8 @@ fn connect(
             webview: webview.clone(),
             pages: Pages::default(),
             failures: VecDeque::new(),
+            window: handle,
+            place,
         };
         shell.views.insert(label.into(), view);
         shell.engines
@@ -539,8 +637,9 @@ fn recreate() -> Result<(), Refusal> {
         }
         let (id, missed) = (view.spec.id(), view.pages.missed);
         let window = app.get_webview_window(&label);
+        let place = view.place();
         // The new window comes first: Tauri ends the program with its last window.
-        open(view.spec, window.as_ref().and_then(Place::of))?;
+        open(view.spec, place)?;
         // What the old window missed counts on in the new one, until its first page speaks.
         if let Some(engines) = with_shell(|shell| shell.engines) {
             with_view(&format!("{id}:{engines}"), |view| {
@@ -566,7 +665,7 @@ pub fn close(label: &str) {
 fn closed(label: &str) {
     let gone = with_shell(|shell| {
         // The other windows end with the main one, without an event of their own.
-        let main = shell.views.get(label)?.spec.number == 1;
+        let main = shell.views.get(label)?.spec.number == MAIN_NUMBER;
         let ends = |at: &String| main || at == label;
         let gone: Vec<_> = shell.views.extract_if(|at, _| ends(at)).collect();
         Some((main.then(|| shell.app.clone()), gone))
@@ -630,6 +729,7 @@ mod tests {
     #[test]
     fn a_label_names_the_engine_of_its_window() {
         assert_eq!((engine_of("main:1"), engine_of("w12:30")), (1, 30));
+        assert_eq!((is_main("main:12"), is_main("w12:1")), (true, false));
     }
 
     #[test]
@@ -637,7 +737,7 @@ mod tests {
         let spec = |number| Spec {
             number,
             kind: "mixer".into(),
-            params: r#"{"n":1}"#.into(),
+            params: [("n".to_string(), json!(1))].into(),
         };
         assert_eq!(spec(1).id(), "main");
         assert_eq!(spec(2).id(), "w2");

@@ -241,11 +241,12 @@ has no row: core asks for another start of audio only when the user does.
 
 The harness requires no report of the guardian on its link to a shell; the
 [drill kit](drill-kit.md) does. If there is one, it may carry the hello, the heartbeats
-and the goodbye of the shell and its four reports: `shell.ready`,
-`shell.pinCheck` with six paths, `shell.refused` with one and
-`shell.rendererGone`. Their ceilings of 2048 bytes and the allowance for the paths
-come from the source and are not measured. It may also carry the `proc.ended` of a core
-that stays off, with the ceiling of the link to core.
+and the goodbye of the shell, its question `shell.windowsBefore` and its five
+reports: `shell.ready`, `shell.pinCheck` with six paths, `shell.refused` with one,
+`shell.rendererGone` and `shell.windows`. Their ceilings of 2048 bytes and the
+allowance for the paths come from the source and are not measured. A window of the
+slice page takes about 170 bytes of the lists of windows. The link may also carry the
+`proc.ended` of a core that stays off, with the ceiling of the link to core.
 
 | Method | Largest measured body | Base ceiling | Path count |
 | --- | ---: | ---: | ---: |

@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The link to the guardian. Over it the shell says that the thread that serves its windows runs, that the main window is
-//! on the screen, and why it ends. A timer of that thread serves the link, so its heartbeats stop when the windows stop,
-//! and they go on while others serve its messages: the engine during a start, or Windows while the user moves a window.
+//! on the screen, which windows are open, and why it ends. At its start it asks which windows were open before. A timer
+//! of that thread serves the link, so its heartbeats stop when the windows stop, and they go on while others serve its
+//! messages: the engine during a start, or Windows while the user moves a window.
 use crate::pins::Refusal;
-use crate::{log, relay};
+use crate::{log, relay, views};
 use serde_json::json;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use utai_ipc::pipe::{self, PipeName, PipeSuffix};
 use utai_ipc::{
-    Connection, ConnectionEvent, ConnectionOptions, PeerHello, RunId, SendError, SendWait,
-    malformed, peer_gone,
+    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, PeerHello, RunId, SendError,
+    SendWait, envelope, malformed, peer_gone,
 };
 use utai_protocol::constants::*;
-use utai_protocol::methods::{Method, SessionDoneMethod, SessionHeartbeatMethod};
-use utai_protocol::types::{Empty, ErrorObject, Heartbeat, Hello};
+use utai_protocol::methods::{
+    Method, SessionDoneMethod, SessionHeartbeatMethod, ShellWindowsBeforeMethod,
+};
+use utai_protocol::types::{Empty, ErrorObject, Heartbeat, Hello, ShellWindows};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 
@@ -34,11 +37,19 @@ struct Link {
     /// The shell itself closes the connection.
     closing: bool,
 }
+/// What a turn of the link has done.
+#[derive(Debug, PartialEq, Eq)]
+enum Served {
+    Nothing,
+    Beat,
+    /// The guardian is gone.
+    Gone,
+}
 impl Link {
-    /// Sends a heartbeat if the last one is this old. Returns whether the guardian is still there.
-    fn serve(&mut self, age: Duration) -> bool {
+    /// Sends a heartbeat if the last one is this old.
+    fn serve(&mut self, age: Duration) -> Served {
         if self.closing || self.beat.elapsed() < age {
-            return true;
+            return Served::Nothing;
         }
         self.beat = Instant::now();
         self.beats += 1;
@@ -53,10 +64,10 @@ impl Link {
         // The guardian asks nothing of a shell, so only the end of the link matters.
         while let Some(event) = self.connection.next_event(Some(Instant::now())) {
             if matches!(event, ConnectionEvent::Ended(_)) {
-                return false;
+                return Served::Gone;
             }
         }
-        true
+        Served::Beat
     }
 }
 
@@ -141,21 +152,74 @@ pub fn turn() {
     serve(BEAT);
 }
 fn serve(age: Duration) {
-    let gone = link().as_mut().is_some_and(|link| !link.serve(age));
-    if gone {
-        Refusal::window("the connection to the guardian ended").exit();
+    // The link is free again before anything else is done.
+    let served = link().as_mut().map(|link| link.serve(age));
+    match served {
+        Some(Served::Gone) => gone(),
+        // With the heartbeats, and so at most once a second.
+        Some(Served::Beat) => views::tell_windows(),
+        Some(Served::Nothing) | None => {}
+    }
+}
+fn gone() -> ! {
+    Refusal::window("the connection to the guardian ended").exit()
+}
+
+/// Asks the guardian which windows the shell before this one had open, and waits for the answer. It must come before the
+/// first turn of the link, which looks at nothing that the guardian sends. A shell without a guardian had none.
+pub fn windows_before() -> Option<ShellWindows> {
+    let connection = link().as_ref()?.connection.clone();
+    let answer = ask::<ShellWindowsBeforeMethod>(&connection, &Empty {});
+    let fields = |error| json!({"method": ShellWindowsBeforeMethod::NAME, "error": error});
+    match answer {
+        Ok(Some(windows)) => Some(windows),
+        Ok(None) => gone(),
+        Err(error) => {
+            log::event("guardian.notAnswered", fields(error));
+            None
+        }
+    }
+}
+/// `None` if the link has ended. There is no other limit: the guardian answers at once, or it does not run.
+fn ask<M: Method>(
+    connection: &Connection,
+    params: &M::Params,
+) -> Result<Option<M::Result>, ErrorObject> {
+    let sender = connection.sender();
+    let id = sender.allocate_request_id()?;
+    match sender.send_request::<M>(id.clone(), params, SendWait::NoWait) {
+        Ok(()) => {}
+        Err(SendError::Error(error)) => return Err(error),
+        Err(error) => return Err(peer_gone(GUARDIAN, log::english(&error))),
+    }
+    loop {
+        match connection.next_event(None) {
+            Some(ConnectionEvent::Event(Event::Message(message))) => match &message {
+                Envelope::Response { id: of, .. } if *of == id => {
+                    return envelope::typed_result::<M>(&message, GUARDIAN).map(Some);
+                }
+                Envelope::Error { id: of, error } if of.as_ref() == Some(&id) => {
+                    return Err(error.data.clone());
+                }
+                _ => {}
+            },
+            Some(ConnectionEvent::Ended(_)) => return Ok(None),
+            _ => {}
+        }
     }
 }
 
-/// Tells the guardian something, if there is one. It does not wait.
-pub fn tell<M: Method>(params: &M::Params) {
+/// Tells the guardian something, if there is one. It does not wait. Returns whether the message is on its way.
+pub fn tell<M: Method>(params: &M::Params) -> bool {
     let Some(sender) = link().as_ref().map(|link| link.connection.sender()) else {
-        return;
+        return false;
     };
-    if let Err(error) = sender.send_notification::<M>(params, SendWait::NoWait) {
-        let fields = json!({"method": M::NAME, "error": log::english(&error)});
+    let sent = sender.send_notification::<M>(params, SendWait::NoWait);
+    if let Err(error) = &sent {
+        let fields = json!({"method": M::NAME, "error": log::english(error)});
         log::event("guardian.notSent", fields);
     }
+    sent.is_ok()
 }
 
 /// Closes the link before the process ends: as soon as all that was told is on the wire, and after a second at the latest,
@@ -181,7 +245,7 @@ pub fn say_goodbye() {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use utai_ipc::{Envelope, Event, MemoryTransport};
+    use utai_ipc::{MemoryTransport, RpcError};
     use utai_protocol::methods::{
         SESSION_DONE, SESSION_HEARTBEAT, SHELL_REFUSED, SHELL_RENDERER_GONE,
         ShellRendererGoneMethod,
@@ -310,6 +374,52 @@ mod tests {
     }
 
     #[test]
+    fn the_guardian_says_which_windows_were_open() {
+        let windows = ShellWindows {
+            windows: vec![],
+            next: 7,
+        };
+        let (shell, guardian) = linked(65536, 1024);
+        let expected = windows.clone();
+        let answering = std::thread::spawn(move || {
+            let mut answers = vec![Err(peer_gone(GUARDIAN, "a test")), Ok(windows)];
+            while let Some(answer) = answers.pop() {
+                let request = loop {
+                    let event = guardian.next_event(Some(Instant::now() + LONG));
+                    if let ConnectionEvent::Event(Event::Message(message)) = event.unwrap() {
+                        break message;
+                    }
+                };
+                let Envelope::Request { id, method, .. } = request else {
+                    panic!("{request:?}");
+                };
+                assert_eq!(method, ShellWindowsBeforeMethod::NAME);
+                let sender = guardian.sender();
+                // What the shell did not ask for does not count.
+                let _ = sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait);
+                match answer {
+                    Ok(windows) => sender.send_response::<ShellWindowsBeforeMethod>(
+                        id,
+                        &windows,
+                        SendWait::NoWait,
+                    ),
+                    Err(error) => {
+                        sender.send_error(id, RpcError::application(error), SendWait::NoWait)
+                    }
+                }
+                .unwrap();
+            }
+            guardian.close(LAST_WORDS);
+        });
+        let ask = || ask::<ShellWindowsBeforeMethod>(&shell, &Empty {});
+        assert_eq!(ask(), Ok(Some(expected)));
+        assert_eq!(ask().unwrap_err().english_detail, "a test");
+        answering.join().unwrap();
+        // The guardian has ended the link, before the question or after it.
+        assert!(matches!(ask(), Ok(None) | Err(_)));
+    }
+
+    #[test]
     fn a_shell_that_cannot_go_on_ends_the_link_without_a_goodbye_and_names_only_a_refusal() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         for (refusal, expected) in [
@@ -353,11 +463,12 @@ mod tests {
             beats: 0,
             closing: false,
         };
-        assert!(link.serve(Duration::ZERO));
+        assert_eq!(link.serve(Duration::ZERO), Served::Beat);
+        assert_eq!(link.serve(LONG), Served::Nothing);
         assert_eq!(heard(&guardian).as_deref(), Some(SESSION_HEARTBEAT));
         guardian.close(Duration::ZERO);
         let until = Instant::now() + LONG;
-        while link.serve(Duration::ZERO) {
+        while link.serve(Duration::ZERO) != Served::Gone {
             assert!(Instant::now() < until, "the end was not noticed");
             std::thread::sleep(Duration::from_millis(5));
         }

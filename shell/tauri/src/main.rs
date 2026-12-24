@@ -15,6 +15,7 @@ mod link;
 mod log;
 mod pages;
 mod pins;
+mod place;
 mod policies;
 mod relay;
 mod retry;

@@ -50,6 +50,7 @@ Settled now, whichever shell wins:
 4. Layouts (dock positions and window positions) are user configuration stored under `config/` (ADR-0014), not in WebView storage. A user can save several layouts and switch between them.
 5. dockview is the docking library inside a window. Its built-in same-heap popout is not used for detaching. A detached panel is a new OS window that the shell opens, and its state goes through core.
 6. A failed renderer or browser process is handled by its kind: reload or recreate (ADR-0013). If the shell's main process dies, the guardian acts as ADR-0002 item 3 defines.
+6a. A window whose page fails more often than the restart budget allows is never left empty: another window is closed, and for the main window the shell's main process ends and item 6 applies. (settled on 2026-12-24)
 7. Any hop inside the shell, from a renderer to the shell's main process, carries the same generated message types as the protocol of ADR-0003, never hand-written string-named commands. It carries commands and state only. Audio, waveforms and render products never cross it; they go through files or shared memory (ADR-0003). How the renderer reaches the protocol is an open question of ADR-0003.
 8. For either candidate, the browser engine ships with the app at a version we pin. It never updates itself under the app. We decide when to upgrade, and we switch only after the automated tests pass. The pin is checked at run time:
    - Tauri sets `webviewInstallMode` to `fixedRuntime` explicitly.

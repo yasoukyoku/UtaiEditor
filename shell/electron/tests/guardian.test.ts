@@ -10,8 +10,9 @@ import {
   SHELL_PIN_CHECK,
   SHELL_READY,
   SHELL_RENDERER_GONE,
+  SHELL_WINDOWS_BEFORE,
 } from "../../../ui/src/generated/protocol/methods.ts";
-import type { ErrorObject, Heartbeat, HelloResult } from "../../../ui/src/generated/protocol/types.ts";
+import type { ErrorObject, Heartbeat, HelloResult, ShellWindows } from "../../../ui/src/generated/protocol/types.ts";
 import { QpcClock } from "../src/plain/clock.ts";
 import { errorObject } from "../src/plain/errors.ts";
 import { encodeFrame } from "../src/plain/framing.ts";
@@ -59,15 +60,15 @@ async function turns(): Promise<void> {
 /** The shell's end of the pipe, with the guardian behind it, which reads what comes unless `reading` is false. */
 class Pipe extends Duplex {
   reading = true;
-  readonly got: { method: string; params: unknown }[] = [];
+  readonly got: { method: string; params: unknown; id?: unknown }[] = [];
   #held: (() => void) | undefined;
 
   override _read(): void {}
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, done: () => void): void {
     this.#held = () => {
-      const { method, params } = JSON.parse(chunk.subarray(chunk.indexOf("\r\n\r\n") + 4).toString());
-      this.got.push({ method, params });
+      const { method, params, id } = JSON.parse(chunk.subarray(chunk.indexOf("\r\n\r\n") + 4).toString());
+      this.got.push({ method, params, ...(id !== undefined && { id }) });
       done();
     };
     if (this.reading) this.read1();
@@ -87,7 +88,11 @@ class Pipe extends Duplex {
   answer(changes: Partial<HelloResult> = {}): void {
     const { params } = this.got[0] ?? assert.fail("no hello");
     const result = { ...(params as object), role: "guardian", runId: RUN, qpcFrequency: FREQUENCY, ...changes };
-    this.push(encodeFrame(JSON.stringify({ jsonrpc: "2.0", id: 0, result })));
+    this.send({ id: 0, result });
+  }
+
+  send(message: object): void {
+    this.push(encodeFrame(JSON.stringify({ jsonrpc: "2.0", ...message })));
   }
 }
 
@@ -244,18 +249,64 @@ test("a link that ends by itself is told once, and what is told after it is logg
   assert.equal(closed, 1);
 });
 
-test("a message that finds no room is logged as not sent, with its method", async () => {
+test("a message that finds no room is logged as not sent, with its method, and who told it hears that", async () => {
   const { link, pipe, lines } = await up();
+  let notSent = 0;
+  const count = () => (notSent += 1);
+  link.tell(SHELL_READY, {}, count);
+  await turns();
   pipe.reading = false;
   // Each is a good part of the largest message, so a few of them fill the queue.
   const long = { ...GONE, reason: "x".repeat(900_000) };
   for (let i = 0; i < 8; i++) link.tell(SHELL_RENDERER_GONE, long);
-  link.tell(SHELL_READY, {});
+  assert.equal(notSent, 0);
+  link.tell(SHELL_READY, {}, count);
   pass(100);
   await turns();
+  assert.equal(notSent, 1);
   assert.ok(lines.length > 1);
   const last = lines.at(-1) as [string, { method: string; error: ErrorObject }];
   assert.deepEqual([last[0], last[1].method, last[1].error.code], ["guardian.notSent", SHELL_READY, "IPC_TIMEOUT"]);
+});
+
+test("the guardian says which windows were open before", async () => {
+  const windows: ShellWindows = {
+    windows: [{ number: 1, kind: "main", params: {}, place: { x: 5, y: 6, width: 700, height: 500, maximized: false } }],
+    next: 4,
+  };
+  const { link, pipe, lines } = await up();
+  const asked = link.windowsBefore();
+  await turns();
+  const { id, ...question } = pipe.got[0] as Pipe["got"][number];
+  assert.deepEqual(question, { method: SHELL_WINDOWS_BEFORE, params: {} });
+  // What the shell did not ask for does not count.
+  pipe.send({ method: SESSION_DONE, params: {} });
+  pipe.send({ id, result: windows });
+  assert.deepEqual(await asked, windows);
+  assert.deepEqual(lines, []);
+
+  const refused = link.windowsBefore();
+  await turns();
+  const data = errorObject("IPC_PEER_GONE", GUARDIAN, "a test");
+  pipe.send({ id: pipe.got[1]?.id, error: { code: 1, message: "a test", data } });
+  assert.equal(await refused, null);
+  assert.deepEqual(lines, [["guardian.notAnswered", { method: SHELL_WINDOWS_BEFORE, error: data }]]);
+});
+
+test("a question that finds no room is over, and a shell without a guardian had no windows", async () => {
+  const { link, pipe, lines } = await up();
+  pipe.reading = false;
+  const long = { ...GONE, reason: "x".repeat(900_000) };
+  for (let i = 0; i < 8; i++) link.tell(SHELL_RENDERER_GONE, long);
+  const asked = link.windowsBefore();
+  pass(100);
+  assert.equal(await asked, null);
+  assert.equal(lines.at(-1)?.[0], "guardian.notAnswered");
+
+  const alone = linked(MISSING);
+  assert.equal(await alone.link.connect(null), null);
+  assert.equal(await alone.link.windowsBefore(), null);
+  assert.deepEqual(alone.lines, []);
 });
 
 test("the end waits until all that was told has left, and takes nothing more", async () => {
