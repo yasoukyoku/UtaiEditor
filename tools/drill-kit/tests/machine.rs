@@ -128,6 +128,7 @@ fn console_case(mode: utai_drill_kit::launch::Mode, console: bool) {
         command_line: &command,
         environment: &environment,
         current_dir: &folder,
+        job: None,
     };
     let started = launch::streams(
         &spec,
@@ -213,9 +214,10 @@ fn visible_console_handoff_is_found() {
     console_case(utai_drill_kit::launch::Mode::VisibleConsole, true);
 }
 
-/// The stacked case's placement on a real hidden desktop, with two plain windows of a thread of this test.
+/// The placements of the stacked case and of the clock cases on a real hidden desktop, with two plain windows of a
+/// thread of this test.
 #[test]
-fn stacked_placement_covers_one_window_with_another() {
+fn placements_cover_one_window_with_another_and_lay_them_apart() {
     use std::{
         ffi::OsStr,
         os::windows::ffi::OsStrExt,
@@ -366,9 +368,18 @@ fn stacked_placement_covers_one_window_with_another() {
     let swapped = desktop::place(&desktop.hidden_name, upper, lower, false, limit);
     assert_eq!(swapped.upper_above, Some(false));
     assert!(swapped.problem().is_some());
+    // The clock cases need every window in part free: each one lies above the one before, and the sizes stay.
+    desktop::spread(&desktop.hidden_name, &[upper, lower], limit)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let spread = desktop::place(&desktop.hidden_name, lower, upper, false, limit);
+    assert_eq!(spread.upper_above, Some(false));
+    assert_eq!(spread.upper, Some([0, 0, 480, 320]));
+    assert_eq!(spread.lower, Some([100, 100, 580, 420]));
     stop.store(true, Ordering::SeqCst);
     owner.join().unwrap();
     // Windows that ended give the stale-handle error.
+    let error = desktop::spread(&desktop.hidden_name, &[upper], limit).unwrap_err();
+    assert!(error.to_string().contains("1400"), "{error}");
     let gone = desktop::place(&desktop.hidden_name, lower, upper, false, limit);
     assert_eq!(gone.failed, Some(("GetWindowRect lower", 1400)));
     desktop.close().unwrap_or_else(|error| panic!("{error}"));

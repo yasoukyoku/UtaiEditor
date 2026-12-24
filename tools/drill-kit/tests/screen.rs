@@ -37,6 +37,7 @@ fn run(program: &Path, arguments: &[OsString]) -> (u32, String) {
             command_line: &command_line(program.as_os_str(), arguments),
             environment: &filtered_environment(std::env::vars_os(), false),
             current_dir: &kit(),
+            job: None,
         },
         [
             File::open("NUL").unwrap().as_handle(),

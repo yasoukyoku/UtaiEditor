@@ -57,11 +57,12 @@ pub fn script_folder(folder: &Path) -> PathBuf {
         .filter(|path| path.encode_utf16().count() < 260)
         .map_or_else(|| folder.to_path_buf(), PathBuf::from)
 }
-fn pipe(wait: &Deadline) -> Result<(OwnedHandle, OwnedHandle)> {
+/// The end to read from and the end to write to.
+pub(crate) fn pipe(wait: &Deadline) -> Result<(OwnedHandle, OwnedHandle)> {
     let (mut read, mut write) = (ptr::null_mut(), ptr::null_mut());
     // SAFETY: Valid handle out pointers; null attributes keep both ends non-inheritable.
     if unsafe { CreatePipe(&mut read, &mut write, ptr::null(), 0) } == 0 {
-        return Err(wait.os("CreatePipe driver", std::io::Error::last_os_error()));
+        return Err(wait.os("CreatePipe", std::io::Error::last_os_error()));
     }
     // SAFETY: CreatePipe transferred ownership of its new read handle.
     let read = unsafe { OwnedHandle::from_raw_handle(read) };
@@ -126,6 +127,7 @@ impl Driver {
             command_line: &command,
             environment: &environment,
             current_dir: &folder,
+            job: None,
         };
         let started = launch::streams(
             &spec,

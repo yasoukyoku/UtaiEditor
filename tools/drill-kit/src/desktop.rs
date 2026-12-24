@@ -167,7 +167,7 @@ mod windows {
         UI::WindowsAndMessaging::{
             EnumWindows, GW_HWNDPREV, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW,
             GetWindowThreadProcessId, HWND_TOP, IsWindow, IsWindowVisible, SWP_NOACTIVATE,
-            SWP_NOOWNERZORDER, SetWindowPos,
+            SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
         },
     };
     fn last(call: &'static str) -> Error {
@@ -473,6 +473,47 @@ mod windows {
         }
         placement_received(receive.recv_timeout(limit), move_upper)
     }
+    /// Puts top-level windows of the named desktop 100 pixels apart, each above the one before, so that none is fully
+    /// covered. Their sizes stay. It works on a thread of its own, as `place` does.
+    pub fn spread(desktop: &str, windows: &[isize], limit: Duration) -> Result<(), Error> {
+        let name: Vec<u16> = OsStr::new(desktop).encode_wide().chain(Some(0)).collect();
+        let windows = windows.to_vec();
+        let (send, receive) = mpsc::channel();
+        thread::Builder::new()
+            .name("spread-placement".into())
+            .spawn(move || {
+                let mut moved = Ok(());
+                let failed = attached(&name, || {
+                    moved = windows
+                        .iter()
+                        .zip((0..).step_by(100))
+                        .try_for_each(|(window, at)| {
+                            let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE;
+                            // SAFETY: Moves a top-level window of this desktop without activating it; a stale handle
+                            // fails with its error number.
+                            let moved = unsafe {
+                                SetWindowPos(*window as HWND, HWND_TOP, at, at, 0, 0, flags)
+                            };
+                            if moved == 0 {
+                                return Err(("SetWindowPos", last_number()));
+                            }
+                            Ok(())
+                        });
+                });
+                let _ = send.send(moved.and(failed.map_or(Ok(()), Err)));
+            })
+            .map_err(|error| {
+                let number = error.raw_os_error().unwrap_or(0) as u32;
+                Error::os("window placement", "CreateThread", number)
+            })?;
+        receive
+            .recv_timeout(limit)
+            .map_err(|_| {
+                let limit = limit.as_millis() as u64;
+                Error::timeout("window placement", "the moved windows", limit)
+            })?
+            .map_err(|(call, number)| Error::os("window placement", call, number))
+    }
     fn last_number() -> u32 {
         // SAFETY: Read this thread's immediately preceding error.
         unsafe { GetLastError() }
@@ -482,13 +523,21 @@ mod windows {
             moved: move_upper,
             ..Placement::default()
         };
+        let failed = attached(name, || {
+            read_placement(&mut placement, lower as HWND, upper as HWND, move_upper);
+        });
+        placement.failed = placement.failed.or(failed);
+        placement
+    }
+    /// Does `work` while this new, windowless thread is attached to the named desktop, and gives the first call of the
+    /// attachment that failed.
+    fn attached(name: &[u16], work: impl FnOnce()) -> Option<(&'static str, u32)> {
         // SAFETY: Read the id of this new, windowless thread.
         let thread = unsafe { GetCurrentThreadId() };
         // SAFETY: Borrow this thread's own desktop before attaching it to another one.
         let own = unsafe { GetThreadDesktop(thread) };
         if own.is_null() {
-            placement.failed = Some(("GetThreadDesktop", last_number()));
-            return placement;
+            return Some(("GetThreadDesktop", last_number()));
         }
         // SAFETY: A terminated desktop name on this process's window station; the rights are named, not generic.
         let hidden = unsafe {
@@ -500,31 +549,26 @@ mod windows {
             )
         };
         if hidden.is_null() {
-            placement.failed = Some(("OpenDesktopW", last_number()));
-            return placement;
+            return Some(("OpenDesktopW", last_number()));
         }
+        let mut failed = None;
         // SAFETY: This thread owns no window and no hook, so it may change its desktop; no desktop is activated.
         if unsafe { SetThreadDesktop(hidden) } == 0 {
-            placement.failed = Some(("SetThreadDesktop hidden", last_number()));
+            failed = Some(("SetThreadDesktop hidden", last_number()));
         } else {
-            read_placement(&mut placement, lower as HWND, upper as HWND, move_upper);
+            work();
             // SAFETY: Return to the borrowed original desktop; the thread still owns no window.
             if unsafe { SetThreadDesktop(own) } == 0 {
                 // The thread still uses the opened handle, so it cannot be closed here. The handle belongs to the
                 // process, not to the thread: it stays open until the kit's process ends.
-                placement
-                    .failed
-                    .get_or_insert(("SetThreadDesktop original", last_number()));
-                return placement;
+                return Some(("SetThreadDesktop original", last_number()));
             }
         }
         // SAFETY: The handle opened above, which no thread uses any longer.
         if unsafe { CloseDesktop(hidden) } == 0 {
-            placement
-                .failed
-                .get_or_insert(("CloseDesktop opened", last_number()));
+            failed.get_or_insert(("CloseDesktop opened", last_number()));
         }
-        placement
+        failed
     }
     fn rectangle(window: HWND, call: &'static str) -> Result<[i32; 4], (&'static str, u32)> {
         let mut rect = RECT::default();
@@ -585,4 +629,4 @@ mod windows {
     }
 }
 #[cfg(windows)]
-pub use windows::{Desktop, Enumeration, place, shown};
+pub use windows::{Desktop, Enumeration, place, shown, spread};

@@ -33,6 +33,8 @@ pub struct Spec<'a> {
     pub command_line: &'a OsStr,
     pub environment: &'a [(OsString, OsString)],
     pub current_dir: &'a Path,
+    /// The job that the process is born in, so that there is no moment at which it is outside.
+    pub job: Option<BorrowedHandle<'a>>,
 }
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -74,10 +76,12 @@ fn duplicate(handle: HANDLE, access: u32, inherit: bool, wait: &Deadline) -> Res
 }
 struct Attributes(Vec<usize>);
 impl Attributes {
+    /// Room for the handle list and the job.
+    const COUNT: u32 = 2;
     fn new(wait: &Deadline) -> Result<Self> {
         let mut bytes = 0;
-        // SAFETY: Documented sizing query for one handle-list attribute.
-        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes) };
+        // SAFETY: Documented sizing query.
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), Self::COUNT, 0, &mut bytes) };
         if bytes == 0 {
             return Err(wait.os(
                 "InitializeProcThreadAttributeList size",
@@ -87,7 +91,12 @@ impl Attributes {
         let mut storage = vec![0_usize; bytes.div_ceil(mem::size_of::<usize>())];
         // SAFETY: Aligned writable storage has at least the requested size.
         if unsafe {
-            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
+            InitializeProcThreadAttributeList(
+                storage.as_mut_ptr().cast(),
+                Self::COUNT,
+                0,
+                &mut bytes,
+            )
         } == 0
         {
             return Err(wait.os(
@@ -96,6 +105,25 @@ impl Attributes {
             ));
         }
         Ok(Self(storage))
+    }
+    /// The handles must stay alive until the process is made: the list keeps the address of the slice.
+    fn set(&mut self, attribute: u32, handles: &[HANDLE], wait: &Deadline) -> Result<()> {
+        // SAFETY: The caller keeps the slice and its live handles through CreateProcessW.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                self.0.as_mut_ptr().cast(),
+                0,
+                attribute as usize,
+                handles.as_ptr().cast(),
+                mem::size_of_val(handles),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Err(wait.os("UpdateProcThreadAttribute", std::io::Error::last_os_error()));
+        }
+        Ok(())
     }
 }
 impl Drop for Attributes {
@@ -111,6 +139,7 @@ pub fn prepared(start: PreparedStart, desktop: Option<&str>, wait: &Deadline) ->
         command_line: &start.command_line,
         environment: &start.environment,
         current_dir: &start.current_dir,
+        job: None,
     };
     streams(
         &spec,
@@ -159,24 +188,11 @@ pub fn streams(
         output.as_raw_handle(),
         errors.as_raw_handle(),
     ];
+    let job = spec.job.map(|job| [job.as_raw_handle()]);
     let mut attributes = Attributes::new(wait)?;
-    // SAFETY: The three inheritable stream handles remain alive through CreateProcessW.
-    if unsafe {
-        UpdateProcThreadAttribute(
-            attributes.0.as_mut_ptr().cast(),
-            0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            handles.as_ptr().cast(),
-            mem::size_of_val(&handles),
-            ptr::null_mut(),
-            ptr::null(),
-        )
-    } == 0
-    {
-        return Err(wait.os(
-            "UpdateProcThreadAttribute handle list",
-            std::io::Error::last_os_error(),
-        ));
+    attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles, wait)?;
+    if let Some(job) = &job {
+        attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, job, wait)?;
     }
     // SAFETY: STARTUPINFOEXW is a plain Windows input record with zero defaults.
     let mut startup: STARTUPINFOEXW = unsafe { mem::zeroed() };

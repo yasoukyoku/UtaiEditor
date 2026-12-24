@@ -6,6 +6,8 @@ pub mod app_judge;
 #[cfg(windows)]
 pub mod application;
 #[cfg(windows)]
+pub mod clock;
+#[cfg(windows)]
 pub mod crash;
 pub mod desktop;
 #[cfg(windows)]
@@ -75,6 +77,22 @@ pub fn check_line(check: &serde_json::Value) -> String {
         line.push_str(place);
     }
     line
+}
+
+/// How `slice-e2e engine` prints the findings of a result, and those that a clock case withholds.
+pub fn finding_lines(result: &serde_json::Value) -> Vec<String> {
+    let of = |findings: &serde_json::Value, how: &str| -> Vec<String> {
+        let findings = findings.as_array().into_iter().flatten();
+        let line = |finding: &serde_json::Value| {
+            let code = finding["code"].as_str().unwrap_or("UNKNOWN");
+            let detail = finding["detail"].as_str().unwrap_or("");
+            format!("{how} {code} {detail}")
+        };
+        findings.map(line).collect()
+    };
+    let mut lines = of(&result["findings"], "finding");
+    lines.extend(of(&result["withheld"]["findings"], "withheld finding"));
+    lines
 }
 
 #[derive(Clone, Debug)]

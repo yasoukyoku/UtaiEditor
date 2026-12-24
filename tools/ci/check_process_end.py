@@ -5,6 +5,8 @@ it ends one only through the handle it got when it started that process, or by a
 comments included: calls that end a process may stand only in the files of allow/process-end.txt, ways that name a process
 by its number or name stand nowhere, and a process is opened only with rights that cannot end it. The one file of
 allow/process-crash.txt may start a thread in another process, which crashes it, and may ask for the rights of that call.
+The one file of allow/process-job.txt may create a job for a process that it starts, so that this process ends with it;
+opening or ending a job and putting a running process into one stand nowhere.
 """
 import re
 import sys
@@ -15,12 +17,14 @@ from _common import Report, entries, files, parser, read, run
 SCOPE = ('crates/utai-harness', 'tools/drill-kit', 'tools/ci/run_ipc_smoke.py', 'tools/ci/run_drill_kit.py')
 ALLOW = 'tools/ci/allow/process-end.txt'
 ALLOW_CRASH = 'tools/ci/allow/process-crash.txt'
+ALLOW_JOB = 'tools/ci/allow/process-job.txt'
 PROSE = {'.md', '.lock'}
 
 BY_NUMBER_OR_NAME = re.compile(
     r'taskkill|tskill|pkill|killall|killpg|Stop-Process|GetProcessById|GetProcessesByName|WTSTerminateProcess'
     r'|\bRmShutdown\b|\bEndTask\b|\bos\.kill\b|\bwmic\b|\bInvoke-(?:Cim|Wmi)Method\b|\bWin32_Process\b', re.IGNORECASE)
-JOB = re.compile(r'\b(?:TerminateJobObject|OpenJobObject[AW]?|CreateJobObject[AW]?|AssignProcessToJobObject)\b')
+JOB = re.compile(r'\b(?:TerminateJobObject|OpenJobObject[AW]?|AssignProcessToJobObject)\b')
+NEW_JOB = re.compile(r'\bCreateJobObject[AW]?\b')
 THROUGH_HANDLE = re.compile(r'\b(?:Nt|Zw)?TerminateProcess\b|\b[Kk]ill\s*\(|::[Kk]ill\b|\bterminate\s*\(|\bsend_signal\s*\(')
 # On Windows 11 build 26300 a handle with query rights alone was enough for this call, so the rights do not hold it back.
 REMOTE_THREAD = re.compile(r'\b(?:CreateRemoteThread(?:Ex)?|(?:Nt|Zw)CreateThreadEx|RtlCreateUserThread)\b')
@@ -47,7 +51,7 @@ def allowed_paths(root, name, report):
 
 def check(root, scope=SCOPE):
     report = Report('process-end')
-    lists = {name: allowed_paths(root, name, report) for name in (ALLOW, ALLOW_CRASH)}
+    lists = {name: allowed_paths(root, name, report) for name in (ALLOW, ALLOW_CRASH, ALLOW_JOB)}
     used = set()
     listed = [path for path in files(root) if path.suffix not in PROSE]
     for part in scope:
@@ -69,13 +73,16 @@ def check(root, scope=SCOPE):
                 if not rights <= rights_here:
                     report.add(path, line_of(text, hit.start()), 'END_OPEN_RIGHTS',
                                'write the rights of OpenProcess here, by name, and only ' + ', '.join(sorted(rights_here)))
-            for pattern, name, what in ((THROUGH_HANDLE, ALLOW, 'end'), (REMOTE_THREAD, ALLOW_CRASH, 'crash')):
+            for pattern, name, code, what in (
+                    (THROUGH_HANDLE, ALLOW, 'END_OUTSIDE_MODULE', 'end a process'),
+                    (REMOTE_THREAD, ALLOW_CRASH, 'END_OUTSIDE_MODULE', 'crash a process'),
+                    (NEW_JOB, ALLOW_JOB, 'END_JOB_HANDLE', 'create a job')):
                 for hit in pattern.finditer(text):
                     if path.as_posix() in lists[name]:
                         used.add((name, path.as_posix()))
                     else:
-                        report.add(path, line_of(text, hit.start()), 'END_OUTSIDE_MODULE',
-                                   f'{hit.group(0)}: {what} a process only in a file of {name}')
+                        report.add(path, line_of(text, hit.start()), code,
+                                   f'{hit.group(0)}: {what} only in a file of {name}')
     for name, allowed in lists.items():
         for path, number in allowed.items():
             if (name, path) not in used:
