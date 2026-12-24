@@ -64,7 +64,7 @@ test("every event of the shell is described", () => {
   const names = new Set<string>([SHELL_PIN_CHECK, SHELL_REFUSED, SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED]);
   for (const name of sources) {
     const text = fs.readFileSync(new URL(name.replaceAll("\\", "/"), folder), "utf8");
-    for (const [, event = ""] of text.matchAll(/["'`]((?:shell|window|page|guardian|core|link)\.[a-z][A-Za-z]*)["'`]/g)) {
+    for (const [, event = ""] of text.matchAll(/["'`]((?:shell|window|page|guardian|clock|core|link)\.[a-z][A-Za-z]*)["'`]/g)) {
       if (!Object.hasOwn(METHOD_TYPES, event)) names.add(event);
     }
   }
@@ -90,6 +90,7 @@ test("every event has the level of its weight", () => {
       "page.heldDropped",
       "page.notReached",
       "guardian.notSent",
+      "clock.lost",
       "core.disabled",
       "core.unreachable",
       "core.lost",
@@ -113,6 +114,8 @@ test("every event has the level of its weight", () => {
       "page.replaced",
       "page.notificationsMissed",
       "page.answerDropped",
+      "clock.connected",
+      "clock.unreachable",
       "core.connected",
       "core.closed",
       "link.stats",

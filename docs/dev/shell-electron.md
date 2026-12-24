@@ -8,16 +8,16 @@ what differs from shell A; everything that it does not mention is as `docs/dev/s
 
 | Folder | Task |
 | --- | --- |
-| `src/plain` | Everything that decides something: frames, messages, a connection, the link to core and the one to the guardian (`guardian.ts`), what the pipe module's answer gives a link (`pipeOpen.ts`), the relay between pages and core, the pages of a window, the checks of the start and its steps, the order of the end, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
-| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners, the log, the link to the guardian and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers, the accessibility call), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages and the link to core) |
-| `src/preload.ts` | Gives a page one object, `utaiShell`, with `send` and `receive`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
+| `src/plain` | Everything that decides something: frames, messages, a connection, the link to core and the one to the guardian (`guardian.ts`), what the pipe module's answer gives a link (`pipeOpen.ts`), the relay between pages and core, the way of the clock records (`clockRelay.ts`), the pages of a window, the checks of the start and its steps, the order of the end, the log lines. It imports neither `electron` nor files nor child processes, so `node --test` runs all of it |
+| `src/main` | The thin layer that uses Electron: `ending.ts` (imported first; the fault listeners, the log, the link to the guardian and the only function that ends main), `main.ts` (the start), `engine.ts` (switches, scheme, crash reporter, session handlers, the accessibility call), `native.ts` (the only file that loads native code: the pipe module, after its hash), `windows.ts`, `messages.ts` (messages of the pages, the link to core and the clock records) |
+| `src/preload.ts` | Gives a page one object, `utaiShell`, with `send`, `receive` and `clock`, which `src/plain/pageShell.ts` makes; nothing else of Electron or Node |
 | `scripts/pack.js` | The steps of the assembly that need Node: the archive with `native.json`, its integrity entry, the resources and the fuses |
 
 The Node-API module of shell B is the Rust crate `crates/utai-pipe-node`, which Cargo builds as `utai_pipe_node.dll`.
 The assembly puts it beside the archive as `resources/utai-pipe.node`, and `native.json` in the archive holds its
-SHA-256. Main opens the pipes of core and of the guardian through it: the module opens the pipe with the checks of
-`utai_ipc::pipe` and gives the handle to the program's C runtime, and a `net.Socket` of that descriptor does all reading
-and writing.
+SHA-256. Main opens the pipes of core, of the guardian and of audio's clock through it: the module opens the pipe with
+the checks of `utai_ipc::pipe` and gives the handle to the program's C runtime, and a `net.Socket` of that descriptor
+does all reading and writing.
 
 Lint keeps the split: an import of `electron` in `src/plain` is an error, and so are `fs`, `original-fs`,
 `child_process`, `autoUpdater` and `setAudioMuted` with anything but `true` anywhere in `src`. Native code is an error
@@ -57,8 +57,8 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   takes a window that another one covers completely for a hidden one; with it, of two windows stacked exactly, the one
   whose renderer was lost first, close to the other's loss, reloaded a page that worked and talked to main, but UI
   Automation found only empty panes in it, the covered window and the one above alike. A second shell on the same data
-  folder ends with code 1. The main window opens once `index.html` could be read; the link to core starts after its
-  `window.opened`. The shell sets no limit of its own to its start, whatever it takes.
+  folder ends with code 1. The main window opens once `index.html` could be read; the link to core and the one to audio's
+  clock start after its `window.opened`. The shell sets no limit of its own to its start, whatever it takes.
 - **The pipe module**: once the engine is ready, on every start, also one without a link, and before the pages are looked
   for, the shell reads `native.json` from the archive and `resources/utai-pipe.node` with `net.fetch`, as the engine
   reads the pages, and loads the module with `process.dlopen` only when its SHA-256 is the one in `native.json`; it must
@@ -134,13 +134,14 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.engineMade`, `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Sixteen of shell A's events do
-  not occur here: `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `shell.engineSlow`, `shell.engineBusy`,
-  `shell.engineNotEnded`, `page.batchesLost`, `relay.missing`, `relay.reentered`, `core.linkNotStarted`,
-  `window.notClosed`, `crash.capture`, `crash.channelFailed`, `crash.panicDump`, `page.notLoaded` and
-  `page.fileNotRead`. Electron itself closes a window whose page calls `window.close()`. It also sets no limit to the
-  start of its engine, so there is nothing to try again. The three `crash.*` events belong to the crash client of our
-  Rust programs, which this shell does not have; Electron has a crash reporter of its own.
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Twenty of shell A's events do
+  not occur here: `clock.buffer`, `clock.posted`, `clock.bufferFailed`, `clock.copied`, `shell.logNotOpened`,
+  `shell.reentered`, `shell.notPosted`, `shell.engineSlow`, `shell.engineBusy`, `shell.engineNotEnded`,
+  `page.batchesLost`, `relay.missing`, `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, `crash.capture`,
+  `crash.channelFailed`, `crash.panicDump`, `page.notLoaded` and `page.fileNotRead`. The first four belong to the buffer
+  that shell A shares with its pages. Electron itself closes a window whose page calls `window.close()`. It also sets no
+  limit to the start of its engine, so there is nothing to try again. The three `crash.*` events belong to the crash
+  client of our Rust programs, which this shell does not have; Electron has a crash reporter of its own.
 - The steps of the start are those of shell A. `shell.engineMade` comes when Electron says that it is ready, which is
   after `shell.pinCheck`, because the pin needs no running engine. The step `window` therefore holds the check of the pipe
   module, the connection to the guardian and the look for the pages.
@@ -185,6 +186,25 @@ The rules of `docs/dev/shell.md` ("Core") and of `docs/dev/protocol.md` ("Relays
   then ends with "it may have been carried out".
 - A message can still wait for room when the connection ends, and then waits for the next link in its place. In shell A
   the main thread waits for the room, so a message has either gone or been refused before the next one comes.
+
+## Clock
+
+The section "Clock" of `docs/dev/shell.md` holds for the connection and its three events, but main does the work of the
+thread, and no buffer is shared: this engine offers none that a page can only read.
+
+- Main sends each record to every window at once, as an `ArrayBuffer` of its 128 bytes on the channel `utai-clock`, and
+  the newest one again every 50 ms as long as the connection stands (ADR-0003 item 7b). So a new page soon has a record,
+  and a page that hears nothing for longer than that can tell that audio has ended or main is blocked. An audio that
+  stands still while its pipe stays open does not show in this way either, because the repeats are main's own copy: the
+  page gets the same record again and again, and only its fields, such as `publisherTick`, tell that it is no new one.
+  The records keep audio's numbers.
+- In the page `utaiShell.clock` gives each of them to every receiver that was added, also when another one throws.
+- A window whose renderer or contents are gone gets nothing. When Electron refuses a record for another reason, one
+  `page.notReached` says so until a record has reached the window again.
+- Nothing limits what waits for a page whose script hangs. At a hundred records a second its process grew by about
+  0.1 MiB a second, and the page got all of them at once when it answered again. Main does not grow.
+- What the relay itself throws ends the shell, as any other fault of main does; only the link to core has a guard
+  against faults of its own code. In shell A such a fault ends the thread of the clock, and the windows stay.
 
 ## What a page cannot do
 
@@ -298,9 +318,10 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
 - It does not end as shell A does on a fault in a call with which the relay sends to core: here such a fault fails
   only the link, and the windows stay. In shell A those calls run on the main thread, outside the link thread's
   `catch_unwind`, so a panic there ends shell A.
-- If `new net.Socket` throws after the pipe module has given a descriptor, the link fails and the descriptor stays open
-  until the shell ends: the shell's code may not use `node:fs` (rule 6 of `docs/dev/ui-audio-lint.md`), and the
-  module has no function that closes one. Only a fault inside Node itself can do this, or an answer of the module
+- If `new net.Socket` throws after the pipe module has given a descriptor for core's pipe, the link fails and the
+  descriptor stays open until the shell ends: the shell's code may not use `node:fs` (rule 6 of
+  `docs/dev/ui-audio-lint.md`), and the module has no function that closes one. On the pipes of the guardian and of
+  audio's clock the shell itself ends then. Only a fault inside Node itself can do this, or an answer of the module
   that carries a descriptor but has another shape, which would be a defect of the module.
 - Its accessibility is the engine's basic tree from the start, with the platform's upgrades allowed (see "Start"), not
   the complete mode. That a client that makes only MSAA calls may find an empty document without the call, on a

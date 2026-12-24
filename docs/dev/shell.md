@@ -307,7 +307,7 @@ announce a peer that the shell refuses.
 ## The clock test page
 
 `ui/test-pages/clock` shows how the clock record ([protocol.md](protocol.md)) reaches a window, for a person and for UI
-Automation. Shell B does not hand the record over yet, so there its sources stay empty.
+Automation. As long as the audio process does not serve its clock pipe, the sources stay empty in both shells.
 
 Each button has its answer beside it, in the element `<button>-answer`: `none` before the first press, then
 `<number of the press>: ` and `waiting`, the answer, or `failed: ` with the error. The numbers begin at 1 again when the

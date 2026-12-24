@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The only file of the program that loads native code: the Node-API module of crates/utai-pipe-node, with which main
-// opens the pipes of core and of the guardian (src/plain/pipeOpen.ts). The assembly puts it beside the archive as
-// resources/utai-pipe.node and its SHA-256 into the archive as native.json; the module is loaded only when the two agree.
-// Importing this file does nothing.
+// opens its pipes (src/plain/pipeOpen.ts). The assembly puts it beside the archive as resources/utai-pipe.node and its
+// SHA-256 into the archive as native.json; the module is loaded only when the two agree. Importing this file does nothing.
 import { app, net } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

@@ -6,21 +6,23 @@ import type { PageIpc } from "../src/plain/pageShell.ts";
 
 const PAGE = "5f0c6a52-2d4e-4f7b-9a43-0d2b8f61c7e9";
 
-/** An ipcRenderer whose main answers each message with `answer`, and through which main can post to the page. */
+type Listener = (event: unknown, ...sent: never[]) => void;
+
+/** An ipcRenderer whose main answers each message with `answer`, and through which main can send to the page. */
 function ipcOf(answer: () => Promise<unknown>) {
   const invoked: [string, string, string][] = [];
-  const listeners: Parameters<PageIpc["on"]>[1][] = [];
+  const listeners: [string, Listener][] = [];
   const ipc: PageIpc = {
     invoke: (channel, page, message) => {
       invoked.push([channel, page, message]);
       return answer();
     },
-    on: (_channel, listener) => listeners.push(listener),
+    on: (channel: string, listener: Listener) => listeners.push([channel, listener]),
   };
-  const post = (to: string, message: string) => {
-    for (const listener of listeners) listener({}, to, message);
+  const send = (channel: "utai" | "utai-clock", ...sent: unknown[]) => {
+    for (const [each, listener] of listeners) if (each === channel) listener({}, ...(sent as never[]));
   };
-  return { ipc, invoked, post };
+  return { ipc, invoked, post: (to: string, message: string) => send("utai", to, message), send };
 }
 const never = () => new Promise<never>(() => {});
 const range = (count: number) => Array.from({ length: count }, (_, index) => String(index));
@@ -40,6 +42,28 @@ test("a text for another page is not delivered", () => {
   post(PAGE, "for this page");
   post("", "for no page");
   assert.deepEqual(delivered, ["for this page"]);
+});
+
+test("each clock record reaches every receiver that the page has added, as it came, also when one throws", async () => {
+  const { ipc, send } = ipcOf(never);
+  const shell = pageShell(ipc, PAGE);
+  const delivered: [string, ArrayBuffer][] = [];
+  shell.receive(() => assert.fail("a record is no text"));
+  shell.clock((record) => delivered.push(["bridge", record]));
+  shell.clock(() => {
+    throw new Error("broken receiver");
+  });
+  shell.clock((record) => delivered.push(["test page", record]));
+  const record = new ArrayBuffer(128);
+  const surfaced = new Promise((resolve) => process.setUncaughtExceptionCaptureCallback(resolve));
+  try {
+    send("utai-clock", record);
+    assert.deepEqual(delivered.map(([receiver]) => receiver), ["bridge", "test page"]);
+    for (const [, given] of delivered) assert.equal(given, record);
+    assert.match(String(await surfaced), /broken receiver/);
+  } finally {
+    process.setUncaughtExceptionCaptureCallback(null);
+  }
 });
 
 test("a message that main does not take fails its call", async () => {

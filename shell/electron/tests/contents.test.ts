@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { postText, setUpContents } from "../src/plain/contents.ts";
-import type { Contents, Reached } from "../src/plain/contents.ts";
+import { postText, sendRecord, setUpContents } from "../src/plain/contents.ts";
+import type { ClockView, Contents, Reached } from "../src/plain/contents.ts";
 import { windowAddress } from "../src/plain/files.ts";
 import type { EventName } from "../src/plain/log.ts";
 
@@ -109,4 +109,47 @@ test("a text reaches only contents that are still there, and one that cannot be 
   postText(window(false, new Error("Render frame was disposed")), "w4:1", PAGE, "lost", log);
   assert.deepEqual(sent, [`utai ${PAGE} first`]);
   assert.deepEqual(lines, [["page.notReached", { view: "w4:1", error: "Error: Render frame was disposed" }]]);
+});
+
+test("a clock record goes to a page that is there, and a window that it does not reach is told once", () => {
+  const state = { destroyed: false, crashed: false, fails: false };
+  const sent: [string, ArrayBuffer][] = [];
+  const lines: [EventName, object][] = [];
+  const view: ClockView = {
+    clockFails: false,
+    window: {
+      webContents: {
+        isDestroyed: () => state.destroyed,
+        isCrashed: () => state.crashed,
+        send: (channel, record) => {
+          // As Electron's own, which throws or complains for contents without a renderer.
+          if (state.destroyed || state.crashed || state.fails) throw new Error("Render frame was disposed");
+          sent.push([channel, record]);
+        },
+      },
+    },
+  };
+  const record = new ArrayBuffer(128);
+  const send = (times: number) => {
+    for (let i = 0; i < times; i++) sendRecord(view, "w2:1", record, (event, fields) => void lines.push([event, fields]));
+  };
+  send(1);
+  assert.equal(sent[0]?.[1], record, "the ArrayBuffer itself, which arrives as one");
+  assert.deepEqual(sent.map(([channel]) => channel), ["utai-clock"]);
+  state.crashed = true;
+  send(2);
+  state.crashed = false;
+  state.destroyed = true;
+  send(2);
+  state.destroyed = false;
+  assert.deepEqual([sent.length, lines], [1, []], "nothing goes to a page that is gone");
+  const line = ["page.notReached", { view: "w2:1", error: "Error: Render frame was disposed" }];
+  state.fails = true;
+  send(3);
+  assert.deepEqual(lines, [line]);
+  state.fails = false;
+  send(1);
+  state.fails = true;
+  send(3);
+  assert.deepEqual([sent.length, lines], [2, [line, line]], "again after a record that reached the page");
 });

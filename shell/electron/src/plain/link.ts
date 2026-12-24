@@ -31,7 +31,10 @@ const LONGEST_PAUSE_MS = 1000;
 /** The pause after a cause that the next attempt will meet again, such as another protocol version. */
 const REFUSED_MS = 5000;
 /** A connection that stayed up this long starts the pauses over. */
-const STABLE_MS = 5000;
+export const STABLE_MS = 5000;
+/** The pause before the next attempt after so many failed attempts and lost connections before this one. */
+export const pauseMs = (failures: number, permanent: boolean): number =>
+  permanent ? REFUSED_MS : (PAUSES_MS[failures] ?? LONGEST_PAUSE_MS);
 /** While the link is not up, the relay hears from it this often. */
 const TICK_MS = 250;
 
@@ -290,7 +293,7 @@ export class Link {
   #retry(event: LinkEvent, permanent: boolean): void {
     // Whoever got the report may have stopped the link.
     if (this.#stopped || this.#failed) return;
-    const pause = permanent ? REFUSED_MS : (PAUSES_MS[this.#failures] ?? LONGEST_PAUSE_MS);
+    const pause = pauseMs(this.#failures, permanent);
     this.#failures += 1;
     // Set before the event is told, so that a stop from its handler finds it.
     this.#pause = this.#after(pause, () => this.#attempt());
@@ -413,7 +416,7 @@ const isReference = (value: unknown): value is object =>
  * not core or belongs to another run, a malformed handshake or run id, or a pipe that this user may not open or that
  * utai-ipc refuses for its owner or its integrity label (Win32 5). A busy pipe (`IPC_TIMEOUT`) and a missing one are not.
  */
-function isPermanent({ code, params }: ErrorObject): boolean {
+export function isPermanent({ code, params }: ErrorObject): boolean {
   switch (code) {
     case PROTOCOL_VERSION_MISMATCH:
     case PROTOCOL_CAPABILITY_MISSING:

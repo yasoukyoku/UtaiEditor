@@ -709,13 +709,12 @@ which is worth something only if the engine gives the report under the mute at a
 
 The case starts core, audio with null output and the shell on the hidden desktop, and makes the default noise project,
 so that the next start may remove the journal ([harness.md](harness.md), "Library and ownership"). Both shells mute a
-window before they load its page and log it as opened after that, so the case waits for `window.opened` of main before
-it presses `tone-on`. That line says that the shell made the call, not that the mute holds; shell A also says in `muted`
-what the engine answered when it was asked, which the case does not read. So the case also watches the audio sessions of
-the shell. An active one means that a person may hear the tone, and the case then ends the application at once. A press
-of `tone-off` would come too late: with both shells a press of the driver returns about two seconds after it was sent,
-and only then does the page act on it. Without an active session the case waits at most ten seconds for the page to say
-that it plays and two more for the report.
+window before they load its page, then ask the engine whether it is muted, and log the answer as `muted` in
+`window.opened`. The case waits for that line of main and presses `tone-on` only if `muted` is true. The line does not
+say that the mute holds, so the case also watches the audio sessions of the shell. An active one means that a person may
+hear the tone, and the case then ends the application at once. A press of `tone-off` would come too late: with both
+shells a press of the driver returns about two seconds after it was sent, and only then does the page act on it. Without
+an active session the case waits at most ten seconds for the page to say that it plays and two more for the report.
 
 | Code | What it says |
 | --- | --- |

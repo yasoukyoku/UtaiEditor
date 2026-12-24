@@ -10,7 +10,7 @@ import {
 import type { RendererGone } from "../../../../ui/src/generated/protocol/types.ts";
 import { closedWindowFields } from "../plain/accessibility.ts";
 import type { Channel } from "../plain/channel.ts";
-import { loadPage, postText, setUpContents } from "../plain/contents.ts";
+import { loadPage, postText, sendRecord, setUpContents } from "../plain/contents.ts";
 import { errorObject } from "../plain/errors.ts";
 import { windowAddress, windowId } from "../plain/files.ts";
 import type { WindowSpec } from "../plain/files.ts";
@@ -27,6 +27,7 @@ export const MAIN_ADDRESS = windowAddress(MAIN);
 interface View {
   readonly window: BrowserWindow;
   readonly spec: WindowSpec;
+  clockFails: boolean;
 }
 
 /** A process of the engine ended or stopped: a line in the log, and the same for the guardian. */
@@ -92,6 +93,11 @@ export class Windows {
     postText(this.#views.get(label)?.window, label, page, text, log);
   }
 
+  /** Hands a clock record to the page of every window. */
+  sendRecord(record: ArrayBuffer): void {
+    for (const [label, view] of this.#views) sendRecord(view, label, record, log);
+  }
+
   /** Loads the window's own address, also after its renderer was lost or it has shown something else. */
   load(label: string): void {
     const view = this.#views.get(label);
@@ -123,7 +129,7 @@ export class Windows {
         disableDialogs: true,
       },
     });
-    this.#views.set(label, { window, spec });
+    this.#views.set(label, { window, spec, clockFails: false });
     this.#hop.opened(label);
     window.on("closed", () => this.#closed(label));
     // Windows signs out or shuts down. It may end the process once this has returned, so nothing here is put off.
@@ -131,7 +137,8 @@ export class Windows {
     this.#connect(window, label, id);
     // Last, because it loads the first page.
     setUpContents(window.webContents, windowAddress(spec), () => show(window), log);
-    logStep("window.opened", { window: id, kind: spec.kind, engine: 1 }, "page");
+    const muted = window.webContents.isAudioMuted();
+    logStep("window.opened", { window: id, kind: spec.kind, engine: 1, muted }, "page");
     return window;
   }
 

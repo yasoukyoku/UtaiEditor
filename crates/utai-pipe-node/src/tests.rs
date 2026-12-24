@@ -81,14 +81,14 @@ fn a_run_id_that_does_not_parse_is_malformed_and_opens_nothing() {
     );
 }
 
-/// The pipes of the audio process are there, but a shell has no business on them.
+/// Audio's pipe for commands is there, but a shell has no business on it.
 #[test]
-fn only_the_pipes_of_core_and_of_the_guardian_have_a_name() {
-    let (run, _audio) = listener("audio", PipeSuffix::Audio);
+fn only_the_pipes_of_core_of_the_guardian_and_of_the_clock_have_a_name() {
+    let (run, _audio) = listener(AUDIO, PipeSuffix::Audio);
     for pipe in [None, Some(""), Some("audio"), Some("Core"), Some("core ")] {
         assert_eq!(
             parsed(&connect_result(Some(run.as_str()), pipe, never_opened)),
-            refused("the pipe must be core or guardian"),
+            refused("the pipe must be core, guardian or audio-clock"),
             "{pipe:?}"
         );
     }
@@ -97,11 +97,11 @@ fn only_the_pipes_of_core_and_of_the_guardian_have_a_name() {
 #[test]
 fn a_missing_pipe_is_connection_failed_with_win32_2() {
     let run = RunId::generate().unwrap();
-    for peer in [CORE, GUARDIAN] {
+    for (pipe, peer) in [(CORE, CORE), (GUARDIAN, GUARDIAN), (AUDIO_CLOCK, AUDIO)] {
         assert_eq!(
             parsed(&connect_result(
                 Some(run.as_str()),
-                Some(peer),
+                Some(pipe),
                 never_opened
             )),
             json!({"error": {
@@ -136,10 +136,14 @@ fn a_busy_pipe_is_a_timeout_at_once() {
 /// The descriptor and the server's pid come back, and the handle is left open for the descriptor's owner.
 #[test]
 fn an_open_pipe_gives_the_descriptor_and_the_server_pid() {
-    for (peer, suffix) in [(CORE, PipeSuffix::Core), (GUARDIAN, PipeSuffix::Guardian)] {
+    for (pipe, peer, suffix) in [
+        (CORE, CORE, PipeSuffix::Core),
+        (GUARDIAN, GUARDIAN, PipeSuffix::Guardian),
+        (AUDIO_CLOCK, AUDIO, PipeSuffix::AudioClock),
+    ] {
         let (run, mut listener) = listener(peer, suffix);
         let mut given = None;
-        let text = connect_result(Some(run.as_str()), Some(peer), |handle| {
+        let text = connect_result(Some(run.as_str()), Some(pipe), |handle| {
             // SAFETY: Like the C runtime, the stand-in for uv_open_osfhandle takes over the handle it is given.
             given = Some(unsafe { OwnedHandle::from_raw_handle(handle) });
             5
@@ -147,7 +151,7 @@ fn an_open_pipe_gives_the_descriptor_and_the_server_pid() {
         assert_eq!(
             parsed(&text),
             json!({"fd": 5, "serverPid": std::process::id()}),
-            "{peer}"
+            "{pipe}"
         );
         let server = listener.accept(deadline()).unwrap().unwrap();
         let (_, mut writer, _) = PipeStream::from_handle(given.unwrap(), false)

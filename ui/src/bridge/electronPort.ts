@@ -13,13 +13,13 @@ export interface UtaiShell {
   send(message: string, withdrawn?: () => boolean): Promise<void>;
   receive(deliver: (message: string) => void): void;
   /**
-   * Gives each clock record to `deliver`, and the newest one again 20 times a second (ADR-0003 item 7b). Each call adds
-   * a receiver. Absent in a shell that passes no clock records on.
+   * Gives each clock record to `deliver`, and the newest one again 20 times a second while audio sends them (ADR-0003
+   * item 7b). Each call adds a receiver.
    */
-  clock?(deliver: (record: ArrayBuffer) => void): void;
+  clock(deliver: (record: ArrayBuffer) => void): void;
 }
 
-export function electronPort(shell: UtaiShell): ShellPort {
+export function electronPort(shell: Pick<UtaiShell, "send" | "receive">): ShellPort {
   return {
     receive: (deliver) => shell.receive(deliver),
     send: async (message, signal) => {

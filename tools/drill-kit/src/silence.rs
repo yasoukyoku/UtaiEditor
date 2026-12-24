@@ -55,6 +55,11 @@ impl Evidence {
     }
 }
 
+/// Whether the engine called the window of this `window.opened` muted when the shell asked it.
+pub fn opened_muted(opened: &Line) -> bool {
+    opened.value["f"]["muted"] == true
+}
+
 /// The lines with which the shell reports a page that plays sound.
 fn is_report(line: &Line) -> bool {
     line.value["role"] == "shell" && line.value["evt"] == "shell.uiAudioEmitted"
@@ -231,14 +236,17 @@ fn run_inner(
         wav::fixture(&source, smoke::DEFAULT_FRAMES as usize, &overall)?;
         smoke::new_project(core, &source, smoke::DEFAULT_FRAMES, &overall)?;
         let shell: Identity = application::identity(&app, "shell", &overall)?;
-        // Nobody may hear the tone. Both shells mute a window before they load its page and log it as opened after
-        // that, so without this line there is no press. It does not say that the mute holds, which the watch sees.
-        app.wait_event(
+        // Nobody may hear the tone. Both shells mute a window before they load its page, ask the engine whether it is
+        // muted and log the answer, so without a yes there is no press. Whether the mute holds, the watch sees.
+        let opened = app.wait_event(
             "shell",
             "window.opened",
             |line| line["f"]["window"] == "main",
             &overall,
         )?;
+        if !opened_muted(&opened) {
+            return Err(overall.fail("the engine did not call the main window muted"));
+        }
         let main = page
             .attach(&media, shell.pid, Some(&desktop.hidden_name), &overall)?
             .first()
