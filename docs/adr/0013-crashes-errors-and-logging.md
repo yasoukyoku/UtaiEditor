@@ -1,6 +1,6 @@
 # ADR-0013: Crashes, errors and logging
 
-- Status: Accepted; items 5 and 7 superseded by ADR-0027; items 9, 12 and 26 superseded by ADR-0028; item 28 superseded by ADR-0029
+- Status: Accepted; items 5 and 7 superseded by ADR-0027; items 9, 12 and 26 superseded by ADR-0028; item 28 superseded by ADR-0029; item 25 superseded by ADR-0033
 - Date: 2026-12-06
 
 ## Context
@@ -97,7 +97,9 @@ Visible degradation
 Audio process faults
 
 24. The audio process is built with `panic = "unwind"`. Decoding, file parsing and graph building run under `catch_unwind` and end as coded errors for the voice or task that requested them (its owner token, ADR-0008). The device callback contains no panicking calls (no `unwrap` or `expect`). In the audio process the panic hook writes the structured record of item 1 for every panic, but it asks for a dump only for a panic outside a `catch_unwind` region; a caught panic is reported through its coded error.
-25. If the audio process dies anyway, the guardian restarts it. While it restarts, the transport shows that audio is restarting, with its error code (the transport state machine is ADR-0008's). Held auditions are silent. The transport comes back paused at the last published position. A running export ends as failed with the diagnosis of item 11, and its partial file is removed or flagged.
+25. If the audio process dies anyway, the guardian restarts it. While it restarts, the transport shows that audio is restarting, with its error code (the transport state machine is ADR-0008's). Held auditions are silent. The transport comes back paused at the last published position. A running export ends as failed with the diagnosis of item 11, and its partial file is removed or flagged. (superseded by ADR-0033)
+
+25a. Core keeps a record of each export in the data root, from before the audio process is asked for it until the user can know its end. A core that starts reads the records of the core before it and tells the ends that nobody has heard of. An export among them that the audio process does not know ends as after the death of that process (ADR-0033). A partial file that core could not remove is looked at again when core starts, for a limited number of records and of days. Core removes only a path that it makes itself, never one because a record names it. (settled on 2026-12-24)
 
 Liveness of core, the audio process and the shell
 
@@ -153,5 +155,4 @@ Starting again
 - The threshold for "nearly silent".
 - How the UI learns that audio is restarting, and where the restarted engine takes the last published position from (item 25). The transport state machine runs in the audio process (ADR-0008 item 16), so it cannot report its own death; the guardian knows of the death and decodes the exit code (item 8), but no path from the guardian to the UI is defined for this case. Candidates for the position: the last good clock record, which the UI keeps (ADR-0003 item 7b), or core; also open is whether the restarted engine marks the new run through the record's state and epoch (ADR-0008 item 18). Related: ADR-0003's open question on a direct UI-to-audio path for transport commands.
 - Where the web engines' own crash dumps go, and whether the size cap and retention period of item 2 and the diagnostic bundle of item 20 cover them. The Electron shell's Crashpad writes into `Crashpad` in its user data folder, `webview/electron-45/` (`docs/dev/shell-electron.md`); research places WebView2's crash folder inside its user data folder (unverified), which lies under `webview/` (ADR-0014, ADR-0015).
-- Which process removes or flags the partial export file of item 25 after an audio death, and when. The audio process that wrote it under a temporary name next to the target (ADR-0008 item 11) has died, and item 25 does not say which process acts on the file in its place. One candidate: core removes the partial files of its export tasks when it learns of the death, and the next start scans for any that remain.
 - The form of the switches behind the diagnostic mode and temporary probes of item 19 and behind fault injection (ADR-0010 item 14), and whether release builds contain them. One candidate: a compile-time feature plus a runtime setting, both required before a process accepts diagnostic or fault-injection commands, with the feature left out of release builds.

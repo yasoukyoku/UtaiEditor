@@ -113,7 +113,7 @@ error-journal-not-kept = UtaiEditor could not do what you chose, because it coul
 error-journal-not-replayed = A part of UtaiEditor stopped { $starts } times in a row while it opened your project or shortly after, so UtaiEditor did not open the project again by itself. Your work is still in { $path }.
     .action = Try again, or start a new project. If you start a new one, UtaiEditor keeps the file with your earlier work under another name. The details are in the log files.
 
-error-export-path-invalid = Cannot export to "{ $path }" because it is not a complete file path or Windows does not allow the file name.
+error-export-path-invalid = Cannot export to "{ $path }" because it is not a complete file path, the path is too long, or Windows does not allow the file name.
     .action = Choose the destination file again in the export dialog.
 
 error-export-range-empty = There is nothing to export: the project or the chosen range contains no audio.
@@ -121,6 +121,9 @@ error-export-range-empty = There is nothing to export: the project or the chosen
 
 error-export-failed = The export failed, and the audio engine gave no reason.
     .action = Try the export again. If it keeps failing, the details are in the log files.
+
+error-export-interrupted = The export to { $path } stopped before it was finished, because UtaiEditor or a part of it ended. No new file was written.
+    .action = Export again.
 
 error-export-lost = UtaiEditor can no longer tell how the export to { $path } ended.
     .action = Check the file. If it is missing or old, export again.

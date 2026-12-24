@@ -3,7 +3,11 @@
 use super::*;
 
 /// What audio says of itself after its work for another core.
-fn told(revision: u64, state: TransportState, exports: Value) -> Option<EngineDescription> {
+pub(super) fn told(
+    revision: u64,
+    state: TransportState,
+    exports: Value,
+) -> Option<EngineDescription> {
     let transport = json!({"seq":41,"state":state,"frame":480,"epoch":1});
     let counters = json!({"underruns":0,"starvation":0,"clockDiscontinuities":0,"rebuildsByReason":{},"poolBytes":0,
         "readAheadFillFrames":0,"callbackUs":{"p50":0.0,"p99":0.0,"max":0.0}});
@@ -149,6 +153,8 @@ fn core_with_a_long_journal() {
     let config = Config::read().unwrap();
     fs::create_dir_all(&config.log_dir).unwrap();
     let log = Logger::new(&config.log_dir, "core", "core", config.run.as_str()).unwrap();
+    let log = Arc::new(log);
+    let files = records::Files::new(config.data_root.clone(), log.clone());
     // The test that started this one removes the folder.
     let root = std::mem::ManuallyDrop::new(Root(config.data_root.clone()));
     let (disk, script) = Disk::new(&root);
@@ -158,7 +164,7 @@ fn core_with_a_long_journal() {
         std::process::exit(0)
     });
     script.lock().unwrap().meanwhile = Some(Box::new(move |_| until(|| open.exists())));
-    serve(config, Arc::new(log), disk);
+    serve(config, log, disk, files);
 }
 
 #[test]
@@ -612,32 +618,45 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
     // Without a link the word of the guardian is enough, if it is about the process that had the exports.
     while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
     let task = begin(&core, &mut client);
-    runs(&core, &task);
+    let run: ExportRun = decode(runs(&core, &task)[0]["run"].take());
     core.audio.stop();
     while client.notice::<EngineStatusMethod>(5).state != EngineState::Down {}
+    // The stand-in tidies up, and a process that dies does not.
+    fs::write(&run.temp_path, "a part").unwrap();
     say(ended(own + 1));
     until(|| core.root.logged("proc.ended").len() == 2);
     assert_eq!(state_of(&mut client, &task), TaskState::Running);
     let cancel = cancel(&client, &task);
     assert_eq!(refusal(&mut client, &cancel), gone());
+    assert!(std::path::Path::new(&run.temp_path).exists());
     say(ended(own));
-    is_lost(client.terminal(&task));
+    let ended = client.terminal(&task);
+    let error = ended.error.unwrap();
+    assert_eq!(
+        (ended.state, error.code.as_str(), json!(error.params)),
+        (
+            TaskState::Failed,
+            "EXPORT_INTERRUPTED",
+            json!({"path":path})
+        )
+    );
+    assert!(!std::path::Path::new(&run.temp_path).exists());
     core.end();
 }
 
-fn cancel(client: &Client, task: &str) -> Id {
+pub(super) fn cancel(client: &Client, task: &str) -> Id {
     let task_id = task.into();
     client.send::<TaskCancelMethod>(&TaskCancel { task_id })
 }
-fn is_accepted(client: &mut Client, cancel: &Id) -> bool {
+pub(super) fn is_accepted(client: &mut Client, cancel: &Id) -> bool {
     let answer = client.result::<TaskCancelMethod>(cancel, 5).unwrap();
     answer.accepted
 }
-fn gone() -> (String, Value) {
+pub(super) fn gone() -> (String, Value) {
     (IPC_PEER_GONE.into(), json!({"component":"audio"}))
 }
 /// The export that audio was asked for.
-fn asked_for(core: &Running) -> ExportRun {
+pub(super) fn asked_for(core: &Running) -> ExportRun {
     let run = |received| match received {
         Received::Export(run) => Some(run),
         _ => None,
@@ -646,11 +665,17 @@ fn asked_for(core: &Running) -> ExportRun {
     until(|| run().is_some());
     run().unwrap()
 }
-fn completed(task: &str) -> ExportFinished {
+pub(super) fn completed(task: &str) -> ExportFinished {
     ExportFinished {
         task_id: task.into(),
         outcome: Outcome::Completed,
         error: None,
+    }
+}
+pub(super) fn cancelled(task: &str) -> ExportFinished {
+    ExportFinished {
+        outcome: Outcome::Cancelled,
+        ..completed(task)
     }
 }
 
@@ -701,17 +726,25 @@ fn a_core_that_is_asked_to_end_ends_the_sound_and_the_exports_too() {
     let slow = |options: &mut Options| {
         options.export_steps = 1000;
         options.export_interval = Duration::from_secs(1);
+        options.unanswered = vec![TASK_CANCEL];
     };
     core.audio.set_options(slow).unwrap();
     let play = ask(&client, TransportOp::Play);
     taken(&mut client, &play);
     let export = core.export(&client);
-    client.result::<ExportStartMethod>(&export, 5).unwrap();
-    send_shutdown(&core.guardian.connection, 3000);
-    core.ended();
-    core.asks(&[
+    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    send_shutdown(&core.guardian.connection, 30_000);
+    // The sound does not wait for the export, and does not begin again.
+    let asked = [
         "describe", "load 1", "load 2", "load 3", "Play 1", "export 3", "Stop 2", "cancel",
-    ]);
+    ];
+    core.asks(&asked);
+    let play = ask(&client, TransportOp::Play);
+    assert_eq!(refusal(&mut client, &play), ending());
+    core.audio
+        .notify::<ExportFinishedMethod>(&cancelled(&task.task_id));
+    core.ended();
+    core.asks(&asked);
 }
 
 #[test]

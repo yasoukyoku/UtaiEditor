@@ -9,6 +9,7 @@ use crate::{
     journal::{self, Job},
     links::{self, Control},
     logs, platform,
+    records::{self, Record, Records, Remains, Stage},
     settings::Settings,
     takeover::{self, Ours, Step, Way},
 };
@@ -63,6 +64,10 @@ pub(crate) enum Input {
     Log(u64, Id, Box<logs::Answer>),
     /// What the journal thread says to the job before.
     Journal(Box<journal::Answer>),
+    /// What the thread of the records has read or done.
+    Record(Box<records::Answer>),
+    /// What a look at the partial file of the export with this task id has found.
+    Looked(String, Remains),
 }
 type Admission = Arc<Mutex<Option<(Hello, bool)>>>;
 pub(crate) struct Session {
@@ -104,16 +109,19 @@ struct Exporting {
     since: Instant,
     /// Who asked for the export, until audio has taken or refused it.
     starter: Option<Asker>,
+    /// What is exported, until audio is asked for it.
+    document: Option<Arc<Document>>,
     /// Who waits for the answer to a cancel.
     cancels: Vec<Asker>,
 }
 impl Exporting {
-    fn new(run: ExportRun, state: exports::State, starter: Option<Asker>) -> Self {
+    fn new(run: ExportRun, state: exports::State) -> Self {
         Self {
             run,
             state,
             since: Instant::now(),
-            starter,
+            starter: None,
+            document: None,
             cancels: vec![],
         }
     }
@@ -131,6 +139,8 @@ struct Ending {
     /// How long core may still wait for the journal thread.
     until: Instant,
     journal: LastJob,
+    /// Whether audio has its `stop`.
+    stopped: bool,
 }
 /// The journal thread gets a last job when nothing else waits for it.
 #[derive(Clone, Copy, PartialEq)]
@@ -203,6 +213,7 @@ struct Core {
     jobs: TaskTable,
     /// The exports that have not ended, by their task ids.
     exports: BTreeMap<String, Exporting>,
+    records: Records,
     waiting: VecDeque<Waiting>,
     pending: BTreeMap<Id, Pending>,
     forwarded: usize,
@@ -252,11 +263,17 @@ pub fn run(config: Config, capture: &StartReport, shutdown: ShutdownLevel) -> i3
     let level = shutdown.os_error.map_or(Level::Info, |_| Level::Warn);
     write_log(&log, level, "shutdown.level", shutdown.fields(), None);
     let store = journal::Files::new(config.data_root.clone());
-    serve(config, log, store)
+    let files = records::Files::new(config.data_root.clone(), log.clone());
+    serve(config, log, store, files)
 }
 
-/// All of core behind its log. A test calls it with a disk of its own.
-fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
+/// All of core behind its log. A test calls it with disks of its own.
+fn serve(
+    config: Config,
+    log: Arc<Logger>,
+    store: impl journal::Store,
+    files: impl records::Disk,
+) -> i32 {
     let registry = Arc::new(links::Registry::default());
     let start = (|| -> Result<_, ErrorObject> {
         let listener =
@@ -309,6 +326,7 @@ fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
             move |answer| answers.send(Input::Journal(Box::new(answer))).is_ok(),
         )?;
         let _ = journal.send(Job::Open { again: false });
+        let records = Records::start(files, send.clone())?;
         links::pump(guardian.clone(), Source::Guardian, send.clone())?;
         links::accept(
             listener,
@@ -329,9 +347,9 @@ fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
             send.clone(),
             log.clone(),
         )?;
-        Ok((logs, journal))
+        Ok((logs, journal, records))
     })();
-    let (logs, journal) = match threads {
+    let (logs, journal, records) = match threads {
         Ok(threads) => threads,
         Err(error) => {
             accept_control.stop.store(true, Ordering::Release);
@@ -373,6 +391,7 @@ fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
         settings,
         jobs: TaskTable::default(),
         exports: BTreeMap::new(),
+        records,
         waiting: VecDeque::new(),
         pending: BTreeMap::new(),
         forwarded: 0,
@@ -448,6 +467,8 @@ fn serve(config: Config, log: Arc<Logger>, store: impl journal::Store) -> i32 {
             }
             Ok(Input::Log(session, id, answer)) => core.log_answer(session, id, *answer),
             Ok(Input::Journal(answer)) => core.journal_answer(*answer),
+            Ok(Input::Record(answer)) => core.record_answer(*answer),
+            Ok(Input::Looked(task, remains)) => core.looked(&task, remains),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break 1,
         }
@@ -499,6 +520,9 @@ pub(crate) fn write_log(
         "core.docNotBegun" => "What the user chose was not done. The old journal is as it was.",
         "core.journalNotDone" => {
             "Core ends before the journal is in order. It can have a refused change or lack a recorded one."
+        }
+        "core.exportFile" => {
+            "The record or the partial file of an export could not be read, written or removed."
         }
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
@@ -938,6 +962,9 @@ impl Core {
     }
     fn journal_answer(&mut self, answer: journal::Answer) {
         let set_aside = answer.set_aside;
+        if answer.locked {
+            self.records.read_once();
+        }
         match answer.outcome {
             journal::Outcome::Opened(opened) => self.opened(opened, set_aside, false),
             journal::Outcome::New(begun) => self.opened(begun, set_aside, true),
@@ -1118,11 +1145,20 @@ impl Core {
         for Asker { session, id } in askers {
             self.error(session, id, error.clone());
         }
+        if replaced {
+            self.end_recording(&error);
+        }
         if replaced || news {
             self.refetch();
         }
         if replaced {
             self.refresh();
+        }
+    }
+    /// The exports that audio was not asked for yet are not begun.
+    fn end_recording(&mut self, error: &ErrorObject) {
+        for (task, _) in self.exports_since() {
+            self.export_event(&task, Happened::Recorded(Err(error.clone())));
         }
     }
     /// What `doc.getSnapshot` answers is another thing than before.
@@ -1286,7 +1322,9 @@ impl Core {
                     task_id: task.clone(),
                 });
                 if let Some(finished) = export.finished {
-                    self.export_event(&task, Happened::Finished(finished));
+                    // Only a page can have cancelled it without that core knows it now: before the link ended, or while
+                    // another core was there.
+                    self.export_event(&task, Happened::Finished(finished, By::Page));
                 }
                 continue;
             }
@@ -1294,13 +1332,88 @@ impl Core {
             let running = export.finished.is_none().then(|| export.run.clone());
             let taken = self.jobs.adopt(exports::task(export), self.now_ms());
             if let (Ok(update), Some(run)) = (taken, running) {
-                let export = Exporting::new(run, exports::State::Running, None);
+                let export = Exporting::new(run, exports::State::Running);
                 self.exports.insert(task, export);
                 self.fanout::<TaskUpdatedMethod>(&update);
             }
         }
         for task in missing {
             self.export_event(&task, Happened::Forgotten);
+        }
+    }
+    fn record_answer(&mut self, answer: records::Answer) {
+        self.records.answered(&answer);
+        match answer {
+            records::Answer::Read(records) => {
+                for record in records {
+                    self.take_record(record);
+                }
+            }
+            records::Answer::Begun(task, written) => {
+                self.export_event(&task, Happened::Recorded(written))
+            }
+            records::Answer::Settled(_) => {}
+        }
+    }
+    /// The export of a core before this one, which did not hear of its end or could not clean up. Audio can have told of it
+    /// already.
+    fn take_record(&mut self, Record { run, stage, .. }: Record) {
+        let task = run.task_id.clone();
+        let state = match stage {
+            Stage::Cancelled(by) => exports::State::Cancelled(by),
+            Stage::Open | Stage::Ended => exports::State::Running,
+        };
+        if let Some(export) = self.exports.get_mut(&task) {
+            // Audio says that it runs, but not that somebody has cancelled it.
+            if export.state == exports::State::Running {
+                export.state = state;
+                export.since = Instant::now();
+            }
+            return;
+        }
+        if stage == Stage::Ended {
+            return self.look(run);
+        }
+        if let Some(known) = self.jobs.get(&task) {
+            // This core has told its end meanwhile, and has done with the record what follows from that.
+            if known.ended_at.is_some() {
+                return;
+            }
+            // Its end is news now: the core before had not heard of it, or could not remove the record any more.
+            let update = TaskUpdated {
+                task: known.clone(),
+            };
+            self.fanout::<TaskUpdatedMethod>(&update);
+            return self.records.remove(&task);
+        }
+        let export = ExportState {
+            run: run.clone(),
+            rendered_frames: 0,
+            finished: None,
+        };
+        if let Ok(update) = self.jobs.adopt(exports::task(export), self.now_ms()) {
+            let export = Exporting::new(run, state);
+            self.exports.insert(task.clone(), export);
+            self.fanout::<TaskUpdatedMethod>(&update);
+            if self.described || self.audio_ended {
+                self.export_event(&task, Happened::Forgotten);
+            }
+        }
+    }
+    fn look(&mut self, run: ExportRun) {
+        let task = run.task_id.clone();
+        if let Err(error) = self.records.look(run) {
+            let fields = json!({"taskId":task,"error":error});
+            self.log(Level::Warn, "core.exportFile", fields, Some(&error.code));
+            self.looked(&task, Remains::Unknown);
+        }
+    }
+    fn looked(&mut self, task: &str, remains: Remains) {
+        if self.exports.contains_key(task) {
+            self.export_event(task, Happened::Settled(remains));
+        } else if remains != Remains::Unknown {
+            // Its task has ended before, and now nothing is left of it.
+            self.records.remove(task);
         }
     }
     fn export_progress(&mut self, progress: ExportProgress) {
@@ -1326,10 +1439,11 @@ impl Core {
     }
     /// Something happened to an export. One that has ended hears of nothing any more.
     fn export_event(&mut self, task: &str, event: Happened) {
+        let quits = self.ending.is_some();
         let Some(export) = self.exports.get_mut(task) else {
             return;
         };
-        let (next, acts) = exports::step(export.state, event, &export.run);
+        let (next, acts) = exports::step(export.state, event, &export.run, quits);
         if let Some(next) = next
             && next != export.state
         {
@@ -1344,6 +1458,13 @@ impl Core {
                 return;
             };
             match act {
+                Act::Run => self.run_export(task),
+                Act::Look => {
+                    let run = export.run.clone();
+                    self.look(run);
+                }
+                Act::Forget => self.records.remove(task),
+                Act::Mark(stage) => self.records.mark(export.run.clone(), stage),
                 Act::Answer(answer) => {
                     let starter = export.starter.take();
                     if let Err(error) = &answer {
@@ -1432,7 +1553,7 @@ impl Core {
         };
         match (way, request) {
             (Way::Go, Waiting::Transport(asker, command)) => self.transport(asker, command),
-            (Way::Go, Waiting::Export(export, document)) => self.start_export(export, &document),
+            (Way::Go, Waiting::Export(export, document)) => self.start_export(export, document),
             (Way::Wait, request) if self.waiting.len() < FORWARD_LIMIT => {
                 self.waiting.push_back(request)
             }
@@ -1484,6 +1605,9 @@ impl Core {
     /// Why a Play must not go to audio: the user would hear nothing, another document, or this one long after the Play.
     /// Audio without a project plays all the same.
     fn silent(&self) -> Option<ErrorObject> {
+        if self.ending.is_some() {
+            return Some(ending());
+        }
         // Loads take their time in audio, and Play does not wait for them.
         let another = self.plan().contains(&Step::Empty)
             || self.is_pending(|kind| matches!(kind, PendingKind::Clear));
@@ -1681,7 +1805,8 @@ impl Core {
                 EXPORT_FINISHED => {
                     let finished: ExportFinished = decode(params);
                     let task = finished.task_id.clone();
-                    self.export_event(&task, Happened::Finished(finished));
+                    // Audio cancels by itself only when it is asked to end.
+                    self.export_event(&task, Happened::Finished(finished, By::Quit));
                 }
                 _ => {}
             },
@@ -1810,19 +1935,11 @@ impl Core {
         }
     }
     /// Begins an export of this document, which was recorded when the export came.
-    fn start_export(&mut self, export: Export, document: &Document) {
+    fn start_export(&mut self, export: Export, document: Arc<Document>) {
         let Export { asker, request, .. } = export;
         let Asker { session, id } = asker.clone();
         let path = &request.output_path;
-        let checked = if utai_doc::absolute_windows_path(path)
-            && std::path::Path::new(path).file_name().is_some()
-        {
-            // An empty name after a final separator, "." and ".." are refused here as well.
-            utai_storage::check_name(path.rsplit(['\\', '/']).next().unwrap_or_default())
-        } else {
-            Err("outputPath must be an absolute file path.")
-        };
-        if let Err(detail) = checked {
+        if let Err(detail) = exports::check_path(path) {
             self.error(
                 session,
                 id,
@@ -1854,7 +1971,7 @@ impl Core {
         let run = ExportRun {
             task_id: task.clone(),
             revision: document.revision(),
-            temp_path: temporary_path(&request.output_path, &task),
+            temp_path: exports::partial_path(&request.output_path, &task),
             output_path: request.output_path,
             format: request.format,
             bit_depth: request.bit_depth,
@@ -1863,25 +1980,50 @@ impl Core {
             include_metronome: request.include_metronome,
             started_at: timestamp(),
         };
+        // First the record: from now on core can end at any moment, and the next one has to know of the export.
+        let export = Exporting {
+            starter: Some(asker),
+            document: Some(document),
+            ..Exporting::new(run.clone(), exports::State::Recording)
+        };
+        self.exports.insert(task, export);
+        self.records.begin(run);
+    }
+    /// The record of the export is on the disk, so audio can be asked for it.
+    fn run_export(&mut self, task: &str) {
+        let Some(export) = self.exports.get_mut(task) else {
+            return;
+        };
+        let (run, document) = (export.run.clone(), export.document.take());
+        let revision = run.revision;
+        if let Err(error) = self.ask_for_export(run, document) {
+            self.export_event(task, Happened::Taken(Err(error)));
+        }
+        // The export can have waited while the user went on.
+        if self.document().map(|document| document.revision()) != Some(revision) {
+            self.refresh();
+        }
+    }
+    fn ask_for_export(
+        &mut self,
+        run: ExportRun,
+        document: Option<Arc<Document>>,
+    ) -> Result<(), ErrorObject> {
+        // The link can have ended meanwhile, and the next one tells first what audio has.
+        if !self.described {
+            return Err(self.unavailable());
+        }
         // Without an edit nothing else loads the project again, so every export after a failed load would fail.
         let loading = self.is_pending(|kind| matches!(kind, PendingKind::Load(_)));
         let loaded = loading || self.engine.error.is_none();
         if !(loaded && self.audio_revision == Some(run.revision))
-            && let Some(project) = document.load_project()
+            && let Some(project) = document.and_then(|document| document.load_project())
             && let Some(error) = self.load(&project)
         {
-            return self.error(session, id, error);
+            return Err(error);
         }
-        let export = Exporting::new(run.clone(), exports::State::Asked, Some(asker));
-        self.exports.insert(task.clone(), export);
-        let kind = PendingKind::Export(task.clone());
-        if let Err(error) = self.send_audio::<ExportRunMethod>(&run, kind) {
-            self.export_event(&task, Happened::Taken(Err(error)));
-        }
-        // The export can have waited while the user went on.
-        if self.document().map(|document| document.revision()) != Some(run.revision) {
-            self.refresh();
-        }
+        let kind = PendingKind::Export(run.task_id.clone());
+        self.send_audio::<ExportRunMethod>(&run, kind)
     }
     fn begin_task(&mut self, run: &ExportRun) {
         let update = self
@@ -1930,6 +2072,7 @@ impl Core {
             deadline: now + time,
             until: now + time / 2,
             journal: LastJob::NotSent,
+            stopped: false,
         });
         self.log(
             Level::Info,
@@ -1951,6 +2094,18 @@ impl Core {
         for request in std::mem::take(&mut self.waiting) {
             self.turn_down(request, ending());
         }
+        self.end_recording(&ending());
+    }
+    /// Audio lives on without core. A quit must not be heard while core still waits for something, nor for as long as audio
+    /// waits for the next core. After this `stop` core takes no Play.
+    fn silence(&mut self) {
+        if self.described
+            && let Some(ending) = &mut self.ending
+            && !std::mem::replace(&mut ending.stopped, true)
+        {
+            let stop = self.next_stop();
+            let _ = self.send_audio::<TransportCommandMethod>(&stop, PendingKind::Clear);
+        }
     }
     /// Whether the guardian asked core to end and nothing waits any more. The links are closed then.
     fn can_end(&mut self) -> bool {
@@ -1958,10 +2113,12 @@ impl Core {
             deadline,
             until,
             journal,
+            ..
         }) = self.ending
         else {
             return false;
         };
+        self.silence();
         let (last, waits) = match &self.document {
             State::Open(open) => (!open.waits(), journal != LastJob::Done),
             State::Opening(opening) => (false, opening.new),
@@ -1971,14 +2128,28 @@ impl Core {
             self.record(Some(Job::End));
             self.last_job(LastJob::Sent);
         }
+        let exports_wait = self.exports_wait();
+        if (waits || exports_wait) && Instant::now() < until {
+            return false;
+        }
         if waits {
-            if Instant::now() < until {
-                return false;
-            }
             self.log(Level::Warn, "core.journalNotDone", json!({}), None);
         }
         self.shutdown(deadline);
         true
+    }
+    /// Ends the exports of a core that is asked to end, and says whether one of them, or its record, is still on its way.
+    /// Nothing is wrong when there is no time for that: the record stays, and the next core tells how the export ended.
+    fn exports_wait(&mut self) -> bool {
+        if self.described {
+            for (task, _) in self.exports_since() {
+                self.export_event(&task, Happened::Quit);
+            }
+        }
+        let mut exports = self.exports.values();
+        !self.records.is_idle()
+            || exports
+                .any(|export| self.audio.is_some() || export.state == exports::State::Settling)
     }
     fn last_job(&mut self, state: LastJob) {
         if let Some(ending) = &mut self.ending {
@@ -2003,22 +2174,7 @@ impl Core {
         }
     }
     fn shutdown(&mut self, deadline: Instant) {
-        if self.described {
-            // Audio lives on without core. A quit must not be heard for as long as it waits for the next one.
-            let stop = self.next_stop();
-            let _ = self.send_audio::<TransportCommandMethod>(&stop, PendingKind::Clear);
-        }
         if let Some(audio) = self.audio.take() {
-            let sender = audio.sender();
-            for task_id in self.exports.keys().cloned() {
-                if let Ok(id) = sender.allocate_request_id() {
-                    let _ = sender.send_request::<TaskCancelMethod>(
-                        id,
-                        &TaskCancel { task_id },
-                        SendWait::NoWait,
-                    );
-                }
-            }
             audio.close(
                 SHUTDOWN_AUDIO_DRAIN.min(deadline.saturating_duration_since(Instant::now()) / 3),
             );
@@ -2078,9 +2234,6 @@ fn empty_project(sample_rate_hz: u32) -> LoadProject {
             include_in_export: false,
         },
     }
-}
-fn temporary_path(output: &str, task: &str) -> String {
-    format!("{output}.{}.utai-partial", &task[..8])
 }
 fn range_error(document: &Document, range: &DocRange) -> Option<ErrorObject> {
     let invalid = |why| Some(utai_doc::invalid_command(DOC_GET_RANGE, why));

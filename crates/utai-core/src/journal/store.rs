@@ -18,6 +18,7 @@ pub(crate) trait Store: Send + 'static {
     fn path(&self) -> &Path;
     /// Closes the journal, gives the lock back and takes it again. Who does not have it leaves the folder alone.
     fn claim(&mut self, until: Instant) -> Result<(), Failure>;
+    fn has_lock(&self) -> bool;
     /// Opens the journal, to append to it or only to read it, and says whether there is one.
     fn open(&mut self, write: bool, until: Instant) -> Result<bool, Failure>;
     /// Closes the journal and keeps the lock.
@@ -87,6 +88,9 @@ impl Store for Files {
         self.lock = Some(utai_storage::claim(&self.root, LOCK, until)?);
         Ok(())
     }
+    fn has_lock(&self) -> bool {
+        self.lock.is_some()
+    }
     fn open(&mut self, write: bool, until: Instant) -> Result<bool, Failure> {
         let open = if write {
             Held::open
@@ -146,7 +150,7 @@ impl Store for Files {
     }
     fn remove_mark(&mut self) -> io::Result<()> {
         // Without the lock it can be that of another core.
-        if self.lock.is_none() {
+        if !self.has_lock() {
             return Ok(());
         }
         let mark = self.root.join(MARK);

@@ -44,7 +44,7 @@ Core reads only its environment, with no command-line options:
 | `UTAI_INSTANCE` | 1-32 ASCII letters, digits, underscores or hyphens. |
 | `UTAI_PIPE_GUARDIAN`, `UTAI_PIPE_CORE`, `UTAI_PIPE_AUDIO` | Protocol pipe prefix, run id, hyphen and corresponding suffix, exactly. |
 | `UTAI_APP_ROOT` | Absolute folder path; never created. The settings lie below it. |
-| `UTAI_DATA_ROOT` | Absolute folder path; never created. Core creates only `recovery/` below it, for the command journal. |
+| `UTAI_DATA_ROOT` | Absolute folder path; never created. Core creates only `recovery/` below it, for the command journal and the records of exports. |
 | `UTAI_LOG_DIR` | Absolute folder path; created if missing. |
 | `UTAI_DIAG` | `1` enables diagnostics only with the Cargo feature `diag`. |
 | `UTAI_CRASH_SOCKET` | Optional: the guardian's dump server ([crash-capture.md](crash-capture.md)). Core runs without it. |
@@ -74,27 +74,33 @@ The guardian reports core as a process that hangs when no heartbeat comes for
 `heartbeatTimeoutMs` ([guardian.md](guardian.md)). So a turn of the dispatcher that
 can take more than one second on a machine without load moves to another thread, or
 a heartbeat before it announces it with `busy`.
-Pump, accept, audio-link, log and journal threads use fallible thread creation. A failed pump
-closes its connection and returns any admission place, with a failure log;
+Pump, accept, audio-link, log, journal and export threads use fallible thread creation. A failed
+pump closes its connection and returns any admission place, with a failure log;
 failed startup threads exit 1. Shutdown falls back to closing on the calling
 thread if a parallel close thread cannot start.
 
-With `session.shutdown` core stops acceptance. `doc.apply`, `doc.newTestProject`
-and `export.start` get `IPC_TIMEOUT` (component core, timeout_ms 0) from then on,
+With `session.shutdown` core stops acceptance. `doc.apply`, `doc.newTestProject`,
+`export.start` and a Play get `IPC_TIMEOUT` (component core, timeout_ms 0) from then on,
 and so does every request that still waits for audio or for the opening of the
-journal, for which core does not wait. The changes that core has taken before are still
-recorded and answered, and so is a new document that is on its way; heartbeats and
-other requests go on meanwhile. When no change waits any more, the journal thread gets its
-last job, `End` ("The thread" below). After half of the deadline core waits for the disk no
-longer, and logs `core.journalNotDone`. What has no answer then may be in the journal or not,
-and the new document may be there or not, which is also all that the sender knows of it.
+journal, for which core does not wait, or for the record of its export. The changes that core
+has taken before are still recorded and answered, and so is a new document that is on its way;
+heartbeats and other requests go on meanwhile. When no change waits any more, the journal
+thread gets its last job, `End` ("The thread" below). If audio is described, core sends it a
+`stop` at once, because audio lives on without core
+([audio.md](audio.md#sessions-and-shutdown)), and cancels the running exports. It waits until
+they have ended and the disk has what the next core has to know of them ("Records of exports"
+below).
 
-Core then sends cancellation requests for running exports and, if audio is described, a
-`stop`, because audio lives on without core ([audio.md](audio.md#sessions-and-shutdown)). It
-drains audio for at most 500 ms or a third of the remaining deadline, and closes
-all session connections in parallel under one shared drain of at most one
-second or half the remaining deadline. It then sends `session.done`, drains
-the guardian for at most one second or the remaining deadline, and exits.
+After half of the deadline core waits no longer for the disk or for audio, and logs
+`core.journalNotDone` if a change or the job `End` has no answer. What has no answer then may
+be in the journal or not, and the new document may be there or not, which is also all that the
+sender knows of it. An export that has not ended has its record, so the next core tells how it
+ended.
+
+Core then drains audio for at most 500 ms or a third of the remaining deadline, and closes all
+session connections in parallel under one shared drain of at most one second or half the
+remaining deadline. It then sends `session.done`, drains the guardian for at most one second or
+the remaining deadline, and exits.
 Each of these two drains gets at least 200 ms, also when the deadline is over:
 the guardian counts an end without `session.done` as a failure. Core can
 therefore end up to 400 ms after the deadline when a peer does not read.
@@ -159,7 +165,7 @@ with a repeat count.
 | `doc.recover` | What the user chose while there is no document: `again` opens the journal once more, `before` begins with the document without its last changes, `new` with an empty one; both keep the old file. Answers the revision. While there is a document it gets -32602 and changes nothing. |
 | `doc.newTestProject` | Diagnostics only; starts the journal anew with other content, then answers revision, broadcasts `refetch: true` and refreshes audio. |
 | `transport.command` | Replaces the client's sequence with core's sequence and forwards to audio. While core starts it can wait for audio; without audio it gets `IPC_PEER_GONE` (component audio), or the error of an end after which audio stays off. Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. A Play gets an error if there is no document, if audio could not load it or can still have another one ("Taking audio over" below). |
-| `export.start` | Waits for the record of the changes before it, and while core starts for audio, then validates audio, path and range, in that order. Gets the id of the export task once audio has taken the export, or an error ("Exports" below). |
+| `export.start` | Waits for the record of the changes before it, and while core starts for audio, then validates audio, path and range, in that order. Gets the id of the export task once the export has its own record and audio has taken it, or an error ("Exports" below). |
 | `task.cancel` | Cancels a running export while audio is ready, and gets the error of `transport.command` while it is not. For any other task it answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
 | `settings.get`, `settings.set` | Read the settings or change one ("Settings" below). |
@@ -767,21 +773,25 @@ Export validation checks: audio ready, then an absolute output file path whose
 last component (splitting on either Windows separator) is a file name that
 Windows takes as it stands ([storage.md](storage.md), "Names"), then a nonempty
 range. A name such as `song:1.wav` would otherwise write into a stream of the
-file `song`, and `song.wav.` would replace `song.wav`. Errors are `IPC_PEER_GONE`
+file `song`, and `song.wav.` would replace `song.wav`. With the ending of the partial file
+the path must not be longer than Windows takes, 32767 characters. Errors are `IPC_PEER_GONE`
 (or the error of an end after which audio stays off, as for `transport.command`),
 `EXPORT_PATH_INVALID {path}` and `EXPORT_RANGE_EMPTY`, respectively. The default
 range is `[0, content end)`. No format, no clips, negative start or start at or
 past end is empty. Other format fields pass unchanged to audio.
 
-An export gets a random version-4 UUID and a log timestamp. Then core sends
-`export.run` with the revision of the
+An export gets a random version-4 UUID and a log timestamp. First its record goes to the
+disk ("Records of exports" below). Then core sends `export.run` with the revision of the
 document; audio renders no other ([audio.md](audio.md)). If a load failed or
 could not be sent and none has been sent since, core sends the project again
 before `export.run`, so an export works as soon as the cause is gone. If that
 cannot be sent either, `export.start` gets the error of the send and audio gets
-no `export.run`. The temporary sibling
-name is `<output file name>.<first eight hexadecimal task-id digits>.utai-partial`.
-Core never manages export files.
+no `export.run`. The same goes for a link that has ended while the record was written.
+
+Audio writes the partial file `<output file name>.<first eight hexadecimal task-id
+digits>.utai-partial` beside the new file, and gives it the name of the new one at the end, in
+one step. It also removes the partial file of an export that fails or is cancelled. Core
+touches that file only when no audio process works on the export any more.
 
 Only when audio has taken the export, core answers its task id and broadcasts a running
 task with zero completed frames and the range length as total. Audio progress updates the
@@ -801,31 +811,41 @@ What core knows of an export that has not ended is one state. The pure function 
 
 | State | What happens | What follows |
 | --- | --- | --- |
+| Recording: the record is on its way to the disk | It is there | Audio gets `export.run`; Asked |
+| | It cannot be written, another document takes the place of this one, or core is asked to end | `export.start` gets the error, and there is no task |
+| | 10 s | The same with `IPC_TIMEOUT` (component core) |
 | Asked: audio has not answered `export.run` | Audio takes the export | `export.start` gets the task id; Running |
 | | Audio refuses it | `export.start` gets the error, and there is no task |
 | | 10 s | `export.start` gets `IPC_TIMEOUT`. No window has the task id, so the export becomes a task and core sends `task.cancel`; Cancelling |
 | | The link ends | `export.start` gets `IPC_PEER_GONE`, and the export becomes a task; Running |
-| Running | A window cancels it | Core sends `task.cancel`; Cancelling |
-| Cancelling: audio has not answered `task.cancel` | Audio accepts it | The windows that wait get `accepted: true`; Cancelled |
-| | Audio does not | They get `accepted: false`, or the error; Running, or Deciding after the cancel of core |
-| | 10 s | They get `IPC_TIMEOUT`, and the task ends as lost |
+| Running | A window cancels it, or core is asked to end | Core sends `task.cancel`; Cancelling |
+| | Audio cancels it by itself, which it does only when it is asked to end | The task ends as failed with `EXPORT_INTERRUPTED {path}` |
+| Cancelling: audio has not answered `task.cancel` | Audio accepts it | The windows that wait get `accepted: true`, and the record says so; Cancelled |
+| | Audio does not | They get `accepted: false`, or the error; Running, or Deciding if no window has asked for the cancel |
+| | 10 s | They get `IPC_TIMEOUT`; Settling |
 | | The link ends | They get `IPC_PEER_GONE`; Running |
-| Cancelled: audio has accepted, so there can be no new file | 10 s, also without a link | The task ends as cancelled |
-| Deciding: the new file gets its name in this moment, or the export has ended | 10 s | The task ends as lost |
+| Cancelled: audio has accepted, so there can be no new file | 10 s, also without a link, or audio does not have the export any more | The task ends as cancelled, and core removes the partial file if it is still there |
+| Deciding: the new file gets its name in this moment, or the export has ended | 10 s | Settling |
 | | The link ends | Running |
+| Any but Recording, Cancelled and Settling | Audio does not have the export any more | Settling. Who still waits gets the task id, or `accepted: false` |
+| Settling: core looks at the partial file | It was there, nobody was writing it, and core has removed it | The task ends as failed with `EXPORT_INTERRUPTED {path}` |
+| | It is not there, somebody has it, its folder cannot be reached, or 10 s | The task ends as lost with `EXPORT_LOST {path}` |
 
-In every state the end that audio tells is the end of the task, and what comes after an end
-changes nothing. An error that answers `export.run` after the 10 s ends the task as failed.
+From Asked on, the end that audio tells is the end of the task, also in Settling, where audio
+was only slow. What comes after an end changes nothing. An error that answers `export.run`
+after the 10 s ends the task as failed.
 All windows that cancel an export share one `task.cancel`; in Cancelled they get
 `accepted: true` at once, and in Deciding `accepted: false`. No user cancelled what core
-cancelled by itself, so where the table says cancelled, such an export fails with
-`IPC_TIMEOUT` (component audio, timeout_ms 10000); only if the link ended before audio had
-accepted, core no longer knows whose cancel it was. If the `task.cancel` of core cannot be
-sent, core closes the link, and the next one tells whether audio has the export.
+cancelled by itself, so where the table says cancelled, such an export fails: with
+`IPC_TIMEOUT` (component audio, timeout_ms 10000) if audio did not answer `export.run`, and
+with `EXPORT_INTERRUPTED {path}` if core was asked to end. Only if the link ended before audio
+had accepted, core no longer knows whose cancel it was. If the `task.cancel` after an
+`export.run` without an answer cannot be sent, core closes the link, and the next one tells
+whether audio has the export.
 
 The 10 s are the limit for every answer of audio, not the time that a cancel takes: audio
-looks for one before each block that it renders ([audio.md](audio.md)). After them only the
-task ends; core does not end audio.
+looks for one before each block that it renders ([audio.md](audio.md)). After them core gives
+up only the export; it does not end audio.
 
 The end of a link says nothing about the exports that audio is working on, so their
 tasks go on. The answer to `engine.describe` on the next link has every export that runs,
@@ -836,15 +856,90 @@ with its progress, and how the last 16 ended ([audio.md](audio.md)):
   running task and the windows hear of it. If it ended, it only enters the table, because
   its end may have been told already; without an end timestamp, since nobody knows it. So a
   window that knew it as running asks with `task.list` after each new link to core.
-- One that core has and audio does not name is lost. So are all of them when the guardian
-  says that the audio process that had the last link ended, or that audio stays off, but
-  only after everything that this link still delivers: an outcome that audio sent before
-  its end counts. An export whose cancel audio had accepted is not lost but cancelled.
+- One that core has and audio does not name is an export that audio does not have any more.
+  So are all of them when the guardian says that the audio process that had the last link
+  ended, or that audio stays off, but only after everything that this link still delivers: an
+  outcome that audio sent before its end counts.
 
-A lost task ends as `lost` with `EXPORT_LOST {path}`, not as `failed`. A failed export has
-left no new file. Here audio can have ended before the rename of the temporary file or
-after it, or even between the rename and the message about it, and core does not look at
-the files. So all that it can say is that the path may have a new file.
+Then the partial file shows what core can tell (ADR-0033). While it is there, there is no new
+file, because the new one gets its name in the step that takes the partial file away. So the
+task has failed. Without it audio can have ended before it made the file, or after that step
+and before the message about it, and a file that somebody has open can still be in the hands
+of an audio process that is ending. So the task is lost: the path can have the new file, an
+old one or none.
+
+### Records of exports
+
+Core can end at any moment, and audio after it. So that somebody still tells the user how the
+export ended and removes what is left of it, each export has a record,
+`recovery/exports/<taskId>.json` below the data root (ADR-0013 item 25a,
+`crates/utai-core/src/records.rs`):
+
+```text
+{"utaiExport":1,"run":{"taskId":"<uuid>","outputPath":"...",...},"stage":"open"}
+```
+
+`run` is what `export.run` gets. The record is on the disk before audio is asked for the
+export. An export without a record is not begun: `export.start` gets
+`STORAGE_CANNOT_WRITE {path, os_error}` with the path of the record. The record goes with the
+end of the task, unless there is something left to do. `stage` says what:
+
+| `stage` | What it says | What the next core does |
+| --- | --- | --- |
+| `"open"` | Nobody has told the user of an end | The export becomes a running task, and the windows hear of it. Audio has it, or it is an export that audio does not have any more, as above |
+| `{"cancelled":"page"}`, `"core"` or `"quit"` instead of `"page"` | Nor of this one: the export was cancelled by a window, or by core for one of its two reasons, and there is no new file | The same, but the state is Cancelled, so the end is known |
+| `"ended"` | The user knows the end, but the partial file can still be there | It only looks at the partial file. The user hears nothing |
+
+A record is `"ended"` for as long as the look after a cancel takes, and after each end as lost:
+somebody can have the partial file, its drive can be away, or an audio process that was only
+slow can still make it. The next look that does not find it removes the record. If audio has
+told how an export ended before core reads the record of it, the windows hear of that then,
+because the core before had not told it.
+
+**The end of the program.** The windows go before core does, so nobody may hear how the exports
+end that core cancels then. If one of them ends as failed, or was already ending so, the record
+stays with `{"cancelled":"quit"}`, and the next core tells it, with `EXPORT_INTERRUPTED`. If
+nobody knows how it ended, the record stays as it is, and the next core finds out what it can.
+Of an export that is complete, or that the user has cancelled, there is nothing more to tell.
+
+**What the disk refuses is tried again**, once in a second, until it is done: with a wrong
+record the next core would tell of a second end, and call a complete export lost. When core is
+asked to end, it waits for that too, for up to half of its time. The same can still happen if
+the disk refuses until core is gone, or if core crashes in the milliseconds between the end of a
+task, or a cancel that audio has accepted, and the disk.
+
+Core reads the records once, as soon as the journal thread has the lock of the journal. So a
+second UtaiEditor with the same data root, which gets no lock and no document, leaves those of
+the first one alone. But the lock goes with a core, and an export can outlive it in audio: a
+second UtaiEditor that takes the lock before the first one has its next core tells the user that
+the export is lost. The same can happen to a core that has lost the lock after a change that
+could not be recorded. It still exports and writes records, because an export is the way to save
+what it has. None of this harms a file: a partial file that somebody writes stays.
+
+**What a record says is not trusted.** Core takes only one that it can have written: the name
+of the file is the id, `outputPath` passes the checks of `export.start`, and the path of the
+partial file is the one that core makes from the two. Any other record stays where it is, and
+the log says why. So a record can lead core only to a path that ends with
+`.<eight digits of its own id>.utai-partial`. There core removes only a plain file with one name
+that nobody has open to write: no folder, no link, and no file that has a second name. The
+handle that these were read from also removes the file, and nobody can put another one in its
+place while it is open. Before core writes a record, it removes in the same way what a write that
+did not end has left, `<taskId>.json.utai-partial`, because the write would go into any file that
+has this name ([storage.md](storage.md)). If that cannot be removed, the record is not written.
+
+**No thread waits for these files but their own.** `core exports` reads, writes and removes
+the records, one after the other. Each look at a partial file has a thread `core partial`,
+because the folder is one of the user and can be on a drive that is slow or gone; it holds up
+only the end of its own export, for at most 10 s.
+
+A start reads the 256 newest files and takes at most 64 records of them, first the ones that
+are not `"ended"`. The log says how many it has left for later. For files that other programs
+hold it has one second in all, because the record of a new export waits behind the reading;
+the next start tries them again. An `"ended"` record goes after 30 days.
+
+If the disk takes longer than 10 s for a record, the export is not begun, but the record can
+still come. Core removes it then. If core ends before that, the next one tells that the export
+was lost, although it never began.
 
 ## Logs and the stand-in
 
@@ -856,7 +951,7 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
 `journal.damaged`, `journal.replaced`, `journal.notStartedAnew`, `journal.waited`,
 `journal.markFailed`, `journal.notReplayed`,
-`task.started`, `task.ended`, `core.forwardFailed`, `core.fanoutDropped`,
+`task.started`, `task.ended`, `core.exportFile`, `core.forwardFailed`, `core.fanoutDropped`,
 `settings.changed`, `settings.setAside`, `settings.refused`, `storage.held`,
 `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
 `crash.capture`, `crash.channelFailed`, `crash.panicDump` and `shutdown.level`, plus
@@ -879,6 +974,9 @@ received process lifecycle event names.
   refused can still be in the journal, or a document that only core had is not on the disk.
   `error` says why. Without it the time was over, and changes that core had taken can have no
   answer.
+- `core.exportFile {path, os_error}`: the record or the partial file of an export could not be
+  read, written or removed. `os_error` is 0 for something that core does not remove. A record
+  that is not taken has `why` instead, and a look without a thread has `taskId` and `error`.
 
 Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8 (ADR-0013 item 17c). The first event is `core.started`,
@@ -1009,7 +1107,7 @@ not settled by this implementation.
 | Audio request limit 10 seconds; 1024 requests for transport, and to cancel one export, without an answer | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
 | A request for audio waits for it up to 5 seconds from the start of core | Starts of core after a crash, measured on slow machines. |
-| Export defaults to the entire content; temporary sibling naming above | Later export and cleanup policy. |
+| Export defaults to the entire content; temporary sibling naming above; 10 seconds for a record and for a look at a partial file; at a start 64 records of the 256 newest; 30 days for a record that only waits for its partial file | Later export policy; exports to slow drives. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Journal: groups of 1 MiB, lines up to 4 MiB, started anew after 4 MiB or the length of its base; an opening counts for 30 s | Opening times of large real projects. |
 | 1024 changes and exports without an answer, or 4 MiB of them; a request waits 10 seconds for the opening; a held journal is opened again after 5 seconds; at a shutdown half of the deadline for the disk | Load and shutdown measurements with slow disks. |
@@ -1025,11 +1123,9 @@ carried out in one turn of the dispatcher, and each command copies the document:
 sends commands yet. The contract
 snapshot exposes only track ids and names, not kind, clips or mix fields.
 `clientSeq` has no effect beyond logging. Transport sequence ownership needs
-revisiting if the shell talks directly to audio. An export that was lost with audio
-has no WorkerDiagnostic (exit code, log tail or dump), required by ADR-0013
-items 11 and 25. Nobody removes the partial file of an audio process that ended, and an
-export that no core hears of any more, because audio ended while core was away, is told
-to nobody. Notes, lyrics, pitch and the reserved
+revisiting if the shell talks directly to audio. An export that failed or was lost with
+audio has no WorkerDiagnostic (exit code, log tail or dump), required by ADR-0013
+item 11 and ADR-0033 item 2. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
 lanes, chord, key and section tracks) are absent. Undo and project files remain later
 work. Failure runs

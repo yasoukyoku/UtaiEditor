@@ -596,10 +596,9 @@ The dispatcher keeps how the last 16 exports ended, as long as the process lives
 whether or not a core was there to hear it (`src/outcomes.rs`). The answer to
 `engine.describe` has them after the exports that run, the oldest first, so the next core
 can tell the user what became of an export that another one began. They get the room that
-the exports that run leave of one message: core does not limit the length of a path, and
+the exports that run leave of one message: a path can have 32767 characters, and
 with an answer that is too long to be sent no core could take over. The oldest are dropped
-for that. Four running exports always fit, as no path that Windows takes is longer than
-32767 characters.
+for that. Four running exports always fit, as core and Windows take no longer path.
 
 ## Errors, logs and exits
 
@@ -838,7 +837,6 @@ panic-abort profile.
   ADR-0008 items 10 and 34 remain future work. Integer32 loses precision in
   float32, and float64 sources are cast down.
 - A rate change ends an active recording; multi-rate diagnostic capture is open.
-- Cleanup ownership for temporary files left by a dead audio process is undecided.
 - The guardian reports a dispatcher that sends no heartbeat for
   `heartbeatTimeoutMs` ([guardian.md](guardian.md)). A control thread that is stuck
   while the dispatcher goes on is not seen.

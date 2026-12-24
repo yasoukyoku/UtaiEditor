@@ -104,7 +104,7 @@ Harder:
 - More processes and one more IPC layer (ADR-0003). Startup, logging and debugging span several processes; core aggregates the logs.
 - Each process boundary maps to a recorded failure: the v1 sidecar deaths, the v2 panic under abort, the DirectML access violation (in a headless lab test) and the renderer memory exhaustion (inferred cause). The extra processes are the price of isolating these failures.
 - State that the UI shows must come from core. Each window is intended to have its own renderer (item 2), so windows share state only through core.
-- An audio-process death stops playback until audio restarts, and it fails a running export.
+- An audio-process death stops playback until audio restarts, and it ends a running export as failed or lost (ADR-0033).
 - Per-process memory overhead is not yet measured. It must fit the memory targets: UTAU on an 8 GB machine, the AI chain on a 16 GB machine.
 
 Risks and how we watch them:

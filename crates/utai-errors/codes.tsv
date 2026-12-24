@@ -37,9 +37,10 @@ DOC_TEMPLATE_UNSUPPORTED	candidate	template	A diagnostic request asked for a tes
 JOURNAL_WRITE_FAILED	candidate	path,os_error	A change could not be recorded in the command journal, so it was not made (ADR-0007 item 10a); carries the OS error code.
 JOURNAL_NOT_KEPT	candidate	path,os_error	The command journal could not be kept under another name, so what the user chose was not done and the file is as it was (ADR-0007 items 10d and 10f); carries the OS error code.
 JOURNAL_NOT_REPLAYED	candidate	path,starts,before	Core ended so many times in a row while it opened the command journal or shortly after, so it did not open it again (ADR-0007 item 10f); before is true if doc.recover can leave out the end of the journal.
-EXPORT_PATH_INVALID	candidate	path	An export destination is not an absolute file path, or its file name is one that Windows does not take as it stands.
+EXPORT_PATH_INVALID	candidate	path	An export destination is not an absolute file path, is longer than Windows allows, or has a file name that Windows does not take as it stands.
 EXPORT_RANGE_EMPTY	candidate	-	An export has nothing to render: the document has no format or no clips, or the requested range is empty.
 EXPORT_FAILED	candidate	-	The audio engine refused an export, or ended it as failed, without an error of its own.
+EXPORT_INTERRUPTED	candidate	path	An export stopped because the program or its audio process ended, and there is no new file: its partial file was still there, or audio had accepted the cancel (ADR-0033).
 EXPORT_LOST	candidate	path	Core can no longer tell how an export ended, so the file of this name can be the new one, an old one or none.
 STORAGE_CANNOT_WRITE	candidate	path,os_error	Writing, flushing or renaming a file failed.
 EXPORT_FORMAT_UNSUPPORTED	candidate	format,bit_depth,sample_format	An export asked for a combination of file format, bit depth and sample format that this build does not write.

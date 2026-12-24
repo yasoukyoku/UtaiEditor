@@ -53,6 +53,7 @@ Layout
    The launcher sits outside the versioned program folders. ADR-0018 defines the launcher and the contents of `app/`.
 
 1a. The data root also has `recovery/`, with the command journal (ADR-0007 item 10d). (settled on 2026-12-23)
+1b. `recovery/` also has the records of exports (ADR-0013 item 25a). (settled on 2026-12-24)
 2. The portable zip runs where it is unpacked. The optional installer also defaults to a location off the system drive.
 3. A copy of the whole app root on another drive starts without changes when the data root still meets the path constraints of item 7; otherwise the app shows the rule as item 8 describes (gate 4 of ADR-0015).
 

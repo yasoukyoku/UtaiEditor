@@ -113,7 +113,7 @@ error-journal-not-kept = { $path } を別の名前で残すことができなか
 error-journal-not-replayed = プロジェクトを開いている途中、または開いた直後に、UtaiEditor の一部が { $starts } 回続けて停止しました。そのため、UtaiEditor はプロジェクトを自動では開き直していません。これまでの作業は { $path } に残っています。
     .action = もう一度試すか、新しいプロジェクトを作成してください。新しく作成する場合、これまでの作業が入ったファイルは別の名前で残ります。詳しい情報はログファイルにあります。
 
-error-export-path-invalid = 「{ $path }」には書き出せません。完全なファイルパスではないか、Windows で使えないファイル名です。
+error-export-path-invalid = 「{ $path }」には書き出せません。完全なファイルパスではないか、パスが長すぎるか、Windows で使えないファイル名です。
     .action = 書き出しダイアログで出力先のファイルを選び直してください。
 
 error-export-range-empty = 書き出す内容がありません：プロジェクトまたは選択した範囲にオーディオがありません。
@@ -121,6 +121,9 @@ error-export-range-empty = 書き出す内容がありません：プロジェ�
 
 error-export-failed = 書き出しに失敗しました。オーディオエンジンから理由は示されませんでした。
     .action = もう一度書き出してください。繰り返し失敗する場合、詳しい情報はログファイルにあります。
+
+error-export-interrupted = UtaiEditor またはその構成要素が終了したため、{ $path } への書き出しは完了する前に中断されました。新しいファイルは作成されていません。
+    .action = もう一度書き出してください。
 
 error-export-lost = { $path } への書き出しがどう終わったのか、UtaiEditor では確認できなくなりました。
     .action = ファイルを確認してください。ファイルがないか、古いままの場合は、もう一度書き出してください。

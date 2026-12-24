@@ -169,6 +169,10 @@ fn remove_test_journal(folder: &Path, wait: &Deadline) -> Result<()> {
     for entry in entries {
         let entry = entry.map_err(|e| wait.os("FindNextFileW recovery folder", e))?;
         let name = entry.file_name();
+        if name == "exports" && entry.path().is_dir() {
+            only_records(&entry.path(), wait)?;
+            continue;
+        }
         // The lock is empty, the mark only counts openings, and an unfinished new journal has nothing that the old one
         // does not have.
         if name != "lock"
@@ -183,6 +187,22 @@ fn remove_test_journal(folder: &Path, wait: &Deadline) -> Result<()> {
         }
     }
     remove_folder(folder, "RemoveDirectoryW recovery folder", wait)
+}
+/// The records of exports say how far these were and have nothing of a document. No user has a file among them.
+fn only_records(folder: &Path, wait: &Deadline) -> Result<()> {
+    let entries = fs::read_dir(folder);
+    for entry in entries.map_err(|e| wait.os("FindFirstFileW records of exports", e))? {
+        let entry = entry.map_err(|e| wait.os("FindNextFileW records of exports", e))?;
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if !bytes.ends_with(b".json") && !bytes.ends_with(b".json.utai-partial") {
+            let name = name.to_string_lossy();
+            return Err(wait.fail(format!(
+                r"data\recovery\exports\{name} in the app root is no record of an export; move data\recovery away first"
+            )));
+        }
+    }
+    Ok(())
 }
 /// Whether the header says that `doc.newTestProject` made the document. A release does not have that method, so it never
 /// writes this header (docs/dev/core.md, "The command journal").

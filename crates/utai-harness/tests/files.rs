@@ -136,7 +136,18 @@ fn an_assembled_root_loses_the_journal_of_a_test_and_keeps_every_other_one() {
     let kept = "document.utai-journal.kept-1";
     let partial = "document.utai-journal.utai-partial";
     let half = &ours[..ours.find('}').unwrap()];
+    // A core that was ended in an export leaves these.
+    let (record, torn) = (r"exports\r.json", r"exports\r.json.utai-partial");
     for (files, stays) in [
+        (vec![(journal, &*ours), (record, "{}"), (torn, "{")], None),
+        (
+            vec![(journal, &*other), (record, "{}")],
+            Some("document.utai-journal"),
+        ),
+        (
+            vec![(journal, &*ours), (r"exports\song.wav", "")],
+            Some(r"exports\song.wav"),
+        ),
         (vec![("lock", "")], None),
         (vec![("lock", ""), (journal, &*ours), (kept, &*ours)], None),
         (vec![(journal, &*ours), (partial, half)], None),
@@ -152,7 +163,8 @@ fn an_assembled_root_loses_the_journal_of_a_test_and_keeps_every_other_one() {
             Some("notes.txt"),
         ),
     ] {
-        fs::create_dir_all(&recovery).unwrap();
+        // Every export leaves the folder of the records.
+        fs::create_dir_all(recovery.join("exports")).unwrap();
         for (name, text) in &files {
             fs::write(recovery.join(name), text).unwrap();
         }

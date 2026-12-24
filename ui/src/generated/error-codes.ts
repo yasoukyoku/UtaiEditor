@@ -260,6 +260,12 @@ export const errorCodes = {
     "params": [],
     "fluentId": "error-export-failed"
   },
+  "EXPORT_INTERRUPTED": {
+    "params": [
+      "path"
+    ],
+    "fluentId": "error-export-interrupted"
+  },
   "EXPORT_LOST": {
     "params": [
       "path"

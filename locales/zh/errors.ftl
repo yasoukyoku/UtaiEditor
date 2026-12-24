@@ -113,7 +113,7 @@ error-journal-not-kept = UtaiEditor 无法用另一个名称保留 { $path }（�
 error-journal-not-replayed = 在打开您的工程时或刚打开之后，UtaiEditor 的某个组成部分连续 { $starts } 次停止运行，所以 UtaiEditor 没有再自动打开这个工程。您之前的工作仍在 { $path } 中。
     .action = 请再试一次，或者新建工程。如果新建工程，之前工作的文件会以另一个名称保留下来。详细信息在日志文件中。
 
-error-export-path-invalid = 无法导出到“{ $path }”，因为这不是完整的文件路径，或者 Windows 不允许使用这个文件名。
+error-export-path-invalid = 无法导出到“{ $path }”，因为这不是完整的文件路径、路径太长，或者 Windows 不允许使用这个文件名。
     .action = 请在导出对话框中重新选择目标文件。
 
 error-export-range-empty = 没有可导出的内容：工程或所选范围内没有音频。
@@ -121,6 +121,9 @@ error-export-range-empty = 没有可导出的内容：工程或所选范围内�
 
 error-export-failed = 导出失败，音频引擎没有给出原因。
     .action = 请再导出一次。如果反复失败，详细信息在日志文件中。
+
+error-export-interrupted = 由于 UtaiEditor 或它的某个组成部分已退出，导出到 { $path } 的操作没有完成就中断了。没有生成新文件。
+    .action = 请重新导出。
 
 error-export-lost = UtaiEditor 已经无法确定导出到 { $path } 的结果。
     .action = 请检查该文件。如果文件不存在，或者还是旧的，请重新导出。
