@@ -1136,6 +1136,7 @@ new check needs a row in both.
 ```sh
 shell-screen facts [--pid PID]
 shell-screen compose --machine NAME --language ja|zh
+shell-screen ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control]
 ```
 
 `shell-screen` is for the checks that need the shown desktop and real key input.
@@ -1151,9 +1152,10 @@ that one with a broken guard could not reach the user either.
 into a guest, must be exactly NAME. That value stays on the disk of the guest,
 also when the disk starts another machine, so `SystemProductName` under
 `HKLM\HARDWARE\DESCRIPTION\System\BIOS`, which Windows writes anew at each start,
-must be `Virtual Machine` too. Otherwise `compose` ends with 3 before it reads
-anything else or makes a window. Only `guard::permit` makes a `Permit`, and the
-key sender, the window and the activation of an input method cannot be had without
+must be `Virtual Machine` too. Otherwise `compose` and `ime` end with 3 before they
+read anything else, make a window or start an application. Only `guard::permit`
+makes a `Permit`, and the key sender, the window, the activation of an input method
+and an application on the shown desktop (`page::run_shown`) cannot be had without
 one. A new command that sends anything takes the same way.
 
 `facts` sends nothing and shows no window, so it runs anywhere. It says whether
@@ -1211,6 +1213,8 @@ none, or the call that failed. An attempt has
   composition began with it (`first`). Where nothing is swallowed all are 1,
 - `amiss`: the keys after the first letter that the input method did not take, each
   with `Lost` (it never arrived) or `Raw` (it arrived as itself),
+- `endedEarly`: the composition had ended before the key that was to end it, so that
+  key was not pressed and the attempt is not good,
 - `open` and `conversion`: whether the input method said right before the first key,
   which for Japanese is `VK_IME_ON`, that it was on, and its conversion mode. The bit
   0x0001 (`IME_CMODE_NATIVE`) stands for Kana or Chinese; without it the mode is the
@@ -1222,25 +1226,96 @@ none, or the call that failed. An attempt has
 - the length of the text and which fixed sample it is: `letters`, `kana`, `word`,
   `other` or `none`. The text itself is not written.
 
+### The lyric field of a shell
+
+`ime` is gate 1 of ADR-0015 item 11: the Enter that ends a composition must not
+commit the lyric, and the next one must commit it exactly once. It starts the
+application of ROOT on the shown desktop with the null output for audio, types into
+the lyric test page ([shell.md](shell.md#running-it)) in the main window, and ends
+it again (`src/app_case.rs`). ROOT is an app root with diagnostic programs and with
+the page that the round needs:
+
+| Round | Page | Attempts |
+| --- | --- | --- |
+| full | `WORK/lyric-page` | 50 for Japanese, every second one with Space; 60 for Chinese, 10 of them ended by Space instead of Enter |
+| `--trial` | `WORK/lyric-page` | the first 3 of the full round |
+| `--control` | `WORK/gates-page`, the [fixture page](#fixture-page) | 10, each ended by Enter |
+
+The page of the wrong round is refused. Before the first key the facts are read
+again with the process of the shell, and in shell A the line `shell.runtimeAccess`
+of the guardian must have no failure, since the web engine needs that access. Then
+the window comes to the front and the input method is activated as in `compose`.
+
+The page shows all its readings in the one output `view`, as JSON in ASCII, so one
+read gives them from the same moment. An attempt has these steps:
+
+1. Escape, at most five times, until the page shows a new number, an empty field and
+   no composition. This shows that the field has the focus and gets keys. The page
+   counts from 1, so the first attempt has the number 2.
+2. The word, as in `compose`. An attempt whose keys did not give their word is
+   **void**: it says nothing about an Enter, and it is repeated. After three void
+   ones the round ends.
+3. The commits when the composition is over, `commits.early`. There must be none.
+4. Enter, and the commits after it, `commits.all`: exactly one more. An Enter that
+   never arrived in the page is pressed again, and `presses.enter` and the last line
+   tell of it. The control does not press this Enter.
+
+An attempt also shows `ending` and `enter`, the last key down as the page got it
+after steps 2 and 4, and `failure`, why core refused a request.
+
+**The page's own count proves nothing alone.** At the end core's log must have
+exactly one `core.docCommitted` with `track.set` for each good attempt, under the
+number of its first commit (attempt x 100 + 1), and none besides. In the control each
+attempt must have that line already for the Enter that ends the composition. If one
+does not, the round shows only that the judge would not have seen a wrong commit, so
+it is 4 and the full rounds of that shell and language are worth nothing.
+
+The run ends after ten minutes at the latest. If the program itself is ended from
+outside, such as with Ctrl-C, the application stays, and no other run with ROOT begins
+before `UtaiEditor.exe` of ROOT is ended, which takes the other processes with it.
+
+`result.json` in the folder `media.*` of ROOT that the line `result` names holds the
+checks `IME_*`, and those on the end of the application, its logs and its web engine.
+
+### Verdict and script
+
 The last line is the verdict:
 
-| Exit code | `facts` | `compose` |
-| --- | --- | --- |
-| 0 | every fact is good | all attempts are good |
-| 1 | a fact is bad | an attempt is not good |
-| 3 | wrong arguments | wrong arguments, not the named machine, or a fact is bad or unknown |
-| 4 | a fact could not be read | the input method did not become active, no Home arrived, the field lost the front or the focus, or Windows did not take a key |
+| Exit code | `facts` | `compose` | `ime` |
+| --- | --- | --- | --- |
+| 0 | every fact is good | all attempts are good | all attempts are good, or the control committed each time |
+| 1 | a fact is bad | an attempt is not good | a commit too early, none or two after the composition, core's log differs, or a finding on the application |
+| 3 | wrong arguments | wrong arguments, not the named machine, or a fact is bad or unknown | as `compose`, or ROOT is not right or did not start |
+| 4 | a fact could not be read | the input method did not become active, no Home arrived, the field lost the front or the focus, or Windows did not take a key | as `compose`, too many void attempts, the page could not be read, or the control did not commit |
 
-`screen/run.ps1` runs `facts` and then `compose` for each language in a test
-machine, as the user who is logged on and without elevation. `shell-screen.exe`
-and `machine.txt`, whose first line is the name of the machine, lie beside it. It
-asks for the machine as the program does, before it starts anything. The output of
-each run goes to the folder `out` beside the script, which also writes how each run
-ended and why. A run that does not end within five minutes hangs, or hardly any of
-its keys gets an answer; the script ends it, counts it as 4 and goes on. The exit
-code of the script is 1 if a run has a finding, otherwise 3, otherwise 4, otherwise
-0. The input method stays activated for the session, so the script is for a machine
-that goes back to a checkpoint.
+`screen/run.ps1` runs all this in a test machine, as the user who is logged on and
+without elevation. It asks for the machine as the program does, before it starts
+anything. Beside it lie
+
+- `shell-screen.exe`,
+- `machine.txt`, whose first line is the name of the machine,
+- for `ime`, the app roots `electron` and `tauri`, or one of them, and the pages
+  `pages/lyric` and `pages/gates`. The script puts the page of each round into the
+  root itself.
+
+It runs `facts`, `compose` for each language, and then for each shell and language
+the trial, after all trials the controls, and after those the full rounds.
+
+The script writes each step, how each run ended and why. The output of each run goes
+to the folder `out` beside the script. So do the logs and the `media.*` folders of
+each root without their sound, after each run, so that they are there also if the
+script is ended from outside. A run of `compose` that does not end within five minutes
+hangs, or hardly any of its keys gets an answer; the script ends it, counts it as 4
+and goes on. For `ime` the limit is twelve minutes, longer than the one of the program
+itself, which ends the application too. The exit code of the script is 1 if a run has
+a finding, otherwise 3, which also means that the script could not go on, otherwise 4,
+otherwise 0.
+
+The machine is not as before then: the input method stays activated for the session,
+and the folder `ui` of each root holds another page. So the script is for a machine
+that goes back to a checkpoint. `tests/screen.rs` runs it with other programs in the
+place of `shell-screen`, so its order, its pages and what it keeps are tested without
+a key.
 
 ## Start expectations and durable results
 

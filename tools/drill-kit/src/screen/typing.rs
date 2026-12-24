@@ -14,8 +14,6 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 
 /// For what an input method answers to a key.
 pub const ANSWER: Duration = Duration::from_secs(2);
-/// After a key whose effect no message ends, such as the text after a composition.
-pub const SETTLE: Duration = Duration::from_millis(300);
 /// How often a key is pressed that does not do what it is pressed for.
 pub const TRIES: u32 = 5;
 
@@ -23,6 +21,8 @@ pub const TRIES: u32 = 5;
 pub trait Target {
     /// How long a key can take to show.
     const ARRIVAL: Duration;
+    /// For the effect of a key that nothing ends, such as the text after a composition.
+    const SETTLE: Duration = Duration::from_millis(300);
     /// Whether a key would go there now.
     fn ready(&self) -> Result<(), Stop>;
     fn counts(&mut self) -> Result<Counts, Stop>;
@@ -97,12 +97,21 @@ pub struct Word {
     pub first: Option<u32>,
     /// The keys after it that the input method did not take, although its composition ran.
     pub amiss: Vec<(u16, Fate)>,
+    /// The key that was to end the composition was not pressed, because the composition had ended before it.
+    pub ended_early: bool,
 }
 impl Word {
     /// Whether this is the word of the plan. The text alone does not tell: Pinyin gives the same letters back, also the
     /// first one that went past it.
     pub fn good(&self, plan: &Plan, sample: &str) -> bool {
-        self.first.is_some() && self.amiss.is_empty() && plan.gives.contains(&sample)
+        let typed = self.first.is_some() && self.amiss.is_empty() && !self.ended_early;
+        typed && plan.gives.contains(&sample)
+    }
+    /// What the output says of the keys that went wrong.
+    pub fn amiss_line(&self) -> Vec<String> {
+        let keys = self.amiss.iter();
+        keys.map(|(key, fate)| format!("0x{key:02X} {fate:?}"))
+            .collect()
     }
 }
 
@@ -165,6 +174,7 @@ impl<S: Sink, T: Target> Typist<S, T> {
         let mut word = Word {
             first: self.begin(plan)?,
             amiss: Vec::new(),
+            ended_early: false,
         };
         if word.first.is_none() {
             return Ok(word);
@@ -173,6 +183,11 @@ impl<S: Sink, T: Target> Typist<S, T> {
             self.next(&mut word, (*letter).into())?;
         }
         for key in plan.confirm {
+            // Without a composition the key would mean something else to the target, such as the commit of a lyric.
+            if !self.target.counts()?.composing() {
+                word.ended_early = true;
+                break;
+            }
             self.next(&mut word, *key)?;
             self.settle()?;
         }
@@ -218,7 +233,7 @@ impl<S: Sink, T: Target> Typist<S, T> {
         Ok(())
     }
     pub fn settle(&mut self) -> Result<(), Stop> {
-        self.wait(SETTLE, |_| false).map(|_| ())
+        self.wait(T::SETTLE, |_| false).map(|_| ())
     }
 }
 
@@ -241,10 +256,18 @@ pub mod made_up {
         pub lost: Vec<usize>,
         /// The keys that the input method takes without a word to the target.
         pub unseen: Vec<usize>,
+        /// The composition ends by itself after this key.
+        pub ends_at: usize,
         pub behind: bool,
         pub text: String,
         /// The letters of the composition.
         pub letters: String,
+        /// The target is a page: how often it commits at an Enter, which the input method took or did not take.
+        pub handler: Option<fn(bool) -> u32>,
+        pub attempt: u32,
+        pub commits: u32,
+        /// What core logged of the commits.
+        pub core: Vec<u32>,
     }
     #[derive(Clone, Default)]
     pub struct MadeUp(pub Rc<RefCell<State>>);
@@ -283,13 +306,34 @@ pub mod made_up {
                         self.counts.started += 1;
                     }
                     self.letters.push(letter.to_ascii_lowercase().into());
+                    if number == self.ends_at {
+                        self.end(false);
+                    }
                 }
                 (Some(letter), _) => self.text.push(letter.to_ascii_lowercase().into()),
-                (_, VK_RETURN) if composing => self.end(false),
+                (_, VK_RETURN) => {
+                    if composing {
+                        self.end(false);
+                    }
+                    for _ in 0..self.handler.map_or(0, |handler| handler(composing)) {
+                        self.commits += 1;
+                        self.core.push(self.attempt * 100 + self.commits);
+                    }
+                }
                 (_, VK_SPACE) if composing && self.letters.starts_with('n') => self.end(true),
                 (_, VK_ESCAPE) if composing => {
                     self.letters.clear();
                     self.end(false);
+                }
+                // The next attempt of a page, which counts its keys on.
+                (_, VK_ESCAPE) => {
+                    self.attempt += 1;
+                    self.commits = 0;
+                    self.text.clear();
+                    self.counts = Counts {
+                        keys: self.counts.keys,
+                        ..Counts::default()
+                    };
                 }
                 (_, VK_BACK) => {
                     self.text.pop();
@@ -309,6 +353,8 @@ pub mod made_up {
     }
     impl Target for MadeUp {
         const ARRIVAL: Duration = Duration::from_millis(50);
+        // Its keys take effect before they return.
+        const SETTLE: Duration = Duration::from_millis(5);
         fn ready(&self) -> Result<(), Stop> {
             if self.0.borrow().behind {
                 return Err(Stop::Behind("made up".into()));
@@ -349,6 +395,7 @@ mod tests {
         Word {
             first: Some(1),
             amiss: vec![],
+            ended_early: false,
         }
     }
 
@@ -402,6 +449,22 @@ mod tests {
         let (word, good, keys) = typed(Language::Zh, false, unseen);
         assert_eq!((word, good), (whole(), true));
         assert_eq!(keys[..2], [0x4E, 0x49]);
+    }
+
+    #[test]
+    fn the_key_that_ends_a_composition_is_not_pressed_without_one() {
+        let ended = State {
+            ends_at: 5,
+            ..State::default()
+        };
+        let (word, good, keys) = typed(Language::Zh, false, ended);
+        // The text and the keys before it are right.
+        let expected = Word {
+            ended_early: true,
+            ..whole()
+        };
+        assert_eq!((word, good), (expected, false));
+        assert!(!keys.contains(&VK_RETURN));
     }
 
     #[test]

@@ -26,13 +26,19 @@ export interface LyricView {
   readonly commits: number;
   /** Key downs with the code 229, which an input method has taken. */
   readonly processKeys: number;
+  /** What the field holds, a composition that runs included. */
+  readonly text: string;
   readonly lastKey: KeyDown | null;
   /** Why the last request that failed did. */
   readonly failure: string;
 }
 
-const NEW_ATTEMPT = { compositionsStarted: 0, compositionsEnded: 0, commits: 0, processKeys: 0 };
+const NEW_ATTEMPT = { compositionsStarted: 0, compositionsEnded: 0, commits: 0, processKeys: 0, text: "" };
 export const START: LyricView = { attempt: 1, ...NEW_ATTEMPT, lastKey: null, failure: "none" };
+
+/** The view as JSON in ASCII alone, so that a program which logs what it reads writes no kana or Han. */
+export const asJson = (view: LyricView): string =>
+  JSON.stringify(view).replace(/[^ -~]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export class LyricEntry {
   readonly #bridge: Pick<ShellBridge, "request">;
@@ -82,6 +88,10 @@ export class LyricEntry {
 
   compositionEnded(): void {
     this.#change({ compositionsEnded: this.#view.compositionsEnded + 1 });
+  }
+
+  textChanged(text: string): void {
+    this.#change({ text });
   }
 
   #commit(text: string): void {

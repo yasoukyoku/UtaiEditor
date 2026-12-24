@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A window of our own with one edit field, which counts what an input method tells it.
+//! The window that is in front, and one of our own with an edit field, which counts what an input method tells it.
 use crate::{Failure, guard::Permit, keys::Injected, typing::Target};
 use std::{
     ptr,
@@ -70,11 +70,83 @@ impl Counts {
 pub enum Stop {
     /// Another window is in front, of this class. Its title is not read, because it can hold what somebody works on.
     Behind(String),
-    /// Our window is in front, but its field does not have the focus.
+    /// The right window is in front, but its field does not have the focus.
     NoFocus,
-    /// The field has the focus, but no key arrives in it.
+    /// The right window is in front, but no key arrives in it.
     Deaf,
     Failed(Failure),
+    /// The page of a shell could not be read.
+    Page(String),
+}
+
+/// A window that has to be in front, because keys go to the one that is. It can belong to another program.
+#[derive(Clone, Copy)]
+pub struct Front(HWND);
+impl Front {
+    /// `handle` is the number of the window.
+    pub fn new(_permit: &Permit, handle: isize) -> Self {
+        Self(handle as HWND)
+    }
+    pub fn check(self) -> Result<(), Stop> {
+        // SAFETY: Plain query.
+        let front = unsafe { GetForegroundWindow() };
+        if front == self.0 {
+            Ok(())
+        } else {
+            Err(Stop::Behind(class(front)))
+        }
+    }
+    /// Asks until `ready` agrees. Windows can keep another window in front, so this asks more than once.
+    pub fn come(self, input: &Injected, ready: impl Fn() -> Result<(), Stop>) -> Result<(), Stop> {
+        for _ in 0..3 {
+            // SAFETY: Fails for a window that is gone.
+            unsafe { SetForegroundWindow(self.0) };
+            if pump(Duration::from_secs(1), || ready().is_ok()) {
+                return Ok(());
+            }
+            input.touch().map_err(Stop::Failed)?;
+        }
+        ready()
+    }
+
+    /// The window with the focus and its thread, which can be one of the web engine, or else the window itself.
+    fn focus(self) -> (HWND, u32) {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: A writable record with its size; the other calls are plain queries.
+        unsafe {
+            let own = GetWindowThreadProcessId(self.0, ptr::null_mut());
+            let known = GetGUIThreadInfo(own, &mut info) != 0 && !info.hwndFocus.is_null();
+            let focus = if known { info.hwndFocus } else { self.0 };
+            (focus, GetWindowThreadProcessId(focus, ptr::null_mut()))
+        }
+    }
+    /// Asks as the language bar of Windows does. The answer shows in `language`.
+    pub fn request_language(self, language: u16) -> Result<(), String> {
+        let layouts = layouts().map_err(|failure| failure.to_string())?;
+        let layout = of_language(&layouts, language)
+            .ok_or("Windows has loaded no keyboard layout of the language")?;
+        // SAFETY: Fails for a window that is gone; the message carries a layout by value.
+        let posted = unsafe {
+            PostMessageW(
+                self.focus().0,
+                WM_INPUTLANGCHANGEREQUEST,
+                0,
+                layout as LPARAM,
+            )
+        };
+        if posted == 0 {
+            return Err(Failure::last("PostMessageW").to_string());
+        }
+        Ok(())
+    }
+    /// The input language of the thread that gets the keys.
+    pub fn language(self) -> u16 {
+        // SAFETY: Plain query.
+        language_of(unsafe { GetKeyboardLayout(self.focus().1) })
+    }
 }
 
 /// What the input method says of itself: whether it is on, and its conversion mode (`IME_CMODE_NATIVE` and the others), if
@@ -142,36 +214,8 @@ impl Field {
         Self { window: edit, edit }
     }
 
-    /// Windows can keep another window in front, so this asks more than once.
-    pub fn come_to_front(&self, input: &Injected) -> Result<(), Stop> {
-        for _ in 0..3 {
-            // SAFETY: A live window of this thread.
-            unsafe { SetForegroundWindow(self.window) };
-            if pump(Duration::from_secs(1), || self.ready().is_ok()) {
-                return Ok(());
-            }
-            input.touch().map_err(Stop::Failed)?;
-        }
-        self.ready()
-    }
-
-    /// Asks as the language bar of Windows does. The answer shows in `language`.
-    pub fn request_language(&self, _permit: &Permit, language: u16) -> Result<(), String> {
-        let layouts = layouts().map_err(|failure| failure.to_string())?;
-        let layout = of_language(&layouts, language)
-            .ok_or("Windows has loaded no keyboard layout of the language")?;
-        // SAFETY: A live window; the message carries a layout by value.
-        let posted =
-            unsafe { PostMessageW(self.edit, WM_INPUTLANGCHANGEREQUEST, 0, layout as LPARAM) };
-        if posted == 0 {
-            return Err(Failure::last("PostMessageW").to_string());
-        }
-        Ok(())
-    }
-    /// The input language of this thread.
-    pub fn language(&self) -> u16 {
-        // SAFETY: 0 is the calling thread, to which the field belongs.
-        language_of(unsafe { GetKeyboardLayout(0) })
+    pub fn front(&self, permit: &Permit) -> Front {
+        Front::new(permit, self.window as isize)
     }
     pub fn mode(&self) -> Mode {
         let (mut conversion, mut sentence) = (0, 0);
@@ -198,14 +242,12 @@ impl Field {
 impl Target for Field {
     const ARRIVAL: Duration = Duration::from_secs(1);
     fn ready(&self) -> Result<(), Stop> {
-        // SAFETY: Plain queries.
-        let (front, focus) = unsafe { (GetForegroundWindow(), GetFocus()) };
-        if front != self.window {
-            Err(Stop::Behind(class(front)))
-        } else if focus != self.edit {
-            Err(Stop::NoFocus)
-        } else {
+        Front(self.window).check()?;
+        // SAFETY: Plain query.
+        if unsafe { GetFocus() } == self.edit {
             Ok(())
+        } else {
+            Err(Stop::NoFocus)
         }
     }
     fn counts(&mut self) -> Result<Counts, Stop> {
@@ -369,6 +411,7 @@ fn count(message: u32, w: WPARAM) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
     /// The messages of a composition do not go to the field, because Windows could show a window for them.
     #[test]
@@ -396,6 +439,18 @@ mod tests {
         assert_eq!(counts, expected);
         assert!(!counts.composing());
         assert_eq!(field.text(), "\u{304B}");
+    }
+
+    /// `request_language` is not called, because it would change the language of this thread.
+    #[test]
+    fn a_window_that_never_had_the_focus_stands_for_itself() {
+        let field = Field::unseen();
+        let front = Front(field.window);
+        assert!(matches!(front.check(), Err(Stop::Behind(_))));
+        // SAFETY: Plain queries of this thread.
+        let (thread, layout) = unsafe { (GetCurrentThreadId(), GetKeyboardLayout(0)) };
+        assert_eq!(front.focus(), (field.window, thread));
+        assert_eq!(front.language(), language_of(layout));
     }
 
     #[test]

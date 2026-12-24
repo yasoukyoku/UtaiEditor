@@ -4,7 +4,7 @@
 // is English and not translated.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
-import { LyricEntry, START } from "./lyricEntry.ts";
+import { asJson, LyricEntry, START } from "./lyricEntry.ts";
 
 /** A reading. An output is a polite live region; these change with the keys, so they are kept quiet. */
 function Reading({ id, label, children }: { id: string; label: string; children: ReactNode }) {
@@ -37,13 +37,16 @@ export function LyricPage({
       entry.keyDown(event, event.target === field.current ? field.current : null);
     const started = () => entry.compositionStarted();
     const ended = () => entry.compositionEnded();
+    const input = () => entry.textChanged(field.current?.value ?? "");
     document.addEventListener("keydown", keyDown);
     document.addEventListener("compositionstart", started);
     document.addEventListener("compositionend", ended);
+    document.addEventListener("input", input);
     return () => {
       document.removeEventListener("keydown", keyDown);
       document.removeEventListener("compositionstart", started);
       document.removeEventListener("compositionend", ended);
+      document.removeEventListener("input", input);
     };
   }, [bridge, commits]);
 
@@ -76,6 +79,10 @@ export function LyricPage({
       </Reading>
       <Reading id="failure" label="Last failure">
         {view.failure}
+      </Reading>
+      {/* For a program: a reader that takes the readings one by one can get two of them from different moments. */}
+      <Reading id="view" label="All of it">
+        {asJson(view)}
       </Reading>
     </main>
   );

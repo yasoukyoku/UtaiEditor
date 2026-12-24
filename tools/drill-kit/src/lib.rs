@@ -2,6 +2,8 @@
 //! Test-only kit that judges the assembled application with its windows and its sound.
 
 #[cfg(windows)]
+pub mod app_case;
+#[cfg(windows)]
 pub mod app_judge;
 #[cfg(windows)]
 pub mod application;

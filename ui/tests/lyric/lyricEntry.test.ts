@@ -6,7 +6,7 @@ import { ShellError } from "../../src/bridge/rpcClient.ts";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import type { DocApply } from "../../src/generated/protocol/types.ts";
 import { commitsLyric } from "../../src/lyric/commitsLyric.ts";
-import { LyricEntry, START } from "../../test-pages/lyric/lyricEntry.ts";
+import { asJson, LyricEntry, START } from "../../test-pages/lyric/lyricEntry.ts";
 import type { LyricView } from "../../test-pages/lyric/lyricEntry.ts";
 import { CONFIRMING, ENTER, keyDown } from "./events.ts";
 
@@ -37,6 +37,7 @@ function page(commits: (event: KeyboardEvent) => boolean, answer: (request: DocA
       this.press({ ...TAKEN, isComposing: true });
       this.press(CONFIRMING);
       field.value = text;
+      entry.textChanged(text);
       entry.compositionEnded();
     },
   };
@@ -54,6 +55,7 @@ test("the Enter after the composition commits once, under the number of its atte
     compositionsEnded: 1,
     commits: 0,
     processKeys: 3,
+    text: "kanji",
     lastKey: { count: 3, code: "Enter", key: "Process", keyCode: 229, isComposing: true, altKey: false },
     failure: "none",
   });
@@ -89,6 +91,13 @@ test("the Enter after the composition commits once, under the number of its atte
       command: { op: "track.set", targetId: track.command.targetId, fields: { name } },
     })),
   );
+});
+
+test("the view for a program is ASCII and holds the text all the same", () => {
+  // Two kana, and a character of two UTF-16 units.
+  const view = { ...START, text: '\u304b\u3064 "\u{20bb7}"' };
+  assert.match(asJson(view), /^[ -~]+$/);
+  assert.deepEqual(JSON.parse(asJson(view)), view);
 });
 
 test("a handler that looks at the code of the key alone commits on the Enter that confirms", () => {

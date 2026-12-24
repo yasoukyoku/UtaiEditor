@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The program `shell-screen` and its script, where they must refuse. No machine has the name that these tests give:
-//! it is longer than any that the guard reads. Every program runs on a hidden desktop, so that also one with a broken
-//! guard shows no window to the user and sends no key.
+//! The program `shell-screen` where it must refuse, and its script. No machine has the name that these tests give: it is
+//! longer than any that the guard reads. Every program runs on a hidden desktop, so that also one with a broken guard
+//! shows no window to the user and sends no key.
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -69,12 +69,16 @@ fn screen(arguments: &[OsString]) -> (u32, Vec<Value>) {
     (code, lines)
 }
 
+/// The app root of `ime` is not there. It is not looked at either: the machine is asked first.
 #[test]
-fn compose_refuses_a_machine_that_is_not_the_named_one() {
+fn no_command_with_keys_runs_on_a_machine_that_is_not_the_named_one() {
     let name = no_machine();
-    for language in ["ja", "zh"] {
-        let arguments = ["compose", "--machine", &name, "--language", language];
-        let (code, lines) = screen(&arguments.map(OsString::from));
+    let compose = |language| vec!["compose", "--machine", &name, "--language", language];
+    let ime = ["ime", "--app-root", "absent", "--shell", "tauri"];
+    let ime = |language| [&ime[..], &compose(language)[1..]].concat();
+    for arguments in [compose("ja"), compose("zh"), ime("ja"), ime("zh")] {
+        let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
+        let (code, lines) = screen(&arguments);
         assert_eq!(code, 3);
         // The refusal is the first line, so nothing was looked at or shown before it.
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -104,6 +108,7 @@ fn wrong_arguments_are_refused() {
         &["facts", "--pid"],
         &["facts", "--pid", "x"],
         &["facts", "--machine", &name],
+        &["ime", "--machine", &name, "--language", "ja"],
     ]
     .iter()
     .map(|row| row.iter().map(OsString::from).collect())
@@ -142,22 +147,123 @@ fn facts_reads_every_fact_and_compares_the_named_process() {
     }
 }
 
-/// The copy of the script has no program beside it, so that a script that forgot to ask would still change nothing.
-#[test]
-fn the_script_refuses_a_machine_that_is_not_the_named_one() {
+/// A new folder with this text as its script.
+fn script_folder(name: &str, script: &str) -> PathBuf {
     let folder =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("screen-{}", std::process::id()));
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     fs::create_dir(&folder).unwrap();
-    let script = folder.join("run.ps1");
-    fs::copy(kit().join("screen/run.ps1"), &script).unwrap();
+    fs::write(folder.join("run.ps1"), script).unwrap();
+    folder
+}
+fn run_script(folder: &Path) -> (u32, String) {
     let wait = Deadline::after("script", "the folder of Windows", Duration::from_secs(5));
     let powershell = utai_drill_kit::driver::powershell(&wait).unwrap();
     let options = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File";
     let mut arguments: Vec<OsString> = options.split(' ').map(OsString::from).collect();
-    arguments.push(script.into());
+    arguments.push(folder.join("run.ps1").into());
+    run(&powershell, &arguments)
+}
+fn script() -> String {
+    fs::read_to_string(kit().join("screen/run.ps1")).unwrap()
+}
+
+/// Everything that the script wants, but with another program under the name of `shell-screen`. That one can send no key,
+/// so the script may run without its question about the machine.
+///
+/// `slice-e2e` refuses every command of `shell-screen` with 3. The command interpreter of Windows runs the given line
+/// where the script names the machine, and otherwise it finds nothing to do and ends with 0.
+fn rounds_folder(name: &str, line: Option<&str>) -> PathBuf {
+    let (program, machine) = match line {
+        None => (env!("CARGO_BIN_EXE_slice-e2e").into(), "made up".into()),
+        Some(line) => (
+            std::env::var_os("ComSpec").unwrap(),
+            format!("made up\" /d /c {line} & rem \""),
+        ),
+    };
+    let (question, rest): (Vec<_>, Vec<_>) = script()
+        .lines()
+        .map(str::to_string)
+        .partition(|line| line.starts_with("Assert-Value "));
+    assert_eq!(question.len(), 2);
+    let folder = script_folder(name, &rest.join("\r\n"));
+    fs::copy(program, folder.join("shell-screen.exe")).unwrap();
+    fs::write(folder.join("machine.txt"), machine).unwrap();
+    let write = |path: &str, text: &str| {
+        let path = folder.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("pages/lyric/index.html", "lyric");
+    write("pages/gates/index.html", "gates");
+    write("electron/app/1.2.3/ui/old/index.html", "another page");
+    write("electron/logs/core.jsonl", "log");
+    write("electron/media.1/result.json", "result");
+    write("electron/media.1/source.wav", "sound");
+    folder
+}
+
+/// No run does anything here, so the output shows what the script starts, with which page, and what it keeps.
+#[test]
+fn the_script_gives_each_round_its_page_and_keeps_the_results() {
+    let folder = rounds_folder("rounds", None);
+    let (code, text) = run_script(&folder);
+    let steps: Vec<_> = text
+        .lines()
+        .map(|line| line.split(": could not begin").next().unwrap())
+        .collect();
+    let ended = |name: &str| format!("{name} ended with 3");
+    let mut expected = ["facts", "compose-ja", "compose-zh"].map(ended).to_vec();
+    expected.push("app roots here: 1 electron".into());
+    for (round, page) in [("trial", "lyric"), ("control", "gates"), ("full", "lyric")] {
+        expected.push(format!("electron has the page {page}"));
+        expected.extend(["ja", "zh"].map(|it| ended(&format!("ime-electron-{it}-{round}"))));
+    }
+    assert_eq!(
+        (code, steps),
+        (3, expected.iter().map(String::as_str).collect())
+    );
+
+    let kept = |path: &str| fs::read_to_string(folder.join(path)).ok();
+    assert!(
+        kept("out/ime-electron-zh-full.txt")
+            .unwrap()
+            .contains("could not begin")
+    );
+    assert_eq!(kept("out/electron/logs/core.jsonl").as_deref(), Some("log"));
+    let result = kept("out/electron/media.1/result.json");
+    assert_eq!(result.as_deref(), Some("result"));
+    assert_eq!(kept("out/electron/media.1/source.wav"), None);
+    let page = kept("electron/app/1.2.3/ui/index.html");
+    assert_eq!(page.as_deref(), Some("lyric"));
+    assert!(!folder.join("electron/app/1.2.3/ui/old").exists());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The second root holds no application, so the script stops after the first runs with the first root.
+#[test]
+fn a_script_that_stops_keeps_its_results_and_its_findings() {
+    for (found, expected) in [(0, 3), (1, 1)] {
+        let line = format!("exit {found}");
+        let folder = rounds_folder(&format!("stops-{found}"), Some(&line));
+        fs::create_dir(folder.join("tauri")).unwrap();
+        let (code, text) = run_script(&folder);
+        assert_eq!(code, expected, "{text}");
+        let last = format!("ime-electron-zh-trial ended with {found}");
+        assert!(text.contains(&last), "{text}");
+        assert!(!text.contains("electron has the page gates"), "{text}");
+        let result = fs::read_to_string(folder.join("out/electron/media.1/result.json"));
+        assert_eq!(result.unwrap(), "result");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+/// The copy of the script has no program beside it, so that a script that forgot to ask would still change nothing.
+#[test]
+fn the_script_refuses_a_machine_that_is_not_the_named_one() {
+    let folder = script_folder("screen", &script());
     for name in [no_machine(), String::new()] {
         fs::write(folder.join("machine.txt"), name).unwrap();
-        let (code, text) = run(&powershell, &arguments);
+        let (code, text) = run_script(&folder);
         assert_eq!(
             (code, text.trim()),
             (
