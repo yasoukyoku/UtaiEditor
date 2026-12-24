@@ -568,9 +568,10 @@ Renderer loss ends every collected `--type=renderer` identity below shell with
 only main open. It requires `renderProcessExited` with action `reload`, a
 replaced old page, the same window handle, a new measured page clock, a Play
 notice and playing reading, then main close and exit zero of shell, core, audio
-and guardian. The two main page ends have separate required-method sets. The
-null-output run has no byte budget and still checks message ceilings and final
-link counts.
+and guardian. The two main page ends have separate required-method sets. Audio
+ends in order too, so its end of the link with core must be counted and has the
+requirements of core's end. The null-output run has no byte budget and still
+checks message ceilings and final link counts.
 
 The held cases plan shell alone, ready at `window.opened`. After startup the kit
 starts `stand-in-core.exe --run-id RUN` through its own process handle on the

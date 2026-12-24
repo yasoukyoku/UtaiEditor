@@ -442,6 +442,10 @@ fn expected_links(
                 && end.peer_pid == core)
         });
     }
+    if variant == Variant::Renderer {
+        // Audio is told to end like core, so it counts its end of their link too.
+        expected.push(verdict::ExpectedEnd::new("core", "audio", "audio", core));
+    }
     for end in &mut expected {
         let methods = if end.pair == verdict::Pair::new("guardian", "test") {
             let mut methods = vec!["session.hello", "diag.jobMembers"];
@@ -1362,7 +1366,8 @@ mod tests {
             if variant == Variant::Renderer {
                 // The goodbye of the shell ends core and audio.
                 expected[4].3.pop();
-                for index in [0, 5, 6] {
+                expected.push(("audio<->core", "audio", 10, vec!["session.hello"]));
+                for index in [0, 5, 6, 7] {
                     expected[index]
                         .3
                         .extend(["transport.stateChanged", "transport.command"]);
