@@ -329,7 +329,7 @@ true and `data`; failure has `ok` false, `code`, `step` and numeric `hresult`.
 | `ping` | `text` | Same text, without loading UI Automation |
 | `windows` | `pid`, `title`, `count`, `without` | Wait for exactly that many visible top-level handles after exclusions |
 | `read` | `pid`, `window`, `idOfControl` | Join names of descendant Text elements in order; wait while none exist |
-| `press` | `pid`, `window`, `idOfControl` | Wait for an enabled control, then InvokePattern |
+| `press` | `pid`, `window`, `idOfControl` | Wait for an enabled control, then the default action of its LegacyIAccessiblePattern |
 | `set` | `pid`, `window`, `idOfControl`, `text` | ValuePattern followed by exact read-back |
 | `close` | `pid`, `window` | WindowPattern.Close |
 | `quit` | none | Answer and exit zero; stdin EOF also exits zero |
@@ -339,12 +339,21 @@ from the command id. Reading the control's own Name would read its label,
 so the driver always reads Text descendants. It never sends pointer or
 keyboard input, takes focus, scans processes or ends one.
 
+A press does not use InvokePattern: on the hidden desktop its Invoke took
+2.01 to 2.03 s with both shells, whatever the time limits of UI Automation
+and its automatic focus were, and the page got the click only at its end.
+The default action of the same button took less than 2 ms, and the page had
+the click within 1 ms of it. The .NET client of UI Automation does not have
+this pattern, so the script declares the few COM interfaces that it needs and
+lets `Add-Type` compile them, which takes a few hundred milliseconds at the
+first command that uses UI Automation.
+
 The program writes its embedded script into each run folder, locates
 PowerShell through `GetSystemDirectoryW` and starts it with an explicit pipe
 list, filtered environment and optional hidden desktop. Commands and answers
 have program-side QPC stamps in `driver.transcript.jsonl`. A press requires at
 least ten seconds. An answer absent for its limit plus ten seconds is a lost
-driver error. Return time from Invoke is never an acoustic timestamp. Callers
+driver error. Return time from a press is never an acoustic timestamp. Callers
 wait for the application notice or log that a press must cause, and refresh
 window handles after engine recreation, excluding former handles.
 
@@ -712,9 +721,9 @@ so that the next start may remove the journal ([harness.md](harness.md), "Librar
 window before they load its page, then ask the engine whether it is muted, and log the answer as `muted` in
 `window.opened`. The case waits for that line of main and presses `tone-on` only if `muted` is true. The line does not
 say that the mute holds, so the case also watches the audio sessions of the shell. An active one means that a person may
-hear the tone, and the case then ends the application at once. A press of `tone-off` would come too late: with both
-shells a press of the driver returns about two seconds after it was sent, and only then does the page act on it. Without
-an active session the case waits at most ten seconds for the page to say that it plays and two more for the report.
+hear the tone, and the case then ends the application at once, because a press of `tone-off` would need a page that
+still answers. Without an active session the case waits at most ten seconds for the page to say that it plays and two
+more for the report.
 
 | Code | What it says |
 | --- | --- |

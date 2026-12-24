@@ -421,7 +421,7 @@ impl Stage for Running<'_> {
 
 /// Presses Tone on, waits until the page says that it plays, and gives the engine the time of the tone to report it. An
 /// active session of the shell means that the mute does not hold and that a person may hear the tone, so it returns at
-/// once and the case ends the application. Tone off would come too late: the page sees a press only after two seconds.
+/// once and the case ends the application. Tone off would need a page that still answers.
 pub fn play(
     stage: &mut impl Stage,
     evidence: &mut Evidence,

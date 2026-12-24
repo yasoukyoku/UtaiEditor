@@ -21,6 +21,46 @@ function Load-Automation {
     if (-not $script:loaded) {
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
+        # InvokePattern.Invoke takes two seconds on a page of WebView2 and of Electron on a desktop that is not shown,
+        # and the page gets the click only at its end. The default action of the same element takes about a millisecond.
+        # The .NET client has no pattern for it, so this is the part of the COM client that a press needs. sN stands for
+        # a method that is not used: only its place counts.
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")]
+class CUIAutomation { }
+[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomation {
+    void s1(); void s2(); void s3();
+    IUIAutomationElement ElementFromHandle(IntPtr window);
+    void s5(); void s6(); void s7(); void s8(); void s9(); void s10(); void s11(); void s12();
+    void s13(); void s14(); void s15(); void s16(); void s17(); void s18(); void s19(); void s20();
+    [return: MarshalAs(UnmanagedType.IUnknown)]
+    object CreatePropertyCondition(int property, object value);
+}
+[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationElement {
+    void s1(); void s2();
+    IUIAutomationElement FindFirst(int scope, [MarshalAs(UnmanagedType.IUnknown)] object condition);
+    void s4(); void s5(); void s6(); void s7(); void s8(); void s9(); void s10(); void s11(); void s12(); void s13();
+    IUIAutomationLegacyIAccessiblePattern GetCurrentPattern(int pattern);
+}
+[ComImport, Guid("828055ad-355b-4435-86d5-3b51c14a9b1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationLegacyIAccessiblePattern {
+    void s1();
+    void DoDefaultAction();
+}
+public static class DefaultAction {
+    const int AutomationId = 30011, LegacyIAccessible = 10018, Descendants = 4;
+    static readonly IUIAutomation automation = (IUIAutomation)new CUIAutomation();
+    public static void Of(IntPtr window, string id) {
+        var named = automation.CreatePropertyCondition(AutomationId, id);
+        var control = automation.ElementFromHandle(window).FindFirst(Descendants, named);
+        control.GetCurrentPattern(LegacyIAccessible).DoDefaultAction();
+    }
+}
+'@
         $script:loaded = $true
     }
 }
@@ -137,9 +177,8 @@ while ($null -ne ($line = $reader.ReadLine())) {
                         }
                     }
                     'press' {
-                        $script:step = 'InvokePattern.Invoke'
-                        $pattern = $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-                        $pattern.Invoke()
+                        $script:step = 'IUIAutomationLegacyIAccessiblePattern.DoDefaultAction'
+                        [DefaultAction]::Of([IntPtr]::new([long]$request.window), $controlId)
                     }
                     'set' {
                         $text = Required $request 'text'
