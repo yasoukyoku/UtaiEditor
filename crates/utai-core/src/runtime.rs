@@ -226,6 +226,8 @@ struct Core {
     /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
     audio_off: Option<ErrorObject>,
     last_transport: Option<TransportChanged>,
+    /// Where the sound was when audio told of it last: the frame of its last state, or the position that came after it.
+    last_frame: i64,
     /// How many Stops of the report window audio has told of. It outlives the link, and is missing until the first one.
     stops: Option<u32>,
     started: Instant,
@@ -407,6 +409,7 @@ fn serve(
         },
         audio_off: None,
         last_transport: None,
+        last_frame: 0,
         stops: None,
         started: Instant::now(),
         accept_control,
@@ -1551,7 +1554,16 @@ impl Core {
     fn transport_changed(&mut self, changed: TransportChanged) {
         self.fanout::<TransportStateChangedMethod>(&changed);
         self.stops = Some(changed.stops);
+        self.last_frame = changed.frame;
         self.last_transport = Some(changed);
+    }
+    /// Audio tells where it plays. No window gets it: core keeps it for the time after the end of audio.
+    fn transport_position(&mut self, TransportPosition { epoch, frame }: TransportPosition) {
+        let is_of =
+            |last: &TransportChanged| last.epoch == epoch && last.state == TransportState::Playing;
+        if self.last_transport.as_ref().is_some_and(is_of) {
+            self.last_frame = frame;
+        }
     }
     /// Audio is described, or the opening of the journal has ended. What waited for that goes on: first the requests for
     /// transport, so that they act on what the user hears, and the exports when audio has the document.
@@ -1835,6 +1847,7 @@ impl Core {
                 if self.is_pending(|kind| matches!(kind, PendingKind::Describe)) => {}
             Envelope::Notification { method, params } => match method.as_str() {
                 TRANSPORT_STATE_CHANGED => self.transport_changed(decode(params)),
+                TRANSPORT_POSITION => self.transport_position(decode(params)),
                 EXPORT_PROGRESS => self.export_progress(decode(params)),
                 EXPORT_FINISHED => {
                     let finished: ExportFinished = decode(params);
@@ -1856,17 +1869,16 @@ impl Core {
         }
     }
     fn audio_lost(&mut self, reason: String) {
-        self.last_transport = None;
+        let mut fields = json!({"reason":reason});
+        if let Some(last) = self.last_transport.take() {
+            fields["state"] = json!(last.state);
+            fields["frame"] = json!(self.last_frame);
+        }
         self.described = false;
         self.audio = None;
         // Why audio stays off, if core let the link go for that, and otherwise that it is gone.
         let error = self.unavailable();
-        self.log(
-            Level::Warn,
-            "core.audioDown",
-            json!({"reason":reason}),
-            Some(&error.code),
-        );
+        self.log(Level::Warn, "core.audioDown", fields, Some(&error.code));
         self.engine_status(EngineStatus {
             state: EngineState::Down,
             epoch: None,

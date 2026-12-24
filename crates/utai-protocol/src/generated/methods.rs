@@ -469,6 +469,15 @@ impl Method for TransportStateChangedMethod {
     const NAME: &'static str = TRANSPORT_STATE_CHANGED;
     const NOTIFICATION: bool = true;
 }
+/// Candidate: About every 100 ms while audio plays, for the time after its end. No window gets it. Settled by the audio engine prototype and recovery measurements.
+pub const TRANSPORT_POSITION: &str = "transport.position";
+pub struct TransportPositionMethod;
+impl Method for TransportPositionMethod {
+    type Params = TransportPosition;
+    type Result = ();
+    const NAME: &'static str = TRANSPORT_POSITION;
+    const NOTIFICATION: bool = true;
+}
 pub const ENGINE_LOAD_PROJECT: &str = "engine.loadProject";
 pub struct EngineLoadProjectMethod;
 impl Method for EngineLoadProjectMethod {
@@ -780,6 +789,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
         Some("TransportResult"),
     ),
     (TRANSPORT_STATE_CHANGED, "TransportChanged", None),
+    (TRANSPORT_POSITION, "TransportPosition", None),
     (ENGINE_LOAD_PROJECT, "LoadProject", Some("Epoch")),
     (ENGINE_APPLY_EDITS, "ApplyEdits", Some("AppliedAtBlock")),
     (ENGINE_DESCRIBE, "Empty", Some("EngineDescription")),

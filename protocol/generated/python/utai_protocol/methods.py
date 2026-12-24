@@ -91,6 +91,8 @@ REPORT_PRESSED = "report.pressed"
 APP_QUIT_REQUESTED = "app.quitRequested"
 TRANSPORT_COMMAND = "transport.command"
 TRANSPORT_STATE_CHANGED = "transport.stateChanged"
+# Candidate: About every 100 ms while audio plays, for the time after its end. No window gets it. Settled by the audio engine prototype and recovery measurements.
+TRANSPORT_POSITION = "transport.position"
 ENGINE_LOAD_PROJECT = "engine.loadProject"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 ENGINE_APPLY_EDITS = "engine.applyEdits"
@@ -191,6 +193,7 @@ REPORT_PRESSED: (T.ReportPressed, None),
 APP_QUIT_REQUESTED: (T.QuitRequested, T.TaskCancelResult),
 TRANSPORT_COMMAND: (T.TransportCommand, T.TransportResult),
 TRANSPORT_STATE_CHANGED: (T.TransportChanged, None),
+TRANSPORT_POSITION: (T.TransportPosition, None),
 ENGINE_LOAD_PROJECT: (T.LoadProject, T.Epoch),
 ENGINE_APPLY_EDITS: (T.ApplyEdits, T.AppliedAtBlock),
 ENGINE_DESCRIBE: (T.Empty, T.EngineDescription),

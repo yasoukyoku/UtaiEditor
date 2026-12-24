@@ -1653,6 +1653,20 @@
         }
       }
     },
+    "TransportPosition": {
+      "kind": "object",
+      "fields": {
+        "epoch": {
+          "type": "u32"
+        },
+        "frame": {
+          "type": "i64",
+          "note": "The last frame that audio handed to the output."
+        }
+      },
+      "candidate": true,
+      "note": "Settled by the audio engine prototype and recovery measurements."
+    },
     "TransportCommand": {
       "kind": "object",
       "fields": {
@@ -3630,6 +3644,16 @@
       "notification": true,
       "route": "audio->core,ui",
       "diagnostic": false
+    },
+    {
+      "name": "transport.position",
+      "params": "TransportPosition",
+      "result": null,
+      "notification": true,
+      "route": "audio->core",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "About every 100 ms while audio plays, for the time after its end. No window gets it. Settled by the audio engine prototype and recovery measurements."
     },
     {
       "name": "engine.loadProject",

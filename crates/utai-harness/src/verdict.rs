@@ -88,6 +88,7 @@ fn rule(entries: &[(&str, u64, u64)], required: &[&str], measured: bool) -> Link
                             "engine.loadProject" => 1120,
                             "transport.command" => 208,
                             "transport.stateChanged" => 256,
+                            "transport.position" => 192,
                             "transport.stopAll" => 160,
                             "export.run" => 528,
                             "export.progress" => 304,
@@ -126,6 +127,7 @@ pub fn table() -> Table {
                 ("engine.loadProject", 1, 0), // core: runtime.rs::load.
                 ("transport.command", 0, 0), // core: runtime.rs::request and forward.
                 ("transport.stateChanged", 0, 0), // audio: Runtime::transport and output-loss handling.
+                ("transport.position", 0, 0),     // audio: runtime.rs::tell_position.
                 ("export.run", 2, 0), // core: runtime.rs::start_export; target and temporary paths.
                 ("export.progress", 0, 0), // audio: export worker messages, runtime dispatcher.
                 ("export.finished", 0, 0), // audio: export worker terminal result.

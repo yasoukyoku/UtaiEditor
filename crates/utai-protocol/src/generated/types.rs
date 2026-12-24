@@ -1170,6 +1170,14 @@ pub struct TransportChanged {
     #[serde(rename = "stops")]
     pub stops: u32,
 }
+/// Candidate: Settled by the audio engine prototype and recovery measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransportPosition {
+    #[serde(rename = "epoch")]
+    pub epoch: u32,
+    #[serde(rename = "frame", with = "safe_i64")]
+    pub frame: i64,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransportCommand {
     #[serde(rename = "seq", with = "safe_u64")]

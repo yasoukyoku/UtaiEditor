@@ -8,6 +8,7 @@ use crate::{
     loader,
     outcomes::Outcomes,
     platform,
+    position::{Told, position_due},
     project::Project,
     render, rt, unwind,
 };
@@ -185,6 +186,7 @@ struct Audio {
     state: TransportState,
     seq: u64,
     position: i64,
+    told: Told,
     play_start: i64,
     generation: u64,
     rate: u32,
@@ -348,6 +350,10 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         state: TransportState::Stopped,
         seq: 0,
         position: 0,
+        told: Told {
+            frame: 0,
+            at: Instant::now(),
+        },
         play_start: 0,
         generation: 1,
         rate: control::NULL_INITIAL_RATE,
@@ -428,11 +434,26 @@ impl Audio {
         self.position = self.play_start;
         self.bump();
     }
-    fn tell_state(&self) {
-        let changed = self.changed();
+    /// Tells the new state with the frame at which it begins.
+    fn tell_state(&mut self) {
+        let mut changed = self.changed();
+        changed.frame = self.position;
+        self.told = Told {
+            frame: self.position,
+            at: Instant::now(),
+        };
         #[cfg(feature = "leak-samples")]
         let changed = crate::leak::with_samples(self.project.as_deref(), changed);
         self.notice::<TransportStateChangedMethod>(&changed);
+    }
+    /// Tells core where the sound is, so that it knows the place when this process has ended without a word.
+    fn tell_position(&mut self, now: Instant) {
+        let frame = self.current_position();
+        if position_due(&self.state, frame, &self.told, now) {
+            self.told = Told { frame, at: now };
+            let epoch = self.epoch;
+            self.notice::<TransportPositionMethod>(&TransportPosition { epoch, frame });
+        }
     }
     /// The Stop of the report window, which the guardian tells audio itself. The first request on the link is one also if
     /// there was none, and only after it audio lets core in. Returns the exit code if that fails.
@@ -614,6 +635,7 @@ impl Audio {
             self.accept.registry.report_closed(&self.log);
             self.apply_loss();
             self.apply_away(Instant::now());
+            self.tell_position(Instant::now());
             let eco = self.shared.render_ecoqos.load(Ordering::Acquire);
             if !eco_logged && eco != 0 {
                 self.log(Level::Info,"render.ecoQos",json!({"result":if eco==1 { "off".into() } else { format!("unknown (HRESULT {})",utai_audio_device::hresult_text(eco)) }}),None);
@@ -1075,11 +1097,7 @@ impl Audio {
             },
         );
         if accepted {
-            let mut changed = self.changed();
-            changed.frame = self.position;
-            #[cfg(feature = "leak-samples")]
-            let changed = crate::leak::with_samples(self.project.as_deref(), changed);
-            self.notice::<TransportStateChangedMethod>(&changed);
+            self.tell_state();
         }
     }
     fn export(&mut self, session: u64, id: Id, run: ExportRun) {

@@ -16,6 +16,7 @@ mod links;
 mod loader;
 mod outcomes;
 pub mod platform;
+mod position;
 pub mod project;
 pub mod render;
 pub mod rt;

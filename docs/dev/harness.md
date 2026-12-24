@@ -256,6 +256,7 @@ that stays off, with the ceiling of the link to core.
 | engine.loadProject | 728 (560 without path) | 1120 | 1 |
 | transport.command | 110; a coded error answer not measured | 208; 704 for a client | 0 |
 | transport.stateChanged | 133 | 256 | 0 |
+| transport.position | 93 | 192 | 0 |
 | transport.stopAll | 74 | 160 | 0 |
 | export.run | 629 (271 without paths) | 528 | 2 |
 | export.progress | 150 | 304 | 0 |

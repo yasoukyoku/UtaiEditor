@@ -92,6 +92,8 @@ interface Definitions {
 "app.quitRequested": {params:T.QuitRequested; result:T.TaskCancelResult; notification:false};
 "transport.command": {params:T.TransportCommand; result:T.TransportResult; notification:false};
 "transport.stateChanged": {params:T.TransportChanged; result:void; notification:true};
+  // Candidate: About every 100 ms while audio plays, for the time after its end. No window gets it. Settled by the audio engine prototype and recovery measurements.
+"transport.position": {params:T.TransportPosition; result:void; notification:true};
 "engine.loadProject": {params:T.LoadProject; result:T.Epoch; notification:false};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 "engine.applyEdits": {params:T.ApplyEdits; result:T.AppliedAtBlock; notification:false};
@@ -197,6 +199,7 @@ export const REPORT_PRESSED = "report.pressed" as const;
 export const APP_QUIT_REQUESTED = "app.quitRequested" as const;
 export const TRANSPORT_COMMAND = "transport.command" as const;
 export const TRANSPORT_STATE_CHANGED = "transport.stateChanged" as const;
+export const TRANSPORT_POSITION = "transport.position" as const;
 export const ENGINE_LOAD_PROJECT = "engine.loadProject" as const;
 export const ENGINE_APPLY_EDITS = "engine.applyEdits" as const;
 export const ENGINE_DESCRIBE = "engine.describe" as const;
@@ -281,6 +284,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "app.quitRequested": ["QuitRequested", "TaskCancelResult"],
 "transport.command": ["TransportCommand", "TransportResult"],
 "transport.stateChanged": ["TransportChanged", null],
+"transport.position": ["TransportPosition", null],
 "engine.loadProject": ["LoadProject", "Epoch"],
 "engine.applyEdits": ["ApplyEdits", "AppliedAtBlock"],
 "engine.describe": ["Empty", "EngineDescription"],

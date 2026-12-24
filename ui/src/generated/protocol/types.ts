@@ -508,6 +508,11 @@ export interface TransportChanged {
   hold?: Hold;
   stops: number;
 }
+// Candidate: Settled by the audio engine prototype and recovery measurements.
+export interface TransportPosition {
+  epoch: number;
+  frame: number;
+}
 export interface TransportCommand {
   seq: number;
   op: TransportOp;

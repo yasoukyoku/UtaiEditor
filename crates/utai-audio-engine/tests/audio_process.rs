@@ -616,6 +616,32 @@ fn transport_sequence_positions_and_output_unavailable() {
     );
     f.shutdown();
 }
+#[test]
+fn audio_tells_where_it_plays_until_it_pauses() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(500), None))
+        .unwrap();
+    c.notice::<TransportStateChangedMethod>(2);
+    c.assert_no_notice("transport.position");
+    c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
+        .unwrap();
+    let playing = c.notice::<TransportStateChangedMethod>(2);
+    let mut last = playing.frame;
+    for _ in 0..2 {
+        let told = c.notice::<TransportPositionMethod>(5);
+        assert_eq!(told.epoch, playing.epoch);
+        assert!(told.frame > last, "{} after {last}", told.frame);
+        last = told.frame;
+    }
+    c.call::<TransportCommandMethod>(&command(3, TransportOp::Pause, None, None))
+        .unwrap();
+    assert!(c.notice::<TransportStateChangedMethod>(2).frame >= last);
+    // What came before the pause.
+    c.saved.clear();
+    c.assert_no_notice("transport.position");
+    f.shutdown();
+}
 /// A Play of a user who knows of so many Stops.
 fn play(client: &mut Client, seq: u64, stops: u32) -> TransportResult {
     let play = TransportCommand {

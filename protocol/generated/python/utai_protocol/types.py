@@ -429,6 +429,10 @@ class TransportChanged(TypedDict):
     epoch: int
     hold: NotRequired[Hold]
     stops: int
+# Candidate: Settled by the audio engine prototype and recovery measurements.
+class TransportPosition(TypedDict):
+    epoch: int
+    frame: int
 class TransportCommand(TypedDict):
     seq: int
     op: TransportOp

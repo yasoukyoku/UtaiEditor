@@ -346,6 +346,12 @@ start is the position. Paused, stopped and held positions are stored. A sequence
 counter protects the generation/position pair with sequentially consistent
 atomics, so readers cannot accept a mixed pair.
 
+While it plays, audio tells core this position in `transport.position {epoch, frame}`, so that
+core knows where the sound was if audio ends without a word. The dispatcher looks every 5 ms and
+sends one 100 ms after the last, or after the last `transport.stateChanged`, but only if the
+position moved. It does not wait for room. Every `transport.stateChanged` has the frame at which
+its state begins, so what core heard before a Seek or a Stop no longer counts.
+
 Commands echo `seq` in `{seq, accepted, state}`. Accepted answers precede
 `transport.stateChanged` with that sequence, epoch and position; refusals send
 no notice.
@@ -742,6 +748,7 @@ panic-abort profile.
 | Refuse differing source rates | Import/cache rate-conversion design. |
 | Frame-derived fades, ordered buses, gain cap and balance pan | Listening tests and golden mixes. |
 | Position follows frames handed to output | Clock and latency integration. |
+| Core hears the position every 100 ms | How well the transport comes back after a restart of audio. |
 | Stop returns to latest Play start | Transport UX and explicit-seek semantics. |
 | 512-output-frame blocks, 40 ring blocks | Measured latency, underruns and later Hold policy. |
 | Counter log interval ten seconds | Reporter and glitch-notification integration. |

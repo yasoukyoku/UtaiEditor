@@ -884,8 +884,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   sequence numbers, and cancels exports with `task.cancel`. The shell passes
   all of these to core (`shell/tauri/src/hop.rs`), while the routes of the
   schema name audio or the hardware sampler for most of them.
-- Messages from audio: core passes on `transport.stateChanged` and turns
-  `export.progress` and `export.finished` into task updates; it drops the other
+- Messages from audio: core passes on `transport.stateChanged`, turns
+  `export.progress` and `export.finished` into task updates, and keeps the last
+  `transport.position` to itself (docs/dev/core.md); it drops the other
   notifications of audio, `device.changed` and the glitch notifications among
   them. Once a format is set, it sends the whole `engine.loadProject` after
   each recorded group of edits and whenever audio connects, and does not use

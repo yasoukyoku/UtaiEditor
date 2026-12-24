@@ -762,6 +762,14 @@ never advances time itself. Audio loss clears the retained state, so new session
 receive engine status alone until the next link is described. Restoring transport
 position after an audio restart remains later work.
 
+Core also keeps one frame, where the sound was when audio told of it last. Every
+`transport.stateChanged` and every answer to `engine.describe` replaces it. A
+`transport.position`, which audio sends about every 100 ms while it plays
+([audio.md](audio.md#transport-generations-and-positions)), replaces it only if it has the
+epoch of the last state and that state is `playing`. No window gets a position, because the
+clock record is there for that ([protocol.md](protocol.md)). Only the line `core.audioDown`
+shows the frame.
+
 A Play carries the count of the Stops of the report window (`stops`) that its window knew, so
 that audio can refuse one from before the last Stop ([audio.md](audio.md)). Core changes none.
 If it is missing, core sets the one that it heard from audio last, and it does so when the
@@ -975,8 +983,10 @@ files are numbered. Event names are `link.stats`, `core.started`,
 received process lifecycle event names.
 
 - `core.audioUp {epoch}`: audio has answered `engine.describe` on this link.
-- `core.audioDown {reason}`: the link ended, for this reason. A link that ended before it
-  was described has only this line. If audio stays off, the `code` says why.
+- `core.audioDown {reason, state, frame}`: the link ended, for this reason. `state` is the
+  last one that audio told, and `frame` is where the sound was then, or up to about 100 ms
+  before the end of a playback. A link that ended before it was described has only this line,
+  without these two. If audio stays off, the `code` says why.
 - `core.docOpened {revision, setAside}`: the document is there. `setAside` is that of the
   snapshot.
 - `core.noDocument {error}`: there is no document. A later try that ends with the same

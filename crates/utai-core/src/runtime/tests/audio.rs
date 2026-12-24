@@ -166,6 +166,69 @@ fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came()
 }
 
 #[test]
+fn core_keeps_the_place_of_a_playing_audio_until_the_link_ends_and_no_window_gets_it() {
+    enum Says {
+        State(TransportState, i64),
+        Position(u32, i64),
+    }
+    use Says::{Position, State};
+    use TransportState::{Paused, Playing};
+    let (core, mut client) = Running::with(&[]);
+    for (index, (says, state, frame)) in [
+        (vec![Position(1, 900)], "stopped", 0),
+        (
+            vec![State(Playing, 500), Position(1, 900), Position(1, 1400)],
+            "playing",
+            1400,
+        ),
+        // Another audio process.
+        (vec![State(Playing, 500), Position(2, 900)], "playing", 500),
+        // A Seek.
+        (
+            vec![State(Playing, 500), Position(1, 900), State(Playing, 50)],
+            "playing",
+            50,
+        ),
+        (
+            vec![State(Playing, 500), State(Paused, 700), Position(1, 900)],
+            "paused",
+            700,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for says in says {
+            match says {
+                State(state, frame) => {
+                    let mut changed = told(0, state, json!([])).unwrap().transport;
+                    changed.frame = frame;
+                    core.audio.notify::<TransportStateChangedMethod>(&changed);
+                }
+                Position(epoch, frame) => core
+                    .audio
+                    .notify::<TransportPositionMethod>(&TransportPosition { epoch, frame }),
+            }
+        }
+        // Audio refuses a loop that is none, and the answer comes after what it said.
+        let refused = ask(&client, TransportOp::SetLoop);
+        let refused = client.result::<TransportCommandMethod>(&refused, 5);
+        assert!(!refused.unwrap().accepted);
+        core.audio.end_connection();
+        until(|| core.root.logged("core.audioDown").len() > index);
+        let down = &core.root.logged("core.audioDown")[index];
+        assert_eq!(
+            (&down["state"], &down["frame"]),
+            (&json!(state), &json!(frame))
+        );
+        while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+    }
+    let is_position = |message: &Envelope| matches!(message, Envelope::Notification { method, .. } if method == TRANSPORT_POSITION);
+    assert!(!client.saved.iter().any(is_position));
+    core.end();
+}
+
+#[test]
 fn while_the_journal_is_opened_audio_goes_on_and_core_hears_how_its_exports_end() {
     let ours = made_by(&[set_format(), add_track(), add_clip(CLIP, 10)]);
     let finished = |task: &str| ExportFinished {
