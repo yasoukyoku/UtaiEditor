@@ -88,6 +88,8 @@ export interface Running {
   readonly lines: string[];
   /** The fields of the lines with this event, for a program that writes one JSON object per line, as stand-in-core does. */
   logged(event: string): unknown[];
+  /** Ends it before the test does. */
+  stop(): Promise<void>;
 }
 
 /**
@@ -101,10 +103,11 @@ export async function start(end: ReturnType<typeof atEnd>, file: string, args: r
     child.once("exit", () => resolve());
     child.once("error", () => resolve());
   });
-  end(async () => {
+  const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await ended;
-  });
+  };
+  end(stop);
   const lines: string[] = [];
   let rest = "";
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -119,7 +122,7 @@ export async function start(end: ReturnType<typeof atEnd>, file: string, args: r
       const line = parsed(text);
       return line?.evt === event ? [line.f] : [];
     });
-  return { pid, lines, logged };
+  return { pid, lines, logged, stop };
 }
 
 /** A line of a JSON log. */

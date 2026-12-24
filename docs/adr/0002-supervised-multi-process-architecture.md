@@ -89,7 +89,7 @@ External facts (2026-12):
 
 8a. A command is committed when it is recorded as ADR-0007 item 10a says. Core confirms it to the interface, and tells the other windows and the audio process, only after that. (settled on 2026-12-23)
 
-8b. When core dies, playback and running exports go on in the audio process. If no core is connected for 5 seconds, playback is held at its position with an error code; it does not resume by itself. A new core asks the audio process for its state, takes over transport and exports, and sends the project of the replayed document. (settled on 2026-12-24)
+8b. When core dies, playback and running exports go on in the audio process. If no core is connected for 5 seconds, playback is held at its position with an error code; it does not resume by itself. A new core asks the audio process for its state, takes over transport and exports, and sends the project of the replayed document. While core is away, each window is told by its shell. (settled on 2026-12-24)
 
 ## Consequences
 

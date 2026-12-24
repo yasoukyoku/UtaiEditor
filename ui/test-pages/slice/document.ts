@@ -47,20 +47,17 @@ export function followDocument(
 ): { press(button: Button): void; stop(): void } {
   let state = OPENING;
   let stopped = false;
-  let unread = false;
   const update = (change: Partial<DocumentState>) => {
     state = { ...state, ...change };
     if (!stopped) show(state);
   };
   const read = () => {
     if (stopped) return;
-    unread = false;
     bridge.request("doc.getSnapshot", {}).then(
       ({ revision, setAside }) =>
         update({ revision, error: null, setAside: setAside ?? null, asking: false, refused: null }),
       (reason: unknown) => {
         const error = coded(reason);
-        unread = !ofFile(error);
         update({ revision: null, error, setAside: null, asking: false });
         // Core tells nobody of a long opening that ended like the one before, so the window goes on asking. With the
         // limit 0 core answers at once, because too much waits already.
@@ -83,17 +80,12 @@ export function followDocument(
       },
     );
   };
-  const stops = [
-    bridge.onNotification("doc.changed", ({ revision, refetch }) => {
-      if (refetch === true) read();
-      // Before the first answer it is in the snapshot that is on its way.
-      else if (state.revision !== null) update({ revision });
-    }),
-    // Core sends it to every shell that connects, so a window that asked before core was there asks again.
-    bridge.onNotification("engine.status", () => {
-      if (unread) read();
-    }),
-  ];
+  // Core tells every shell that connects to fetch the document, so a window that asked before core was there asks again.
+  const stop = bridge.onNotification("doc.changed", ({ revision, refetch }) => {
+    if (refetch === true) read();
+    // Before the first answer it is in the snapshot that is on its way.
+    else if (state.revision !== null) update({ revision });
+  });
   read();
   return {
     press(button) {
@@ -103,7 +95,7 @@ export function followDocument(
     },
     stop() {
       stopped = true;
-      for (const stop of stops) stop();
+      stop();
     },
   };
 }

@@ -183,6 +183,8 @@ The rules of `docs/dev/shell.md` ("Core") and of `docs/dev/protocol.md` ("Relays
 - One thread does all of it: core's messages are decoded where the windows are served.
 - When a write to core fails, Node closes the socket, so the last messages of an ending core can be missing; a request
   then ends with "it may have been carried out".
+- A message can still wait for room when the connection ends, and then waits for the next link in its place. In shell A
+  the main thread waits for the room, so a message has either gone or been refused before the next one comes.
 
 ## What a page cannot do
 

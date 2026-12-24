@@ -437,6 +437,13 @@ export interface RendererGone {
   serviceName?: string;
   name?: string;
 }
+// Candidate: A shell that has had no connection to core yet says starting; one that has lost it says away. Settled by supervision and recovery experiments.
+export type CoreLinkState = "starting" | "up" | "away";
+// Candidate: The error is the last cause for which there is no connection. Settled by supervision and recovery experiments.
+export interface CoreLink {
+  state: CoreLinkState;
+  error?: ErrorObject;
+}
 // Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 export interface UiAudioEmitted {
   windowId: string;

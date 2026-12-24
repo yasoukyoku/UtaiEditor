@@ -311,15 +311,16 @@ show what they looked at:
    They count as the unit tests do. The link to core and the relay of `src/plain`
    connect over real pipes, which they open through the module `utai_pipe_node.dll`
    of the same folder, first to `stand-in-core` (an answer; a core that ends
-   each connection, with a request that was sent; a peer that says it is audio, and
-   one of another major version; a stop while an answer is awaited), then to the
-   real core, which the real guardian starts from a plan that holds only core, in
-   a temporary folder: core answers `task.list`, refuses `device.list` as unknown,
-   and the `link.stats` line that core writes for the connection has the methods and
-   message counts of the shell's report, in and out swapped. In another test the
-   real guardian starts a Node program with the shell's link to the guardian, and its
-   log then has the pin check, the readiness, the heartbeats and a clean end. Every
-   process that a test starts ends with the test.
+   each connection, with a request that was sent; one that ends before it answers a
+   Stop, which the next one then gets; a peer that says it is audio, and one of
+   another major version; a stop while an answer is awaited), then to the real core,
+   which the real guardian starts from a plan that holds only core, in a temporary
+   folder: core sends `doc.changed` once by itself, answers `task.list`, refuses
+   `device.list` as unknown, and the `link.stats` line that core writes for the
+   connection has the methods and message counts of the shell's report, in and out
+   swapped. In another test the real guardian starts a Node program with the shell's
+   link to the guardian, and its log then has the pin check, the readiness, the
+   heartbeats and a clean end. Every process that a test starts ends with the test.
 7. The build of `main.cjs` and `preload.cjs` with Vite into `<folder>/build`, with
    Vite's time and the names of the files.
 8. The assembly with `tools/dev/electron_package.py` into `<folder>/assembled`,

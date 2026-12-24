@@ -127,10 +127,10 @@ fn unexpected_method_is_a_finding() {
     lines[1].value["f"]["stats"]["byMethod"]["bad.method"] = row;
     only(&lines, &pages(), "LINK_METHOD");
 }
-/// The slice page asks for its language and the document at its start, when core may not be there yet; the ids are the
-/// largest of a page.
+/// The slice page asks for its language and the document at its start, when core may not be there yet, and for the tasks
+/// after each new link; the ids are the largest of a page.
 #[test]
-fn a_page_may_ask_for_its_language_and_the_document_and_get_a_coded_error() {
+fn a_page_may_ask_core_how_things_are_and_get_a_coded_error() {
     let id = 9_007_199_254_740_991_u64;
     let answer = |code, params, detail: &str| {
         let error = json!({"code":code,"params":params,"englishDetail":detail});
@@ -147,7 +147,19 @@ fn a_page_may_ask_for_its_language_and_the_document_and_get_a_coded_error() {
         json!([{"id":"0".repeat(36),"name":"Track 1"},{"id":"0".repeat(36),"name":"Track 2"}]);
     let set_aside = json!({"reason":"altered","path":path,"keptAs":path,"detail":"d".repeat(200)});
     let snapshot = json!({"revision":id,"tracks":tracks,"setAside":set_aside});
+    let progress = json!({"done":2_880_000,"total":2_880_000,"unit":"frames"});
+    let time = "2026-01-01T00:00:00.000Z";
+    let task = json!({"taskId":"0".repeat(36),"kind":"export","state":"completed","progress":progress,"startedAt":time,"endedAt":time});
+    let link = json!({"state":"starting","error":gone["error"]["data"]});
+    let link = json!({"jsonrpc":"2.0","method":"shell.coreLink","params":link});
+    let limit = &page_links::table()[&Pair::new("shell", "page")].methods["shell.coreLink"];
+    assert!(link.to_string().len() as u64 <= limit.ceiling(0, 0));
     for (method, message) in [
+        ("task.list", gone.clone()),
+        (
+            "task.list",
+            json!({"jsonrpc":"2.0","id":id,"result":{"tasks":vec![task; 3]}}),
+        ),
         (
             "settings.get",
             json!({"jsonrpc":"2.0","id":id,"method":"settings.get","params":{"key":"ui.language"}}),
@@ -241,14 +253,20 @@ fn many_small_messages_can_exceed_the_audio_share() {
     only(&lines, &pages(), "LINK_BUDGET");
 }
 #[test]
-fn each_page_uses_its_own_required_set() {
-    let mut lines = page_lines();
-    lines[1].value["f"]["stats"]["byMethod"]
-        .as_object_mut()
-        .unwrap()
-        .retain(|method, _| method == "shell.qpcSync");
+fn each_page_uses_its_own_required_set_and_hears_of_the_link() {
+    let carried = |methods: &[&str]| {
+        let mut lines = page_lines();
+        lines[1].value["f"]["stats"]["byMethod"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|method, _| methods.contains(&method.as_str()));
+        lines
+    };
     let expected = vec![PageExpected::new("main", 1, 1, &["shell.qpcSync"])];
+    let lines = carried(&["shell.qpcSync", "shell.coreLink"]);
     assert!(judge(&lines, &expected).is_empty());
+    // Whatever else a page needs, the shell has told it of the link.
+    only(&carried(&["shell.qpcSync"]), &expected, "LINK_REQUIRED");
 }
 #[test]
 fn identities_distinguish_windows_engines_and_reloads() {

@@ -1,6 +1,6 @@
-# Protocol contract 0.20
+# Protocol contract 0.21
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 20.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 21.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -79,8 +79,9 @@ kinds and references their generated methods; arbitrary interface syntax is
 unsupported. It emits declarations for ShellBridge, ClockReader, QpcMapper,
 WindowBridge, AuditionBridge and DiagBridge, without implementations. The parts
 that both shells share are in `ui/src/bridge`: the clock record reader, the QPC
-mapping and the JSON-RPC client. A shell adapter adds the message port and the
-source of the clock records.
+mapping, the JSON-RPC client, and the bridge that joins them, which tells the last
+`shell.coreLink` at once to each part of the page that begins to listen. A shell adapter
+adds the message port and the source of the clock records.
 
 `layouts` contains the little-endian, 128-byte ClockRecord. Each field has name,
 type, offset and bytes, with an optional scalar const. Supported storage types
@@ -379,34 +380,54 @@ window's id, and core's error objects pass unchanged. Core's notifications whose
 route ends at ui, and task.updated, go to the current page of every window in
 the order in which core sent them; a page gets them from its first message on,
 and a window that has no page at that moment (between two loads) misses them,
-which the shell counts. While the link to core is not up, a request waits for it
-about 5000 ms (the shell looks at the next message of the link or of a window,
-about every 250 ms while its main thread is free) and then ends with
-IPC_PEER_GONE; when the last attempt met a cause that the next one would meet
-too (another protocol version, a missing capability, a peer that is not core or
-is of another run, a pipe of another owner), it ends at once with that cause's
-own error, and with no link configured at all it ends at once with
-IPC_PEER_GONE. A window's notifications for core wait with its requests, in the
-order the window sent them, and go when the link is up; one that is not sent is
-logged, since a notification has no answer. When a connection ends, each request
+which the shell counts. `shell.coreLink` is the shell's own: while core is away
+nobody else can tell a window. A page gets it with its first message and then
+whenever it changes: `starting` before the first link, `up`, and `away` after a
+link has ended. Without a link, `error` is the last cause, if there was one. Only
+`error` tells a link that will never come, because none is configured or the
+shell's own link code failed, from one that is on its way. The notice comes
+before the answers to which the change leads. While the link to core is not up,
+a request waits for it `coreAwayMs` (5000 ms; the shell looks at the next
+message of the link or of a window, about every 250 ms while its main
+thread is free) and then ends with IPC_PEER_GONE; when the last attempt met a
+cause that the next one would meet too (another protocol version, a missing
+capability, a peer that is not core or is of another run, a pipe of another
+owner), it ends at once with that cause's own error, and with no link configured
+at all it ends at once with IPC_PEER_GONE. A window's notifications for core
+wait with its requests, in the order the window sent them, and go when the link
+is up; one that is not sent is logged, since a notification has no answer. A
+message that did not go out because the connection has just ended waits in the
+same way, in its place among the others. When a connection ends, each request
 sent on it ends with IPC_PEER_GONE whose detail says that it may have been
-carried out. A request that core never got ends with a detail that starts with
-"not sent", with the permanent cause's own error, or with the error of the
-shell's refusal of it (a message that its method's type does not take). A
-request that finds no room in the queue to core within 100 ms ends with
-IPC_TIMEOUT {timeout_ms: 100}; the requests that one batch of a window passes on
-share those 100 ms (shell B has no batches, so each of its requests has 100 ms of
-its own). At most 1024 requests wait for core at once; beyond that the
-oldest ends with IPC_TIMEOUT carrying its age. An answer of core is passed on
-under the window's id, which may be longer than the shell's own: an answer
-within a few bytes of the message limit may exceed it then, and the window gets
-IPC_MESSAGE_TOO_LARGE instead. A request from core to a shell gets -32601
-IPC_METHOD_NOT_FOUND. When a window starts to show another document, loses its
-renderer or closes, or the windows are remade after the engine was lost, its
-page ends: answers for it are dropped and logged, never given to the next page,
-and what it left waiting for the link is given up. The shell logs the pipe hop's
-statistics when a connection ends or is closed, and each page's statistics when
-the page ends or its window closes.
+carried out. The one exception is the last `stop` or `pause` of
+`transport.command` without an answer, from whichever window, unless a `play`
+was sent after it: the user wants silence, and a second one changes at most the
+position, which a second `stop` takes back if the user has moved it since. It
+waits for the next link like a new request, before all others, and its
+window hears nothing until that core answers it or the time is over; then
+too the detail says that it may have been carried out. That time ends at the
+latest `heartbeatTimeoutMs` after the shell got the request, when the window has
+given it up and told the user so: from then on it is not sent again. A `play` is
+never sent again. A request that core never got ends with a detail that starts
+with "not sent", with the permanent cause's own error, or with the error of the
+shell's refusal of it (a message that its method's type does not take). A request that
+finds no room in the queue to core within 100 ms ends with IPC_TIMEOUT
+{timeout_ms: 100}; the requests that one batch of a window passes on share those
+100 ms (shell B has no batches, so each of its requests has 100 ms of its own).
+At most 1024 requests wait for core at once; beyond that the oldest ends with
+IPC_TIMEOUT carrying its age. An answer of core is passed on under the window's
+id, which may be longer than the shell's own: an answer within a few bytes of
+the message limit may exceed it then, and the window gets IPC_MESSAGE_TOO_LARGE
+instead. A request from core to a shell gets -32601 IPC_METHOD_NOT_FOUND. When a
+window starts to show another document, loses its renderer or closes, or the
+windows are remade after the engine was lost, its page ends: answers for it are
+dropped and logged, never given to the next page, and what it left waiting for
+the link is given up, except a `stop` or a `pause`, which still goes to core
+because nobody would hear that it did not, and for the same reason also later
+than `heartbeatTimeoutMs`. A `stop` or a `pause` before the page's last waiting
+`play` is given up with that `play`. The shell logs the pipe hop's statistics
+when a connection ends or is closed, and each page's statistics when the page
+ends or its window closes.
 
 ## Contract behavior by subsystem
 
@@ -517,14 +538,17 @@ on with an export, or tell its end, without having begun it. While no core is th
 goes on for `coreAwayMs` and is then held with `AUDIO_CORE_AWAY`; exports go on
 ([audio.md](audio.md#sessions-and-shutdown)). A request for transport or
 an export that comes before core has audio waits at most `coreAwayMs` from the start of
-core; the shells keep a request for a core that is away no longer either. The answer to
+core; the shells keep a request for a core that is away no longer either, but for a kept
+`stop` or `pause`, whose wait begins anew when a core ends ("Relays", above). The answer to
 `doc.apply` follows the flush of the journal; a command that cannot be recorded is not
 made and gets `JOURNAL_WRITE_FAILED`. How the journal looks, and what happens to an
 unfinished, damaged or unreadable one, are in
 [core.md](core.md#the-command-journal). `doc.changed` with `refetch` says that another
 document is there, or none, or that `setAside` in the snapshot is another one: a window
 fetches everything again and compares no revisions, because the new one can be lower or
-the same. While there is no document, `doc.recover` has the choice of the user
+the same. Core sends it to each shell that connects, too, once it knows whether there is a
+document, so a window shows after a restart of core what the new one has. While there is
+no document, `doc.recover` has the choice of the user
 ([core.md](core.md#the-document-at-work)). No journal reader is part of this IPC crate.
 
 The UI reaches core through a ShellBridge and the shell's pipe relay. A rebuilt

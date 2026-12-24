@@ -52,8 +52,11 @@ const request = (id: Id, method: string, params: unknown = {}) =>
   JSON.stringify({ jsonrpc: "2.0", id, method, params });
 const note = (method: string, params: unknown = {}) => JSON.stringify({ jsonrpc: "2.0", method, params });
 const LIST = request(1, "task.list");
-/** A message of a page of the main window. */
-const say = (hop: Hop, page: string, text: string) => hop.receive(0, "main:1", FRAME, page, text);
+/** A message of a page of the main window. That a new page hears of the link has a test of its own. */
+const say = (hop: Hop, page: string, text: string) =>
+  hop
+    .receive(0, "main:1", FRAME, page, text)
+    .filter((effect) => effect.kind !== "post" || !effect.text.includes('"method":"shell.coreLink"'));
 const fromCore = (hop: Hop, message: Envelope) =>
   hop.onLink(0, { kind: "core", generation: 1, event: { kind: "message", message } });
 const PLAYING: Envelope = {
@@ -113,8 +116,9 @@ test("every method of the ui has a target and no other is passed on", () => {
 
 test("every notification of core for the ui reaches the pages and no other", () => {
   const expected = methods.filter(({ name, route, notification }) => {
-    const to = route.split("->")[1]?.split(",") ?? [];
-    return name === "task.updated" || (notification && to.includes("ui"));
+    const [from, to = ""] = route.split("->");
+    // The shell makes its own.
+    return name === "task.updated" || (notification && from !== "shell" && to.split(",").includes("ui"));
   });
   assert.deepEqual([...FROM_CORE].sort(), expected.map(({ name }) => name).sort());
 });
@@ -143,6 +147,43 @@ test("a retired page gets nothing and its late batches are turned away", () => {
   hop.navigationStarted("main:1", navigation);
   assert.deepEqual(say(hop, "p3", LIST), []);
   assert.equal(fields(hop.receive(0, "w2:1", FRAME, "q", LIST), "page.notificationsMissed").count, 4);
+});
+
+test("each page hears of the link at its start and at every change, and misses nothing of it", () => {
+  const hop = waiting();
+  hop.opened("w2:1");
+  const sender: CoreSender = {
+    request: () => ({ id: 1, sending: { kind: "sent" } }),
+    notify: () => ({ kind: "sent" }),
+    refuse: () => ({ kind: "sent" }),
+  };
+  /** What the pages get: the window, the page and the state. */
+  const heard = (effects: Effect[]) =>
+    effects.flatMap((effect) => {
+      if (effect.kind !== "post") return [];
+      const { method, params } = JSON.parse(effect.text) as Sent;
+      return method === "shell.coreLink" ? `${effect.label} ${effect.page} ${params?.state}` : [];
+    });
+  const start = (label: string, page: string) => hop.receive(0, label, FRAME, page, request(1, "shell.qpcSync"));
+  const down = { kind: "down", generation: 1, reason: "peerClosed", error: null, longestDelayMs: 0 } as const;
+
+  // Before the first link, and before the answer to its first message.
+  const first = start("main:1", "p1");
+  assert.deepEqual(heard(first), ["main:1 p1 starting"]);
+  assert.deepEqual(posts(first).map(({ id }) => id), [undefined, 1]);
+  const [second] = hop.receive(0, "main:1", FRAME, "p1", request(2, "shell.qpcSync"));
+  assert.ok(second !== undefined && heard([second]).length === 0, "only once");
+  assert.deepEqual(heard(hop.onLink(0, { kind: "up", generation: 1, sender, peer: {}, attempts: 1 })), ["main:1 p1 up"]);
+  assert.deepEqual(heard(start("w2:1", "q1")), ["w2:1 q1 up"]);
+  assert.deepEqual(heard(hop.onLink(0, down)), ["main:1 p1 away", "w2:1 q1 away"]);
+  // A new page while core is away. What its window was told without a page is not counted as missed.
+  hop.navigationStarted("main:1", navigation);
+  const error = { code: "C", params: {}, englishDetail: "no pipe" };
+  const lost = hop.onLink(0, { kind: "unreachable", error, permanent: false, attempts: 1 });
+  assert.deepEqual(heard(lost), ["w2:1 q1 away"]);
+  const next = start("main:1", "p2");
+  assert.deepEqual(told(next), ["post main:1 p2", "post main:1 p2"]);
+  assert.deepEqual(posts(next)[0]?.params, { state: "away", error });
 });
 
 test("only the current page may get answers", () => {
@@ -301,7 +342,9 @@ test("a message counts only from the main frame of a document of ours", () => {
   dropped("p");
   assert.equal(sent.length, 0);
   // A page can change its path without a navigation.
-  assert.deepEqual(hop.receive(0, "main:1", { ...FRAME, url: "utai-ui://app/other" }, "p", LIST), []);
+  assert.deepEqual(told(hop.receive(0, "main:1", { ...FRAME, url: "utai-ui://app/other" }, "p", LIST)), [
+    "post main:1 p",
+  ]);
   assert.equal(sent.length, 1);
   // Such a message with a new id does not end the page that is there.
   dropped("x");
@@ -327,7 +370,7 @@ test("a page reads its own counters and no other message between processes", () 
   hop.receive(0, "w2:1", FRAME, "q", LIST);
   const { result } = post(say(hop, "p", request(1, "session.stats")));
   const { byMethod } = result as SessionStatsResult;
-  assert.deepEqual(Object.keys(byMethod), ["session.stats"]);
+  assert.deepEqual(Object.keys(byMethod).sort(), ["session.stats", "shell.coreLink"]);
   assert.equal(byMethod["session.stats"]?.msgsIn, 1);
   assert.deepEqual(say(hop, "p", request(2, "engine.counters")), []);
   assert.deepEqual(sent, ["task.list", "engine.counters"]);
@@ -423,10 +466,9 @@ test("the page gets bare json and the traffic is counted", () => {
   assert.deepEqual(told(again), ["page.messageDropped: unknown reply id"], "a request has one answer");
   const { stats } = hop.closed("main:1");
   const row = { msgsIn: 1, bytesIn: asked.length, msgsOut: 1, bytesOut: text.length };
-  assert.deepEqual(stats, {
-    sinceQpc: 77,
-    byMethod: { "task.list": { ...row, maxBytes: Math.max(asked.length, text.length) } },
-  });
+  assert.equal(stats?.sinceQpc, 77);
+  assert.deepEqual(stats.byMethod["task.list"], { ...row, maxBytes: Math.max(asked.length, text.length) });
+  assert.equal(stats.byMethod["shell.coreLink"]?.msgsOut, 1);
 });
 
 test("the start of a page counts in the ticks that the hello of core gives", () => {
@@ -552,8 +594,10 @@ test("an error of the link comes back to the page that asked, in the order of th
   say(hop, "p", LIST);
   const error = { code: "C", params: {}, englishDetail: "another version" };
   const effects = hop.onLink(0, { kind: "unreachable", error, permanent: true, attempts: 1 });
-  assert.deepEqual(told(effects), ["core.unreachable: another version", "post main:1 p"]);
-  assert.deepEqual(post(effects).error, { code: 1, message: "another version", data: error });
+  assert.deepEqual(told(effects), ["core.unreachable: another version", "post main:1 p", "post main:1 p"]);
+  const [link, answer] = posts(effects);
+  assert.deepEqual([link?.method, link?.params?.error], ["shell.coreLink", error]);
+  assert.deepEqual(answer?.error, { code: 1, message: "another version", data: error });
   assert.deepEqual(told(say(hop, "p", note("preview.stop", { ownerToken: "o" }))), [
     "page.messageDropped: another version",
   ]);

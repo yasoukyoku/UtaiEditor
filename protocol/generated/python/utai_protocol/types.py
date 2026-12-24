@@ -369,6 +369,12 @@ class RendererGone(TypedDict):
     action: RendererAction
     serviceName: NotRequired[str]
     name: NotRequired[str]
+# Candidate: A shell that has had no connection to core yet says starting; one that has lost it says away. Settled by supervision and recovery experiments.
+CoreLinkState = Literal['starting', 'up', 'away']
+# Candidate: The error is the last cause for which there is no connection. Settled by supervision and recovery experiments.
+class CoreLink(TypedDict):
+    state: CoreLinkState
+    error: NotRequired[ErrorObject]
 # Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 class UiAudioEmitted(TypedDict):
     windowId: str

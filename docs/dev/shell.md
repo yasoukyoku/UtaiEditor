@@ -186,13 +186,18 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
   or is of another run, a pipe of another owner). The pauses start over after a connection that stayed up for 5 s.
 - A window's page ends when the window starts to show another document, its renderer ends, the window closes, or the
   windows are remade after the engine was lost. From then on answers for it are dropped (`page.answerDropped`) instead
-  of reaching the next page, what it left waiting for the link is given up (`page.heldDropped`), and notifications are
-  counted as missed until the next page sends its first message, also across a remade window (`page.notificationsMissed`,
-  and `window.closed`).
+  of reaching the next page, what it left waiting for the link is given up (`page.heldDropped`) except a Stop or a Pause
+  that no Play of the page follows, and notifications are counted as missed until the next page sends its first message,
+  also across a remade window (`page.notificationsMissed`, and `window.closed`). `shell.coreLink` does not count, because
+  the next page gets it at its start.
 - When the main window is closed, or the shell ends itself because of a failure, the connection is closed at once. The
   link thread is not waited for, unless it is just closing the connection itself.
   A connection that ended by itself gets up to 1 s to write its last notice to core (a protocol error, say) before it
   is closed.
+- A Stop or a Pause that core had not answered when the connection ended is kept for the next one, and so again if that
+  one ends too. Its new wait of 5 s begins each time, but 10 s after the shell got it, it is not sent any more, because
+  its page has told the user by then that it failed. If the page has ended, the user has heard nothing, so it is sent
+  also later.
 - The shell does not send `audition.keepAlive` yet, so an audition that a page starts ends after its keep-alive time.
   With the current core no audition starts at all: core answers `audition.start` with method-not-found.
 
@@ -202,7 +207,7 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
 | `core.linkNotStarted` | The link thread could not be started: the kind of error and its system number |
 | `core.connected` | A connection is up: its generation, the attempts it took, and as `peer` the role, instance, build and protocol of its hello with, as `pid`, the process id of the pipe's server, read from the handle |
 | `core.unreachable` | An attempt failed: at the first failure, when the cause changes (its code, its parameters, or whether the next attempt would meet it too), and otherwise at most every 10 s |
-| `core.lost` | A connection ended: the reason, the requests that ended with it, answers that found no request, and protocol errors |
+| `core.lost` | A connection ended: the reason, the requests that ended with it, whether a Stop or a Pause goes to the next core (`keptStop`), answers that found no request, and protocol errors |
 | `core.closed` | The shell closed the connection because its main window was closed: the connection's generation, or null if the shell had not yet taken the connection into use |
 | `link.stats` | Once for each connection that reached Ready, after it was closed, however it ended, with the same fields as in guardian, core and audio (docs/dev/core.md): the peer's role and process id and what `Connection::link_report` says (the pipe hop's counts); and the connection's generation. A handshake that did not finish has none; nor has a connection that is open when a panic of the main thread ends the shell (`shell.panic`), which then has its line in core's log only. The line stands before the connection's `core.lost` or `core.closed`, and may stand before its `core.connected`. Neither `core.lost` nor `core.closed` follows when the link fails (`core.linkFailed`), when the shell ends itself because of a failure, or when the main window closes just as the connection ends. A peer that says it is not core has a line too, with its own role as `peer` and the generation that the next connection gets, so select the lines by `peer` as well as by generation |
 | `core.linkFailed` | The link ended by a fault of its own code, in shell A a panic of its thread (shell B adds `location`; `docs/dev/shell-electron.md`): its `message`. The link stays down, and messages for core end at once from then on |
@@ -233,9 +238,11 @@ python tools/ci/run_ui.py --work WORK
 python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNTIME --ui WORK/dist
 ```
 
-`WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, stops, exports,
-opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). It also shows whether there is a
-document, and has the buttons with which the user goes on without one (docs/dev/core.md, "The document at work"). Only
+`WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, pauses, stops,
+exports, opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). It also shows whether there
+is a document, and has the buttons with which the user goes on without one (docs/dev/core.md, "The document at work").
+Its reading `core` is what `shell.coreLink` says: the state, and the code and the detail of the error. After each new
+link it asks for the tasks, so that an export that ended while core was away is shown with its end. Only
 the choice of the language and what the page says about the settings and the document are translated; the rest of the
 page is English. `WORK/log-page` gives the log test page
 (`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start
@@ -255,9 +262,10 @@ audio process of `crates/utai-audio-engine`, docs/dev/audio.md, or the test-only
 only when the document also has a format and clips. The slice page creates no project, so with audio connected and an
 absolute output path its export, which sends no range, gets `EXPORT_RANGE_EMPTY`. For hand runs of the shell alone,
 `workers/stand-in-core` (test builds only) still takes core's place: `stand-in-core --run-id RUN` serves the core pipe
-of that run, answers play, stop and export as the slice page expects, gives no value for any setting, has an empty
+of that run, answers play, pause, stop and export as the slice page expects, gives no value for any setting, has an empty
 document, and refuses every other request. Start it first and give the shell the same `UTAI_RUN_ID`. It never sends
-`engine.status`, so a page that had asked for the settings or the document in vain before it started keeps its message.
+`engine.status` or `doc.changed`, so a page that had asked for the settings or the document in vain before it started
+keeps its message.
 Its options `--answer-delay-ms`, `--close-after-ms`, `--role` and `--major` make it slow, drop the connection, or
 announce a peer that the shell refuses.
 

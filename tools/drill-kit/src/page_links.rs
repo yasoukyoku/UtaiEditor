@@ -18,6 +18,7 @@ pub fn table() -> Table {
     let shell = &table[&Pair::new("core", "shell")];
     let settings = shell.methods["settings.get"].base;
     let snapshot = shell.methods["doc.getSnapshot"].base;
+    let tasks = shell.methods["task.list"].base;
     // Room for the coded error with which core refuses a play or an export while audio stays off.
     let transport = shell.methods["transport.command"].base;
     let export = shell.methods["export.start"].base.max(334);
@@ -25,11 +26,14 @@ pub fn table() -> Table {
     for (name, base, paths) in [
         ("shell.qpcSync", 188, 0), // page: shellBridge.ts clock resync; relay.rs answers it.
         ("shell.openWindow", 236, 0), // page: SlicePage.tsx open-window; hop.rs routes to shell.
-        ("transport.command", transport, 0), // page: SlicePage.tsx play/stop; hop.rs TO_CORE.
-        ("transport.stateChanged", 234, 0), // core: hop.rs FROM_CORE, fanned out by views.rs.
+        // shell: core_relay.rs tells how the link is, with the coded error for which there is none.
+        ("shell.coreLink", 1024, 0),
+        ("transport.command", transport, 0), // page: SlicePage.tsx play/pause/stop; hop.rs TO_CORE.
+        ("transport.stateChanged", 234, 0),  // core: hop.rs FROM_CORE, fanned out by views.rs.
         ("export.start", export, 1), // page: SlicePage.tsx float WAV export; hop.rs TO_CORE.
         ("settings.get", settings, 0), // page: language.ts of the slice page; hop.rs TO_CORE.
         ("doc.getSnapshot", snapshot, 2), // page: document.ts of the slice page; hop.rs TO_CORE.
+        ("task.list", tasks, 0),     // page: core.ts of the slice page; hop.rs TO_CORE.
         ("task.updated", test.methods["task.updated"].base, 0), // core: hop.rs FROM_CORE.
         ("engine.status", test.methods["engine.status"].base, 0), // core: hop.rs FROM_CORE.
         ("doc.changed", test.methods["doc.changed"].base, 0), // core: hop.rs FROM_CORE.
@@ -50,6 +54,7 @@ pub fn table() -> Table {
             methods,
             required: required(&[
                 "shell.qpcSync",
+                "shell.coreLink",
                 "transport.command",
                 "transport.stateChanged",
                 "export.start",
@@ -71,12 +76,16 @@ pub struct PageExpected {
     pub required: BTreeSet<String>,
 }
 impl PageExpected {
+    /// A page that needs these methods, and `shell.coreLink`: the shell tells each page of the link with its first
+    /// message, also one that starts while the link stays as it is.
     pub fn new(window: &str, engine: u32, ordinal: u32, methods: &[&str]) -> Self {
+        let mut required = required(methods);
+        required.insert("shell.coreLink".into());
         Self {
             window: window.into(),
             engine,
             ordinal,
-            required: required(methods),
+            required,
         }
     }
     pub fn expected(&self) -> Result<ExpectedEnd, Error> {

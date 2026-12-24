@@ -740,6 +740,12 @@ impl Core {
                         if let Some(last) = self.last_transport.clone() {
                             self.notice::<TransportStateChangedMethod>(id, &last);
                         }
+                        // The end of the first opening is told to every window, but that of a later one only if it is
+                        // news.
+                        if !matches!(&self.document, State::Opening(opening) if opening.before.is_none())
+                        {
+                            self.notice::<DocChangedMethod>(id, &self.fetch_again());
+                        }
                     }
                 }
             }
@@ -1166,11 +1172,14 @@ impl Core {
     }
     /// What `doc.getSnapshot` answers is another thing than before.
     fn refetch(&mut self) {
-        self.fanout::<DocChangedMethod>(&DocChanged {
+        self.fanout::<DocChangedMethod>(&self.fetch_again());
+    }
+    fn fetch_again(&self) -> DocChanged {
+        DocChanged {
             revision: self.document().map_or(0, |document| document.revision()),
             changes: None,
             refetch: Some(true),
-        });
+        }
     }
 
     /// Hands a log request to the log thread. A session has at most one open; a second one, and one that finds the queue

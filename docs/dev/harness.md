@@ -208,7 +208,8 @@ shell link uses the same-method test-client measurements and is explicitly not y
 measured. Its `settings.get` and `doc.getSnapshot`, which no test client sends, have
 room for a coded error: the page asks at its start, and core may not be there yet. The
 snapshot also has room for a few tracks and for the two names of a file that core has
-kept, which lie below the data root and not in the media folder of the allowance.
+kept, which lie below the data root and not in the media folder of the allowance. The page
+asks with `task.list` after each new link; the answer has room for a few exports.
 
 On the links of the clients of core (test, shell and a page), `transport.command` and
 `export.start` have a base of 704 bytes: room for the coded error with which core
@@ -260,6 +261,7 @@ come from the source and are not measured.
 | task.updated | 291 | 592 | 0 |
 | settings.get | not measured | 1024 | 0 |
 | doc.getSnapshot | not measured | 1024 | 2 |
+| task.list | not measured | 2048 | 0 |
 | proc.started | not measured | 304 | 0 |
 | proc.restarting | not measured | 288 | 0 |
 | proc.ended | not measured | 167068 | 2 |

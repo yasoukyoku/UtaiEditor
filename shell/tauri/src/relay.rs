@@ -214,7 +214,8 @@ impl CoreSender for Sender {
         unsent(self, self.send_error(id, error, wait()))
     }
 }
-/// A send on a connection that has ended fails with the end's error; the page is told that its message was not sent.
+/// A send on a connection that has ended fails with the end's error; the relay has to know that the message was not sent
+/// and can go to the next core.
 fn unsent(sender: &Sender, sent: Result<(), SendError>) -> Result<(), SendError> {
     match sent {
         Err(SendError::Error(error)) if !sender.can_send() => {
@@ -310,6 +311,11 @@ pub fn receive(label: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode 
             "page.notificationsMissed",
             json!({"view": label, "count": count}),
         );
+    }
+    if received.is_new
+        && let Some(link) = with_relay(|relay| Some(relay.core_link()))
+    {
+        answer(label, page, &link);
     }
     in_turn(|| {
         for event in received.events {

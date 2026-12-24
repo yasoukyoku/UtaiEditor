@@ -219,11 +219,12 @@ pub fn table() -> Table {
         with_refusals(rule(
             &[
                 ("session.hello", 0, 0),          // shell: core connection startup.
-                ("transport.command", 0, 0), // shell: ui/test-pages/slice/SlicePage.tsx play and stop.
+                ("transport.command", 0, 0), // shell: ui/test-pages/slice/SlicePage.tsx play, pause and stop.
                 ("export.start", 1, 0),      // shell: same page's export.
                 ("settings.get", 0, 0),      // shell: same page asks for its language.
                 ("doc.getSnapshot", 2, 0), // shell: same page asks for the document and what became of its file.
-                ("engine.status", 0, 0),   // core: status sent to every client.
+                ("task.list", 0, 0), // shell: same page asks how the exports are after each new link.
+                ("engine.status", 0, 0), // core: status sent to every client.
                 ("doc.changed", 0, 0), // core: document broadcast, including harness-made projects.
                 ("transport.stateChanged", 0, 0), // core: audio state broadcast.
                 ("task.updated", 0, 0), // core: export task broadcast.

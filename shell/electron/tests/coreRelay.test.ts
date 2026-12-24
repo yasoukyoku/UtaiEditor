@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CORE_AWAY_MS } from "../../../ui/src/generated/protocol/constants.ts";
-import type { ErrorObject } from "../../../ui/src/generated/protocol/types.ts";
+import { CORE_AWAY_MS, HEARTBEAT_TIMEOUT_MS } from "../../../ui/src/generated/protocol/constants.ts";
+import type { CoreLink, ErrorObject } from "../../../ui/src/generated/protocol/types.ts";
 import type { CoreSender, Sending } from "../src/plain/connection.ts";
 import { CoreRelay } from "../src/plain/coreRelay.ts";
 import type { Action } from "../src/plain/coreRelay.ts";
@@ -50,6 +50,8 @@ const failure = (code: string, params: ErrorObject["params"], englishDetail: str
 const gone = (detail: string) => failure("IPC_PEER_GONE", {}, detail);
 const missing = (osError = 2) => failure("IPC_CONNECTION_FAILED", { os_error: osError }, "the pipe does not exist");
 const noRoom = failure("IPC_TIMEOUT", { timeout_ms: 100 }, "not sent: the queue to core had no room");
+/** What a connection says of a message that it has not sent when it ends. */
+const ENDED = gone("not sent: the connection to core has ended (the peer closed the pipe)");
 
 const up = (generation: number, sender: CoreSender): LinkEvent =>
   ({ kind: "up", generation, sender, peer: { role: "core" }, attempts: 3 });
@@ -72,11 +74,20 @@ const FAILED = {
 const LINK_FAILED = "the shell's link to core failed";
 const NOT_SENT = `not sent: ${LINK_FAILED}`;
 
-/** An action in a few words: an answer with "ok" or the code and the detail of its error, a line by its event. */
+/** What a message says of the link: the state and the code of the error. */
+function linkOf({ method, params }: { method: string; params: unknown }): string {
+  assert.equal(method, "shell.coreLink");
+  const { state, error } = params as CoreLink;
+  return `${state} ${error?.code ?? ""}`.trimEnd();
+}
+/**
+ * An action in a few words: an answer with "ok" or the code and the detail of its error, a line by its event, and what
+ * every page hears of the link.
+ */
 function words(action: Action): string {
   if (action.kind === "log") return action.event;
   const { message } = action;
-  if (action.kind === "fanOut") return `all ${action.message.method}`;
+  if (action.kind === "fanOut") return `link ${linkOf(action.message)}`;
   assert.ok(message.kind === "response" || message.kind === "error");
   const { code, englishDetail } = message.kind === "error" ? message.error.data : { code: "ok", englishDetail: "" };
   return `${action.label} ${action.page} ${JSON.stringify(message.id)} ${code} ${englishDetail}`.trimEnd();
@@ -111,6 +122,7 @@ test("an answer of core goes back to the page under the page s id", () => {
     reason: "peerClosed",
     error: null,
     failedRequests: 0,
+    keptStop: false,
     orphanReplies: 1,
     protocolErrors: 0,
     evicted: 0,
@@ -132,8 +144,9 @@ test("requests end with their connection only", () => {
   for (const id of [10, 20]) relay.onPage(0, "main:1", "p1", request(id, "doc.apply"));
   const lost = relay.onLink(0, down(1));
   const detail = "sent; core ended before answering (peerClosed); it may have been carried out";
-  assert.deepEqual(told(lost), ["core.lost", ...[10, 20].map((id) => `main:1 p1 ${id} IPC_PEER_GONE ${detail}`)]);
-  assert.deepEqual(lost[1], {
+  const both = [10, 20].map((id) => `main:1 p1 ${id} IPC_PEER_GONE ${detail}`);
+  assert.deepEqual(told(lost), ["core.lost", "link away", ...both]);
+  assert.deepEqual(lost[2], {
     kind: "answer",
     label: "main:1",
     page: "p1",
@@ -159,6 +172,7 @@ test("requests wait for the link and go when it is up", () => {
   const peer = { role: "core" };
   assert.deepEqual(relay.onLink(5999, up(1, fake)), [
     { kind: "log", event: "core.connected", fields: { generation: 1, attempts: 3, peer } },
+    { kind: "fanOut", message: note("shell.coreLink", { state: "up" }) },
   ]);
   assert.deepEqual(fake.sent, ["settings.get 1"]);
   assert.deepEqual(told(relay.onLink(5999, response(1, 1))), ["main:1 p1 1 ok"]);
@@ -206,7 +220,7 @@ test("a held notification is dropped when its time is up or the cause is permane
   assert.deepEqual(fields(late, "page.messageDropped"), { view: "main:1", method: "preview.stop", error });
   relay.onPage(5000, "main:1", "p1", note("preview.stop"));
   const refused = relay.onLink(5000, unreachable(missing(5), true));
-  assert.deepEqual(told(refused), ["core.unreachable", "page.messageDropped"]);
+  assert.deepEqual(told(refused), ["core.unreachable", "link starting IPC_CONNECTION_FAILED", "page.messageDropped"]);
   assert.deepEqual(fields(refused, "page.messageDropped"), {
     view: "main:1",
     method: "preview.stop",
@@ -231,6 +245,253 @@ test("the held messages of a page that ended are given up", () => {
   assert.deepEqual(fake.sent, ["task.list 1"]);
 });
 
+const command = (id: number, op: string) => request(id, "transport.command", { seq: id, op });
+/** The commands that core got, by what they do, in their order. */
+const ops = (fake: Fake) => fake.params.map((params) => (params as { op?: string }).op);
+
+test("the last stop or pause that a core did not answer goes to the next one before all else", () => {
+  // Each command with the window that sent it, those that fail with the core, and the one that is sent again.
+  for (const [commands, failed, kept] of [
+    [["main stop"], [], ["stop"]],
+    [["main pause"], [], ["pause"]],
+    [["main play"], ["main 0"], []],
+    [["main play", "main stop"], ["main 0"], ["stop"]],
+    // The user wants to hear something again, and playback never begins by itself.
+    [["main stop", "main play"], ["main 0", "main 1"], []],
+    [["main stop", "main pause"], ["main 0"], ["pause"]],
+    // These two say nothing about whether anything is heard.
+    [["main stop", "main seek"], ["main 1"], ["stop"]],
+    [["main pause", "main setLoop"], ["main 1"], ["pause"]],
+    // The last one counts, whichever window it came from.
+    [["w2 stop", "main play"], ["w2 0", "main 1"], []],
+    [["w2 play", "main stop"], ["w2 0"], ["stop"]],
+  ] as const) {
+    const [relay, fake] = connected();
+    for (const [n, each] of commands.entries()) {
+      const [label = "", op = ""] = each.split(" ");
+      relay.onPage(0, label, "p", command(n, op));
+    }
+    const lost = relay.onLink(0, down(1));
+    const about = commands.join();
+    const ended = (each: string) =>
+      `${each.replace(" ", " p ")} IPC_PEER_GONE sent; core ended before answering (peerClosed); it may have been carried out`;
+    assert.deepEqual(told(lost), ["core.lost", "link away", ...failed.map(ended)], about);
+    const counts = { failedRequests: failed.length, keptStop: kept.length > 0 };
+    assert.partialDeepStrictEqual(fields(lost, "core.lost"), counts, about);
+    // What the user presses now comes behind it.
+    relay.onPage(0, "main", "p", command(9, "play"));
+    const next = new Fake();
+    relay.onLink(0, up(2, next));
+    assert.deepEqual(ops(next), [...kept, "play"], about);
+    assert.equal(ops(fake).length, commands.length);
+  }
+});
+
+test("a stop that was answered or is older than a play is not repeated", () => {
+  const again = (relay: CoreRelay) => {
+    const next = new Fake();
+    relay.onLink(0, up(2, next));
+    return ops(next);
+  };
+  const [answered] = connected();
+  answered.onPage(0, "main:1", "p1", command(1, "stop"));
+  answered.onLink(0, response(1, 1));
+  assert.deepEqual(told(answered.onLink(0, down(1))), ["core.lost", "link away"]);
+  const next = new Fake();
+  answered.onLink(0, up(2, next));
+  // Ids start again at 1 on each connection, so another request now has the id of the Stop.
+  answered.onPage(0, "main:1", "p1", request(2, "task.list"));
+  const lost = "main:1 p1 2 IPC_PEER_GONE sent; core ended before answering (peerClosed); it may have been carried out";
+  assert.deepEqual(told(answered.onLink(0, down(2))), ["core.lost", "link away", lost]);
+  answered.onLink(0, up(3, next));
+  assert.deepEqual(next.sent, ["task.list 1"]);
+
+  // Core has answered the Play, but not the Stop before it.
+  const [older] = connected();
+  older.onPage(0, "main:1", "p1", command(1, "stop"));
+  older.onPage(0, "main:1", "p1", command(2, "play"));
+  older.onLink(0, response(1, 2));
+  assert.equal(told(older.onLink(0, down(1))).length, 3);
+  assert.deepEqual(again(older), []);
+
+  // One that did not go out changes nothing, whether it was refused at once or waited for room in vain.
+  for (const fate of [{ kind: "refused", error: noRoom }, { kind: "waits", ticket: 1 }] as const) {
+    for (const op of ["play", "pause"]) {
+      const [relay, fake] = connected();
+      relay.onPage(0, "main:1", "p1", command(1, "stop"));
+      fake.fate = () => fate;
+      relay.onPage(0, "main:1", "p1", command(2, op));
+      relay.onLink(0, waited(1, noRoom));
+      relay.onLink(0, down(1));
+      assert.deepEqual(again(relay), ["stop"], `${fate.kind} ${op}`);
+    }
+  }
+});
+
+test("a kept stop waits anew and its error never says that it was not sent", () => {
+  // Core ended 3 s after the press.
+  const kept = (): [CoreRelay, Fake] => {
+    const [relay, fake] = connected();
+    relay.onPage(0, "main:1", "p1", command(1, "stop"));
+    relay.onLink(3000, down(1));
+    return [relay, fake];
+  };
+  const failed = (then: string) =>
+    `main:1 p1 1 IPC_PEER_GONE sent; core ended before answering; it may have been carried out; then ${then}`;
+  const inTime = 3000 + CORE_AWAY_MS - 1;
+
+  const [relay, fake] = kept();
+  assert.deepEqual(relay.onLink(inTime, TICK), []);
+  relay.onLink(inTime, up(2, fake));
+  assert.deepEqual(ops(fake), ["stop", "stop"]);
+  assert.deepEqual(told(relay.onLink(inTime, response(2, 2))), ["main:1 p1 1 ok"]);
+
+  // The core that comes too late does not get it, because the user has heard that it failed.
+  const [late, none] = kept();
+  const expired = failed("not sent: core was not reachable for 5000 ms");
+  assert.deepEqual(told(late.onLink(inTime + 1, up(2, none))), [expired, "core.connected", "link up"]);
+  assert.deepEqual(ops(none), ["stop"]);
+
+  const refused = failure("PROTOCOL_VERSION_MISMATCH", {}, "another version");
+  for (const [event, then] of [
+    [unreachable(refused, true), "another version"],
+    [FAILED, NOT_SENT],
+  ] as const) {
+    assert.equal(told(kept()[0].onLink(inTime, event)).at(-1), failed(then));
+  }
+  // The next core has no room for it, at once or after a wait.
+  const [full, core] = kept();
+  core.fill(1);
+  full.onLink(inTime, up(2, core));
+  assert.deepEqual(told(full.onLink(inTime, waited(1, noRoom, 2))), [failed(noRoom.englishDetail)]);
+});
+
+test("a stop that its page has given up is not repeated, because the user has heard that it failed", () => {
+  const pressed = (): [CoreRelay, Fake] => {
+    const [relay, fake] = connected();
+    relay.onPage(0, "main:1", "p1", command(1, "stop"));
+    return [relay, fake];
+  };
+  const next = new Fake();
+  // Core ends just before that: the Stop waits no longer than its page does.
+  const [kept] = pressed();
+  kept.onLink(HEARTBEAT_TIMEOUT_MS - 3000, down(1));
+  assert.deepEqual(kept.onLink(HEARTBEAT_TIMEOUT_MS - 1, TICK), []);
+  assert.deepEqual(told(kept.onLink(HEARTBEAT_TIMEOUT_MS, up(2, next))), [
+    "main:1 p1 1 IPC_PEER_GONE sent; core ended before answering; it may have been carried out; " +
+      "then not sent: core was not reachable for 3000 ms",
+    "core.connected",
+    "link up",
+  ]);
+  // Core hangs until the page has given the Stop up.
+  const [hung] = pressed();
+  const lost = hung.onLink(HEARTBEAT_TIMEOUT_MS, down(1));
+  assert.partialDeepStrictEqual(fields(lost, "core.lost"), { failedRequests: 1, keptStop: false });
+  assert.equal(told(lost).length, 3);
+  hung.onLink(HEARTBEAT_TIMEOUT_MS, up(2, next));
+  assert.deepEqual(next.sent, []);
+  // One core after the other ends: the limit is that of the press.
+  const [often, fake] = pressed();
+  for (const n of [1, 2, 3, 4]) {
+    often.onLink(n * 3000, down(n));
+    often.onLink(n * 3000, up(n + 1, fake));
+  }
+  assert.deepEqual(ops(fake), ["stop", "stop", "stop", "stop"]);
+});
+
+test("a stop is kept again when the next core ends too unless a play came after it", () => {
+  const [relay, fake] = connected();
+  relay.onPage(0, "main:1", "p1", command(1, "stop"));
+  for (const generation of [1, 2, 3]) {
+    assert.deepEqual(told(relay.onLink(0, down(generation))), ["core.lost", "link away"]);
+    relay.onLink(0, up(generation + 1, fake));
+  }
+  assert.deepEqual(ops(fake), ["stop", "stop", "stop", "stop"]);
+  relay.onPage(0, "main:1", "p1", command(2, "play"));
+  assert.equal(told(relay.onLink(0, down(4))).length, 4);
+  relay.onLink(0, up(5, fake));
+  assert.equal(ops(fake).length, 5);
+});
+
+test("a stop is carried out also when its page has ended", () => {
+  const fake = new Fake();
+  const relay = new CoreRelay(null);
+  for (const [n, op] of ["stop", "play", "pause", "seek", "stop"].entries()) {
+    relay.onPage(0, "main:1", "p1", command(n, op));
+  }
+  // The Stop before the Play goes with it: the user wanted to hear something then.
+  assert.deepEqual(fields(relay.pageEnded("main:1", "p1"), "page.heldDropped"), { view: "main:1", count: 3 });
+  assert.deepEqual(relay.pageEnded("main:1", "p1"), []);
+  relay.onLink(0, up(1, fake));
+  assert.deepEqual(ops(fake), ["pause", "stop"]);
+  // Core ends while it has the Stop, and after the page would have given it up. The caller drops the answer, which is
+  // for a page that is gone.
+  relay.onLink(HEARTBEAT_TIMEOUT_MS, down(1));
+  assert.deepEqual(relay.pageEnded("main:1", "p1"), []);
+  const inTime = HEARTBEAT_TIMEOUT_MS + CORE_AWAY_MS - 1;
+  relay.onLink(inTime, up(2, fake));
+  assert.deepEqual(ops(fake), ["pause", "stop", "stop"]);
+  assert.deepEqual(told(relay.onLink(inTime, response(2, 3))), ["main:1 p1 4 ok"]);
+});
+
+test("the end of a page counts for its own stops and plays, also for a stop that core has", () => {
+  // What is held and sent after the main window has pressed Stop, core has ended and the page of the main window too.
+  const after = (label: string, op: string) => {
+    const [relay] = connected();
+    relay.onPage(0, "main:1", "p1", command(1, "stop"));
+    relay.onLink(0, down(1));
+    relay.onPage(0, label, "p1", command(2, op));
+    relay.pageEnded("main:1", "p1");
+    const next = new Fake();
+    relay.onLink(0, up(2, next));
+    return ops(next);
+  };
+  assert.deepEqual(after("main:1", "play"), []);
+  assert.deepEqual(after("main:1", "seek"), ["stop"]);
+  assert.deepEqual(after("w2:1", "play"), ["stop", "play"]);
+
+  // The page ends while core has its Stop and hangs. Nobody has heard that the Stop failed.
+  const [relay, fake] = connected();
+  relay.onPage(0, "main:1", "p1", command(1, "stop"));
+  assert.deepEqual(relay.pageEnded("main:1", "p1"), []);
+  relay.onLink(HEARTBEAT_TIMEOUT_MS + 5000, down(1));
+  relay.onLink(HEARTBEAT_TIMEOUT_MS + 5000, up(2, fake));
+  assert.deepEqual(ops(fake), ["stop", "stop"]);
+});
+
+test("every page hears of the link and it is away only after it was up", () => {
+  const fake = new Fake();
+  const relay = new CoreRelay(null);
+  assert.deepEqual(relay.coreLink(), note("shell.coreLink", { state: "starting" }));
+  relay.onPage(0, "main:1", "p1", request(1, "task.list"));
+  const links = (actions: Action[]) => told(actions).filter((each) => each.startsWith("link "));
+  const step = (event: LinkEvent, all: string[], now: string) => {
+    const actions = relay.onLink(0, event);
+    assert.deepEqual(links(actions), all.map((each) => `link ${each}`));
+    // A page that starts now hears the same.
+    assert.equal(linkOf(relay.coreLink()), now);
+    return told(actions);
+  };
+  const [starting, away] = ["starting IPC_CONNECTION_FAILED", "away IPC_CONNECTION_FAILED"];
+  step(TICK, [], "starting");
+  step(unreachable(missing()), [starting], starting);
+  step(unreachable(missing()), [], starting);
+  // The pages know of the link before they hear what became of their messages.
+  fake.fate = () => ({ kind: "refused", error: noRoom });
+  const connected = step(up(1, fake), ["up"], "up");
+  assert.deepEqual(connected, ["core.connected", "link up", `main:1 p1 1 IPC_TIMEOUT ${noRoom.englishDetail}`]);
+  step(down(1), ["away"], "away");
+  step(unreachable(missing()), [away], away);
+  step(unreachable(missing()), [], away);
+  step(unreachable(missing(5), true), [away], away);
+  step(up(2, fake), ["up"], "up");
+  step(FAILED, ["away IPC_PEER_GONE"], "away IPC_PEER_GONE");
+  assert.deepEqual(links(new CoreRelay(null).onLink(0, FAILED)), ["link starting IPC_PEER_GONE"]);
+  const error = gone("no core is configured (UTAI_RUN_ID is not set)");
+  const off = new CoreRelay("UTAI_RUN_ID is not set");
+  assert.deepEqual(off.coreLink(), note("shell.coreLink", { state: "starting", error }));
+});
+
 test("a request waits for the link no longer than its limit", () => {
   const relay = new CoreRelay(null);
   relay.onPage(100.25, "main:1", "p1", request(1, "settings.get"));
@@ -252,6 +513,7 @@ test("a request waits for the link no longer than its limit", () => {
   assert.deepEqual(told(relay.onLink(10_200, up(1, fake))), [
     "main:1 p1 4 IPC_PEER_GONE not sent: core was not reachable for 5000 ms: pipe connect deadline exceeded",
     "core.connected",
+    "link up",
   ]);
   assert.deepEqual(fake.sent, []);
   // After a connection the last cause is the one that ended it.
@@ -269,9 +531,13 @@ test("a permanent cause is the answer itself", () => {
   relay.onLink(0, unreachable(missing()));
   const refused = failure("PROTOCOL_VERSION_MISMATCH", {}, "another version");
   const held = relay.onLink(0, unreachable(refused, true));
-  assert.deepEqual(told(held), ["core.unreachable", "main:1 p1 1 PROTOCOL_VERSION_MISMATCH another version"]);
+  assert.deepEqual(told(held), [
+    "core.unreachable",
+    "link starting PROTOCOL_VERSION_MISMATCH",
+    "main:1 p1 1 PROTOCOL_VERSION_MISMATCH another version",
+  ]);
   const answer = { kind: "error", id: 1, error: rpcError(1, refused) };
-  assert.deepEqual(held[1], { kind: "answer", label: "main:1", page: "p1", message: answer });
+  assert.deepEqual(held[2], { kind: "answer", label: "main:1", page: "p1", message: answer });
   assert.deepEqual(told(relay.onPage(0, "main:1", "p1", request(2, "settings.get"))), [
     "main:1 p1 2 PROTOCOL_VERSION_MISMATCH another version",
   ]);
@@ -310,35 +576,81 @@ test("a message that finds no room gets a real wait in its answer", () => {
     { kind: "log", event: "core.notSent", fields: { view: "main:1", method: "preview.stop", error: noRoom } },
   ]);
   assert.deepEqual(relay.onLink(100, waited(42, null)), []);
-  // A connection that ends has not sent what still waits, and says so before its end.
-  const ended = gone("not sent: the connection to core has ended (the peer closed the pipe)");
-  assert.deepEqual(told(relay.onLink(101, waited(43, ended))), [`main:1 p1 4 IPC_PEER_GONE ${ended.englishDetail}`]);
-  assert.deepEqual(relay.onLink(101, waited(44, ended)), [
-    { kind: "log", event: "core.notSent", fields: { method: "doc.apply", error: ended } },
+  // A connection that ends has not sent what still waits, and says so before its end. The refusal ends with it.
+  assert.deepEqual(relay.onLink(101, waited(43, ENDED)), []);
+  assert.deepEqual(relay.onLink(101, waited(44, ENDED)), [
+    { kind: "log", event: "core.notSent", fields: { method: "doc.apply", error: ENDED } },
   ]);
   assert.deepEqual(told(relay.onLink(101, down(1))), [
     "core.lost",
+    "link away",
     "main:1 p1 3 IPC_PEER_GONE sent; core ended before answering (peerClosed); it may have been carried out",
   ]);
+  const next = new Fake();
+  relay.onLink(101, up(2, next));
+  assert.deepEqual(next.sent, ["task.list 1"]);
+  assert.deepEqual(told(relay.onLink(101, response(2, 1))), ["main:1 p1 4 ok"]);
+});
+
+test("a message that meets the end of the connection waits for the next one in its place", () => {
+  const [relay, fake] = connected();
+  relay.onPage(0, "main:1", "p1", command(1, "stop"));
+  fake.fill(40);
+  relay.onPage(1, "main:1", "p1", command(2, "play"));
+  // The connection has ended, but the relay has not heard of it yet.
+  fake.fate = () => ({ kind: "refused", error: ENDED });
+  assert.deepEqual(relay.onPage(2, "main:1", "p1", command(3, "seek")), []);
+  assert.deepEqual(relay.onPage(2, "main:1", "p1", note("preview.stop")), []);
+  assert.deepEqual(relay.onPage(2, "main:1", "p1", command(4, "pause")), []);
+  // What waited for room hears of the end after what came later.
+  assert.deepEqual(relay.onLink(3, waited(40, ENDED)), []);
+  assert.deepEqual(told(relay.onLink(3, down(1))), ["core.lost", "link away"]);
+  // The next core ends at once too. Each message is there once, and all wait as long as if core had been away.
+  relay.onLink(4, up(2, fake));
+  assert.deepEqual(told(relay.onLink(4, down(2))), ["core.lost", "link away"]);
+  const next = new Fake();
+  relay.onLink(CORE_AWAY_MS, up(3, next));
+  // The notification is no command.
+  assert.deepEqual(ops(next), ["stop", "play", "seek", undefined, "pause"]);
+
+  // It is given up as any other that waits, and with the link when that fails for good.
+  for (const [event, detail] of [
+    [down(1), "not sent: core was not reachable for 5000 ms"],
+    [FAILED, NOT_SENT],
+  ] as const) {
+    const [waiting, ended] = connected();
+    ended.fate = () => ({ kind: "refused", error: ENDED });
+    waiting.onPage(0, "main:1", "p1", command(1, "stop"));
+    const answers = told([...waiting.onLink(1, event), ...waiting.onLink(CORE_AWAY_MS, TICK)]);
+    assert.equal(answers.at(-1), `main:1 p1 1 IPC_PEER_GONE ${detail}`);
+  }
+  // Its time is over before that of a kept Stop in front of it, which waits anew.
+  const [both, last] = connected();
+  both.onPage(0, "main:1", "p1", command(1, "stop"));
+  last.fate = () => ({ kind: "refused", error: ENDED });
+  both.onPage(1, "main:1", "p1", request(2, "task.list"));
+  both.onLink(3, down(1));
+  const over = (at: number) => told(both.onLink(at, TICK)).map((each) => each.split(" ").slice(0, 4).join(" "));
+  assert.deepEqual(over(CORE_AWAY_MS + 2), ["main:1 p1 2 IPC_PEER_GONE"]);
+  assert.deepEqual(over(CORE_AWAY_MS + 3), ["main:1 p1 1 IPC_PEER_GONE"]);
 });
 
 test("a message that the connection refuses is told and the next one goes out", () => {
   const [relay, fake] = connected();
-  for (const error of [
-    failure("IPC_MESSAGE_TOO_LARGE", {}, "outbound message exceeds maximum"),
-    gone("not sent: the connection to core has ended (the write failed)"),
-  ]) {
-    fake.fate = () => ({ kind: "refused", error });
-    assert.deepEqual(told(relay.onPage(0, "main:1", "p1", request(1, "task.list"))), [
-      `main:1 p1 1 ${error.code} ${error.englishDetail}`,
-    ]);
-    const notified = relay.onPage(0, "main:1", "p1", note("preview.stop"));
-    assert.deepEqual(told(notified), ["core.notSent"]);
-    assert.deepEqual(fields(notified, "core.notSent"), { view: "main:1", method: "preview.stop", error });
-    // The refusal of a request of core belongs to no window.
+  const error = failure("IPC_MESSAGE_TOO_LARGE", {}, "outbound message exceeds maximum");
+  fake.fate = () => ({ kind: "refused", error });
+  assert.deepEqual(told(relay.onPage(0, "main:1", "p1", request(1, "task.list"))), [
+    `main:1 p1 1 ${error.code} ${error.englishDetail}`,
+  ]);
+  const notified = relay.onPage(0, "main:1", "p1", note("preview.stop"));
+  assert.deepEqual(told(notified), ["core.notSent"]);
+  assert.deepEqual(fields(notified, "core.notSent"), { view: "main:1", method: "preview.stop", error });
+  // The refusal of a request of core belongs to no window, and to no other connection.
+  for (const refused of [error, ENDED]) {
+    fake.fate = () => ({ kind: "refused", error: refused });
     const asked = relay.onLink(0, fromCore(request(4, "doc.apply")));
     assert.deepEqual(told(asked), ["core.requestRefused", "core.notSent"]);
-    assert.deepEqual(fields(asked, "core.notSent"), { method: "doc.apply", error });
+    assert.deepEqual(fields(asked, "core.notSent"), { method: "doc.apply", error: refused });
   }
   fake.fate = () => ({ kind: "sent" });
   assert.deepEqual(relay.onPage(0, "main:1", "p1", request(2, "task.list")), []);
@@ -357,12 +669,12 @@ test("held messages that core does not take are told after the line about the co
   const tooLarge = failure("IPC_MESSAGE_TOO_LARGE", {}, "outbound message exceeds maximum");
   fake.fate = () => ({ kind: "refused", error: tooLarge });
   const atOnce = hold().onLink(0, up(1, fake));
-  assert.deepEqual(told(atOnce), ["core.connected", ...refused(tooLarge)]);
+  assert.deepEqual(told(atOnce), ["core.connected", "link up", ...refused(tooLarge)]);
   assert.deepEqual(fields(atOnce, "core.notSent"), { view: "main:1", method: "preview.stop", error: tooLarge });
   // The same when they wait for room in vain.
   fake.fill(1);
   const relay = hold();
-  assert.deepEqual(told(relay.onLink(0, up(1, fake))), ["core.connected"]);
+  assert.deepEqual(told(relay.onLink(0, up(1, fake))), ["core.connected", "link up"]);
   const late = [waited(1, noRoom), waited(2, noRoom)].flatMap((event) => relay.onLink(100, event));
   assert.deepEqual(told(late), refused(noRoom));
   assert.deepEqual(fields(late, "core.notSent"), { view: "main:1", method: "preview.stop", error: noRoom });
@@ -448,7 +760,8 @@ test("unreachable is logged at the start on a new cause and then seldom", () => 
     // After a connection the same cause is news.
     relay.onLink(30_000, up(1, new Fake()));
     relay.onLink(30_000, down(1));
-    assert.deepEqual(told(attempt(30_000)), ["core.unreachable"], `permanent: ${permanent}`);
+    const news = ["core.unreachable", "link away IPC_CONNECTION_FAILED"];
+    assert.deepEqual(told(attempt(30_000)), news, `permanent: ${permanent}`);
   }
   // Another cause is logged at once, whatever part of it differs: the code, the parameters alone, the detail alone, or
   // whether the next attempt would meet it too.
@@ -461,7 +774,7 @@ test("unreachable is logged at the start on a new cause and then seldom", () => 
     unreachable(missing()),
     unreachable(missing(231)),
   ].entries()) {
-    assert.deepEqual(told(relay.onLink(1 + n, event)), ["core.unreachable"], `cause ${n}`);
+    assert.equal(told(relay.onLink(1 + n, event))[0], "core.unreachable", `cause ${n}`);
   }
   assert.deepEqual(relay.onLink(10_004, unreachable(missing(231))), []);
 });
@@ -519,6 +832,7 @@ test("a failure of the link answers the requests at core, ends what waits for ro
   const failed = relay.onLink(3, FAILED);
   assert.deepEqual(told(failed), [
     "core.linkFailed",
+    "link away IPC_PEER_GONE",
     `main:1 p1 1 IPC_PEER_GONE ${LINK_FAILED}`,
     `w2:1 p2 2 IPC_PEER_GONE ${LINK_FAILED}`,
     `main:1 p1 3 IPC_PEER_GONE ${NOT_SENT}`,
@@ -531,7 +845,7 @@ test("a failure of the link answers the requests at core, ends what waits for ro
     event: "core.notSent",
     fields: { ...about, error: gone(NOT_SENT) },
   });
-  assert.deepEqual(failed.slice(4), [
+  assert.deepEqual(failed.slice(5), [
     notSent({ view: "main:1", method: "preview.stop" }),
     notSent({ method: "doc.apply" }),
   ]);
@@ -557,6 +871,7 @@ test("a failure of the link while it is not up ends the held messages as not sen
   const failed = relay.onLink(1, FAILED);
   assert.deepEqual(told(failed), [
     "core.linkFailed",
+    "link starting IPC_PEER_GONE",
     `main:1 p1 1 IPC_PEER_GONE ${NOT_SENT}`,
     "page.messageDropped",
     `w2:1 p2 2 IPC_PEER_GONE ${NOT_SENT}`,

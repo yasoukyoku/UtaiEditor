@@ -278,13 +278,16 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
 3. The kit adds a shell-page rule to the existing table, derived from
    `shell/tauri/src/hop.rs`, `relay.rs` and the slice page. Page senders are
    `shell.qpcSync`, `shell.openWindow`, `transport.command`, `export.start`,
-   `settings.get` and `doc.getSnapshot`. The page sends `doc.recover` only for a
-   button that no drill presses, so it has no entry. Core sends
-   `transport.stateChanged`, `task.updated`, `engine.status` and `doc.changed`.
+   `settings.get`, `doc.getSnapshot` and `task.list`. The page sends `doc.recover`
+   only for a button that no drill presses, so it has no entry. Core sends
+   `transport.stateChanged`, `task.updated`, `engine.status` and `doc.changed`, and
+   the shell itself `shell.coreLink`.
    Pages send no `session.hello`. Ceilings are
    188 and 236 for `shell.qpcSync` and `shell.openWindow` and 234 for the state
-   notice, all from measured messages. `settings.get` and `doc.getSnapshot`, which a
-   page sends at its start, and `transport.command` and `export.start`, which core may
+   notice, all from measured messages, and 1024 for `shell.coreLink`, room for its coded
+   error. `settings.get` and `doc.getSnapshot`, which a page sends at its start,
+   `task.list`, which it sends after each new link to core, and `transport.command` and
+   `export.start`, which core may
    refuse with a coded error, have the ceilings of the core-shell table,
    `doc.getSnapshot` and `export.start` plus JSON path text; the measured 334 of
    `export.start` is below them.
@@ -294,7 +297,9 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
 4. Runs controlled through a page require test-client hello, project creation,
    transport notices and task notices; core-shell requires hello, transport
    commands/notices, export start and task notices. Shell-page requires the
-   same without hello and with clock sync. Guardian and core-audio keep the
+   same without hello and with clock sync. Every page that a case expects needs
+   `shell.coreLink` too, also a reloaded one or that of a later window: the shell
+   tells each page of the link with its first message. Guardian and core-audio keep the
    harness's requirements (ADR-0003), but the guardian needs no `diag.kill` from
    the test: the goodbye of the shell ends the run. The final check of an
    application run also expects the guardian's end of its link to the shell:
