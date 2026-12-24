@@ -227,6 +227,8 @@ the release build's) from the work copy of `tools/ci/run_shell_electron.py` as `
 python tools/dev/app_root.py --shell electron --out ROOT --programs TARGET/release --runtime ASSEMBLED --ui WORK/dist
 ```
 
+Then start everything with `ROOT/UtaiEditor.exe`.
+
 For the [drill kit](drill-kit.md), assemble ROOT with diagnostic guardian, core and audio in PROGRAMS and the
 slice page in place of the ordinary pages. FILE is the separate debug audio build with `diag,leak-samples`.
 The held and stacked cases need `stand-in-core.exe` beside the kit, outside ROOT.

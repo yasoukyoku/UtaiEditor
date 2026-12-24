@@ -5,6 +5,7 @@ use crate::{
         Channel, Crashes, End, Ending, Hang, Outside, Request, Requests, Say, Uptime, Who,
         WriteDump, clear_sockets,
     },
+    current,
     error_mode::Keeper,
     hang::Watched,
     interface::Interface,
@@ -523,25 +524,21 @@ fn open_log(options: &Options) -> Result<Logger, ErrorObject> {
 }
 /// Reads the plan and finds every executable before any child starts. An error comes with whether the plan, a file of the
 /// program itself, is missing or damaged.
-fn read_plan(options: &Options) -> Result<Vec<(Entry, PathBuf)>, (ErrorObject, bool)> {
-    let bytes = fs::read(&options.plan).map_err(|e| {
+fn read_plan(file: &Path, app_root: &Path) -> Result<Vec<(Entry, PathBuf)>, (ErrorObject, bool)> {
+    let bytes = fs::read(file).map_err(|e| {
         let error = error(
             ErrorCode::StorageCannotRead,
-            json!({"path":options.plan,"os_error":e.raw_os_error().unwrap_or(0)}),
+            json!({"path":file,"os_error":e.raw_os_error().unwrap_or(0)}),
             "The launch plan could not be read.",
         );
         (error, e.kind() == io::ErrorKind::NotFound)
     })?;
     let corrupt = |detail| {
-        let error = error(
-            ErrorCode::StorageCorrupt,
-            json!({"path":options.plan}),
-            detail,
-        );
+        let error = error(ErrorCode::StorageCorrupt, json!({"path":file}), detail);
         (error, true)
     };
     let resolve = |entry: Entry| {
-        let exe = options.app_root.join(&entry.exe);
+        let exe = app_root.join(&entry.exe);
         if !exe.is_absolute() || exe.parent().is_none() {
             let detail = "A resolved executable must be absolute and have a parent folder.";
             return Err(corrupt(detail.into()));
@@ -569,6 +566,10 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
             shared,
         })
     };
+    // Before anything is made on the disk: this may be no app root at all.
+    let plan = options.plan.clone();
+    let plan = plan.map_or_else(|| current::plan(&options.app_root), Ok);
+    let plan = plan.map_err(|(error, incomplete)| not_started(error, incomplete, None))?;
     let log = open_log(&options).map_err(|error| not_started(error, false, None))?;
     let shared = Arc::new(Shared::new(log, diagnostics()));
     let failed = |error: ErrorObject, incomplete| {
@@ -578,10 +579,11 @@ pub fn run(options: Options, capture: &StartReport) -> Result<(), Failure> {
     let logs = options.app_root.join("logs");
     let data = options.app_root.join("data");
     report_panics(&shared);
-    shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":options.plan,"diagnostics":shared.diag}),None);
+    shared.log(Level::Info,"guardian.started","The guardian started.",json!({"runId":options.run.as_str(),"appRoot":options.app_root,"dataRoot":data,"planPath":plan,"diagnostics":shared.diag}),None);
     log_capture(&shared, capture);
     sweep_logs(&shared, &logs);
-    let plan = read_plan(&options).map_err(|(error, incomplete)| failed(error, incomplete))?;
+    let plan = read_plan(&plan, &options.app_root)
+        .map_err(|(error, incomplete)| failed(error, incomplete))?;
     supervise(&options, &shared, plan, hooks).map_err(|error| failed(error, false))?;
     // The threads of the pipe server have ended, and the child waiters write nothing into the log, so no line can follow
     // this one. Nor does a dump thread that was left to itself.
@@ -2315,7 +2317,7 @@ mod tests {
             })
             .into();
         let options = Options {
-            plan: folder.join("plan.json"),
+            plan: None,
             app_root: folder.clone(),
             run,
         };
@@ -2481,7 +2483,7 @@ mod tests {
             };
             let plan = [child].into_iter().chain(others).map(entry).collect();
             let options = Options {
-                plan: folder.join("plan.json"),
+                plan: None,
                 app_root: folder.clone(),
                 run,
             };
@@ -4803,7 +4805,7 @@ mod tests {
             ..Hooks::default()
         };
         let options = Options {
-            plan: folder.join("plan.json"),
+            plan: None,
             app_root: folder.clone(),
             run,
         };

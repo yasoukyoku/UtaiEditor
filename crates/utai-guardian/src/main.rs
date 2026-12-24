@@ -2,6 +2,7 @@
 //! The guardian starts first, owns the job's only handle, and exits last.
 #![windows_subsystem = "windows"]
 mod crash;
+mod current;
 mod error_mode;
 mod hang;
 #[cfg(feature = "diag")]
@@ -21,7 +22,8 @@ use std::{ffi::OsString, io::Write, path::PathBuf};
 use utai_ipc::RunId;
 
 struct Options {
-    plan: PathBuf,
+    /// Without it the app root names one ([`current::plan`]).
+    plan: Option<PathBuf>,
     app_root: PathBuf,
     run: RunId,
 }
@@ -42,7 +44,6 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
             _ => return Err("unknown or repeated option".into()),
         }
     }
-    let plan = plan.ok_or("--plan is required")?;
     let app_root = match app_root {
         Some(root) => root,
         None => std::env::current_exe()
@@ -53,6 +54,10 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
     };
     if !app_root.is_absolute() {
         return Err("--app-root must be absolute".into());
+    }
+    // Windows allows such a path, but the children and the logs get it as a text.
+    if app_root.to_str().is_none() {
+        return Err("the path of the app root is not valid Unicode".into());
     }
     let run = match run {
         Some(run) => run,
@@ -98,9 +103,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::ffi::OsStringExt;
     #[test]
-    fn a_plan_argument_is_required_and_options_are_strict() {
-        assert!(parse([]).is_err());
+    fn options_are_strict_and_each_has_a_default() {
+        // As a double-click starts it.
+        let parsed = parse([]).unwrap();
+        assert_eq!(parsed.plan, None);
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(parsed.app_root, me.parent().unwrap());
         let root = std::env::temp_dir();
         let parsed = parse([
             OsString::from("--app-root"),
@@ -111,10 +121,15 @@ mod tests {
             "plan.json".into(),
         ])
         .unwrap();
-        assert_eq!(parsed.plan, PathBuf::from("plan.json"));
+        assert_eq!(parsed.plan, Some(PathBuf::from("plan.json")));
         assert_eq!(parsed.app_root, root);
-        assert!(parse(["--plan".into()]).is_err());
+        // Half of a surrogate pair, which Windows allows in a name.
+        let odd = root.join(OsString::from_wide(&[0xd800]));
+        assert!(parse(["--app-root".into(), odd.into()]).is_err());
         for args in [
+            vec!["--plan"],
+            vec!["plan.json"],
+            vec!["--unknown", "value"],
             vec!["--plan", "plan.json", "--unknown", "value"],
             vec!["--plan", "one", "--plan", "two"],
             vec!["--plan", "plan.json", "--app-root"],

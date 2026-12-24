@@ -127,6 +127,10 @@ and for what to do when the target folder is too deep for the run folders.
 - In `<folder>/tree/shell/electron`, `node node_modules/vite/bin/vite.js build --outDir <folder outside the working tree> --emptyOutDir` bundles the two scripts, `main.cjs` and `preload.cjs`.
 - `python -I -B tools/dev/electron_package.py --electron <zip> --package <folder>/tree/shell/electron --build <scripts> --module <CARGO_TARGET_DIR>/debug/utai_pipe_node.dll --out <new folder>` assembles the program. It downloads nothing: the zip is Electron's release archive `electron-v<version>-win32-x64.zip` of the locked version, and the script refuses it unless its SHA-256 is the one in the installed package's `checksums.json`. The module goes to `resources/utai-pipe.node` beside the archive, and its SHA-256 into the archive as `native.json`; without it the script refuses to start. `tools/dev/app_root.py --shell electron --runtime <that folder>` lays it into an app root, and [shell-electron.md](shell-electron.md) describes the rest.
 
+## Starting a build
+
+`tools/dev/app_root.py` assembles an app root outside the working tree from the programs, a web engine and the pages ([shell.md](shell.md#running-it), [shell-electron.md](shell-electron.md#running-it)). `UtaiEditor.exe` in that folder starts everything, with a double-click or from a command line, and needs no arguments: the script writes `app/current.json`, which names the version to start ([guardian.md](guardian.md)). The harness and the drill kit write launch plans of their own and pass them with `--plan`.
+
 ## Checking that the working tree stays clean
 
 A build adds nothing to the output of `git status --porcelain` (on a clean checkout it prints nothing), and `git status --porcelain --ignored` lists no build outputs (`target/`, `build/`, `dist/`, `out/`, `node_modules/`, `*.tsbuildinfo`, bundles). The design tools render `docs/design/shots/states/` and `docs/design/fonts/candidates/` on demand; these and `__pycache__/` folders are allowed in that list. Plain `git status` does not show ignored files, so always check with `--ignored`.

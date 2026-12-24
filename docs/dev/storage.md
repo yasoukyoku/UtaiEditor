@@ -2,7 +2,8 @@
 
 `crates/utai-storage` holds the rules of ADR-0014, items 10 to 12, 14 and 16, for the files that UtaiEditor writes. It
 uses the standard library only, has no `unsafe` code and depends on no other crate. The audio engine commits exports with
-`replace` and opens the user's audio with `retry`; core, the guardian and shell A use `check_name`. Core keeps the
+`replace` and opens the user's audio with `retry`, as the guardian does with the file that names the current version;
+core, the guardian and shell A use `check_name`. Core keeps the
 settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings"), and the command journal with
 `claim` and `Held` ([core.md](core.md), "The command journal"). Core writes the mark of that
 journal beside this crate, in place and without a flush, because it only has to outlive the process (ADR-0014 item 12b),
@@ -226,7 +227,8 @@ list (documented: "Naming Files, Paths, and Namespaces") with any extension and 
 or a space, a character that is not allowed, which covers the colon of a stream, and an empty name. It goes by the text
 alone: on Windows 11 `CON.wav` is an ordinary file (measured), on Windows 10 it opens the device, so a test that tries
 the name on a new machine hides the mistake. Its callers are core for the target of an export, which the user chooses,
-the guardian for the instance names of its plan, which become names of log files, and shell A for the files of the UI.
+the guardian for the instance names of its plan, which become names of log files, and for the folder of the current
+version, and shell A for the files of the UI.
 
 `tools/ci/check_reserved_names.py` holds the names in the repository and in a package to a stricter rule: it refuses
 `COM0` and `LPT0` too, which Microsoft's list does not have.

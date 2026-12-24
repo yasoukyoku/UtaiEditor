@@ -6,6 +6,8 @@ the launch plan that starts the three in this order. The shell is utai-ui.exe wi
 Tauri), or electron/ with utai-ui.exe in it, the folder that electron_package.py makes (shell B). This folder of the web
 engine is hard-linked when OUT is on its volume and copied otherwise; the programs and the pages are copied. Everything
 under OUT/app/<version> is replaced, the rest of OUT (logs and the user data of the web engine among it) is kept.
+OUT/app/current.json names this version to the guardian (ADR-0018 item 15a). It is written last, so there is none while
+the folder is not whole.
 Hard-linked files share one access list with the unpacked runtime and with every other root linked to it, so to see the
 guardian give shell A's runtime access, use another volume.
 
@@ -68,6 +70,8 @@ def assemble(out, programs, shell, runtime, ui):
     out.mkdir(parents=True, exist_ok=True)
     # First, because it fails while the guardian of this root still runs; nothing has been removed then.
     shutil.copy2(programs / GUARDIAN, out / GUARDIAN)
+    current = folder.with_name('current.json')
+    current.unlink(missing_ok=True)
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
@@ -77,6 +81,9 @@ def assemble(out, programs, shell, runtime, ui):
     shutil.copytree(runtime, folder / engine, copy_function=link_or_copy)
     plan = json.dumps(launch_plan(f'app/{version}', shell), indent=2) + '\n'
     (folder / 'plan.json').write_text(plan, encoding='utf-8', newline='\n')
+    partial = current.with_name(f'{current.name}.utai-partial')
+    partial.write_text(json.dumps({'version': version}) + '\n', encoding='utf-8', newline='\n')
+    partial.replace(current)
     return folder
 
 
