@@ -42,9 +42,9 @@ export function logStep(event: EventName, fields: object, next: Step | null): vo
 }
 
 /**
- * Ends the process. `lines` writes what is still to be said; the link to core is closed behind it and writes its counts.
- * Code 0 is the end that the user wanted, and the guardian hears a goodbye. The process ends once what the guardian was
- * told has left, within a second.
+ * Ends the process. `lines` writes what is still to be said; behind it the relay of the clock stops, and the link to core
+ * is closed and writes its counts. Code 0 is the end that the user wanted, and the guardian hears a goodbye. The process
+ * ends once what the guardian was told has left, within a second.
  */
 export function end(code: number, lines: () => void): void {
   if (ending) return;
@@ -75,7 +75,7 @@ export function later(f: () => void): void {
   });
 }
 
-/** What `end` does to the link to core. */
+/** What `end` does to the link to core and to the relay of the clock. */
 export function atEnd(close: () => void): void {
   closeLink = close;
 }

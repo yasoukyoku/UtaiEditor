@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![deny(clippy::undocumented_unsafe_blocks)]
-//! A Node-API module with which the main process of shell B opens the pipes of core and of the guardian.
+//! A Node-API module with which the main process of shell B opens the pipes of core, of the guardian and of audio's
+//! clock.
 //!
 //! Why a module of our own: Node's `net.connect` opens a named pipe with `CreateFileW` and `FILE_FLAG_OVERLAPPED`
 //! only. A server may then impersonate the client at the default level, and nothing looks at who created the pipe,
@@ -20,9 +21,9 @@
 //! missing, registration exports nothing.
 //!
 //! The exports return strings:
-//! - `connect(runId, pipe)`: one attempt to open a pipe of the run, that of `"core"` or that of the `"guardian"`, as JSON:
-//!   `{"fd": <descriptor>, "serverPid": <pid>}`, or `{"error": <error object>}` with utai-ipc's error object (`code`,
-//!   `params`, `englishDetail`). No other pipe has a name here.
+//! - `connect(runId, pipe)`: one attempt to open a pipe of the run, that of `"core"`, that of the `"guardian"` or that of
+//!   the `"audio-clock"`, as JSON: `{"fd": <descriptor>, "serverPid": <pid>}`, or `{"error": <error object>}` with
+//!   utai-ipc's error object (`code`, `params`, `englishDetail`). No other pipe has a name here.
 //! - `processStartTime()`: this process's creation time, a FILETIME as a decimal string, or `"0"` when it cannot be
 //!   read.
 //!
@@ -55,6 +56,8 @@ use windows_sys::Win32::{
 const SHELL: &str = "shell";
 const CORE: &str = "core";
 const GUARDIAN: &str = "guardian";
+const AUDIO: &str = "audio";
+const AUDIO_CLOCK: &str = "audio-clock";
 
 /// `napi_env`, `napi_value` and `napi_callback_info` of node_api.h: opaque pointers.
 type Env = *mut c_void;
@@ -312,17 +315,21 @@ fn connect_result(
     }
 }
 
-/// The process that serves the pipe of this name, for the two pipes of which a shell is a client.
+/// The process that serves the pipe of this name, for the three pipes of which a shell is a client.
 fn served_by(pipe: Option<&str>) -> Result<(&'static str, PipeSuffix), ErrorObject> {
     match pipe {
         Some(CORE) => Ok((CORE, PipeSuffix::Core)),
         Some(GUARDIAN) => Ok((GUARDIAN, PipeSuffix::Guardian)),
-        _ => Err(malformed(SHELL, "the pipe must be core or guardian")),
+        Some(AUDIO_CLOCK) => Ok((AUDIO, PipeSuffix::AudioClock)),
+        _ => Err(malformed(
+            SHELL,
+            "the pipe must be core, guardian or audio-clock",
+        )),
     }
 }
 
 /// Parses the run id and opens the pipe once, with utai-ipc's checks. The deadline is now: a busy pipe gives
-/// `IPC_TIMEOUT` at once, and the pauses of the shell's two links do the waiting.
+/// `IPC_TIMEOUT` at once, and the pauses of the shell do the waiting.
 fn open(
     run: Option<&str>,
     peer: &'static str,

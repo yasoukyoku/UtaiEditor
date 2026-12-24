@@ -61,7 +61,7 @@ export class ClockProbe {
     this.#shell = shell;
     this.#tauri = tauri;
     this.#clock = new Source(shell.bridge.clock);
-    utaiShell?.clock?.((record) => {
+    utaiShell?.clock((record) => {
       this.#clock.message(record);
       if (isRecordMessage(record)) for (const tally of this.#tallies) tally.take(new DataView(record));
     });

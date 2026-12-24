@@ -41,7 +41,7 @@ function findShell(clock: ClockRecordReader): { port: ShellPort; sharedClock: We
     utaiShell?: UtaiShell;
   };
   if (utaiShell !== undefined) {
-    utaiShell.clock?.((record) => clock.accept(record));
+    utaiShell.clock((record) => clock.accept(record));
     return { port: electronPort(utaiShell), sharedClock: null };
   }
   if (chrome?.webview === undefined) return null;

@@ -4,6 +4,7 @@ import { ipcMain } from "electron";
 import { randomUUID } from "node:crypto";
 import { APPLICATION_ERROR } from "../../../../ui/src/generated/protocol/constants.ts";
 import type { QpcClock } from "../plain/clock.ts";
+import { ClockRelay } from "../plain/clockRelay.ts";
 import { CoreRelay } from "../plain/coreRelay.ts";
 import type { Reply } from "../plain/endpoint.ts";
 import { rpcError } from "../plain/envelope.ts";
@@ -12,7 +13,7 @@ import type { Effect } from "../plain/hop.ts";
 import { Link } from "../plain/link.ts";
 import { english } from "../plain/log.ts";
 import { windowRefusal } from "../plain/pins.ts";
-import type { PipeOpen } from "../plain/pipeOpen.ts";
+import type { Pipe, PipeOpen } from "../plain/pipeOpen.ts";
 import { config } from "../plain/settings.ts";
 import type { Own } from "../plain/settings.ts";
 import { atEnd, end, ended, later, log, panic } from "./ending.ts";
@@ -20,12 +21,12 @@ import { CHANNEL, Windows } from "./windows.ts";
 
 export interface Messages {
   readonly windows: Windows;
-  /** Connects to core, if the guardian has told the shell how. */
+  /** Connects to core and to audio's clock, if the guardian has told the shell how. */
   startLink(): void;
 }
 
-/** `openCore` makes one attempt to open the core pipe of a run. */
-export function connect(own: Own, clock: QpcClock, openCore: (run: string) => PipeOpen): Messages {
+/** `openPipe` makes one attempt to open this pipe of a run. */
+export function connect(own: Own, clock: QpcClock, openPipe: (run: string, pipe: Pipe) => PipeOpen): Messages {
   const core = config(process.env, own);
   if (core.kind === "off") log("core.disabled", { reason: core.reason, given: core.given });
   const relay = new CoreRelay(core.kind === "off" ? core.reason : null);
@@ -34,14 +35,21 @@ export function connect(own: Own, clock: QpcClock, openCore: (run: string) => Pi
     core.kind === "off"
       ? null
       : new Link(
-          () => openCore(core.run),
+          () => openPipe(core.run, "core"),
           core.hello,
           core.run,
           clock,
           (event) => act(hop.onLink(performance.now(), event)),
           (stats) => log("link.stats", stats),
         );
-  atEnd(() => link?.stop());
+  const records =
+    core.kind === "off"
+      ? null
+      : new ClockRelay(() => openPipe(core.run, "audio-clock"), (record) => windows.sendRecord(record), log);
+  atEnd(() => {
+    records?.stop();
+    link?.stop();
+  });
 
   const windows = new Windows(hop, act, () => {
     end(0, () => {
@@ -91,5 +99,9 @@ export function connect(own: Own, clock: QpcClock, openCore: (run: string) => Pi
       panic(thrown);
     }
   });
-  return { windows, startLink: () => link?.start() };
+  const startLink = () => {
+    link?.start();
+    records?.start();
+  };
+  return { windows, startLink };
 }

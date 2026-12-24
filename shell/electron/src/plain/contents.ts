@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What the contents of a window get before their first page loads, and how a text reaches their page. It works on the
-// parts of a WebContents that it names, so the tests need no web engine; src/main/windows.ts passes Electron's own.
-import type { Channel } from "./channel.ts";
+// What the contents of a window get before their first page loads, and how a text or a clock record reaches their page.
+// It works on the parts of a WebContents that it names, so the tests need no web engine; src/main/windows.ts passes
+// Electron's own.
+import type { Channel, ClockChannel } from "./channel.ts";
 import { mayShow } from "./files.ts";
 import { english } from "./log.ts";
 import type { EventName } from "./log.ts";
 
 const CHANNEL: Channel = "utai";
+const CLOCK_CHANNEL: ClockChannel = "utai-clock";
 
 type Log = (event: EventName, fields: object) => void;
 
@@ -89,5 +91,34 @@ export function postText(
     contents.send(CHANNEL, page, text);
   } catch (error) {
     log("page.notReached", { view: label, error: english(error) });
+  }
+}
+
+/** A window as the clock records find it. */
+export interface ClockView {
+  readonly window: {
+    readonly webContents: {
+      isDestroyed(): boolean;
+      isCrashed(): boolean;
+      send(channel: ClockChannel, record: ArrayBuffer): void;
+    };
+  };
+  /** Whether the last record could not be sent. */
+  clockFails: boolean;
+}
+
+/**
+ * Hands a clock record to a window, unless its contents or its renderer are gone; the next page gets the next one. They
+ * come a hundred times a second, so a window that they do not reach has one line in the log until one has reached it.
+ */
+export function sendRecord(view: ClockView, label: string, record: ArrayBuffer, log: Log): void {
+  try {
+    const contents = view.window.webContents;
+    if (contents.isDestroyed() || contents.isCrashed()) return;
+    contents.send(CLOCK_CHANNEL, record);
+    view.clockFails = false;
+  } catch (error) {
+    if (!view.clockFails) log("page.notReached", { view: label, error: english(error) });
+    view.clockFails = true;
   }
 }

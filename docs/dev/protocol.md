@@ -761,9 +761,8 @@ The generated snapshot codec remains the binary layout and checksum authority.
 The TypeScript reader is `ui/src/bridge/clockReader.ts`. In shell A it reads a shared
 buffer once per animation frame, into which the shell copies each record under a
 number of its own. `webView2Clock.ts` takes the buffer from the shell, holds one at
-most, and releases it when another comes and when the page goes away. Shell B does not
-hand the record over yet; the page would take the records as binary messages, through
-`utaiShell.clock`. Within an epoch it
+most, and releases it when another comes and when the page goes away. In shell B it
+takes the records as binary messages, through `utaiShell.clock`. Within an epoch it
 never goes back to a record from before the last good one, whichever way it comes. So
 a writer whose numbers do not go on from the last one needs another epoch: with the
 same epoch its records are refused until their numbers reach that last one. The counts

@@ -39,6 +39,10 @@ const EVENTS = {
   "page.answerDropped": ["info", "The page that asked is gone; its answer was dropped."],
   "page.notReached": ["warn", "A message could not be handed to a page."],
   "guardian.notSent": ["warn", "A message for the guardian could not be sent."],
+  "clock.connected": ["info", "The first clock record of audio came."],
+  // Not a warning: audio does not serve this pipe yet.
+  "clock.unreachable": ["info", "No clock record comes from audio."],
+  "clock.lost": ["warn", "The connection to audio's clock ended."],
   "core.disabled": ["warn", "The shell runs without a link to core."],
   "core.connected": ["info", "The link to core is up."],
   "core.unreachable": ["warn", "An attempt to connect to core failed."],

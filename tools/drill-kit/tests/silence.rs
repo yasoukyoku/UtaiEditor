@@ -270,6 +270,25 @@ fn line(number: usize, role: &str, event: &str, window: &str) -> Line {
 }
 
 #[test]
+fn only_a_window_that_the_engine_calls_muted_may_play_the_tone() {
+    let opened = |muted: serde_json::Value| {
+        let mut line = line(1, "shell", "window.opened", "main");
+        line.value["f"] = json!({"window":"main","kind":"main","engine":1,"muted":muted});
+        silence::opened_muted(&line)
+    };
+    assert!(opened(json!(true)));
+    for no in [json!(false), json!(null), json!("true")] {
+        assert!(!opened(no));
+    }
+    assert!(!silence::opened_muted(&line(
+        1,
+        "shell",
+        "window.opened",
+        "main"
+    )));
+}
+
+#[test]
 fn only_the_reports_of_main_after_the_press_are_the_case_s_own() {
     let report = "shell.uiAudioEmitted";
     let lines = [

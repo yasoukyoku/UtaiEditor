@@ -38,7 +38,7 @@ function begin(): void {
   void app.whenReady().then(async () => {
     logStep("shell.engineMade", {}, "window");
     // First, also without a link to core: the module is read with the engine, so it can only be checked once the engine
-    // is ready. The windows and the two links are made only after the check, so that nothing uses the module before it,
+    // is ready. The windows and the links are made only after the check, so that nothing uses the module before it,
     // and before the pages are looked for, so that a refused module opens no window.
     const loaded = await native.load();
     if (ended()) return;
@@ -62,7 +62,7 @@ async function openWindows(pipe: PipeModule): Promise<void> {
   if (lost) return refuse(lost);
   // Before the first window opens, so that every page has its accessibility tree from the first query.
   engine.startAccessibility(START_MODE);
-  const { windows, startLink } = connect(own, clock, (run) => pipeOpen(pipe.connect(run, "core"), makeSocket));
+  const { windows, startLink } = connect(own, clock, (run, name) => pipeOpen(pipe.connect(run, name), makeSocket));
   await open({
     find: () => engine.open(MAIN_ADDRESS),
     ended,
