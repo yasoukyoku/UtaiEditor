@@ -399,6 +399,10 @@ fn failure(id: Id, error: ErrorObject) -> Envelope {
 }
 
 fn serve(label: &str, page: &str, id: Id, message: &Envelope) {
+    #[cfg(feature = "diag")]
+    if let Some(result) = clock::diag::serve(label, page, &id, message) {
+        return answer(label, page, &result.unwrap_or_else(|e| failure(id, e)));
+    }
     if let Ok(params) = envelope::typed_params::<ShellOpenWindowMethod>(message, PAGE) {
         let (label, page) = (label.to_string(), page.to_string());
         views::later(move || {

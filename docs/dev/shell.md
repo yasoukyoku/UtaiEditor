@@ -21,6 +21,7 @@ document state. It is a client of core's pipe (see "Core" below) and of the guar
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
 | `link.rs` | The connection to core, on a thread of its own: connects, says hello, checks the peer, hands core's messages to the main thread and connects again after a loss |
 | `clock.rs` | Takes audio's clock records on a thread of its own and copies them into the buffer that the pages read; makes that buffer and gives it to each page |
+| `clock/diag.rs` | Serves the two diagnostic methods of the clock test page |
 | `guardian.rs` | The connection to the guardian: heartbeats from the main thread, what the shell reports about itself, and its last words |
 | `start.rs` | Knows which step of the start is open, and logs the end of each |
 | `log.rs` | Writes the shell's log file; describes every event and keeps the system's error texts out of it |
@@ -45,7 +46,7 @@ The guardian starts the program from `app/<version>/`, next to `webview2/` (the 
   guardian must answer there; otherwise the shell exits with `1`. Without it, in a run by hand, the shell has no guardian.
 - `UTAI_LOG_DIR` is the folder of the log files, an absolute path.
 - `UTAI_INSTANCE` names the shell in its hello and its log file (`shell` if it is not set). `UTAI_DIAG=1` passes the
-  diagnostic methods on, in a build with the `diag` feature only.
+  diagnostic methods of core on and serves those of the shell, in a build with the `diag` feature only.
 - `UTAI_CRASH_SOCKET` names the guardian's dump server ([crash-capture.md](crash-capture.md)). The shell runs without it.
 
 After it has checked these, the shell sets `WEBVIEW2_USER_DATA_FOLDER` and `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in its
@@ -240,6 +241,17 @@ message. It does nothing else for the clock.
 - The audio process does not serve the pipe yet, so a start has one `clock.unreachable` and nothing more.
 - With the diagnostic methods the buffer has room for a second record, which the writer of a test keeps itself.
 
+Two diagnostic methods compare this way of the records with others. `clock/diag.rs` is built with the `diag` feature only.
+
+- `diag.clockMapping` gives the process that serves the pipe a handle to the memory of the buffer, for reading and
+  writing. The answer has the `handle` as a decimal number, which counts in that process only, and its process id as
+  `writerPid`. The shell does not tell the process; the tester does, and the process closes the handle. As long as no
+  connection brings records the error is `IPC_PEER_GONE`; a call of Windows that fails is `IPC_CONNECTION_FAILED` with
+  its number.
+- `diag.clockChannel` takes the name of a Tauri channel that the page has made. A thread `clock-channel` for each such
+  request sends the newest record at once, on each change and after 50 ms without one, always through the main thread
+  and never two at a time, until the page ends. While no connection brings records it sends nothing.
+
 | Event | When |
 | --- | --- |
 | `clock.connected` | The first good record of a connection came: the attempts since the last one that brought a record, and as `serverPid` the process id of the pipe's server |
@@ -325,7 +337,8 @@ page is loaded again.
 | `write-byte` | Writes into the shared buffer the byte that is there already. The buffer is read-only for the page, so this should end the renderer; `written` means that it was not |
 | `reload` | Loads the page again |
 
-No shell has the two methods of `map` and `channel`, so both answers are `IPC_METHOD_NOT_FOUND`.
+Only shell A with the diagnostic methods serves those of `map` and `channel`; everywhere else both answers are
+`IPC_METHOD_NOT_FOUND`.
 
 The readings `clock-*` are those of the window's own reader, `mapped-*` those of the writer's record in the buffer, and
 `channel-*` those of the channel. Each has `records`, `last` (sequence and epoch), `steps-back`, the counts of the reader

@@ -94,6 +94,9 @@ fn with_shell<T>(f: impl FnOnce(&mut Shell) -> T) -> Option<T> {
 pub fn with_view<T>(label: &str, f: impl FnOnce(&mut View) -> T) -> Option<T> {
     with_shell(|shell| shell.views.get_mut(label).map(f)).flatten()
 }
+pub fn window(label: &str) -> Option<WebviewWindow> {
+    with_shell(|shell| shell.app.get_webview_window(label)).flatten()
+}
 
 /// Runs `f` on the main thread after the current event handler has returned, in the order of the calls.
 pub fn later(f: impl FnOnce() + 'static) {
@@ -384,7 +387,7 @@ pub fn page_loaded(label: &str, result: Result<(), String>) {
         }
         log::event("page.notLoaded", json!({"view": label, "error": error}));
     }
-    let Some(window) = with_shell(|shell| shell.app.get_webview_window(label)).flatten() else {
+    let Some(window) = window(label) else {
         return;
     };
     if ends_the_start {
@@ -547,7 +550,7 @@ fn recreate() -> Result<(), Refusal> {
 
 /// Closes a window whose page has called window.close(); the engine itself only takes the page away.
 pub fn close(label: &str) {
-    let window = with_shell(|shell| shell.app.get_webview_window(label)).flatten();
+    let window = window(label);
     if let Some(Err(error)) = window.map(|window| window.close()) {
         log::event("window.notClosed", json!({"error": log::english(&error)}));
     }

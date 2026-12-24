@@ -8,9 +8,7 @@ import type { ShellWindow } from "../../src/bridge/connectShell.ts";
 import type { UtaiShell } from "../../src/bridge/electronPort.ts";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
 import { RECORD_BYTES } from "../../src/generated/protocol/clock.ts";
-import { METHOD_TYPES } from "../../src/generated/protocol/methods.ts";
-import type { RequestMethod } from "../../src/generated/protocol/methods.ts";
-import type { JsonValue } from "../../src/generated/protocol/types.ts";
+import { DIAG_CLOCK_CHANNEL, DIAG_CLOCK_MAPPING } from "../../src/generated/protocol/methods.ts";
 import { playheadFrame } from "../../src/playhead/playhead.ts";
 import { Source } from "./source.ts";
 import type { Reading } from "./source.ts";
@@ -19,12 +17,6 @@ import { pause, readForAWhile, Tally } from "./tally.ts";
 /** Where the writer's own record begins in the shared buffer; the copy of the shell is before it. */
 const MAPPED_OFFSET = RECORD_BYTES;
 const STRESS_MS = 30_000;
-
-// The contract does not name these two methods, so this page adds them to the table that its requests are checked with.
-Object.assign(METHOD_TYPES, {
-  "diag.clockMapping": ["jsonMap", "jsonMap"],
-  "diag.clockChannel": ["jsonMap", "jsonMap"],
-});
 
 /** What Tauri gives a page. A channel calls back with each message, and once without one when it ends. */
 interface TauriInternals {
@@ -100,7 +92,7 @@ export class ClockProbe {
 
   readonly buttons: readonly Button[] = [
     ["open-window", "Open a window", () => this.#openWindow()],
-    ["map", "Let the writer map the buffer", () => this.#ask("diag.clockMapping", {})],
+    ["map", "Let the writer map the buffer", () => this.#map()],
     ["channel", "Open a channel", () => this.#openChannel()],
     ["stress-copy", "Stress the copy", () => this.#stressCopy()],
     ["stress-mapped", "Stress the mapped record", () => this.#stressMapped()],
@@ -163,8 +155,8 @@ export class ClockProbe {
     return buffer;
   }
 
-  async #ask(method: string, params: Record<string, JsonValue>): Promise<string> {
-    return JSON.stringify(await this.#shell.bridge.request(method as RequestMethod, params as never));
+  async #map(): Promise<string> {
+    return JSON.stringify(await this.#shell.bridge.request(DIAG_CLOCK_MAPPING, {}));
   }
 
   async #openWindow(): Promise<string> {
@@ -172,14 +164,15 @@ export class ClockProbe {
     return (await windows.open({ kind: "clock", params: { from: windowId } })).windowId;
   }
 
-  #openChannel(): Promise<string> {
+  async #openChannel(): Promise<string> {
     // Outside Tauri there is nothing to call back; the shell refuses the request anyway.
     const id = this.#tauri?.transformCallback(({ message }) => {
       if (message === undefined) return;
       this.#channel.message(message);
       if (message instanceof ArrayBuffer) this.#channelReader.accept(message);
     });
-    return this.#ask("diag.clockChannel", { channel: `__CHANNEL__:${id ?? 0}` });
+    const channel = `__CHANNEL__:${id ?? 0}`;
+    return JSON.stringify(await this.#shell.bridge.request(DIAG_CLOCK_CHANNEL, { channel }));
   }
 
   /** The shell gives a copy a number of its own, and the pattern has its number in the epoch too. */

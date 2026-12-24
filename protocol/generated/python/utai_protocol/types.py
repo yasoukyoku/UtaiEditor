@@ -183,6 +183,13 @@ Fault = Literal['accessViolation', 'fastFail']
 TestChildMode = Literal['accessViolation', 'fastFail', 'abort', 'heapCorruption', 'stackOverflow', 'purecall', 'cppException', 'missingDll', 'busyLoop', 'holdLock', 'longNativeCall', 'floodStdout', 'spawnGrandchild', 'clockWriter']
 class DiagInject(TypedDict):
     fault: Fault
+# Candidate: Settled by the measurement of the clock paths.
+class ClockMapping(TypedDict):
+    handle: str
+    writerPid: int
+# Candidate: Settled by the measurement of the clock paths.
+class DiagClockChannel(TypedDict):
+    channel: str
 class Armed(TypedDict):
     armed: bool
 StopReason = Literal['reportWindowStop']

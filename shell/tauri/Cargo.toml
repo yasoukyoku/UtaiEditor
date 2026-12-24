@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 # Accepts the diagnostic methods of the contract; never in a release.
-diag = []
+diag = ["windows/Win32_System_Memory"]
 
 [dependencies]
 serde_json.workspace = true
@@ -48,5 +48,5 @@ tauri-build = { version = "=2.8.0", default-features = false }
 [dev-dependencies]
 minidumper.workspace = true
 utai-crash-format = { path = "../../crates/utai-crash-format" }
-# Only for the test support of utai-crash.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+# For the test support of utai-crash, and for a section to test the diagnostic methods with.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }

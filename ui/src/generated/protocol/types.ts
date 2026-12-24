@@ -215,6 +215,15 @@ export type TestChildMode = "accessViolation" | "fastFail" | "abort" | "heapCorr
 export interface DiagInject {
   fault: Fault;
 }
+// Candidate: Settled by the measurement of the clock paths.
+export interface ClockMapping {
+  handle: string;
+  writerPid: number;
+}
+// Candidate: Settled by the measurement of the clock paths.
+export interface DiagClockChannel {
+  channel: string;
+}
 export interface Armed {
   armed: boolean;
 }

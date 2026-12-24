@@ -34,6 +34,10 @@ DIAG_JOB_MEMBERS = "diag.jobMembers"
 DIAG_KILL = "diag.kill"
 # Candidate: Settled by process supervision and restart measurements.
 DIAG_INJECT = "diag.inject"
+# Candidate: Shell A only. Settled by the measurement of the clock paths.
+DIAG_CLOCK_MAPPING = "diag.clockMapping"
+# Candidate: Shell A only. Settled by the measurement of the clock paths.
+DIAG_CLOCK_CHANNEL = "diag.clockChannel"
 # Candidate: Settled by the audio engine prototype and recovery measurements.
 TRANSPORT_STOP_ALL = "transport.stopAll"
 # Candidate: Settled by the two shell prototypes and window isolation measurements.
@@ -154,6 +158,8 @@ JOB_PROCESSES: (T.Empty, T.JobProcesses),
 DIAG_JOB_MEMBERS: (T.Empty, T.JobMembers),
 DIAG_KILL: (T.DiagKill, T.Killed),
 DIAG_INJECT: (T.DiagInject, T.Armed),
+DIAG_CLOCK_MAPPING: (T.Empty, T.ClockMapping),
+DIAG_CLOCK_CHANNEL: (T.DiagClockChannel, T.Empty),
 TRANSPORT_STOP_ALL: (T.StopAll, T.Stopped),
 CLOCK_DESCRIBE: (T.Empty, T.ClockDescription),
 DOC_GET_SNAPSHOT: (T.Empty, T.DocSnapshot),
