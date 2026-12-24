@@ -42,28 +42,33 @@ export const START: LyricView = { attempt: 1, ...NEW_ATTEMPT, lastKey: null, fai
 export const asJson = (view: LyricView): string =>
   JSON.stringify(view).replace(/[^ -~]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
+type Bridge = Pick<ShellBridge, "request" | "onNotification">;
+
 export class LyricEntry {
-  readonly #bridge: Pick<ShellBridge, "request">;
+  readonly #bridge: Bridge;
   readonly #commits: (event: KeyboardEvent) => boolean;
   readonly #show: (view: LyricView) => void;
   /** The page's own track, whose name the commits set; core starts with a document without tracks. */
-  readonly #track: Promise<string>;
+  #track: Promise<string>;
+  /** Ends the page's interest in the document. */
+  readonly close: () => void;
   #view = START;
 
   /** `commits` decides on the browser's own event whether a key down in the field commits the lyric. */
   constructor(
-    bridge: Pick<ShellBridge, "request">,
+    bridge: Bridge,
     commits: (event: KeyboardEvent) => boolean,
     show: (view: LyricView) => void,
   ) {
     this.#bridge = bridge;
     this.#commits = commits;
     this.#show = show;
-    const targetId = crypto.randomUUID();
-    this.#track = this.#apply(0, { op: "track.add", targetId, fields: { name: "Lyric", kind: "vocal" } }).then(
-      () => targetId,
-    );
-    this.#track.catch(this.#failed);
+    // The track goes with its document: the tool that starts the application puts another one in its place. Listening
+    // comes first, so that no change after the track was added is missed.
+    this.close = bridge.onNotification("doc.changed", ({ refetch }) => {
+      if (refetch === true) this.#track = this.#addTrack();
+    });
+    this.#track = this.#addTrack();
   }
 
   /** `field` is the lyric field if it has the focus. */
@@ -95,6 +100,14 @@ export class LyricEntry {
 
   textChanged(text: string): void {
     this.#change({ text });
+  }
+
+  #addTrack(): Promise<string> {
+    const targetId = crypto.randomUUID();
+    const command = { op: "track.add", targetId, fields: { name: "Lyric", kind: "vocal" } };
+    const track = this.#apply(0, command).then(() => targetId);
+    track.catch(this.#failed);
+    return track;
   }
 
   #commit(text: string): void {

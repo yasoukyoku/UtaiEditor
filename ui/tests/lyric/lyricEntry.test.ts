@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
-import type { DocApply } from "../../src/generated/protocol/types.ts";
+import type { DocApply, DocChanged } from "../../src/generated/protocol/types.ts";
 import { commitsLyric } from "../../src/lyric/commitsLyric.ts";
 import { asJson, LyricEntry, START } from "../../test-pages/lyric/lyricEntry.ts";
 import type { LyricView } from "../../test-pages/lyric/lyricEntry.ts";
@@ -23,9 +23,17 @@ function page(commits: (event: KeyboardEvent) => boolean, answer: (request: DocA
     sent.push(params);
     return answer(params);
   };
-  const entry = new LyricEntry({ request } as unknown as Pick<ShellBridge, "request">, commits, (next) => (view = next));
+  const listeners = new Set<(params: DocChanged) => void>();
+  const onNotification = (name: string, listener: (params: DocChanged) => void) => {
+    assert.equal(name, "doc.changed");
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const bridge = { request, onNotification } as unknown as Pick<ShellBridge, "request" | "onNotification">;
+  const entry = new LyricEntry(bridge, commits, (next) => (view = next));
   return {
     entry,
+    changed: (params: DocChanged) => listeners.forEach((listener) => listener(params)),
     field,
     sent,
     view: () => view,
@@ -99,6 +107,26 @@ test("the Enter after the composition commits once, under the number of its atte
       command: { op: "track.set", targetId: track.command.targetId, fields: { name } },
     })),
   );
+});
+
+test("the page adds its track again when another document takes the place of the first", async () => {
+  const lyric = page(commitsLyric, accepted);
+  // A change within the document leaves the track alone.
+  lyric.changed({ revision: 1 });
+  lyric.changed({ revision: 2, refetch: true });
+  lyric.compose("kanji");
+  lyric.press(ENTER);
+  await settled();
+  lyric.entry.close();
+  lyric.changed({ revision: 3, refetch: true });
+  const [first, second, commit, ...more] = lyric.sent;
+  assert.deepEqual([first, second].map((sent) => sent?.command.op), ["track.add", "track.add"]);
+  assert.notEqual(second?.command.targetId, first?.command.targetId);
+  assert.deepEqual(commit, {
+    clientSeq: 101,
+    command: { op: "track.set", targetId: second?.command.targetId, fields: { name: "1:kanji" } },
+  });
+  assert.deepEqual(more, []);
 });
 
 test("the view for a program is ASCII and holds the text all the same", () => {

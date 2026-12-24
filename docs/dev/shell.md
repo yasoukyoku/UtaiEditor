@@ -298,7 +298,8 @@ page is English. `WORK/log-page` gives the log test page
 `WORK/lyric-page` gives the lyric test page (`ui/test-pages/lyric`), one field for lyrics typed with an input method. It
 counts the compositions, the commits and the keys that the input method took. Enter commits the text as the name of a
 track that the page makes, so core's line `core.docCommitted` shows each commit: `clientSeq` is the number of the attempt
-x 100 + the number of the commit in it, from 1. Escape empties the field and starts the next attempt. A button takes the
+x 100 + the number of the commit in it, from 1. When another document takes the place of the first (`doc.changed` with
+`refetch`), the page adds its track again. Escape empties the field and starts the next attempt. A button takes the
 focus out of the field; keys count there too. The output `view` holds all readings and the text of the field as JSON, for
 `shell-screen` ([drill-kit.md](drill-kit.md#checks-on-the-shown-desktop)). The page is English too. Then start everything with
 `ROOT/UtaiEditor.exe`; the logs go to `ROOT/logs/`. Closing the main window

@@ -47,6 +47,7 @@ export function LyricPage({
       document.removeEventListener("compositionstart", started);
       document.removeEventListener("compositionend", ended);
       document.removeEventListener("input", input);
+      entry.close();
     };
   }, [bridge, commits]);
 
