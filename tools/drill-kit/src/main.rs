@@ -5,14 +5,14 @@ use std::{
 };
 use utai_drill_kit::application::{self, Mode, Options, RealPage};
 use utai_drill_kit::{
-    Error, processes, recorder,
+    Error, clock, processes, recorder,
     shell_layout::{self, ShellKind},
     sound,
 };
 
 const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
-const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence --app-root ROOT [--shell tauri|electron]";
-const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close, stacked-reload or silence";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence|clock-stress|clock --app-root ROOT [--shell tauri|electron]; clock also takes --minutes 2..60 and, for shell tauri, --channel or --no-diag";
+const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close, stacked-reload, silence, clock-stress or clock";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
     use std::{collections::BTreeMap, fs, io::Write};
@@ -173,34 +173,52 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
     let mut root = None;
     let mut case = None;
     let mut kind = None;
-    for pair in arguments.chunks(2) {
-        if pair.len() != 2 {
-            return Err(ENGINE_USAGE.into());
-        }
-        match pair[0].as_str() {
-            "--app-root" if root.is_none() => root = Some(PathBuf::from(&pair[1])),
-            "--shell" if kind.is_none() => {
-                kind = Some(ShellKind::parse(&pair[1]).ok_or(ENGINE_USAGE)?)
+    let mut minutes = None;
+    let (mut channel, mut no_diag) = (false, false);
+    let mut rest = arguments.iter();
+    while let Some(name) = rest.next() {
+        match name.as_str() {
+            "--channel" if !channel => channel = true,
+            "--no-diag" if !no_diag => no_diag = true,
+            name => {
+                let value = rest.next().ok_or(ENGINE_USAGE)?;
+                match name {
+                    "--app-root" if root.is_none() => root = Some(PathBuf::from(value)),
+                    "--shell" if kind.is_none() => {
+                        kind = Some(ShellKind::parse(value).ok_or(ENGINE_USAGE)?)
+                    }
+                    "--case" if case.is_none() => case = Some(value.as_str()),
+                    "--minutes" if minutes.is_none() => {
+                        let value = value.parse().ok().filter(|value| (2..=60).contains(value));
+                        minutes = Some(value.ok_or(ENGINE_USAGE)?);
+                    }
+                    _ => return Err(ENGINE_USAGE.into()),
+                }
             }
-            "--case" if case.is_none() => case = Some(pair[1].as_str()),
-            _ => return Err(ENGINE_USAGE.into()),
         }
     }
     // The case is known before the layout is read, so that a wrong case is refused the same way in every root.
     let case = match case {
         Some(
             case @ ("browser" | "renderer" | "renderer-crash" | "held-reload" | "held-close"
-            | "stacked-reload" | "silence"),
+            | "stacked-reload" | "silence" | "clock-stress" | "clock"),
         ) => case,
         _ => return Err(ENGINE_CASES.into()),
     };
+    let without_methods = kind == Some(ShellKind::Electron) || no_diag;
+    if (case != "clock" && (minutes.is_some() || channel || no_diag))
+        || (channel && without_methods)
+        || (no_diag && kind == Some(ShellKind::Electron))
+    {
+        return Err(ENGINE_USAGE.into());
+    }
     let root = root.ok_or("arguments: engine requires --app-root ROOT")?;
     let layout = shell_layout::read(
         &root,
         env!("CARGO_PKG_VERSION"),
         kind.unwrap_or(ShellKind::Tauri),
     )?;
-    let stand_in = || -> Result<PathBuf, String> {
+    let beside = |name: &str| -> Result<PathBuf, String> {
         let executable = std::env::current_exe().map_err(|error| {
             format!(
                 "GetModuleFileNameW OS {}",
@@ -210,14 +228,25 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
         Ok(executable
             .parent()
             .ok_or("program folder missing")?
-            .join("stand-in-core.exe"))
+            .join(name))
     };
+    let stand_in = || beside("stand-in-core.exe");
+    let writer = || beside("test-child.exe");
     let outcome = match case {
         "browser" => utai_drill_kit::engine::run_browser(&root, &layout),
         "renderer" => utai_drill_kit::engine::run_renderer(&root, &layout),
         "renderer-crash" => utai_drill_kit::crash::run(&root, &layout),
         "stacked-reload" => utai_drill_kit::stacked::run(&root, &stand_in()?, &layout),
         "silence" => utai_drill_kit::silence::run(&root, &layout),
+        "clock-stress" => clock::run_stress(&root, &writer()?, &layout),
+        "clock" => {
+            let options = clock::Options {
+                minutes: minutes.unwrap_or(10),
+                channel,
+                no_diag,
+            };
+            clock::run_course(&root, &writer()?, &layout, options)
+        }
         _ => utai_drill_kit::held::run(&root, &stand_in()?, &layout, case == "held-reload"),
     }
     .map_err(|error| error.to_string())?;
@@ -240,14 +269,8 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
             println!("not asked {}", item.as_str().unwrap_or("check"));
         }
     }
-    if let Some(findings) = outcome.result["findings"].as_array() {
-        for finding in findings {
-            println!(
-                "finding {} {}",
-                finding["code"].as_str().unwrap_or("UNKNOWN"),
-                finding["detail"].as_str().unwrap_or("")
-            );
-        }
+    for line in utai_drill_kit::finding_lines(&outcome.result) {
+        println!("{line}");
     }
     Ok(outcome.exit_code)
 }

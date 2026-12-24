@@ -155,8 +155,56 @@ fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_the_cases() {
         assert!(text.contains("stacked-reload"), "{text}");
         assert!(text.contains("renderer-crash"), "{text}");
         assert!(text.contains("silence"), "{text}");
+        assert!(text.contains("clock-stress or clock"), "{text}");
         assert!(!text.contains("app root"), "{text}");
         assert!(!text.contains(&absent_text));
         assert!(!text.contains(&absent_text.replace('\\', "/")));
+    }
+}
+
+#[test]
+fn the_options_of_the_clock_case_are_refused_where_they_mean_nothing() {
+    let absent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli-clock-{}", std::process::id()))
+        .join("absent");
+    let run = |args: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_slice-e2e"));
+        command.arg("engine").args(args.split(' '));
+        command.arg("--app-root").arg(&absent);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(3), "{args}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for args in [
+        "--case clock --minutes 1",
+        "--case clock --minutes 61",
+        "--case clock --minutes ten",
+        "--case clock --minutes 2 --minutes 2",
+        "--case clock --channel --channel",
+        "--case clock --channel --no-diag",
+        "--case clock --shell electron --channel",
+        "--case clock --shell electron --no-diag",
+        "--case clock-stress --minutes 2",
+        "--case clock-stress --channel",
+        "--case silence --no-diag",
+    ] {
+        let text = run(args);
+        assert!(text.contains("arguments: engine --case"), "{args}: {text}");
+    }
+    // These are good, so the next thing that is wrong is the root.
+    for args in [
+        "--case clock",
+        "--case clock --channel --minutes 2",
+        "--no-diag --case clock --minutes 60",
+        "--case clock --shell electron --minutes 2",
+        "--case clock-stress --shell electron",
+    ] {
+        let text = run(args);
+        assert!(!text.contains("arguments:"), "{args}: {text}");
     }
 }

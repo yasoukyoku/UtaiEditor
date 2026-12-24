@@ -218,10 +218,11 @@ handle before proving that the root scan is empty.
    desktop busy or change which desktop a later run regards as its own. This
    does not activate a desktop. Keep the new handle until the run has ended.
    One exception: the `stacked-reload` case places one shell window over
-   another, and window messages do not cross desktops. A short-lived kit thread
+   another and the clock cases place theirs beside each other, and window
+   messages do not cross desktops. A short-lived kit thread
    opens the hidden desktop by name with
    `DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS`, attaches itself with
-   `SetThreadDesktop`, moves and reads the two windows, returns to its own
+   `SetThreadDesktop`, moves and reads the windows, returns to its own
    desktop, closes the opened handle and ends. It activates no window and no
    desktop, and the kit's other threads stay on the caller's desktop. Two
    cases are left open. If the return to its own desktop fails, the thread
@@ -234,7 +235,8 @@ handle before proving that the root scan is empty.
    NUL stdin, duplicates only the three stream handles for inheritance and
    supplies an explicit handle list, Unicode environment and optional desktop
    to `CreateProcessW`. The normal mode uses `CREATE_NO_WINDOW`. It creates no
-   job. The resulting process handle goes through `Process::from_started`.
+   job; only the [writer of the clock cases](#clock-record) is born in one that
+   the kit made. The resulting process handle goes through `Process::from_started`.
    A separate duplicate has only `PROCESS_QUERY_LIMITED_INFORMATION` for
    `K32GetProcessMemoryInfo` and cannot end a process. The inner launcher also
    accepts pipe streams for the future page driver.
@@ -257,7 +259,8 @@ child, a deliberately minimized console and the stacked case's placement: a
 test thread creates two plain windows on a hidden desktop, the covering one
 first, so that it starts below the other; the placement must raise it and lay
 it exactly on the other's rectangle, and the swapped check and a check after
-the windows have ended must not hold. `visible_console_handoff_is_found`
+the windows have ended must not hold. The same test lays the windows apart as
+the clock cases do. `visible_console_handoff_is_found`
 is ignored by default and must be started explicitly by hand: it can open
 a terminal briefly on the visible desktop on Windows 11. It proves that the
 child's pseudo-console window is still found even when a terminal outside the
@@ -693,7 +696,7 @@ windows and a spare one. A window that loses its page with another one is a
 finding of `CRASH_OTHERS`. `losses` keeps the reason and the exit code of each
 loss line, `dumps` the name, size, place, pid, thread and exception code of each
 new dump. The kit never copies a dump. The limit flags of the job are not asked,
-because the kit holds no job handle.
+because the kit holds no handle of the application's job.
 
 This case alone opens a process with rights that can change it: `crash::crash`
 asks for the rights that starting a thread needs, for the renderer that its pid
@@ -748,6 +751,105 @@ The report of the case's own tone is an error line in the shell's log. The case 
 unexpected events; a report before the press or of another window stays a finding. Links and the containment by the job
 are not asked here. The case needs a machine that permits the hidden desktop and real shell windows and does not run in
 CI.
+
+## Clock record
+
+```sh
+slice-e2e engine --case clock-stress --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case clock --app-root ROOT [--shell tauri|electron] [--minutes 2..60] [--channel | --no-diag]
+```
+
+Both cases follow the clock record from its pipe to the pages of a shell. ROOT holds the diagnostic builds of the
+programs, for shell A also of the shell, and in the place of the UI's pages the
+[clock test page](shell.md#the-clock-test-page), `WORK/clock-page` of `run_ui.py`. `test-child.exe` lies beside
+`slice-e2e.exe`, outside ROOT. The audio process has null output and does not serve its clock pipe, so the kit starts
+`test-child clockWriter` ([guardian.md](guardian.md)) in its place, once the application runs. Such a writer ends only
+when somebody ends it. The kit starts it in a job that ends with the kit, however the kit ends (`clock::writer`); no
+other process is in that job. Each writer that can have an epoch gets one of its own, so a record tells who wrote it.
+
+An engine gives a hidden page no frames. The kit reads `visibility` and `visibility-changes` with every look, places the
+windows 100 px apart, so that none covers another one fully, and ends the steps at the first page that is or was hidden.
+
+Two checks go before all others, because nothing else is worth anything where their answer is no: `CLOCK_VISIBLE`, no
+page was hidden at any time, and in the case `clock` `CLOCK_CONTROL`, the control was red. Such a run could not be judged
+and ends with exit 4. `result.json` then has this check alone and everything else under `withheld`, and the kit prints
+what it would have found as `withheld finding`. Where the steps failed before there was an answer, nothing is withheld:
+the check could not be judged, and the failed step is a finding.
+
+### One place, read while it is written
+
+`clock-stress` has one window. The page counts for 30 s at a time (`stress-copy`, `stress-mapped`) against a writer at
+full speed: first one that does it right, then two that do not. For shell B the writer gives at most one notice in a
+millisecond, because each one becomes a message.
+
+| Code | What it says |
+| --- | --- |
+| `CLOCK_COPY` | what the shell gives: no accepted record was wrong (`badChecksum`, `badOther`, `misfits`). Shell A: could not judge under 1,000,000 attempts, under 1 % accepted, under 1,000 different records, or if no attempt met the writer (`badSequence` 0). Shell B: a message whose two numbers differ is a finding too, and under 10,000 different records the case could not judge |
+| `CLOCK_MAPPED` | shell A: the same for the record that the writer itself keeps in the buffer |
+| `CLOCK_CONTROL_MIXED` | the writer `mixed` gives records that do not fit; without one the count says nothing and the case could not judge |
+| `CLOCK_CONTROL_EARLY` | shell A: the writer `early` gives wrong checksums and records that do not fit, in its own record; otherwise the case could not judge |
+| `CLOCK_MAPPING_REFUSED` | shell A, in the place of the two checks of the writer's own record: Windows refused the mapping, to the shell (`IPC_CONNECTION_FAILED`) or to the writer (its number). That answers whether the mapping works, so it is a pass; `notAsked` has the reason |
+
+Every other error to `map` says nothing about the mapping, and the two checks could not be judged. With
+`IPC_METHOD_NOT_FOUND` the shell in ROOT is a build without the diagnostic methods. If only the second mapping, that of
+`early`, does not come about, `CLOCK_MAPPED` keeps its verdict and its control could not be judged.
+
+### A playing record
+
+`clock` follows a record for `--minutes`, 10 without the option. About once a second the kit reads the last record of
+each page, and at least every ten seconds it presses `read` in each. The steps:
+
+1. The control: the writer `static` for 20 s in two windows, against a course that the kit makes up. In both windows the
+   record must stand and the playhead must be wrong. A page that is red in another way, for example because it has no
+   record at all, has a fault of its own: `CLOCK_CONTROL` could not be judged then, but the case goes on, so that the
+   next writer shows the fault.
+2. The writer `paced`. A third window opens while it writes.
+3. Shell A lets the writer map the buffer, and the kit looks for 11 s at what the pages show of it. Shell B, and shell A
+   with `--no-diag`, must refuse `map` and `channel`.
+4. The renderer of the third window ends: in shell A because the page writes into the buffer, which is read-only for it,
+   in shell B through the guardian's `diag.kill`.
+5. The page of the second window is loaded again, as by `location.reload`.
+6. Shell A: the browser process of the engine ends. The same shell opens the three windows on a new engine, and the
+   writer maps the new buffer.
+7. The writer ends. Two looks, one second apart, must show the same last record; then a new writer begins.
+8. The second window closes. In shell A it releases the buffer first.
+9. The rest of the time with the two windows that are left.
+
+| Code | What it says |
+| --- | --- |
+| `CLOCK_ADVANCES` | each page showed new records of each writer of its time. A finding: a look later than 10 s found none of them, two looks at least 2 s apart found the same one and no other in between, a record was older or of another writer, or `steps-back` was not 0. Nothing is said about the time between two looks. `numbers` has the longest one without a look for each page and writer; above 10 s the page could not be judged |
+| `CLOCK_PLAYHEAD` | the `counter` of each `read` lies between the kit's own readings of the performance counter before the press and after the answer, give or take half of `roundTripUs`, and the `playhead` is within one frame of the writer's course at that counter. A page without a record is a finding. Only an answer within 100 ms can pass; the kit asks up to five times for one. A page without one could not be judged |
+| `CLOCK_KEPT` | every page kept the last record of the writer that had ended, and had read no good one for at least a second (`clock-last-good-age`) |
+| `CLOCK_METHODS` | without the diagnostic methods: both answers were `IPC_METHOD_NOT_FOUND` |
+| `CLOCK_MAPPED` | shell A: the writer's own record advanced in each page too; could not judge if another error than a refusal of Windows kept the writer from it |
+| `CLOCK_MAPPING_REFUSED` | shell A: Windows refused a mapping, with the reason; as in `clock-stress` this is a pass. If it refused both, `CLOCK_MAPPED` is left out |
+| `CLOCK_POSTED`, `CLOCK_BUFFER` | shell A: exactly one `clock.posted` for each page, also for one that was loaded again and on the new engine, and no `clock.bufferFailed` |
+| `CLOCK_READ_ONLY` | shell A: the write into the buffer ended the renderer within 10 s, with the exit code `0xC0000005` |
+| `CLOCK_ENGINE_LOSS` | shell A: the shell was started once, so the program went on without its engine |
+| `CLOCK_RELEASE` | shell A: the released buffer has the length 0 |
+
+The first engine of shell A need not be number 1, because the shell counts each try while the engine of the last run
+still holds the data folder. The kit takes the number from `window.opened`.
+
+In step 4 the kit ends the newest renderer of shell B, because nothing outside the engine tells which one belongs to a
+window. If the engine kept a spare one that is newer, the third window would lose nothing and the step would fail after
+10 s.
+
+`--channel` also gives the records to each page over a Tauri channel. It is opened after the first mapping, so the first
+engine alone has it, and the third window for a few seconds only. `--no-diag` says that the shell in ROOT is a build
+without the `diag` feature; the other programs stay diagnostic builds, because the kit ends processes through the
+guardian. The case leaves the losses that it causes out before it judges the unexpected events.
+
+`recorded` in `result.json` holds numbers that no check judges: every `read` with its limits, the number of writers
+beside the fields of all `clock.connected`, `clock.lost` and `clock.copied` lines, the types and lengths of the values
+that each page got, the windows whose page said that it goes away (after step 5 and at the end), and with `--channel`
+the characters of one record in the script that Tauri runs for it. A line more than there are writers is a connection
+that was lost while its writer lived. The first `clock.copied` line also counts the record of the control, which carries
+a fixed time, so its numbers say nothing.
+
+Links and the containment by the job are not asked. The judges take made-up readings in `tests/clock.rs`, where every
+code above fails at least once, except `CLOCK_MAPPING_REFUSED`, which is always a pass. The cases need a machine that
+permits the hidden desktop and real shell windows and do not run in CI.
 
 ## Stacked reload
 

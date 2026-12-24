@@ -1,0 +1,2 @@
+# The one file in the scope of check_process_end.py that may create a job, so that a process of its own ends with it.
+tools/drill-kit/src/clock/writer.rs	The clock writer lives until somebody ends it, so it is born in a job that ends with the kit; no other process is in it.

@@ -1,5 +1,5 @@
 from support import CheckTest
-from check_process_end import ALLOW, ALLOW_CRASH, check
+from check_process_end import ALLOW, ALLOW_CRASH, ALLOW_JOB, check
 
 SCOPE = ('crates/h', 'tools/smoke.py')
 END = 'pub fn end(c: &mut Child) { c.kill().unwrap(); }\n'
@@ -8,6 +8,7 @@ CRASH = ('OpenProcess(\n    PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | 
 GOOD = {
     'crates/h/src/end.rs': END,
     'crates/h/src/crash.rs': CRASH,
+    'crates/h/src/job.rs': 'CreateJobObjectW(a, b)\n',
     'crates/h/src/open.rs': 'OpenProcess(\n    PROCESS_QUERY_LIMITED_INFORMATION | Threading::PROCESS_SYNCHRONIZE,\n    0, pid)\n'
                             'client.request("diag.kill", &params)\n',
     'crates/h/README.md': 'Never taskkill.\n',
@@ -15,6 +16,7 @@ GOOD = {
     'src/other.rs': 'taskkill; TerminateProcess(PROCESS_ALL_ACCESS)\n',
     ALLOW: '# c\ncrates/h/src/end.rs\treason\ntools/smoke.py\treason\n',
     ALLOW_CRASH: 'crates/h/src/crash.rs\treason\n',
+    ALLOW_JOB: 'crates/h/src/job.rs\treason\n',
 }
 
 
@@ -88,6 +90,19 @@ class ProcessEndTests(CheckTest):
         # An entry without its call is stale, so the rights do not outlive it.
         found = self.findings({crash: 'OpenProcess(PROCESS_CREATE_THREAD, 0, pid)\n'})
         self.assertEqual(found, [(ALLOW_CRASH, 1, 'END_ALLOW_STALE')])
+
+    def test_a_job_only_in_the_listed_file_and_only_a_new_one(self):
+        job = 'crates/h/src/job.rs'
+        text = GOOD[job]
+        for name in ('crates/h/src/open.rs', 'crates/h/src/end.rs', 'crates/h/src/crash.rs'):
+            with self.subTest(name):
+                line = GOOD[name].count('\n') + 1
+                self.assertEqual(self.findings({name: GOOD[name] + text}), [(name, line, 'END_JOB_HANDLE')])
+        for call in ('TerminateJobObject(job, 1)', 'OpenJobObjectW(a, 0, n)', 'AssignProcessToJobObject(j, p)'):
+            with self.subTest(call):
+                self.assertEqual(self.findings({job: text + call + '\n'}), [(job, 2, 'END_JOB_HANDLE')])
+        self.assertEqual(self.findings({job: text + 'TerminateProcess(h, 1)\n'}), [(job, 2, 'END_OUTSIDE_MODULE')])
+        self.assertEqual(self.findings({job: '\n'}), [(ALLOW_JOB, 1, 'END_ALLOW_STALE')])
 
     def test_an_empty_scope_is_a_finding(self):
         found = self.findings({'tools/smoke.py': None, ALLOW: 'crates/h/src/end.rs\treason\n'})

@@ -761,6 +761,74 @@ fn only_the_process_with_the_given_start_is_crashed() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// The folder of a run, for the test program that stands in for the kit.
+const KIT_FOLDER: &str = "DRILL_KIT_FOLDER";
+
+/// Nothing else ends a clock writer: it does not notice the end of the kit, whose cleanup may never have run.
+#[test]
+fn a_clock_writer_ends_with_a_kit_that_ends_without_a_cleanup() {
+    use std::{
+        io::{BufRead, BufReader},
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    use utai_drill_kit::processes;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    let wait = Deadline::after("writer of a kit", "its end", Duration::from_secs(40));
+    let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
+    let mut kit = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_kit_with_a_clock_writer"])
+        .args(["--ignored", "--nocapture"])
+        .env(KIT_FOLDER, &folder.media)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The output ends with the kit, so this does not wait for ever: the kit has a deadline of its own.
+    let writer = BufReader::new(kit.stdout.take().unwrap())
+        .lines()
+        .find_map(|line| line.unwrap().split_once("writer ")?.1.parse::<u32>().ok())
+        .expect("the kit has a writer");
+    let found = |start: Option<u64>| {
+        let processes = processes::snapshot().unwrap_or_else(|error| panic!("{error}"));
+        let writer = processes.into_iter().find(|process| process.pid == writer);
+        let writer = writer.filter(|process| process.name == "test-child.exe")?;
+        let of = writer.start.ok()?;
+        start.is_none_or(|start| start == of).then_some(of)
+    };
+    let start = found(None).expect("the writer runs");
+    drop(kit.stdin.take());
+    while kit.try_wait().unwrap().is_none() {
+        wait.pause().unwrap();
+    }
+    while found(Some(start)).is_some() {
+        wait.pause().unwrap();
+    }
+}
+
+/// Holds a writer until its input ends, and then ends without giving it back.
+#[test]
+#[ignore = "the program of the test above, which starts it"]
+fn a_kit_with_a_clock_writer() {
+    use utai_drill_kit::clock::writer::{Kind, Writer};
+    let folder = PathBuf::from(std::env::var_os(KIT_FOLDER).unwrap());
+    let wait = Deadline::after("writer", "its first record", Duration::from_secs(20));
+    let run = utai_ipc::RunId::generate().unwrap();
+    let child = binary("test-child.exe");
+    let kind = Kind::Paced { epoch: 3 };
+    let mut writer = Writer::start(&child, run.as_str(), kind, None, &folder, &wait).unwrap();
+    let course = writer.course.unwrap();
+    assert!(course.start > 0 && course.frequency > 0 && course.rate == 48_000);
+    // No handle of the writer has this value: ERROR_INVALID_HANDLE.
+    assert_eq!(writer.map("1", &wait).unwrap(), Some(6));
+    println!("writer {}", writer.pid());
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    // No destructor of this function runs.
+    std::process::exit(0);
+}
+
 fn rehearsal(
     mode: utai_drill_kit::application::Mode,
     ignore_stop: bool,

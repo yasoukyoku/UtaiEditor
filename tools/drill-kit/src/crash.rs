@@ -503,32 +503,33 @@ fn window_handles(
     Ok(handles)
 }
 
-/// The renderers below the shell, the newest last.
-fn renderers(
+/// The engine's processes of one type below the shell, the newest last. The browser process has no type.
+pub(crate) fn engine_processes(
     root: &str,
     shell: Identity,
     required: &[Required],
     image: &str,
+    wanted: Option<&str>,
 ) -> Result<Vec<Identity>, Error> {
     let before = processes::snapshot()?;
     let after = processes::snapshot()?;
-    let mut renderers = Vec::new();
+    let mut found = Vec::new();
     for process in processes::lists(&before, &after, root, root, shell, required)?.tree {
         if !process.name.eq_ignore_ascii_case(image) {
             continue;
         }
         let start = process
             .start
-            .map_err(|error| Error::os("renderer list", error.call, error.number))?;
-        if engine::process_type(process.pid, start)?.as_deref() == Some("renderer") {
-            renderers.push(Identity {
+            .map_err(|error| Error::os("engine process list", error.call, error.number))?;
+        if engine::process_type(process.pid, start)?.as_deref() == wanted {
+            found.push(Identity {
                 pid: process.pid,
                 start,
             });
         }
     }
-    renderers.sort_by_key(|renderer| renderer.start);
-    Ok(renderers)
+    found.sort_by_key(|process| process.start);
+    Ok(found)
 }
 
 fn run_inner(
@@ -690,7 +691,8 @@ fn run_inner(
                 Duration::from_secs(10),
             ),
         )?);
-        let aimed = renderers(root_text, shell, &required, engine.image)
+        let kind = Some("renderer");
+        let aimed = engine_processes(root_text, shell, &required, engine.image, kind)
             .map_err(|error| error.to_string())
             .and_then(|renderers| {
                 renderer_count = Some(renderers.len());
