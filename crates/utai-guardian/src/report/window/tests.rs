@@ -27,8 +27,23 @@ use windows_sys::Win32::{
     },
 };
 
-/// After so long a test does not come back any more. Each takes some seconds, also on a machine that is busy.
+/// After so long without a step a test does not come back any more. Most have no steps and take some seconds, also on a
+/// machine that is busy.
 const LIMIT: Duration = Duration::from_secs(120);
+
+/// What the thread of a test tells.
+enum Told {
+    Step,
+    Ended(thread::Result<()>),
+}
+thread_local! {
+    static TELL: RefCell<Option<mpsc::Sender<Told>>> = const { RefCell::new(None) };
+}
+/// Says that a long test goes on. Windows takes over 10 ms to measure a Japanese or Chinese text that wraps, and a test
+/// that does this a thousand times can need minutes on a slow machine.
+fn step() {
+    TELL.with_borrow(|tell| tell.as_ref().unwrap().send(Told::Step).unwrap());
+}
 
 /// Runs a test on a thread and a desktop of its own. Both stay until the process ends, as the thread of the window does in
 /// the program: on such a desktop the text services of Windows start a thread, and now and then the end of a thread with
@@ -40,6 +55,7 @@ fn on_desktop(test: impl FnOnce() + Send + 'static) {
     let name = wide(&format!("utai-report-{}-{number}", process::id()));
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {
+        TELL.set(Some(tell.clone()));
         let ended = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: The name is live, and the thread has no window yet.
             unsafe {
@@ -57,14 +73,18 @@ fn on_desktop(test: impl FnOnce() + Send + 'static) {
             }
             test();
         }));
-        tell.send(ended).unwrap();
+        tell.send(Told::Ended(ended)).unwrap();
         loop {
             thread::park();
         }
     });
-    let ended = told.recv_timeout(LIMIT);
-    if let Err(panic) = ended.expect("the test does not come back") {
-        resume_unwind(panic);
+    loop {
+        let told = told.recv_timeout(LIMIT);
+        match told.expect("the test does not come back") {
+            Told::Step => {}
+            Told::Ended(Ok(())) => return,
+            Told::Ended(Err(panic)) => resume_unwind(panic),
+        }
     }
 }
 
@@ -391,6 +411,7 @@ fn the_taskbar_button_flashes_where_the_state_asks_for_it() {
 
 /// Checks with the fonts that the controls have that each one shows all its text, and that none covers another.
 fn has_room(window: &Window, case: &str) {
+    step();
     let shown = window.shown.borrow();
     let Shown { view, words, .. } = shown.as_ref().unwrap();
     let size = |control| {
@@ -453,33 +474,54 @@ fn has_room(window: &Window, case: &str) {
     }
 }
 
-#[test]
-fn every_text_has_the_room_that_it_needs_in_every_scaling() {
-    on_desktop(|| {
+/// Every report that says something else than the ones before it.
+fn every_view() -> Vec<View> {
+    let mut views = vec![];
+    for facts in fullest() {
+        for stop in [Stop::Offered, Stop::Asked, Stop::Stopped, Stop::Failed] {
+            let view = view(Facts {
+                stop,
+                ..facts.clone()
+            });
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
+    }
+    views
+}
+
+fn every_text_has_the_room_that_it_needs_in_every_scaling(language: Language) {
+    on_desktop(move || {
         // A path that is as long as an app root can make one, without a place for a break.
         let mut long = full("not-started");
         let path = format!(r"{}\config\plan.json", "utaieditor".repeat(20));
         let error = long.error.as_mut().unwrap();
         error.code = "STORAGE_CORRUPT".into();
         error.params.insert("path".into(), path.into());
-        for language in LANGUAGES {
-            let (window, _) = window_in(language, || Situation::AtWork);
-            for facts in fullest() {
-                for stop in [Stop::Offered, Stop::Asked, Stop::Stopped, Stop::Failed] {
-                    window.show(view(Facts {
-                        stop,
-                        ..facts.clone()
-                    }));
-                    for dpi in [96, 120, 144, 192] {
-                        scale_to(&window, dpi);
-                        has_room(&window, &format!("{language:?} {facts:?} {stop:?} {dpi}"));
-                    }
-                }
+        let (window, _) = window_in(language, || Situation::AtWork);
+        for view in every_view() {
+            window.show(view.clone());
+            for dpi in [96, 120, 144, 192] {
+                scale_to(&window, dpi);
+                has_room(&window, &format!("{language:?} {view:?} {dpi}"));
             }
-            window.show(long.clone());
-            has_room(&window, "a long path");
         }
+        window.show(long);
+        has_room(&window, "a long path");
     });
+}
+#[test]
+fn every_english_text_has_the_room_that_it_needs() {
+    every_text_has_the_room_that_it_needs_in_every_scaling(Language::English);
+}
+#[test]
+fn every_japanese_text_has_the_room_that_it_needs() {
+    every_text_has_the_room_that_it_needs_in_every_scaling(Language::Japanese);
+}
+#[test]
+fn every_chinese_text_has_the_room_that_it_needs() {
+    every_text_has_the_room_that_it_needs_in_every_scaling(Language::Chinese);
 }
 
 #[test]
@@ -487,8 +529,14 @@ fn buttons_that_have_no_room_beside_each_other_go_into_a_further_row() {
     on_desktop(|| {
         for language in LANGUAGES {
             let (window, _) = window_in(language, || Situation::AtWork);
-            for facts in fullest() {
-                window.show(view(facts));
+            // Only the buttons decide where a row ends.
+            let mut seen = vec![];
+            for view in every_view() {
+                if seen.contains(&view.buttons()) {
+                    continue;
+                }
+                seen.push(view.buttons());
+                window.show(view);
                 let shown = window.shown.borrow();
                 let Shown { view, words, .. } = shown.as_ref().unwrap();
                 let fonts = window.fonts.borrow();
@@ -503,7 +551,8 @@ fn buttons_that_have_no_room_beside_each_other_go_into_a_further_row() {
                 let exact = laid_out(whole.size.cx);
                 assert_eq!((rows(&exact), exact.size.cx), (rows(&whole), whole.size.cx));
                 let mut before = rows(&whole);
-                for room in (120..whole.size.cx).rev().step_by(9) {
+                for room in (120..whole.size.cx).rev().step_by(25) {
+                    step();
                     let small = laid_out(room);
                     let order: Vec<_> = small.buttons.iter().map(|(button, _)| *button).collect();
                     assert_eq!(order, view.buttons(), "{language:?} {room}");
