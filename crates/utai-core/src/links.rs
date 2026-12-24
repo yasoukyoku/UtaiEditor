@@ -190,6 +190,7 @@ pub fn pump(
                     break;
                 }
             }
+            // The answer that refuses a hello can still be on its way.
             pumping.close(Duration::from_secs(1));
         }) {
         Ok(_) => Ok(()),

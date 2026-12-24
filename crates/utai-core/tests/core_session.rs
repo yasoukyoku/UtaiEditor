@@ -277,6 +277,20 @@ fn session_admission_checks_role_pid_and_the_atomic_limit() {
     test.shutdown();
 }
 
+#[test]
+fn a_client_of_another_version_always_hears_why_it_is_refused() {
+    let test = Fixture::new(false, None);
+    // Without the time that core gives its last answer, some of so many are lost.
+    for _ in 0..200 {
+        let other = |hello: &mut Hello| hello.protocol.major += 1;
+        match Client::connect_with(&test.run, "shell", other) {
+            Err(SendError::Error(error)) => assert_eq!(error.code, PROTOCOL_VERSION_MISMATCH),
+            _ => panic!("core took a client of another version"),
+        }
+    }
+    test.shutdown();
+}
+
 #[cfg(feature = "diag")]
 #[test]
 fn diagnostics_admit_test_clients_and_build_deterministic_projects() {
@@ -1281,7 +1295,8 @@ fn logs_are_parseable_record_refusals_and_leave_stdout_empty() {
 fn oversized_session_replies_are_replaced_and_notice_failures_are_throttled() {
     let test = Fixture::new(false, None);
     let mut writer = test.client("shell");
-    let mut small = Client::connect_with_limit(&test.run, "shell", None, 1024).unwrap();
+    let limit = |hello: &mut Hello| hello.max_message_bytes = 1024;
+    let mut small = Client::connect_with(&test.run, "shell", limit).unwrap();
     let (track, _) = test.project(&mut writer);
     for n in 10..22 {
         let id = format!("00000000-0000-4000-8000-{n:012x}");
