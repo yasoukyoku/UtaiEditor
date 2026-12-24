@@ -353,6 +353,10 @@ export const errorCodes = {
       "seconds"
     ],
     "fluentId": "error-audio-core-away"
+  },
+  "AUDIO_RESTARTING": {
+    "params": [],
+    "fluentId": "error-audio-restarting"
   }
 } as const;
 export type ErrorCode = keyof typeof errorCodes;

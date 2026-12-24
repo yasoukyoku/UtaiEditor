@@ -65,7 +65,7 @@ export function followCore(
     }),
     // Core sends it to every shell that connects. It knows the exports of the core before it once audio has told them.
     bridge.onNotification("engine.status", ({ state: engine, error }) => {
-      const off = error !== undefined && error.code !== IPC_PEER_GONE;
+      const off = engine === "down" && error !== undefined && error.code !== IPC_PEER_GONE;
       if (engine === "running" || off) readTasks(true);
     }),
     bridge.onNotification("transport.stateChanged", (transport) => update({ transport, stops: transport.stops })),

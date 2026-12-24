@@ -5,6 +5,7 @@ mod crash;
 mod document;
 mod exports;
 mod journal;
+mod line;
 mod links;
 mod logs;
 pub mod platform;

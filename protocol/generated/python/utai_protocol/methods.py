@@ -63,8 +63,6 @@ LOG_SOURCES = "log.sources"
 # Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells.
 LOG_READ = "log.read"
 ENGINE_STATUS = "engine.status"
-# Candidate: Settled by the audio engine prototype and recovery measurements.
-UI_ENGINE_STATUS = "ui.engineStatus"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 RENDER_PHRASE_STATE = "render.phraseState"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
@@ -176,7 +174,6 @@ SETTINGS_CHANGED: (T.SettingsChanged, None),
 LOG_SOURCES: (T.Empty, T.LogSources),
 LOG_READ: (T.LogRead, T.LogReadResult),
 ENGINE_STATUS: (T.EngineStatus, None),
-UI_ENGINE_STATUS: (T.EngineStatus, None),
 RENDER_PHRASE_STATE: (T.PhraseState, None),
 PRODUCT_READY: (T.ProductReady, None),
 SHELL_QPC_SYNC: (T.Empty, T.QpcSync),

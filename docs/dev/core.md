@@ -79,7 +79,8 @@ pump closes its connection and returns any admission place, with a failure log;
 failed startup threads exit 1. Shutdown falls back to closing on the calling
 thread if a parallel close thread cannot start.
 
-With `session.shutdown` core stops acceptance. `doc.apply`, `doc.newTestProject`,
+With `session.shutdown` core stops acceptance, and says nothing more to the windows about
+audio, which ends too. `doc.apply`, `doc.newTestProject`,
 `export.start` and a Play get `IPC_TIMEOUT` (component core, timeout_ms 0) from then on,
 and so does every request that still waits for audio or for the opening of the
 journal, for which core does not wait, or for the record of its export. The changes that core
@@ -118,14 +119,11 @@ another start of the shell in the report window: `PROC_STAYS_OFF`,
 `PROC_NEVER_READY`. It has no `pid` if no start of the instance succeeded.
 For audio core keeps that error for the rest of its run and no longer looks for an
 audio link; a link that it still has, for example to a process that the guardian
-gave up because it did not end, it closes. `transport.command`
-and `export.start` then get the error instead of `IPC_PEER_GONE`, and the engine
-status is down with it. Requests that were sent to audio before its link ended
-get `IPC_PEER_GONE`, whose detail says that audio may have
-carried them out. Without a link to audio core also says `IPC_PEER_GONE` before the
-guardian has told of the end, while audio is started again, and after a clean exit
-of audio. An end of the audio process that had the last link, or any end after which
-audio stays off, is also the end of the exports in it ("Exports" below).
+gave up because it did not end, it closes. A clean exit of audio is the same with
+`IPC_PEER_GONE`, because nobody starts audio again after one. What the windows hear
+then is in "While audio is away" below. An end of the audio process that had the last
+link, or any end after which audio stays off, is also the end of the exports in it
+("Exports" below).
 
 What a page can show of this today: the product page (`ui/src/App.tsx`) shows
 nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
@@ -148,8 +146,8 @@ membership checks and heartbeat deadlines for sessions come later.
 Ready shell and test sessions receive `doc.changed`, `settings.changed`, `task.updated`,
 `transport.stateChanged` and `engine.status` in production order. Probe sessions
 receive none. The session that connects first and every session that connects
-after it receive current engine status before the last transport state from the
-current audio link, when one exists. Then comes `doc.changed` with `refetch: true` and the
+after it receive the current engine status, and then the transport as the other windows
+see it, once any audio has told core of one. Then comes `doc.changed` with `refetch: true` and the
 revision, 0 without a document, unless core is still at its first opening of the journal,
 whose end every session hears. A send with no queue room is dropped and
 counted, with at most one `core.fanoutDropped` line per session per minute. A reply refused by the sender
@@ -167,9 +165,9 @@ with a repeat count.
 | `doc.apply` | Applies one validated command and records it in the journal. Only then it answers revision and `committed: true`, broadcasts the resolved form and refreshes audio. `clientSeq` is logged only. |
 | `doc.recover` | What the user chose while there is no document: `again` opens the journal once more, `before` begins with the document without its last changes, `new` with an empty one; both keep the old file. Answers the revision. While there is a document it gets -32602 and changes nothing. |
 | `doc.newTestProject` | Diagnostics only; starts the journal anew with other content, then answers revision, broadcasts `refetch: true` and refreshes audio. |
-| `transport.command` | Replaces the client's sequence with core's sequence and forwards to audio. While core starts it can wait for audio; without audio it gets `IPC_PEER_GONE` (component audio), or the error of an end after which audio stays off. Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. A Play gets an error if there is no document, if audio could not load it or can still have another one ("Taking audio over" below). |
-| `export.start` | Waits for the record of the changes before it, and while core starts for audio, then validates audio, path and range, in that order. Gets the id of the export task once the export has its own record and audio has taken it, or an error ("Exports" below). |
-| `task.cancel` | Cancels a running export while audio is ready, and gets the error of `transport.command` while it is not. For any other task it answers `accepted: false`. |
+| `transport.command` | Replaces the client's sequence with core's sequence and forwards to audio. Without audio a `stop` and a `pause` are accepted at once, and the rest waits for up to 5 s ("While audio is away" below). Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. A Play gets an error if there is no document, if audio could not load it or can still have another one ("Taking audio over" below). |
+| `export.start` | Waits for the record of the changes before it, and for up to 5 s for audio, then validates audio, path and range, in that order. Gets the id of the export task once the export has its own record and audio has taken it, or an error ("Exports" below). |
+| `task.cancel` | Cancels a running export. While audio is away, and for any other task, it answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
 | `settings.get`, `settings.set` | Read the settings or change one ("Settings" below). |
 | `log.sources`, `log.read` | List the log folder or read one file on the log thread ("Reading the logs" below). |
@@ -713,16 +711,13 @@ Core cannot work with audio that does not answer `engine.describe`, or does not 
 answer after 10 s, core closes the link, and the next one begins with `engine.describe`
 again.
 
-**Requests that come early.** A window can ask for transport or an export before core is
-linked to audio, or while the journal is being opened and audio has no project. Such a
-request waits, in the order in which it came, up to `CORE_AWAY_MS` (5 s) from the start of
-core. After that it gets `IPC_TIMEOUT` (component audio, timeout_ms 5000) and is never
-carried out: nobody wants to hear a Play that was pressed long ago. From then on nothing
-waits. A Play that waits is dropped when its session ends, because nobody is left who wants
-to hear it. When audio is described or the opening ends, transport goes first, so that it
-acts on what the user hears, then come the steps of the comparison, then the exports, each
-of the document that was recorded when it came. At most 1024 wait; the next one gets
-`IPC_TIMEOUT` (component audio, timeout_ms 0).
+**What waited.** Requests can wait for the answer to `engine.describe` ("While audio is away"
+below). While the journal is being opened and audio has no project, a Play and an export go
+on waiting in the same way, for up to `CORE_AWAY_MS` (5 s) from the start of core: there is
+nothing to play yet. The rest goes to audio at once, above all a `stop`. When audio is
+described or the opening ends, transport goes first, so that it acts on what the user hears,
+then come the steps of the comparison, then the exports, each of the document that was
+recorded when it came.
 
 **Play tells the truth.** A Play gets an error instead of an answer that promises sound:
 
@@ -741,34 +736,76 @@ A document without a format has nothing to play, and that is no error. Neither i
 that is still being loaded: audio plays an earlier state of it, and before the first one it
 counts on in silence until that is there.
 
+### While audio is away
+
+Audio is away when its link has ended, when the guardian has said that the process with that
+link ended, or when core itself has let the link go. The first of these counts, and those that
+follow change nothing. Core tells the windows and nobody else does: no notice about the sound
+comes from the guardian or the shells. What is decided without a clock and a link is in
+`crates/utai-core/src/takeover.rs` and `crates/utai-core/src/line.rs`.
+
+1. **At once** each window hears `engine.status` `restarting` with `AUDIO_RESTARTING`, and then
+   `transport.stateChanged`. The transport stands where audio told of the sound last ("Project
+   and transport" below): `playing`, `paused` and `held` are `paused` there, and `stopped`
+   stays. The epoch is that of the audio that is gone. A window that opens later hears the same
+   two. What audio sent before its end and core reads after that can still change the frame, and
+   never lets the transport play.
+2. **Audio stays off** if its end has an `error`, or was a clean exit. The status is `down` with
+   that error, or with `IPC_PEER_GONE`, until core ends.
+3. **After 30 s**, counted from the time when audio went or when the guardian started it last,
+   the status is `down` with `IPC_PEER_GONE` if no audio has been described. Core goes on
+   looking for one, and `running` can follow. The same goes for a core that has never had audio,
+   whose status is `down` without an error before that.
+4. **With the next link** audio is described. The windows hear `running` and what audio says of
+   itself, also that it plays: often only the link was gone, and the sound went on. An audio
+   process that is new stands at the beginning.
+
+What had been sent to audio gets `IPC_PEER_GONE`, whose detail says that audio may have carried it
+out. Core never sends it again. What comes while audio is away:
+
+| Request | What it gets |
+| --- | --- |
+| `stop`, `pause` | `accepted: true` at once. The windows see the transport stopped at 0, or paused where it stands. Each Play that waits is taken back and answered `accepted: false`. |
+| Other transport, `export.start` | It waits in line, in the order in which it came, for up to `CORE_AWAY_MS` (5 s). After that it is never carried out, because nobody wants to hear a Play that was pressed long ago. It gets the error of the engine status, or `IPC_TIMEOUT` (component audio, timeout_ms 5000) from a core that has had no audio yet. |
+| Any of these when audio stays off | The error of the engine status at once, also for what waits. A `stop` and a `pause` are accepted, because nothing sounds. |
+| `task.cancel` | `accepted: false`. The export ends in a moment, or goes on because only the link was gone. |
+
+- **A `stop` or a `pause` that was accepted reaches audio as long as this core lives.** If only the
+  link was gone, the sound goes on until audio gets the command. So it keeps its place in the line
+  without an end of its time, and goes again if the link ends before audio has answered. If audio
+  does not answer it for 10 s, core lets the link go, and the next audio gets it. Core has it in its
+  memory only. If core ends first, the sound goes on as after every end of core: for 5 s, or longer
+  if another core takes audio over by then.
+- **The 5 s end earlier in a young core.** What comes in the first 5 s of core waits until core is
+  5 s old, because it can have waited in a shell before ([protocol.md](protocol.md), "Relays").
+- **When a session ends**, what it has in the line is dropped, but not a `stop` or a `pause` that was
+  accepted.
+- At most 1024 requests wait. The next one gets `IPC_TIMEOUT` (component audio, timeout_ms 0), and
+  a `stop` or a `pause` always finds room.
+
 ### Project and transport
 
 With format set, every connection and every group of recorded changes sends the whole
 `engine.loadProject`; core does not use `engine.applyEdits`. Its answer supplies
 the epoch. Engine notifications suppress identical states, epochs and errors;
-load errors report running with any known epoch and the error. Before audio
-is described status is down. Lost audio reports down with `IPC_PEER_GONE {component:
-audio}`, or with the error of an end after which audio stays off, and answers pending
-forwarded requests with `IPC_PEER_GONE`. Its English
-detail acknowledges that audio may have carried them out.
+load errors report running with any known epoch and the error.
 
 Core assigns transport sequence numbers across all sessions and audio
 reconnections. A client's own `seq` has no meaning outside that client. Commands
-without audio or above the forwarding cap consume no sequence; a send that then
-finds no room consumes one. Results and errors return to the requesting session
+that are refused, that wait, or that are above the forwarding cap consume no sequence; a send
+that then finds no room consumes one, and so does a `stop` or a `pause` that is accepted while
+audio is away. Results and errors return to the requesting session
 unchanged; answers for departed sessions are dropped. Audio's transport notices
-are retained and broadcast unchanged while that audio link lives; the stand-in
-never advances time itself. Audio loss clears the retained state, so new sessions
-receive engine status alone until the next link is described. Restoring transport
-position after an audio restart remains later work.
+are retained and broadcast unchanged while audio is there; the stand-in
+never advances time itself.
 
 Core also keeps one frame, where the sound was when audio told of it last. Every
 `transport.stateChanged` and every answer to `engine.describe` replaces it. A
 `transport.position`, which audio sends about every 100 ms while it plays
 ([audio.md](audio.md#transport-generations-and-positions)), replaces it only if it has the
 epoch of the last state and that state is `playing`. No window gets a position, because the
-clock record is there for that ([protocol.md](protocol.md)). Only the line `core.audioDown`
-shows the frame.
+clock record is there for that ([protocol.md](protocol.md)). The windows see the frame once
+audio is away, and the line `core.audioDown` has it.
 
 A Play carries the count of the Stops of the report window (`stops`) that its window knew, so
 that audio can refuse one from before the last Stop ([audio.md](audio.md)). Core changes none.
@@ -1133,7 +1170,7 @@ not settled by this implementation.
 | Permanent audio failure retry 5 seconds; transient 100/250/500/1000 ms; stable reset at 5 seconds | Audio-link recovery measurements. |
 | Audio request limit 10 seconds; 1024 requests for transport, and to cancel one export, without an answer | Load, fairness and timeout measurements. |
 | Core assigns transport seq globally and retains it across reconnects | Direct shell-to-audio routing decision. |
-| A request for audio waits for it up to 5 seconds from the start of core | Starts of core after a crash, measured on slow machines. |
+| A request waits up to 5 seconds for audio, in the first 5 seconds of core until their end; after 30 seconds audio counts as gone | Starts of core and of audio after a crash, measured on slow machines. |
 | Export defaults to the entire content; temporary sibling naming above; 10 seconds for a record and for a look at a partial file; at a start 64 records of the 256 newest; 30 days for a record that only waits for its partial file | Later export policy; exports to slow drives. |
 | Settings: 256 KiB; one try only for 5 seconds after a wait in vain | Waits logged as `storage.held` in the drills. |
 | Journal: groups of 1 MiB, lines up to 4 MiB, started anew after 4 MiB or the length of its base; an opening counts for 30 s | Opening times of large real projects. |

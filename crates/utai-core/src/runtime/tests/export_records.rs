@@ -206,7 +206,7 @@ fn an_export_whose_record_is_being_written_goes_with_its_document_with_audio_and
             }
             "no audio" => {
                 core.audio.stop();
-                while client.notice::<EngineStatusMethod>(5).state != EngineState::Down {}
+                while client.notice::<EngineStatusMethod>(5).state != EngineState::Restarting {}
                 drop(open);
                 assert_eq!(refusal(&mut client, &export), gone());
             }

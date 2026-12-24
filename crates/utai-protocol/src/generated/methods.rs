@@ -322,15 +322,6 @@ impl Method for EngineStatusMethod {
     const NAME: &'static str = ENGINE_STATUS;
     const NOTIFICATION: bool = true;
 }
-/// Candidate: Settled by the audio engine prototype and recovery measurements.
-pub const UI_ENGINE_STATUS: &str = "ui.engineStatus";
-pub struct UiEngineStatusMethod;
-impl Method for UiEngineStatusMethod {
-    type Params = EngineStatus;
-    type Result = ();
-    const NAME: &'static str = UI_ENGINE_STATUS;
-    const NOTIFICATION: bool = true;
-}
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 pub const RENDER_PHRASE_STATE: &str = "render.phraseState";
 pub struct RenderPhraseStateMethod;
@@ -764,7 +755,6 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (LOG_SOURCES, "Empty", Some("LogSources")),
     (LOG_READ, "LogRead", Some("LogReadResult")),
     (ENGINE_STATUS, "EngineStatus", None),
-    (UI_ENGINE_STATUS, "EngineStatus", None),
     (RENDER_PHRASE_STATE, "PhraseState", None),
     (PRODUCT_READY, "ProductReady", None),
     (SHELL_QPC_SYNC, "Empty", Some("QpcSync")),

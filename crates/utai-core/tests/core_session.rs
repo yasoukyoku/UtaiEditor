@@ -118,11 +118,9 @@ fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
             "audio" => {
                 test.audio.as_mut().unwrap().stop();
                 let until = Instant::now() + Duration::from_secs(5);
-                loop {
-                    if client.notice_until::<EngineStatusMethod>(until).state == EngineState::Down {
-                        break;
-                    }
-                }
+                while client.notice_until::<EngineStatusMethod>(until).state
+                    != EngineState::Restarting
+                {}
             }
             "guardian" => {
                 test.guardian.close(Duration::ZERO);
@@ -193,7 +191,7 @@ fn every_audio_connection_reports_across_reconnection_and_shutdown() {
     test.audio.as_ref().unwrap().end_connection();
     assert_eq!(
         client.notice::<EngineStatusMethod>(5).state,
-        EngineState::Down
+        EngineState::Restarting
     );
     test.running(&mut client);
     client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
@@ -995,24 +993,21 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
         r#loop: None,
         stops: None,
     };
-    let errors = |client: &mut Client| {
-        let waiting = [
-            client.send::<TransportCommandMethod>(&command),
-            client.send::<ExportStartMethod>(&test.export()),
-        ];
-        waiting.map(|id| match client.answer(&id, 10) {
-            Envelope::Error { error, .. } => {
-                (error.data.code.clone(), json!(error.data.params.clone()))
-            }
-            other => panic!("audio is not there: {other:?}"),
-        })
-    };
-    // While core starts, audio may still come. After that core knows at once.
+    let waiting = [
+        client.send::<TransportCommandMethod>(&command),
+        client.send::<ExportStartMethod>(&test.export()),
+    ];
+    // Audio may still come, and core lets them wait so long.
     let late = json!({"component":"audio","timeout_ms":CORE_AWAY_MS});
-    let late = (IPC_TIMEOUT.to_owned(), late);
-    assert_eq!(errors(&mut client), [late.clone(), late]);
-    let gone = (IPC_PEER_GONE.to_owned(), json!({"component":"audio"}));
-    assert_eq!(errors(&mut client), [gone.clone(), gone]);
+    for id in waiting {
+        let Envelope::Error { error, .. } = client.answer(&id, 10) else {
+            panic!("audio is not there");
+        };
+        assert_eq!(
+            (error.data.code.as_str(), json!(error.data.params)),
+            (IPC_TIMEOUT, late.clone())
+        );
+    }
     assert!(
         client
             .call::<TaskListMethod>(&Empty {})
@@ -1061,7 +1056,7 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     assert!(matches!(error,Envelope::Error{error,..} if error.data.code==IPC_PEER_GONE));
     assert_eq!(
         client.notice::<EngineStatusMethod>(3).state,
-        EngineState::Down
+        EngineState::Restarting
     );
     let status = test.running_until(&mut client, reconnect_deadline);
     assert_eq!(status.epoch, Some(1));
@@ -1079,18 +1074,8 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     test.shutdown();
 }
 
-fn assert_no_transport_before_barrier(client: &mut Client) {
-    // The response follows every replay notice on this same session.
-    client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
-    assert!(
-        !client.saved.iter().any(|message| matches!(message,
-        Envelope::Notification { method, .. } if method == TRANSPORT_STATE_CHANGED)),
-        "a transport notice preceded the barrier response"
-    );
-}
-
 #[test]
-fn audio_loss_forgets_transport_until_audio_tells_its_state_again() {
+fn without_audio_the_transport_stands_until_audio_tells_its_state_again() {
     let mut test = Fixture::new(false, Some(Options::default()));
     let mut original = test.client("shell");
     test.running(&mut original);
@@ -1112,25 +1097,24 @@ fn audio_loss_forgets_transport_until_audio_tells_its_state_again() {
         assert_eq!(changed.state, state);
     }
     test.audio.take().unwrap().stop();
-    assert_eq!(
-        original.notice::<EngineStatusMethod>(5).state,
-        EngineState::Down
-    );
-    assert_no_transport_before_barrier(&mut original);
-
-    let mut while_down = test.client("shell");
-    assert_eq!(
-        while_down.notice::<EngineStatusMethod>(5).state,
-        EngineState::Down
-    );
-    assert_no_transport_before_barrier(&mut while_down);
+    let mut while_away = test.client("shell");
+    for client in [&mut original, &mut while_away] {
+        let status = client.notice::<EngineStatusMethod>(5);
+        let code = status.error.map(|error| error.code);
+        assert_eq!(
+            (status.state, code.as_deref()),
+            (EngineState::Restarting, Some("AUDIO_RESTARTING"))
+        );
+        let stands = client.notice::<TransportStateChangedMethod>(5);
+        assert_eq!((stands.seq, stands.state), (1, TransportState::Paused));
+    }
 
     test.audio = Some(utai_stand_in_audio::start(test.run.clone(), Options::default()).unwrap());
     test.running(&mut original);
-    test.running(&mut while_down);
+    test.running(&mut while_away);
     let mut after_reconnect = test.client("shell");
     test.running(&mut after_reconnect);
-    for client in [&mut original, &mut while_down, &mut after_reconnect] {
+    for client in [&mut original, &mut while_away, &mut after_reconnect] {
         let told = client.notice::<TransportStateChangedMethod>(5);
         assert_eq!((told.seq, told.state), (0, TransportState::Stopped));
     }
@@ -1143,7 +1127,7 @@ fn audio_loss_forgets_transport_until_audio_tells_its_state_again() {
     let fresh = after_reconnect.notice::<TransportStateChangedMethod>(5);
     assert_eq!(fresh.seq, answered.seq);
     assert_eq!(fresh.state, TransportState::Playing);
-    assert_eq!(while_down.notice::<TransportStateChangedMethod>(5), fresh);
+    assert_eq!(while_away.notice::<TransportStateChangedMethod>(5), fresh);
     let mut later = test.client("shell");
     test.running(&mut later);
     assert_eq!(later.notice::<TransportStateChangedMethod>(5), fresh);

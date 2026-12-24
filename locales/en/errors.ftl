@@ -166,3 +166,6 @@ error-audio-output-lost = Playback was interrupted: the audio output was lost (e
 
 error-audio-core-away = Playback was paused because a part of UtaiEditor was away for more than { $seconds } seconds.
     .action = Press Play to go on.
+
+error-audio-restarting = The sound stopped unexpectedly. UtaiEditor is bringing it back.
+    .action = Wait a moment.

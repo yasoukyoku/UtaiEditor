@@ -7,15 +7,16 @@ use crate::{
     },
     exports::{self, Act, By, Event as Happened},
     journal::{self, Job},
+    line::{Line, Waiting},
     links::{self, Control},
     logs, platform,
     records::{self, Record, Records, Remains, Stage},
     settings::Settings,
-    takeover::{self, Ours, Step, Way},
+    takeover::{self, Ours, Step},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     fs,
     sync::{
         Arc, Mutex,
@@ -85,6 +86,8 @@ pub(crate) struct Session {
 enum PendingKind {
     /// A page's request for transport.
     Forward(Asker),
+    /// A `stop` or a `pause` whose page has its answer already.
+    Kept(TransportCommand),
     /// What audio has and does.
     Describe,
     /// That audio lets go of a project that is not of the recorded document.
@@ -125,12 +128,6 @@ impl Exporting {
             cancels: vec![],
         }
     }
-}
-/// A request that waits for audio while core starts.
-enum Waiting {
-    Transport(Asker, TransportCommand),
-    /// With the document that was recorded when it came.
-    Export(Export, Arc<Document>),
 }
 /// The guardian asked core to end.
 #[derive(Clone, Copy)]
@@ -193,8 +190,11 @@ struct Core {
     audio_pid: Option<u32>,
     /// Whether the guardian has said that this process ended.
     audio_ended: bool,
-    /// Whether audio has told over this link what it has and does. Before that core asks nothing else of it.
+    /// Whether audio has told over this link what it has and does. Before that core asks nothing else of it, and nothing
+    /// more once audio is gone.
     described: bool,
+    /// When audio went, or when the guardian started it last, as the time since the start of core.
+    away_since: Duration,
     /// The newest project that audio can have: the number of its document, and its revision. Without a number it can be of
     /// any document. The revision is 0 if audio told of no project, and nothing if there is none that could be in it.
     audio_document: Option<u64>,
@@ -214,7 +214,7 @@ struct Core {
     /// The exports that have not ended, by their task ids.
     exports: BTreeMap<String, Exporting>,
     records: Records,
-    waiting: VecDeque<Waiting>,
+    line: Line,
     pending: BTreeMap<Id, Pending>,
     forwarded: usize,
     /// The requests for the log thread.
@@ -225,6 +225,7 @@ struct Core {
     engine: EngineStatus,
     /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
     audio_off: Option<ErrorObject>,
+    /// What audio told of the transport last, or what a `stop` or a `pause` has made of that since audio is gone.
     last_transport: Option<TransportChanged>,
     /// Where the sound was when audio told of it last: the frame of its last state, or the position that came after it.
     last_frame: i64,
@@ -383,6 +384,7 @@ fn serve(
         audio_pid: None,
         audio_ended: false,
         described: false,
+        away_since: Duration::ZERO,
         audio_document: Some(0),
         audio_revision: None,
         audio_plays: false,
@@ -396,7 +398,7 @@ fn serve(
         jobs: TaskTable::default(),
         exports: BTreeMap::new(),
         records,
-        waiting: VecDeque::new(),
+        line: Line::default(),
         pending: BTreeMap::new(),
         forwarded: 0,
         logs,
@@ -570,8 +572,11 @@ impl Core {
     fn log(&self, level: Level, event: &str, fields: Value, code: Option<&str>) {
         write_log(&self.log, level, event, fields, code);
     }
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
     fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
+        self.now().as_millis() as u64
     }
     fn sent(&mut self, session: u64, result: Result<(), SendError>) {
         if matches!(result, Err(SendError::NoRoom)) {
@@ -683,8 +688,9 @@ impl Core {
             self.notice::<M>(id, params);
         }
     }
+    /// Once core is asked to end the windows hear nothing more of audio: it ends too, and that is no failure.
     fn engine_status(&mut self, status: EngineStatus) {
-        if self.engine != status {
+        if self.engine != status && self.ending.is_none() {
             self.engine = status.clone();
             self.fanout::<EngineStatusMethod>(&status);
         }
@@ -709,19 +715,28 @@ impl Core {
             Some(error) => self.log(Level::Warn, method, params.clone(), Some(&error.code)),
             None => self.log(Level::Info, method, params.clone(), None),
         }
-        let Some(ended) = ended.filter(|ended| ended.role.0 == Role::AUDIO) else {
+        if params["role"] != Role::AUDIO {
+            return;
+        }
+        if method == PROC_STARTED {
+            self.away_since = self.now();
+        }
+        let Some(ended) = ended else {
             return;
         };
-        self.audio_ended |= ended.pid.is_some() && ended.pid == self.audio_pid;
-        if error.is_some() {
-            self.audio_off = error;
-            self.audio_ended = true;
+        // Nobody starts audio again after a clean exit either, and the guardian has no error for that.
+        let is_clean = ended.end_class == Some(EndClass::CleanExit);
+        let off = error.or_else(|| is_clean.then(gone));
+        self.audio_ended |= off.is_some() || ended.pid.is_some() && ended.pid == self.audio_pid;
+        if off.is_some() {
+            self.audio_off = off;
         }
         match &self.audio {
             // A process that the guardian gave up because it did not end may still hold its link, which would keep
             // requests until they time out.
             Some(_) if self.audio_off.is_some() => self.link_again(),
             // What the process sent before its end may still be on its way. The end of the link comes behind it.
+            Some(_) if self.audio_ended => self.audio_away(),
             Some(_) => {}
             None => self.audio_gone(),
         }
@@ -743,8 +758,8 @@ impl Core {
                     );
                     if hello.role.0 == "shell" || hello.role.0 == "test" {
                         self.notice::<EngineStatusMethod>(id, &self.engine.clone());
-                        if let Some(last) = self.last_transport.clone() {
-                            self.notice::<TransportStateChangedMethod>(id, &last);
+                        if let Some(transport) = self.shown_transport() {
+                            self.notice::<TransportStateChangedMethod>(id, &transport);
                         }
                         // The end of the first opening is told to every window, but that of a later one only if it is
                         // news.
@@ -756,11 +771,7 @@ impl Core {
                 }
             }
             (Source::Session(id), ConnectionEvent::Ended(_)) => {
-                // Nobody is left who wants to hear its Play. The rest of what it asked for is still carried out.
-                self.waiting.retain(|waiting| {
-                    !matches!(waiting, Waiting::Transport(asker, command)
-                        if asker.session == id && command.op == TransportOp::Play)
-                });
+                self.line.leave(id);
                 if let Some(session) = self.sessions.remove(&id)
                     && let Some((hello, true)) = session.metadata.lock().unwrap().as_ref()
                 {
@@ -842,7 +853,7 @@ impl Core {
                 let mut command: TransportCommand = decode(params);
                 // Now and not when it is sent: a Stop of the report window that comes meanwhile is newer than it.
                 command.stops = command.stops.or(self.stops);
-                self.ask_audio(Waiting::Transport(Asker { session, id }, command))
+                self.transport_request(Asker { session, id }, command)
             }
             SETTINGS_GET => {
                 let request: SettingsGet = decode(params);
@@ -872,13 +883,12 @@ impl Core {
             TASK_LIST => self.reply::<TaskListMethod>(session, id, &self.jobs.list()),
             TASK_CANCEL => {
                 let TaskCancel { task_id } = decode(params);
-                let Some(export) = self.exports.get_mut(&task_id) else {
-                    let ended = TaskCancelResult { accepted: false };
-                    return self.reply::<TaskCancelMethod>(session, id, &ended);
+                // An export whose audio is gone ends in a moment, or goes on when only the link is gone.
+                let export = self.exports.get_mut(&task_id);
+                let Some(export) = export.filter(|_| self.described) else {
+                    let refused = TaskCancelResult { accepted: false };
+                    return self.reply::<TaskCancelMethod>(session, id, &refused);
                 };
-                if !self.described {
-                    return self.error(session, id, self.unavailable());
-                }
                 if export.cancels.len() >= FORWARD_LIMIT {
                     return self.error(session, id, timeout(0));
                 }
@@ -1148,12 +1158,8 @@ impl Core {
         if replaced {
             self.document_number += 1;
             // The document that these exports want is gone.
-            for waiting in std::mem::take(&mut self.waiting) {
-                match waiting {
-                    Waiting::Export(export, _) => askers.push(export.asker),
-                    transport => self.waiting.push_back(transport),
-                }
-            }
+            let exports = self.line.take_exports().into_iter();
+            askers.extend(exports.filter_map(Waiting::asker));
         }
         let revision = open.document().revision();
         let error = document::error(&refused.fault, true);
@@ -1301,10 +1307,32 @@ impl Core {
     }
     /// Lets the link to audio go. The next one begins with `engine.describe` again.
     fn link_again(&mut self) {
-        self.described = false;
         if let Some(audio) = &self.audio {
             audio.close(Duration::ZERO);
         }
+        self.audio_away();
+    }
+    /// Core has no audio to work with any more. The end of the link and the word of the guardian both say so, in either
+    /// order, and the windows hear it with the first.
+    fn audio_away(&mut self) {
+        if !std::mem::replace(&mut self.described, false) {
+            return;
+        }
+        self.away_since = self.now();
+        let restarting = || {
+            let detail = "The audio process ended or its link broke, and it has not come back yet.";
+            app_error(ErrorCode::AudioRestarting, json!({}), detail)
+        };
+        let (state, error) = match &self.audio_off {
+            Some(error) => (EngineState::Down, error.clone()),
+            None => (EngineState::Restarting, restarting()),
+        };
+        self.engine_status(EngineStatus {
+            state,
+            epoch: None,
+            error: Some(error),
+        });
+        self.tell_transport();
     }
     /// Audio has told what it has and does. What it sent before that is in it.
     fn describe(&mut self, audio: EngineDescription) {
@@ -1327,12 +1355,7 @@ impl Core {
             epoch: Some(audio.epoch),
             error: None,
         });
-        // These came before core knew of any count.
-        for waiting in &mut self.waiting {
-            if let Waiting::Transport(_, command) = waiting {
-                command.stops.get_or_insert(audio.transport.stops);
-            }
-        }
+        self.line.know_stops(audio.transport.stops);
         self.transport_changed(audio.transport);
         self.take_exports(audio.exports);
         self.go_on();
@@ -1552,10 +1575,29 @@ impl Core {
         }
     }
     fn transport_changed(&mut self, changed: TransportChanged) {
-        self.fanout::<TransportStateChangedMethod>(&changed);
         self.stops = Some(changed.stops);
+        let is_newer = |last: &TransportChanged| last.seq > changed.seq;
+        if !self.described && self.last_transport.as_ref().is_some_and(is_newer) {
+            // Audio is gone, and core has accepted a `stop` or a `pause` since.
+            return;
+        }
         self.last_frame = changed.frame;
         self.last_transport = Some(changed);
+        self.tell_transport();
+    }
+    /// What the windows see of the transport.
+    fn shown_transport(&self) -> Option<TransportChanged> {
+        let last = self.last_transport.as_ref()?;
+        Some(if self.described {
+            last.clone()
+        } else {
+            takeover::at_rest(last, self.last_frame)
+        })
+    }
+    fn tell_transport(&mut self) {
+        if let Some(transport) = self.shown_transport().filter(|_| self.ending.is_none()) {
+            self.fanout::<TransportStateChangedMethod>(&transport);
+        }
     }
     /// Audio tells where it plays. No window gets it: core keeps it for the time after the end of audio.
     fn transport_position(&mut self, TransportPosition { epoch, frame }: TransportPosition) {
@@ -1569,53 +1611,103 @@ impl Core {
     /// transport, so that they act on what the user hears, and the exports when audio has the document.
     fn go_on(&mut self) {
         self.give_up_waiting();
-        let waiting = std::mem::take(&mut self.waiting);
-        let is_transport = |waiting: &Waiting| matches!(waiting, Waiting::Transport(..));
-        let (transport, exports): (Vec<_>, _) = waiting.into_iter().partition(is_transport);
-        for request in transport {
-            self.ask_audio(request);
+        let waiting = self.line.take().into_iter();
+        let is_transport = |(_, waiting): &(_, Waiting)| matches!(waiting, Waiting::Transport(..));
+        let (transport, exports): (Vec<_>, Vec<_>) = waiting.partition(is_transport);
+        for (until, request) in transport {
+            self.ask_until(until, request);
         }
         self.refresh();
-        for request in exports {
-            self.ask_audio(request);
+        for (until, request) in exports {
+            self.ask_until(until, request);
         }
     }
-    /// Carries a request for audio out, or lets it wait while core starts.
+    /// A page asks for transport. A `stop` and a `pause` take back every Play before them that audio has not got, and never
+    /// wait for audio: without one nothing sounds any more, or audio gets them before anything else that came after them.
+    fn transport_request(&mut self, asker: Asker, command: TransportCommand) {
+        let state = match command.op {
+            TransportOp::Stop => TransportState::Stopped,
+            TransportOp::Pause => TransportState::Paused,
+            _ => return self.ask_audio(Waiting::Transport(Some(asker), command)),
+        };
+        let answer = |accepted, seq| TransportResult {
+            seq,
+            accepted,
+            state: state.clone(),
+        };
+        let plays = self.line.take_plays().into_iter();
+        for Asker { session, id } in plays.filter_map(Waiting::asker) {
+            let refused = answer(false, self.transport_seq);
+            self.reply::<TransportCommandMethod>(session, id, &refused);
+        }
+        if self.described {
+            return self.ask_audio(Waiting::Transport(Some(asker), command));
+        }
+        self.transport_seq += 1;
+        let Asker { session, id } = asker;
+        self.reply::<TransportCommandMethod>(session, id, &answer(true, self.transport_seq));
+        if let Some(last) = &mut self.last_transport {
+            last.seq = self.transport_seq;
+            if state == TransportState::Stopped {
+                self.last_frame = 0;
+            }
+            last.state = state;
+            self.tell_transport();
+        }
+        if self.audio_off.is_none() && self.ending.is_none() {
+            self.line.keep(command);
+        }
+    }
+    /// Carries a request for audio out, or lets it wait until there is audio that can take it.
     fn ask_audio(&mut self, request: Waiting) {
+        self.ask_until(Line::until(self.now()), request);
+    }
+    fn ask_until(&mut self, until: Duration, request: Waiting) {
         let project = self.described.then_some(self.audio_plays);
         let opening = matches!(self.document, State::Opening(_));
-        let way = match self.audio_off {
-            Some(_) => Way::Gone,
-            None => takeover::way(self.started.elapsed(), project, opening),
+        if request.can_go(self.now(), project, opening) {
+            return match request {
+                Waiting::Transport(Some(asker), command) => self.transport(asker, command),
+                Waiting::Transport(None, command) => self.keep_promise(command),
+                Waiting::Export(export, document) => self.start_export(export, document),
+            };
+        }
+        let error = match self.ending {
+            Some(_) => Some(ending()),
+            None => self.audio_off.clone(),
         };
-        match (way, request) {
-            (Way::Go, Waiting::Transport(asker, command)) => self.transport(asker, command),
-            (Way::Go, Waiting::Export(export, document)) => self.start_export(export, document),
-            (Way::Wait, request) if self.waiting.len() < FORWARD_LIMIT => {
-                self.waiting.push_back(request)
-            }
-            (Way::Wait, request) => self.turn_down(request, timeout(0)),
-            (Way::Gone, request) => self.turn_down(request, self.unavailable()),
+        if let Some(error) = error {
+            self.turn_down(request, error);
+        } else if let Err(request) = self.line.add(until, request) {
+            self.turn_down(request, timeout(0));
         }
     }
     fn turn_down(&mut self, waiting: Waiting, error: ErrorObject) {
-        let (Waiting::Transport(Asker { session, id }, _)
-        | Waiting::Export(
-            Export {
-                asker: Asker { session, id },
-                ..
-            },
-            _,
-        )) = waiting;
-        self.error(session, id, error);
+        if let Some(Asker { session, id }) = waiting.asker() {
+            self.error(session, id, error);
+        }
     }
     fn give_up_waiting(&mut self) {
-        if self.started.elapsed() < Duration::from_millis(CORE_AWAY_MS) {
-            return;
+        for request in self.line.take_late(self.now()) {
+            // The windows know already why there is no audio. A new core can only say that there was none in time.
+            let known = self.engine.state != EngineState::Running;
+            let error = self.engine.error.clone().filter(|_| known);
+            let error = error.unwrap_or_else(|| {
+                let detail = "The request was not sent to audio: core was still starting.";
+                utai_ipc::timeout("audio", CORE_AWAY_MS, detail)
+            });
+            self.turn_down(request, error);
         }
-        for request in std::mem::take(&mut self.waiting) {
-            let detail = "The request was not sent to audio: core was still starting.";
-            self.turn_down(request, utai_ipc::timeout("audio", CORE_AWAY_MS, detail));
+    }
+    /// Audio gets a `stop` or a `pause` whose page has its answer. Until audio has taken it, no link is good without it.
+    fn keep_promise(&mut self, mut command: TransportCommand) {
+        self.transport_seq += 1;
+        command.seq = self.transport_seq;
+        let kind = PendingKind::Kept(command.clone());
+        if let Err(error) = self.send_audio::<TransportCommandMethod>(&command, kind) {
+            self.forward_failed(TRANSPORT_COMMAND, &error);
+            self.line.keep_again(command);
+            self.link_again();
         }
     }
     fn transport(&mut self, Asker { session, id }: Asker, mut command: TransportCommand) {
@@ -1748,6 +1840,11 @@ impl Core {
         self.audio_revision = Some(project.revision);
         None
     }
+    /// Whether what audio says of a load of this document is news for the windows: not of a document that was replaced, and
+    /// not after the guardian has told that audio ended.
+    fn is_current(&self, document: u64) -> bool {
+        self.described && document == self.document_number
+    }
     fn load_error(&mut self, error: ErrorObject) {
         self.forward_failed(ENGINE_LOAD_PROJECT, &error);
         self.engine_status(EngineStatus {
@@ -1776,14 +1873,16 @@ impl Core {
         );
         match pending.kind {
             PendingKind::Forward(Asker { session, id }) => self.error(session, id, error),
+            PendingKind::Kept(command) => {
+                self.line.keep_again(command);
+                self.link_again();
+            }
             PendingKind::Describe => self.link_again(),
             PendingKind::Clear => {
                 self.not_cleared();
                 self.link_again();
             }
-            PendingKind::Load(document) if document == self.document_number => {
-                self.load_error(error)
-            }
+            PendingKind::Load(document) if self.is_current(document) => self.load_error(error),
             // What an export waits for is the matter of its state.
             PendingKind::Load(_) | PendingKind::Export(_) | PendingKind::Cancel(_) => {}
         }
@@ -1798,11 +1897,9 @@ impl Core {
                     PendingKind::Forward(Asker { session, id }) => {
                         self.reply::<TransportCommandMethod>(session, id, &decode(result))
                     }
-                    // Not from a link that core has let go because audio stays off.
-                    PendingKind::Describe if self.audio_off.is_none() => {
-                        self.describe(decode(result))
-                    }
-                    PendingKind::Load(document) if document == self.document_number => {
+                    // Not from an audio that has ended, or whose link core has let go because it stays off.
+                    PendingKind::Describe if !self.audio_ended => self.describe(decode(result)),
+                    PendingKind::Load(document) if self.is_current(document) => {
                         let epoch: Epoch = decode(result);
                         self.audio_plays = true;
                         self.engine_status(EngineStatus {
@@ -1811,7 +1908,10 @@ impl Core {
                             error: None,
                         });
                     }
-                    PendingKind::Describe | PendingKind::Clear | PendingKind::Load(_) => {}
+                    PendingKind::Kept(_)
+                    | PendingKind::Describe
+                    | PendingKind::Clear
+                    | PendingKind::Load(_) => {}
                     PendingKind::Export(task) => {
                         let TaskCancelResult { accepted } = decode(result);
                         let taken = accepted.then_some(()).ok_or_else(exports::failed);
@@ -1870,29 +1970,29 @@ impl Core {
     }
     fn audio_lost(&mut self, reason: String) {
         let mut fields = json!({"reason":reason});
-        if let Some(last) = self.last_transport.take() {
+        if let Some(last) = &self.last_transport {
             fields["state"] = json!(last.state);
             fields["frame"] = json!(self.last_frame);
         }
-        self.described = false;
         self.audio = None;
         // Why audio stays off, if core let the link go for that, and otherwise that it is gone.
         let error = self.unavailable();
         self.log(Level::Warn, "core.audioDown", fields, Some(&error.code));
-        self.engine_status(EngineStatus {
-            state: EngineState::Down,
-            epoch: None,
-            error: Some(error),
-        });
+        self.audio_away();
         let pending = std::mem::take(&mut self.pending);
         self.forwarded = 0;
+        let mut kept = vec![];
         for (_, pending) in pending {
             match pending.kind {
                 // What was sent may have been carried out, so these keep that error.
                 PendingKind::Forward(_) => self.pending_error(pending, gone()),
+                PendingKind::Kept(command) => kept.push(command),
                 PendingKind::Clear => self.not_cleared(),
                 _ => {}
             }
+        }
+        for command in kept.into_iter().rev() {
+            self.line.keep_again(command);
         }
         // With the next link audio tells what became of them.
         for (task, _) in self.exports_since() {
@@ -1910,7 +2010,7 @@ impl Core {
         if let Some(error) = self.audio_off.clone() {
             // No audio comes any more in this run, so core no longer looks for one.
             self.audio_control.stop.store(true, Ordering::Release);
-            for request in std::mem::take(&mut self.waiting) {
+            for (_, request) in self.line.take() {
                 self.turn_down(request, error.clone());
             }
             self.engine_status(EngineStatus {
@@ -1947,7 +2047,7 @@ impl Core {
                 // Audio goes on with it. A long load is no failed one, and only its answer says that Play can be heard.
                 pending.late = true;
                 self.pending.insert(id, pending);
-                if document == self.document_number {
+                if self.is_current(document) {
                     self.load_error(error);
                 }
             } else {
@@ -1955,6 +2055,17 @@ impl Core {
             }
         }
         self.give_up_waiting();
+        if !self.described
+            && self.audio_off.is_none()
+            && takeover::is_overdue(self.now(), self.away_since)
+        {
+            // The link thread goes on looking for audio, and with a new link it runs again.
+            self.engine_status(EngineStatus {
+                state: EngineState::Down,
+                epoch: None,
+                error: Some(gone()),
+            });
+        }
         let now = Instant::now();
         match self.document.due(now) {
             Some(Job::Settled) => self.record(Some(Job::Settled)),
@@ -2137,7 +2248,7 @@ impl Core {
                 self.error(session, id, ending());
             }
         }
-        for request in std::mem::take(&mut self.waiting) {
+        for (_, request) in self.line.take() {
             self.turn_down(request, ending());
         }
         self.end_recording(&ending());

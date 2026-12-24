@@ -3488,16 +3488,6 @@
       "diagnostic": false
     },
     {
-      "name": "ui.engineStatus",
-      "params": "EngineStatus",
-      "result": null,
-      "notification": true,
-      "route": "guardian->shell",
-      "diagnostic": false,
-      "candidate": true,
-      "note": "Settled by the audio engine prototype and recovery measurements."
-    },
-    {
       "name": "render.phraseState",
       "params": "PhraseState",
       "result": null,
@@ -4233,7 +4223,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 23,
+      "value": 24,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

@@ -13,7 +13,9 @@ use std::{collections::VecDeque, thread::JoinHandle};
 use utai_ipc::RunId;
 use utai_stand_in_audio::{Handle, Options, Received};
 
+mod alone;
 mod audio;
+mod away;
 mod export_records;
 #[path = "../../tests/support/peers.rs"]
 mod peers;

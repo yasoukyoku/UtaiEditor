@@ -138,6 +138,8 @@ fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came()
         .unwrap();
     core.audio.end_connection();
     until(|| core.asked_of_audio().len() == 3);
+    let at_rest = client.notice::<TransportStateChangedMethod>(5);
+    assert_eq!(at_rest.stops, 3);
     plays.push(play(&client, None));
     client.call::<TaskListMethod>(&Empty {}).unwrap();
     core.audio
@@ -621,32 +623,21 @@ fn a_load_that_takes_too_long_is_an_error_only_until_audio_has_the_project() {
 }
 
 #[test]
-fn what_waits_for_the_opening_goes_on_after_it_but_not_the_play_of_a_window_that_is_gone() {
+fn a_play_waits_for_the_opening_but_not_that_of_a_window_that_is_gone_and_a_seek_does_not_wait() {
     let ours = made_by(&[set_format(), add_track(), add_clip(CLIP, 10)]);
     let (core, open) = opening(&journal_of(OTHER_DOCUMENT, &ours));
     let (mut client, mut other) = (core.client(), core.client());
     let play = ask(&client, TransportOp::Play);
-    ask(&other, TransportOp::Seek);
     ask(&other, TransportOp::Play);
-    for window in [&mut client, &mut other] {
-        window.call::<TaskListMethod>(&Empty {}).unwrap();
-    }
+    let seek = ask(&other, TransportOp::Seek);
+    assert_eq!(taken(&mut other, &seek), 1);
+    client.call::<TaskListMethod>(&Empty {}).unwrap();
     drop(other);
     until(|| core.root.logged("core.sessionEnded").len() == 1);
-    core.asks(&["describe"]);
+    core.asks(&["describe", "Seek 1"]);
     drop(open);
-    taken(&mut client, &play);
-    until(|| core.asked_of_audio().contains(&"load 3".into()));
-    let mut asked = core.asked_of_audio();
-    // The windows have pipes of their own, so their requests have no order.
-    asked[1..3].sort();
-    let number = |op: &str| {
-        asked[1..3]
-            .iter()
-            .filter(|asked| asked.starts_with(op))
-            .count()
-    };
-    assert_eq!((asked.len(), number("Play"), number("Seek")), (4, 1, 1));
+    assert_eq!(taken(&mut client, &play), 2);
+    core.asks(&["describe", "Seek 1", "Play 2", "load 3"]);
     core.end();
 }
 
@@ -688,7 +679,7 @@ fn what_waits_for_audio_goes_with_its_document_and_with_core() {
     for command in &ours {
         apply(&mut client, command);
     }
-    let (pause, export) = (ask(&client, TransportOp::Pause), core.export(&client));
+    let (play, export) = (ask(&client, TransportOp::Play), core.export(&client));
     let theirs = made_by(&ours[..2]);
     let bytes = journal_of(OTHER_DOCUMENT, &theirs);
     in_doubt(&core, &mut client, move |path| {
@@ -702,7 +693,7 @@ fn what_waits_for_audio_goes_with_its_document_and_with_core() {
     client.call::<TaskListMethod>(&Empty {}).unwrap();
     core.asks(&["describe"]);
     send_shutdown(&core.guardian.connection, 3000);
-    for id in [&pause, &export] {
+    for id in [&play, &export] {
         assert_eq!(refusal(&mut client, id), ending());
     }
     core.ended();
@@ -789,14 +780,14 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
     let task = begin(&core, &mut client);
     let run: ExportRun = decode(runs(&core, &task)[0]["run"].take());
     core.audio.stop();
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Down {}
+    while client.notice::<EngineStatusMethod>(5).state != EngineState::Restarting {}
     // The stand-in tidies up, and a process that dies does not.
     fs::write(&run.temp_path, "a part").unwrap();
     say(ended(own + 1));
     until(|| core.root.logged("proc.ended").len() == 2);
     assert_eq!(state_of(&mut client, &task), TaskState::Running);
     let cancel = cancel(&client, &task);
-    assert_eq!(refusal(&mut client, &cancel), gone());
+    assert!(!is_accepted(&mut client, &cancel));
     assert!(std::path::Path::new(&run.temp_path).exists());
     say(ended(own));
     let ended = client.terminal(&task);

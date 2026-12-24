@@ -55,3 +55,4 @@ DECODE_RATE_MISMATCH	candidate	path,file_rate_hz,project_rate_hz	A source audio 
 AUDIO_OUTPUT_OPEN_FAILED	candidate	step,hresult	Opening the audio output failed at one step of the device setup.
 AUDIO_OUTPUT_LOST	candidate	hresult	The open audio output stopped working (the device was removed, disabled or taken over by another program).
 AUDIO_CORE_AWAY	candidate	seconds	Playback went on without a core for this long and is held at its position.
+AUDIO_RESTARTING	candidate	-	The audio process ended or its link broke, and it has not come back yet.

@@ -1,6 +1,6 @@
-# Protocol contract 0.23
+# Protocol contract 0.24
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 23.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 24.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -615,8 +615,8 @@ same renderer, write a temporary sibling file, and rename only after success.
 Formats, bit depth, range and metronome inclusion are explicit. Progress is in
 rendered frames; injected timing delays must not change output bits. Audio death
 ends exports as failed or lost (ADR-0033), silences held audition and restarts
-stopped at the last published position with a new epoch; the notification path
-remains a candidate.
+stopped at the last published position with a new epoch. Core tells the windows, with
+`engine.status` and `transport.stateChanged` ([core.md](core.md), "While audio is away").
 Import decodes once to RF64/W64 intermediate storage using atomic writes.
 
 Device selection reports default or explicit endpoint, mix format and Bluetooth
@@ -893,18 +893,18 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   `engine.applyEdits`. Of the answer to `engine.describe` it does not use the counters.
 - Clock: the audio process publishes no clock record yet, so nobody but the test
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
-- Audio loss: core reports the engine down, fails pending
-  relayed requests with `IPC_PEER_GONE`, and reconnects. An export whose end audio did
-  not tell ends as failed or lost once the guardian says that the process ended
+- Audio loss: core says that audio is restarting and shows the transport at rest,
+  fails what it had sent to audio with `IPC_PEER_GONE`, lets later requests wait
+  for up to 5 s, and reconnects (docs/dev/core.md, "While audio is away"). An export whose
+  end audio did not tell ends as failed or lost once the guardian says that the process ended
   (docs/dev/core.md, "Exports"). The guardian starts
   audio again only if its plan entry says `restart: onFailure`, which the plans
   of the application do not; nothing restores the transport position, and such a
-  task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
-  receive engine status alone until the next audio link is described.
+  task carries no worker diagnostic.
   After a `proc.ended` of audio with an `error`, which under the plans of the
-  application comes with every end of audio but a clean exit, core lets go of a
-  link to audio that it still has and looks for none any more, reports the engine
-  down with that error and answers `transport.command` and `export.start` with it.
+  application comes with every end of audio but a clean exit, and after a clean exit, core
+  lets go of a link to audio that it still has and looks for none any more, reports the engine
+  down and answers a Play and `export.start` with the error of that status.
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,

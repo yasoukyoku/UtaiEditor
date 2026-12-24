@@ -86,7 +86,7 @@ test("the window asks for the tasks at each new link and when core knows the exp
   window.link("up");
   await window.list();
   // Core has no audio yet, or has lost it for now, and so does not know more than before.
-  window.notify("engine.status", { state: "restarting" });
+  window.notify("engine.status", { state: "restarting", error: coded("AUDIO_RESTARTING") });
   window.notify("engine.status", { state: "down", error: gone });
   assert.equal(window.waiting(), 0);
   window.notify("engine.status", RUNNING);

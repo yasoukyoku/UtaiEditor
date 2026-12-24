@@ -166,3 +166,6 @@ error-audio-output-lost = 音频输出已丢失，播放已中断（错误 { $hr
 
 error-audio-core-away = UtaiEditor 的一个组成部分停止工作超过 { $seconds } 秒，因此播放已暂停。
     .action = 按“播放”即可从暂停的位置继续。
+
+error-audio-restarting = 声音意外中断，UtaiEditor 正在恢复。
+    .action = 请稍等。

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What core does with an audio process that may have worked for another core before (docs/dev/core.md, "Taking audio
-//! over"). Nothing here has a clock or a link.
+//! What core does with an audio process that may have worked for another core before, and what it says when audio is gone
+//! (docs/dev/core.md, "Taking audio over" and "While audio is away"). Nothing here has a clock or a link.
 use std::time::Duration;
-use utai_protocol::constants::CORE_AWAY_MS;
+use utai_protocol::types::{TransportChanged, TransportState};
+
+/// How long core says that audio comes back.
+const AWAY_LIMIT: Duration = Duration::from_secs(30);
 
 /// The project of the recorded document. A document without a format has none.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,23 +42,24 @@ pub(crate) fn plan(ours: Option<Ours>, theirs: Option<u64>) -> Vec<Step> {
     plan
 }
 
-/// What becomes of a request for audio.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Way {
-    Go,
-    Wait,
-    /// There is no audio.
-    Gone,
+/// Whether audio has been away for so long that core no longer says that it comes back. `since` is when it went, or when
+/// the guardian started it last.
+pub(crate) fn is_overdue(now: Duration, since: Duration) -> bool {
+    now.saturating_sub(since) >= AWAY_LIMIT
 }
-/// `started` is how long core has been running. `project` is whether audio has a project of the document, and nothing
-/// before audio is described. While the journal is being opened, audio without a project has nothing to play yet.
-pub(crate) fn way(started: Duration, project: Option<bool>, opening: bool) -> Way {
-    match project {
-        Some(project) if project || !opening => Way::Go,
-        // Nobody wants to hear a Play that was pressed long ago.
-        _ if started < Duration::from_millis(CORE_AWAY_MS) => Way::Wait,
-        Some(_) => Way::Go,
-        None => Way::Gone,
+/// The transport as the windows see it while audio is away: it stands at `frame`, where audio told of the sound last.
+pub(crate) fn at_rest(last: &TransportChanged, frame: i64) -> TransportChanged {
+    let state = match last.state {
+        TransportState::Stopped => TransportState::Stopped,
+        TransportState::Playing | TransportState::Paused | TransportState::Held => {
+            TransportState::Paused
+        }
+    };
+    TransportChanged {
+        state,
+        frame,
+        hold: None,
+        ..last.clone()
     }
 }
 
@@ -89,19 +93,15 @@ mod tests {
     }
 
     #[test]
-    fn a_request_waits_for_audio_and_for_something_to_play_five_seconds_from_the_start_of_core() {
-        let (last, over) = (Duration::from_millis(4999), Duration::from_secs(5));
-        for (project, opening, then, later) in [
-            (Some(true), true, Way::Go, Way::Go),
-            (Some(true), false, Way::Go, Way::Go),
-            (Some(false), false, Way::Go, Way::Go),
-            (Some(false), true, Way::Wait, Way::Go),
-            (None, true, Way::Wait, Way::Gone),
-            (None, false, Way::Wait, Way::Gone),
+    fn core_believes_for_thirty_seconds_that_audio_comes_back() {
+        for (now, since, expected) in [
+            (29_999, 0, false),
+            (30_000, 0, true),
+            (100_000, 70_001, false),
+            (100_000, 70_000, true),
         ] {
-            assert_eq!(way(Duration::ZERO, project, opening), then);
-            assert_eq!(way(last, project, opening), then);
-            assert_eq!(way(over, project, opening), later);
+            let [now, since] = [now, since].map(Duration::from_millis);
+            assert_eq!(is_overdue(now, since), expected, "{now:?} {since:?}");
         }
     }
 }

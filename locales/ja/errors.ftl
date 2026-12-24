@@ -166,3 +166,6 @@ error-audio-output-lost = オーディオ出力が失われたため、再生を
 
 error-audio-core-away = UtaiEditor の一部が { $seconds } 秒を超えて停止していたため、再生を一時停止しました。
     .action = 続きを再生するには、再生を押してください。
+
+error-audio-restarting = 音が突然止まりました。UtaiEditor が元に戻しています。
+    .action = 少しお待ちください。
