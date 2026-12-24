@@ -699,7 +699,11 @@ follows is `crates/utai-core/src/takeover.rs`; it has no clock and no link.
 The same comparison runs when a link is described, when an opening of the journal ends,
 after each group of recorded changes, and when another document takes the place of the
 recorded one. While the journal is being opened, core does not know yet what the document
-is, so audio goes on with what it has.
+is, so audio goes on with what it has. The same holds after an opening at the start of core
+that ended with `STORAGE_CANNOT_READ`, until core has opened the journal once more by itself, 5 s
+later: a virus scanner that holds the file for a moment must not end the sound. A try of the
+user in between does not count, and does not put off that of core. If that try of core fails
+too, or after any other error, audio gets what the table says for no document.
 
 Core cannot work with audio that does not answer `engine.describe`, or does not take the
 `stop` or the project without tracks. If one of them cannot be sent, is refused or has no
@@ -719,7 +723,8 @@ of the document that was recorded when it came. At most 1024 wait; the next one 
 
 **Play tells the truth.** A Play gets an error instead of an answer that promises sound:
 
-- the error of the document if there is none;
+- the error of the document if there is none, also while core opens the journal again and
+  while audio still has a project of the core before;
 - `IPC_TIMEOUT` (component core, timeout_ms 0) while the journal is being opened and audio
   has no project. Audio would count on in silence and begin to sound whenever the journal
   is open;

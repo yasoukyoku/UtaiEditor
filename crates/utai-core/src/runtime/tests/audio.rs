@@ -285,6 +285,42 @@ fn without_a_document_audio_is_silent_and_play_says_why() {
 }
 
 #[test]
+fn a_journal_that_is_held_for_a_moment_leaves_audio_alone_until_core_has_tried_again() {
+    let ours = made_by(&[set_format(), add_track()]);
+    for held_on in [false, true] {
+        let audio = Options {
+            describe: told(2, TransportState::Playing, json!([])),
+            ..Default::default()
+        };
+        let (core, open) = opening_beside(audio, &journal_of(OTHER_DOCUMENT, &ours));
+        let mut client = core.client();
+        let writer = core.root.writer();
+        drop(open);
+        assert_eq!(refetched(&mut client), 0);
+        let held = json!({"path":core.root.journal(),"os_error":32});
+        let held = ("STORAGE_CANNOT_READ".to_owned(), held);
+        let play = ask(&client, TransportOp::Play);
+        assert_eq!(refusal(&mut client, &play), held);
+        // A user who does not wait for core does not stop the sound with that.
+        let again = recover(&client, DocRecoverChoice::Again);
+        assert_eq!(refusal(&mut client, &again), held);
+        let pause = ask(&client, TransportOp::Pause);
+        assert_eq!(taken(&mut client, &pause), 42);
+        let mut asked = vec!["describe", "Pause 42"];
+        core.asks(&asked);
+        if held_on {
+            asked.extend(["Stop 43", "load 0"]);
+            core.asks(&asked);
+        }
+        drop(writer);
+        assert_eq!(refetched(&mut client), 2);
+        asked.push("load 2");
+        core.asks(&asked);
+        assert_eq!(core.end(), ours);
+    }
+}
+
+#[test]
 fn audio_that_keeps_another_document_is_asked_again_until_it_lets_go_of_it() {
     let audio = Options {
         describe: told(9, TransportState::Stopped, json!([])),
