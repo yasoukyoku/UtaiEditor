@@ -13,7 +13,7 @@ use utai_ipc::{
     envelope,
     pipe::{self, PipeListener, PipeName, PipeSuffix},
 };
-use utai_protocol::{constants::*, methods::*, types::*};
+use utai_protocol::{methods::*, types::*};
 
 pub struct Guardian {
     pub connection: Arc<Connection>,
@@ -115,13 +115,13 @@ pub struct Client {
 }
 impl Client {
     pub fn connect(run: &RunId, role: &str, pid: Option<u32>) -> Result<Self, utai_ipc::SendError> {
-        Self::connect_with_limit(run, role, pid, MAX_MESSAGE_BYTES as u32)
+        Self::connect_with(run, role, |hello| hello.pid = pid.unwrap_or(hello.pid))
     }
-    pub fn connect_with_limit(
+    /// `change` gets what the client says of itself.
+    pub fn connect_with(
         run: &RunId,
         role: &str,
-        pid: Option<u32>,
-        limit: u32,
+        change: impl FnOnce(&mut Hello),
     ) -> Result<Self, utai_ipc::SendError> {
         let stream = pipe::connect(
             &PipeName::new(run, PipeSuffix::Core),
@@ -132,10 +132,7 @@ impl Client {
         .unwrap();
         let mut hello = utai_core::platform::hello("client").unwrap();
         hello.role = Role(role.into());
-        hello.max_message_bytes = limit;
-        if let Some(pid) = pid {
-            hello.pid = pid;
-        }
+        change(&mut hello);
         let connection = Arc::new(
             Connection::client(
                 stream,
