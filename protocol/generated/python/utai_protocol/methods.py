@@ -69,6 +69,8 @@ PRODUCT_READY = "product.ready"
 SHELL_QPC_SYNC = "shell.qpcSync"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 SHELL_OPEN_WINDOW = "shell.openWindow"
+# Candidate: Each page gets it at its start and at every change. Settled by supervision and recovery experiments.
+SHELL_CORE_LINK = "shell.coreLink"
 # Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 SHELL_READY = "shell.ready"
 SHELL_PIN_CHECK = "shell.pinCheck"
@@ -171,6 +173,7 @@ RENDER_PHRASE_STATE: (T.PhraseState, None),
 PRODUCT_READY: (T.ProductReady, None),
 SHELL_QPC_SYNC: (T.Empty, T.QpcSync),
 SHELL_OPEN_WINDOW: (T.WindowOpen, T.WindowOpened),
+SHELL_CORE_LINK: (T.CoreLink, None),
 SHELL_READY: (T.Empty, None),
 SHELL_PIN_CHECK: (T.PinCheck, None),
 SHELL_REFUSED: (T.ErrorParams, None),

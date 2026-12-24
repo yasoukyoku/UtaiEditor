@@ -6,6 +6,7 @@ import test from "node:test";
 import { IPC_METHOD_NOT_FOUND, METHOD_NOT_FOUND } from "../../../../ui/src/generated/protocol/constants.ts";
 import {
   DEVICE_LIST,
+  DOC_CHANGED,
   ENGINE_STATUS,
   SESSION_HELLO,
   TASK_LIST,
@@ -18,7 +19,8 @@ test("the real core under the guardian answers the link, and its link.stats has 
   const end = atEnd(t);
   const { run, logged } = await underGuardian(end, { role: "core", instance: "core", exe: core });
   const shell = linkTo(end, run);
-  await until(() => shell.heard.includes(`notification ${ENGINE_STATUS}`), () => shell.heard);
+  // The last thing that core tells by itself, once it has opened its journal.
+  await until(() => shell.heard.includes(`notification ${DOC_CHANGED}`), () => shell.heard);
   shell.ask(1, TASK_LIST, {});
   shell.ask(2, DEVICE_LIST, {});
   await until(() => shell.answers.has(1) && shell.answers.has(2), () => shell.heard);
@@ -48,5 +50,7 @@ test("the real core under the guardian answers the link, and its link.stats has 
     Object.entries(counts(ours.stats)).map(([method, [received, sent]]) => [method, [sent, received]]),
   );
   assert.deepEqual(counts(line.stats), mirrored);
-  assert.deepEqual(Object.keys(mirrored).sort(), [DEVICE_LIST, ENGINE_STATUS, SESSION_HELLO, TASK_LIST].sort());
+  const methods = [DEVICE_LIST, DOC_CHANGED, ENGINE_STATUS, SESSION_HELLO, TASK_LIST];
+  assert.deepEqual(Object.keys(mirrored).sort(), methods.sort());
+  assert.equal(mirrored[DOC_CHANGED]?.[1], 1, "once, whether core opened its journal before or after the link");
 });

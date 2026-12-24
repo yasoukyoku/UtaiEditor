@@ -3,7 +3,7 @@
 // and the way clock records arrive (ClockRecordReader.attach or accept); the shell adapter brings both.
 import type { ClockReader, ShellBridge } from "../generated/protocol/bridge.ts";
 import { IPC_FRAME_MALFORMED } from "../generated/protocol/constants.ts";
-import type { ErrorObject } from "../generated/protocol/types.ts";
+import type { CoreLink, ErrorObject } from "../generated/protocol/types.ts";
 import { QpcOffsetMapper } from "./qpcMapper.ts";
 import { RpcClient, ShellError } from "./rpcClient.ts";
 import type { ShellPort } from "./rpcClient.ts";
@@ -18,6 +18,11 @@ export interface ShellBridgeParts {
 
 export function createShellBridge({ windowId, port, clock, report }: ShellBridgeParts): ShellBridge {
   const rpc = new RpcClient(port, { report });
+  // The shell tells it in answer to the first message, and again only when it changes. No part of the page listens yet.
+  let link: CoreLink | null = null;
+  rpc.onNotification("shell.coreLink", (params) => {
+    link = params;
+  });
   const qpc = new QpcOffsetMapper(() => rpc.request("shell.qpcSync", {}));
   // The mapping is due at startup anyway, and its first message makes this page the current one of its window, so that
   // core's notifications reach it from then on: the shell passes them only to a page that has spoken.
@@ -32,7 +37,11 @@ export function createShellBridge({ windowId, port, clock, report }: ShellBridge
   return {
     windowId,
     request: (method, params, options) => rpc.request(method, params, options),
-    onNotification: (name, cb) => rpc.onNotification(name, cb),
+    onNotification: (name, cb) => {
+      const stop = rpc.onNotification(name, cb);
+      if (name === "shell.coreLink" && link !== null) (cb as (params: CoreLink) => void)(link);
+      return stop;
+    },
     clock,
     qpc,
     windows: { open: (params) => rpc.request("shell.openWindow", params) },

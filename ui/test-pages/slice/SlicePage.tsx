@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Play, stop and export through the whole chain of processes. The automated tests find the controls and the readings by
-// their ids, which UI Automation shows as automation ids. Not part of the product, so its text is not translated and says
-// that it is English, whatever the language of the window; only the choice of the language (LanguageSetting.tsx) and the
-// notices about the settings and the document (DocumentPanel.tsx) are.
+// Play, pause, stop and export through the whole chain of processes. The automated tests find the controls and the
+// readings by their ids, which UI Automation shows as automation ids. Not part of the product, so its text is not
+// translated and says that it is English, whatever the language of the window; only the choice of the language
+// (LanguageSetting.tsx) and the notices about the settings and the document (DocumentPanel.tsx) are.
 import { useEffect, useRef, useState } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
-import type { ErrorObject, Task, TransportChanged, TransportOp } from "../../src/generated/protocol/types.ts";
+import type { ErrorObject, TransportOp } from "../../src/generated/protocol/types.ts";
+import { describeLink, followCore, UNKNOWN } from "./core.ts";
 import { DocumentPanel } from "./DocumentPanel";
 import { LanguageSetting } from "./LanguageSetting";
 import { Reading } from "./Reading";
@@ -15,8 +16,7 @@ const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetai
 const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
 
 export function SlicePage({ shell }: { shell: ShellWindow | null }) {
-  const [transport, setTransport] = useState<TransportChanged | null>(null);
-  const [task, setTask] = useState<Task | null>(null);
+  const [{ link, transport, task }, setCore] = useState(UNKNOWN);
   const [sync, setSync] = useState("not measured");
   const [failure, setFailure] = useState("none");
   const [exportPath, setExportPath] = useState("");
@@ -26,25 +26,20 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
 
   useEffect(() => {
     if (bridge === undefined) return;
-    const stops = [
-      bridge.onNotification("transport.stateChanged", setTransport),
-      bridge.onNotification("task.updated", ({ task: next }) => {
-        setTask(next);
-        // An export that was accepted can still fail.
-        if (next.error !== undefined) setFailure(coded(next.error));
-      }),
-    ];
+    // An export that was accepted can still fail.
+    const followed = followCore(bridge, setCore, (error) => setFailure(coded(error)));
     bridge.qpc.resync().then(
       ({ offsetQpc, rttUs }) => setSync(`offset ${offsetQpc}, round trip ${rttUs.toFixed(0)} us`),
       (error: unknown) => setSync(`failed: ${describe(error)}`),
     );
-    return () => stops.forEach((stop) => stop());
+    return () => followed.stop();
   }, [bridge]);
 
   if (shell === null || bridge === undefined) return <main className="slice">This page runs in the shell only.</main>;
 
   // The number of requests of the controls below that have no answer yet: the drill waits for it before it ends a page
-  // that holds a request. The language setting and the document do not count, so that the drill sees its own request alone.
+  // that holds a request. The language setting, the document and the tasks do not count, so that the drill sees its own
+  // request alone.
   const run = (request: Promise<unknown>) => {
     setFailure("none");
     setInFlight((count) => count + 1);
@@ -71,6 +66,9 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
         <button id="play" onClick={() => command("play")}>
           Play
         </button>
+        <button id="pause" onClick={() => command("pause")}>
+          Pause
+        </button>
         <button id="stop" onClick={() => command("stop")}>
           Stop
         </button>
@@ -90,6 +88,9 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
       </Reading>
       <Reading id="sync" label="Clock mapping">
         {sync}
+      </Reading>
+      <Reading id="core" label="Link to core">
+        {describeLink(link)}
       </Reading>
       <Reading id="transport" label="Transport">
         {transport === null ? "unknown" : `${transport.state} at frame ${transport.frame}`}

@@ -1402,6 +1402,30 @@
         }
       }
     },
+    "CoreLinkState": {
+      "kind": "enum",
+      "values": [
+        "starting",
+        "up",
+        "away"
+      ],
+      "candidate": true,
+      "note": "A shell that has had no connection to core yet says starting; one that has lost it says away. Settled by supervision and recovery experiments."
+    },
+    "CoreLink": {
+      "kind": "object",
+      "fields": {
+        "state": {
+          "type": "CoreLinkState"
+        },
+        "error": {
+          "type": "ErrorObject",
+          "optional": true
+        }
+      },
+      "candidate": true,
+      "note": "The error is the last cause for which there is no connection. Settled by supervision and recovery experiments."
+    },
     "UiAudioEmitted": {
       "kind": "object",
       "fields": {
@@ -3428,6 +3452,16 @@
       "note": "The draft omits this shape; this minimal definition is settled by service integration."
     },
     {
+      "name": "shell.coreLink",
+      "params": "CoreLink",
+      "result": null,
+      "notification": true,
+      "route": "shell->ui",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "Each page gets it at its start and at every change. Settled by supervision and recovery experiments."
+    },
+    {
       "name": "shell.ready",
       "params": "Empty",
       "result": null,
@@ -4103,7 +4137,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 20,
+      "value": 21,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

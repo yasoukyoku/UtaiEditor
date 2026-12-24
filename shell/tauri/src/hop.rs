@@ -172,6 +172,8 @@ fn body_text(framed: Vec<u8>) -> Result<String, ErrorObject> {
 /// What a batch led to.
 pub struct Received {
     pub events: Vec<Event>,
+    /// Whether this batch made its page the current one.
+    pub is_new: bool,
     /// The page that this batch has replaced; its open requests are gone with it.
     pub replaced: Option<Page>,
     /// Batches that the page gave up on before this one.
@@ -210,7 +212,9 @@ impl Pages {
     /// notification too large for the page is replaced by session.protocolError with the size error.
     pub fn deliver(&mut self, message: &Envelope) -> (Option<String>, Option<ErrorObject>) {
         let Some(page) = self.current.as_mut() else {
-            self.missed += 1;
+            // The next page gets the state of the link at its start, so it misses nothing of that.
+            let news = !matches!(message, Envelope::Notification { method, .. } if method == SHELL_CORE_LINK);
+            self.missed += u64::from(news);
             return (None, None);
         };
         let (text, error) = page.encode_reply(message);
@@ -245,7 +249,8 @@ impl Pages {
             return Err(StatusCode::GONE);
         }
         let (mut replaced, mut missed) = (None, 0);
-        if self.current.as_ref().is_none_or(|p| p.id != page) {
+        let is_new = self.current.as_ref().is_none_or(|p| p.id != page);
+        if is_new {
             replaced = self.current.replace(Page::new(page, now_qpc));
             if let Some(old) = &replaced {
                 self.remember(old.id.clone());
@@ -264,6 +269,7 @@ impl Pages {
             .collect();
         Ok(Some(Received {
             events,
+            is_new,
             replaced,
             missing,
             missed,
@@ -336,8 +342,10 @@ mod tests {
         let mut expected = vec![TASK_UPDATED];
         for method in schema["methods"].as_array().unwrap() {
             let route = method["route"].as_str().unwrap();
-            let to = route.split_once("->").map_or("", |(_, to)| to);
-            if method["notification"] == true && to.split(',').any(|to| to == "ui") {
+            let (from, to) = route.split_once("->").unwrap_or_default();
+            // The shell makes its own.
+            let passed = from != SHELL && to.split(',').any(|to| to == "ui");
+            if method["notification"] == true && passed {
                 expected.push(method["name"].as_str().unwrap());
             }
         }
@@ -368,6 +376,12 @@ mod tests {
         assert!(pages.retire().is_none());
         assert_eq!(pages.deliver(&notice), (None, None));
         assert_eq!(pages.deliver(&notice), (None, None));
+        // The next page gets this one at its start.
+        let link = Envelope::Notification {
+            method: SHELL_CORE_LINK.into(),
+            params: json!({"state": "away"}),
+        };
+        assert_eq!(pages.deliver(&link), (None, None));
         assert_eq!(
             pages.receive("p1", "2", text.as_bytes(), 0).err(),
             Some(StatusCode::GONE)
@@ -377,7 +391,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((received.missed, pages.missed), (2, 0));
-        assert!(received.replaced.is_none());
+        assert!(received.is_new && received.replaced.is_none());
+        let (sent, _) = pages.deliver(&link);
+        assert!(sent.unwrap().contains(r#"{"state":"away"}"#));
+        let received = pages.receive("p2", "2", b"", 0).unwrap().unwrap();
+        assert!(!received.is_new);
         delivered(&mut pages);
     }
 

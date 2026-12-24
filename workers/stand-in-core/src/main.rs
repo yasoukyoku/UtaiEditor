@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A stand-in for core, for runs of a shell before core exists. Only for test builds; end-to-end tests drive the real
-//! core (ADR-0002). It serves the core pipe of one run, one connection after another, answers play, stop, export and
-//! the reading of the settings and the document the way the slice page expects, refuses every other request, and can
+//! core (ADR-0002). It serves the core pipe of one run, one connection after another, answers play, pause, stop, export
+//! and the reading of the settings and the document the way the slice page expects, refuses every other request, and can
 //! misbehave on purpose.
 //!
 //! stand-in-core --run-id <32 hex digits> [--answer-delay-ms N] [--close-after-ms N] [--role ROLE] [--major N]

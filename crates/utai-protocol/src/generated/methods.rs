@@ -349,6 +349,15 @@ impl Method for ShellOpenWindowMethod {
     const NAME: &'static str = SHELL_OPEN_WINDOW;
     const NOTIFICATION: bool = false;
 }
+/// Candidate: Each page gets it at its start and at every change. Settled by supervision and recovery experiments.
+pub const SHELL_CORE_LINK: &str = "shell.coreLink";
+pub struct ShellCoreLinkMethod;
+impl Method for ShellCoreLinkMethod {
+    type Params = CoreLink;
+    type Result = ();
+    const NAME: &'static str = SHELL_CORE_LINK;
+    const NOTIFICATION: bool = true;
+}
 /// Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 pub const SHELL_READY: &str = "shell.ready";
 pub struct ShellReadyMethod;
@@ -731,6 +740,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (PRODUCT_READY, "ProductReady", None),
     (SHELL_QPC_SYNC, "Empty", Some("QpcSync")),
     (SHELL_OPEN_WINDOW, "WindowOpen", Some("WindowOpened")),
+    (SHELL_CORE_LINK, "CoreLink", None),
     (SHELL_READY, "Empty", None),
     (SHELL_PIN_CHECK, "PinCheck", None),
     (SHELL_REFUSED, "ErrorParams", None),

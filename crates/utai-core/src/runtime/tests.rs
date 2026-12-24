@@ -484,6 +484,7 @@ fn a_record_that_another_core_wrote_stays_and_every_window_fetches_that_document
     let ours = [set_format(), add_track(), add_clip(CLIP, 10)];
     let (core, mut client) = Running::with(&ours);
     let mut second = core.client();
+    assert_eq!(refetched(&mut second), 3);
     let (gate, stands, open) = Gate::new();
     in_doubt(&core, &mut client, move |path| {
         another_core_goes_on(path);
@@ -683,6 +684,42 @@ fn a_held_journal_opens_by_itself_and_every_window_fetches_it() {
     until(|| !core.sent_to_audio().is_empty());
     assert_eq!(core.sent_to_audio(), [("load", 2, vec![])]);
     assert_eq!(core.end(), theirs);
+}
+
+#[test]
+fn a_window_that_comes_later_is_told_once_to_fetch_what_core_has() {
+    let (core, _first) = Running::with(&[set_format(), add_track()]);
+    let mut later = core.client();
+    assert_eq!(refetched(&mut later), 2);
+    assert_eq!(snapshot(&mut later).revision, 2);
+    assert!(!told(&later), "{:?}", later.saved);
+    core.end();
+
+    let mut damaged = journal_of(OTHER_DOCUMENT, &made_by(&[set_format()]));
+    damaged[20] ^= 1;
+    let (mut core, open) = opening(&damaged);
+    let mut client = core.client();
+    drop(open);
+    assert_eq!(refetched(&mut client), 0);
+    let corrupt = no_document(&mut client);
+    let mut later = core.client();
+    assert_eq!(refetched(&mut later), 0);
+    // While core tries again. That ends in the same way, which is no news, so this window hears nothing more either.
+    let mut gate = None;
+    core.script(|script| gate = Some(opening_waits(script)));
+    let (stands, open) = gate.unwrap();
+    let again = recover(&client, DocRecoverChoice::Again);
+    stands.recv_timeout(DEADLINE).unwrap();
+    let mut meanwhile = core.client();
+    assert_eq!(refetched(&mut meanwhile), 0);
+    drop(open);
+    assert_eq!(refusal(&mut client, &again), corrupt);
+    for window in [&mut client, &mut later, &mut meanwhile] {
+        assert_eq!(no_document(window), corrupt);
+        assert!(!told(window), "{:?}", window.saved);
+    }
+    send_shutdown(&core.guardian.connection, 3000);
+    core.ended();
 }
 
 #[test]

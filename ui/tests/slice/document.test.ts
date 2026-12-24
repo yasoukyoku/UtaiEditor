@@ -286,9 +286,8 @@ test("a window that could not ask core asks again when core is there, and only t
     assert.ok(!isClosed(window.state()));
     assert.equal(notice(window.state(), TEXTS.en).length, 2);
     assert.equal(window.waiting(), 0);
-    window.notify("engine.status", {});
+    window.notify("doc.changed", refetch);
     await window.answerRead(4);
-    window.notify("engine.status", {});
     assert.deepEqual([window.waiting(), window.state().revision], [0, 4]);
   }
 });

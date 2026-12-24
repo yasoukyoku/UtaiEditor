@@ -989,6 +989,24 @@ pub struct RendererGone {
     #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
+/// Candidate: A shell that has had no connection to core yet says starting; one that has lost it says away. Settled by supervision and recovery experiments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreLinkState {
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "up")]
+    Up,
+    #[serde(rename = "away")]
+    Away,
+}
+/// Candidate: The error is the last cause for which there is no connection. Settled by supervision and recovery experiments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoreLink {
+    #[serde(rename = "state")]
+    pub state: CoreLinkState,
+    #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorObject>,
+}
 /// Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiAudioEmitted {

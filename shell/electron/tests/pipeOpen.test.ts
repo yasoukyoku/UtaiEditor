@@ -229,14 +229,14 @@ test("held messages of which the first breaks the link end as not sent, and core
   assert.deepEqual(socket.got.map(({ method }) => method), [SESSION_HELLO]);
   // Core answers the hello, and the relay sends what waited.
   assert.doesNotThrow(() => socket.emit("data", answer(hello)));
+  // The messages wait for the news of the end, which comes on the next turn.
+  assert.deepEqual([replies.length, logged.map(({ event }) => event), reports.length], [0, ["core.connected"], 1]);
+  await turn();
   const error = errorObject("IPC_PEER_GONE", { component: "core" }, "not sent: the shell's link to core failed");
   assert.deepEqual(replies, [1, 2].map((id) => ({ kind: "error", id, error: rpcError(1, error) })));
-  assert.deepEqual(logged.map(({ event }) => event), ["core.connected", "core.notSent"]);
-  assert.deepEqual(logged[1]?.fields, { view: "main:1", method: "preview.stop", error });
-  assert.equal(reports.length, 1);
-  await turn();
-  assert.deepEqual(logged.map(({ event }) => event), ["core.connected", "core.notSent", "core.linkFailed"]);
-  const { message, location } = logged[2]?.fields as { message: string; location: string };
+  assert.deepEqual(logged.map(({ event }) => event), ["core.connected", "core.linkFailed", "page.messageDropped"]);
+  assert.deepEqual(logged[2]?.fields, { view: "main:1", method: "preview.stop", error });
+  const { message, location } = logged[1]?.fields as { message: string; location: string };
   assert.equal(message, "Error: a getter that breaks");
   assert.match(location, /^pipeOpen\.test\.ts:\d+:\d+$/);
   // Nothing went out but the hello, the socket is closed, and its counts were reported at the fault.

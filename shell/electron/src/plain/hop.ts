@@ -37,6 +37,7 @@ import {
   SETTINGS_CHANGED,
   SETTINGS_GET,
   SETTINGS_SET,
+  SHELL_CORE_LINK,
   SHELL_OPEN_WINDOW,
   SHELL_QPC_SYNC,
   TASK_CANCEL,
@@ -206,6 +207,7 @@ export class Hop {
       pages.current = { id: page, endpoint: new Endpoint(MAX_MESSAGE_BYTES, this.#clock.since(), SHELL, PAGE) };
       if (pages.missed > 0) effects.push(log("page.notificationsMissed", { view: label, count: pages.missed }));
       pages.missed = 0;
+      effects.push(...this.answer(label, page, this.#relay.coreLink()));
     }
     const events = pages.current.endpoint.receive(text);
     return [...effects, ...events.flatMap((event) => this.#take(now, label, page, event))];
@@ -316,9 +318,10 @@ export class Hop {
   }
 
   /** Gives a notification to the current page of a window; without one, it is counted as missed. */
-  #deliver(label: string, pages: Pages, message: Reply): Effect[] {
+  #deliver(label: string, pages: Pages, message: Envelope & { kind: "notification" }): Effect[] {
     if (pages.current === null) {
-      pages.missed += 1;
+      // The next page gets the state of the link at its start, so it misses nothing of that.
+      if (message.method !== SHELL_CORE_LINK) pages.missed += 1;
       return [];
     }
     const { id, endpoint } = pages.current;

@@ -3,9 +3,24 @@
 // core, the messages that wait for the link, and the requests that wait for core's answer. Every method returns what is
 // to be done, in order, and does none of it itself (docs/dev/protocol.md, "Relays").
 import { isDeepStrictEqual } from "node:util";
-import { APPLICATION_ERROR, IPC_PEER_GONE, IPC_TIMEOUT } from "../../../../ui/src/generated/protocol/constants.ts";
-import { SESSION_PROTOCOL_ERROR } from "../../../../ui/src/generated/protocol/methods.ts";
-import type { ErrorObject, ProtocolError } from "../../../../ui/src/generated/protocol/types.ts";
+import {
+  APPLICATION_ERROR,
+  CORE_AWAY_MS,
+  HEARTBEAT_TIMEOUT_MS,
+  IPC_PEER_GONE,
+  IPC_TIMEOUT,
+} from "../../../../ui/src/generated/protocol/constants.ts";
+import {
+  SESSION_PROTOCOL_ERROR,
+  SHELL_CORE_LINK,
+  TRANSPORT_COMMAND,
+} from "../../../../ui/src/generated/protocol/methods.ts";
+import type {
+  CoreLink,
+  ErrorObject,
+  ProtocolError,
+  TransportCommand,
+} from "../../../../ui/src/generated/protocol/types.ts";
 import type { CoreSender, Sending } from "./connection.ts";
 import type { EndpointEvent, Reply } from "./endpoint.ts";
 import { rpcError, unknownRequest } from "./envelope.ts";
@@ -21,8 +36,6 @@ import { SHELL } from "./settings.ts";
 const CORE = "core";
 /** What a request that went out is told when the link fails, in shell A's words. */
 const LINK_FAILED = "the shell's link to core failed";
-/** How long a page's message for core waits for the link while core is starting or being restarted. */
-const HOLD_MS = 5000;
 /** Requests that may wait for core's answers at once; beyond it the oldest is given up. */
 const PENDING_MAX = 1024;
 /** While the cause stays the same, core.unreachable is logged at most this often. */
@@ -32,7 +45,7 @@ export type Action =
   /** Send to this page of this window, unless another page has taken its place. */
   | { readonly kind: "answer"; readonly label: string; readonly page: string; readonly message: Reply }
   /** Send to the current page of every window. */
-  | { readonly kind: "fanOut"; readonly message: Envelope & { kind: "notification" } }
+  | { readonly kind: "fanOut"; readonly message: Notice }
   | { readonly kind: "log"; readonly event: EventName; readonly fields: object };
 
 type Link =
@@ -44,30 +57,49 @@ type Link =
   /** The link's own code failed, and the link stays down for good. */
   | { readonly kind: "failed" };
 
-/** A page's request, by the window, the page and the page's own id. `since` is when it came. */
+/** A page's request, by the window, the page and the page's own id. */
 interface Waiting {
   readonly label: string;
   readonly page: string;
   readonly id: Id;
   readonly method: string;
+  /** Its place among all messages of the pages, by when they came. */
+  readonly order: number;
+  /** When it came, or for a kept Stop or Pause when core ended. */
   readonly since: number;
+  /** When its page gives it up and tells the user that it failed (rpcClient.ts); never once the page has ended. */
+  readonly until: number;
+  /** A core that has ended got it already, so no error may say that it was not sent. */
+  readonly sent: boolean;
 }
 /** A page's message for core: a request or, without an id, a notification. */
 type Asked = Waiting | (Omit<Waiting, "id"> & { readonly id: null });
 type Held = Asked & { readonly params: unknown };
+type Notice = Envelope & { kind: "notification" };
 
 /** What follows once it is known whether a message went out; null means that it did. */
 type Settle = (error: ErrorObject | null, now: number) => Action[];
 
 export class CoreRelay {
   #link: Link;
+  /** Whether the link has been up. */
+  #wasUp = false;
+  /** What the pages were last told of the link. */
+  #told: Notice | null = null;
   /** Requests at core by core's id, oldest first. All of them belong to the connection that is up. */
   readonly #pending = new Map<Id, Waiting>();
   /**
-   * Messages that wait for the link, oldest first. Requests and notifications wait in one queue, so that they reach core
-   * in the order in which the page sent them: a request must not go after a notification that was meant to undo it.
+   * The last Stop or Pause that went to core, unless a Play went after it. A Stop that is older than a Play must not be
+   * repeated.
+   */
+  #lastStop: { readonly id: Id; readonly held: Held } | null = null;
+  /**
+   * Messages that wait for the link, by when they came. Requests and notifications wait in one queue, so that they reach
+   * core in the order in which the page sent them: a request must not go after a notification that was meant to undo it.
    */
   #held: Held[] = [];
+  /** How many messages of pages have come. */
+  #asked = 0;
   /** Messages that wait for room in the queue to core, by their tickets. */
   readonly #tickets = new Map<number, Settle>();
   #counts = { orphanReplies: 0, protocolErrors: 0, evicted: 0 };
@@ -81,6 +113,24 @@ export class CoreRelay {
     this.#link = off === null ? { kind: "connecting", last: null, permanent: false } : { kind: "off", reason: off };
   }
 
+  /** What a page has to know of the link; each new one gets it at its start. */
+  coreLink(): Notice {
+    const link = this.#link;
+    const params: CoreLink = { state: link.kind === "up" ? "up" : this.#wasUp ? "away" : "starting" };
+    if (link.kind === "off") params.error = peerGone(`no core is configured (${link.reason})`);
+    if (link.kind === "failed") params.error = peerGone(LINK_FAILED);
+    if (link.kind === "connecting" && link.last !== null) params.error = link.last;
+    return { kind: "notification", method: SHELL_CORE_LINK, params };
+  }
+
+  /** Tells every page what has changed of the link; an attempt that fails like the last one is no news. */
+  #tell(): Action[] {
+    const message = this.coreLink();
+    if (isDeepStrictEqual(message, this.#told)) return [];
+    this.#told = message;
+    return [{ kind: "fanOut", message }];
+  }
+
   /** A request or notification of a page for core. All times are in milliseconds. */
   onPage(
     now: number,
@@ -90,7 +140,9 @@ export class CoreRelay {
   ): Action[] {
     const id = message.kind === "request" ? message.id : null;
     const { method, params } = message;
-    return [...this.#expire(now), ...this.#pass({ label, page, id, method, params, since: now }, now)];
+    const until = now + HEARTBEAT_TIMEOUT_MS;
+    const held = { label, page, id, method, params, order: ++this.#asked, since: now, until, sent: false };
+    return [...this.#expire(now), ...this.#pass(held, now)];
   }
 
   onLink(now: number, event: LinkEvent): Action[] {
@@ -99,11 +151,20 @@ export class CoreRelay {
     return [...this.#expire(now), ...this.#take(now, event)];
   }
 
-  /** A page has ended: its messages that wait for the link are given up, since no page would take their answers. */
+  /**
+   * A page has ended: its messages that wait for the link are given up, since no page would take their answers. A Stop or
+   * a Pause still goes to core, also later than the page would have waited, because nobody would hear that it was not
+   * carried out. One before the page's last Play does not: the Play is given up, and alone it would only silence what the
+   * user wanted to hear.
+   */
   pageEnded(label: string, page: string): Action[] {
-    const kept = this.#held.filter((held) => held.label !== label || held.page !== page);
+    const isOf = (held: Held) => held.label === label && held.page === page;
+    const withoutLimit = (held: Held) => (isOf(held) ? { ...held, until: Infinity } : held);
+    const lastPlay = this.#held.findLastIndex((held) => isOf(held) && plays(held) === true);
+    const kept = this.#held.filter((held, n) => !isOf(held) || (n > lastPlay && plays(held) === false));
     const count = this.#held.length - kept.length;
-    this.#held = kept;
+    this.#held = kept.map(withoutLimit);
+    if (this.#lastStop !== null) this.#lastStop = { ...this.#lastStop, held: withoutLimit(this.#lastStop.held) };
     return count === 0 ? [] : [log("page.heldDropped", { view: label, count })];
   }
 
@@ -125,23 +186,46 @@ export class CoreRelay {
     if (link.kind === "off") return [fail(held, peerGone(`not sent: no core is configured (${link.reason})`))];
     if (link.kind === "failed") return [fail(held, peerGone(LINK_FAILED_NOT_SENT))];
     if (link.permanent) return [fail(held, link.last)];
-    this.#held.push(held);
+    this.#hold(held);
     return [];
   }
 
-  #send(sender: CoreSender, { params, ...asked }: Held, now: number): Action[] {
+  #send(sender: CoreSender, held: Held, now: number): Action[] {
+    const { params, ...asked } = held;
     if (asked.id === null) {
       const { label: view, method } = asked;
-      return this.#settle(sender.notify(method, params), now, notSent({ view, method }));
+      const settle = notSent({ view, method });
+      return this.#settle(sender.notify(method, params), now, (error, now) =>
+        this.#holdIfEnded(held, error) ? [] : settle(error, now),
+      );
     }
     const { id, sending } = sender.request(asked.method, params);
     return this.#settle(sending, now, (error, now) => {
+      if (this.#holdIfEnded(held, error)) return [];
       if (error !== null) return [fail(asked, error)];
       // Only a request that went out takes a place, so only then is the oldest given up for it.
       const evicted = this.#pending.size < PENDING_MAX ? [] : this.#evictOldest(now);
       this.#pending.set(id, asked);
+      const isPlay = plays(held);
+      if (isPlay !== null) this.#lastStop = isPlay ? null : { id, held };
       return evicted;
     });
+  }
+
+  #hold(held: Held): void {
+    this.#held.push(held);
+    this.#held.sort((a, b) => a.order - b.order);
+  }
+
+  /**
+   * Holds a message that did not go out because the connection has ended, and tells whether it did. The news of the end
+   * is on its way, so the message waits for the next link, as one does that comes after the news. A message that waited
+   * for room can hear of the end later than one that came after it.
+   */
+  #holdIfEnded(held: Held, error: ErrorObject | null): boolean {
+    if (error?.code !== IPC_PEER_GONE || this.#link.kind !== "up") return false;
+    this.#hold(held);
+    return true;
   }
 
   #settle(sending: Sending, now: number, settle: Settle): Action[] {
@@ -164,11 +248,12 @@ export class CoreRelay {
     ];
   }
 
-  /** Gives up the messages that have waited for the link longer than HOLD_MS. */
+  /** Gives up the messages that have waited for the link longer than CORE_AWAY_MS or that their page has given up. */
   #expire(now: number): Action[] {
     const cause = this.#link.kind === "connecting" && this.#link.last ? `: ${this.#link.last.englishDetail}` : "";
-    const young = this.#held.findIndex((held) => now - held.since < HOLD_MS);
-    const expired = this.#held.splice(0, young === -1 ? this.#held.length : young);
+    const isOver = ({ since, until }: Held) => now - since >= CORE_AWAY_MS || now >= until;
+    const expired = this.#held.filter(isOver);
+    this.#held = this.#held.filter((held) => !isOver(held));
     return expired.map((held) => {
       const age = Math.floor(now - held.since);
       return fail(held, peerGone(`not sent: core was not reachable for ${age} ms${cause}`));
@@ -183,7 +268,7 @@ export class CoreRelay {
     const link = this.#link;
     if (link.kind !== "up" || link.generation !== event.generation) return [];
     if (event.kind === "core") return this.#core(now, link.sender, event.event);
-    if (event.kind === "down") return this.#down(event);
+    if (event.kind === "down") return this.#down(now, event);
     const settle = this.#tickets.get(event.ticket);
     this.#tickets.delete(event.ticket);
     return settle?.(event.error, now) ?? [];
@@ -191,30 +276,42 @@ export class CoreRelay {
 
   #up(now: number, { generation, sender, peer, attempts }: LinkEvent & { kind: "up" }): Action[] {
     this.#link = { kind: "up", generation, sender };
+    this.#wasUp = true;
     this.#unreachableLogged = null;
     const held = this.#held;
     this.#held = [];
     return [
       log("core.connected", { generation, attempts, peer }),
+      ...this.#tell(),
       ...held.flatMap((message) => this.#send(sender, message, now)),
     ];
   }
 
-  #down({ generation, reason, error, longestDelayMs }: LinkEvent & { kind: "down" }): Action[] {
+  #down(now: number, { generation, reason, error, longestDelayMs }: LinkEvent & { kind: "down" }): Action[] {
+    const last = this.#lastStop;
+    this.#lastStop = null;
+    // Core may have ended before audio got it. A second one changes at most the position, which goes back if the user has
+    // moved it since. One that its page has given up is not repeated, because the user has heard that it failed.
+    const keptStop = last !== null && now < last.held.until && this.#pending.delete(last.id);
+    if (keptStop) this.#hold({ ...last.held, since: now, sent: true });
     const ended = [...this.#pending.values()];
-    const counts = { failedRequests: ended.length, ...this.#counts, longestDelayMs };
+    const counts = { failedRequests: ended.length, keptStop, ...this.#counts, longestDelayMs };
     this.#pending.clear();
     this.#counts = { orphanReplies: 0, protocolErrors: 0, evicted: 0 };
     this.#link = { kind: "connecting", last: error, permanent: false };
     const told = peerGone(`sent; core ended before answering (${reason}); it may have been carried out`);
-    return [log("core.lost", { generation, reason, error, ...counts }), ...ended.map((request) => fail(request, told))];
+    return [
+      log("core.lost", { generation, reason, error, ...counts }),
+      ...this.#tell(),
+      ...ended.map((request) => fail(request, told)),
+    ];
   }
 
   /**
    * The link has failed for good, as shell A's link thread ends on a panic. Requests at core are answered, oldest
    * first; then what waits for room ends as not sent, in the order of its tickets, which the connection hands out in
-   * turn, or else what waits for the link, which only waits while the link is not up. From now on every message for
-   * core ends at once, and nothing of the link counts.
+   * turn, and then what waits for the link. From now on every message for core ends at once, and nothing of the link
+   * counts.
    */
   #failed(now: number, { message, location }: LinkEvent & { kind: "failed" }): Action[] {
     const requests = [...this.#pending.values()];
@@ -227,6 +324,7 @@ export class CoreRelay {
     const notSent = peerGone(LINK_FAILED_NOT_SENT);
     return [
       log("core.linkFailed", { message, location }),
+      ...this.#tell(),
       ...requests.map((request) => fail(request, peerGone(LINK_FAILED))),
       ...tickets.flatMap((settle) => settle(notSent, now)),
       ...held.map((message) => fail(message, notSent)),
@@ -242,6 +340,7 @@ export class CoreRelay {
       lines.push(log("core.unreachable", { error, permanent, attempts }));
     }
     this.#link = { kind: "connecting", last: error, permanent };
+    lines.push(...this.#tell());
     if (!permanent) return lines;
     const held = this.#held;
     this.#held = [];
@@ -312,10 +411,20 @@ function peerGone(detail: string): ErrorObject {
   return errorObject(IPC_PEER_GONE, { component: CORE }, detail);
 }
 
+/** Whether the user wants to hear something after this message; null if it says nothing about that. */
+function plays({ id, method, params }: Held): boolean | null {
+  if (id === null || method !== TRANSPORT_COMMAND) return null;
+  const { op } = params as TransportCommand;
+  if (op === "play") return true;
+  return op === "stop" || op === "pause" ? false : null;
+}
+
 /** Gives a message up: a request is answered with the error; a notification has no answer, so it gets a line. */
-function fail({ label, page, id, method }: Asked, error: ErrorObject): Action {
-  if (id === null) return log("page.messageDropped", { view: label, method, error });
-  return { kind: "answer", label, page, message: { kind: "error", id, error: rpcError(APPLICATION_ERROR, error) } };
+function fail({ label, page, id, method, sent }: Asked, cause: ErrorObject): Action {
+  if (id === null) return log("page.messageDropped", { view: label, method, error: cause });
+  const again = `sent; core ended before answering; it may have been carried out; then ${cause.englishDetail}`;
+  const error = rpcError(APPLICATION_ERROR, sent ? peerGone(again) : cause);
+  return { kind: "answer", label, page, message: { kind: "error", id, error } };
 }
 
 /** The line about a message without an answer that could not be sent while the link was up. */

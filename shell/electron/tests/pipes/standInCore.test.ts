@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The link of the shell and its relay with stand-in-core over a real pipe, which the pipe module opens: an answer, a core
-// that ends each connection, a peer that must be refused, and a stop while an answer is awaited.
+// that ends each connection, one that ends before it answers a Stop, a peer that must be refused, and a stop of the link
+// while an answer is awaited.
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../../../../ui/src/generated/protocol/constants.ts";
 import {
   SESSION_HELLO,
+  SHELL_CORE_LINK,
   TRANSPORT_COMMAND,
   TRANSPORT_STATE_CHANGED,
 } from "../../../../ui/src/generated/protocol/methods.ts";
@@ -20,14 +22,17 @@ import type { Shell } from "./harness.ts";
 const PLAY = { seq: 1, op: "play" };
 /** The id that the page gives its request; the link sends it under an id of its own. */
 const ASKED = 7;
+/** What every window hears of the link. */
+const TOLD = `notification ${SHELL_CORE_LINK}`;
 
-/** stand-in-core for a run of its own, with these options, once it listens. */
-async function standIn(end: ReturnType<typeof atEnd>, ...options: string[]) {
-  const run = newRun();
+/** stand-in-core for this run, with these options, once it listens. */
+async function standInFor(run: string, end: ReturnType<typeof atEnd>, ...options: string[]) {
   const core = await start(end, program("stand-in-core.exe"), ["--run-id", run, ...options]);
   await until(() => core.logged("standIn.listening").length > 0, () => core.lines);
   return { run, core };
 }
+/** The same for a run of its own. */
+const standIn = (end: ReturnType<typeof atEnd>, ...options: string[]) => standInFor(newRun(), end, ...options);
 
 const isUp = (shell: Shell, generation: number) => () => shell.heard.includes(`up ${generation}`);
 
@@ -50,6 +55,7 @@ test("a connection comes up and a request is answered", async (t) => {
   assert.deepEqual(shell.heard, [
     "up 1",
     "core.connected",
+    TOLD,
     `answer response ${ASKED}`,
     `notification ${TRANSPORT_STATE_CHANGED}`,
     "link.stats 1",
@@ -75,12 +81,15 @@ test("a request that was sent when core ended is told so, and the next connectio
   assert.deepEqual(shell.heard, [
     "up 1",
     "core.connected",
+    TOLD,
     "link.stats 1",
     "down 1 peerClosed",
     "core.lost",
+    TOLD,
     `answer error ${ASKED}`,
     "up 2",
     "core.connected",
+    TOLD,
     "link.stats 2",
   ]);
   const answer = shell.answers.get(ASKED);
@@ -91,6 +100,25 @@ test("a request that was sent when core ended is told so, and the next connectio
   ]);
   const [first, second] = shell.reports.map(({ stats, generation }) => [generation, counts(stats)[TRANSPORT_COMMAND]]);
   assert.deepEqual([first, second], [[1, [0, 1]], [2, undefined]]);
+});
+
+test("a stop that core did not answer before it ended is carried out by the next core", async (t) => {
+  const end = atEnd(t);
+  const { run, core } = await standIn(end, "--answer-delay-ms", "60000");
+  const shell = linkTo(end, run);
+  await until(isUp(shell, 1), () => shell.heard);
+  shell.ask(1, TRANSPORT_COMMAND, PLAY);
+  shell.ask(ASKED, TRANSPORT_COMMAND, { seq: 2, op: "stop" });
+  await core.stop();
+  await standInFor(run, end);
+  await until(() => shell.answers.has(ASKED), () => shell.heard);
+  assert.ok(isUp(shell, 2)(), JSON.stringify(shell.heard));
+  assert.deepEqual(shell.answers.get(ASKED), {
+    kind: "response",
+    id: ASKED,
+    result: { seq: 2, accepted: true, state: "stopped" },
+  });
+  assert.equal(shell.answers.get(1)?.kind, "error", "playback does not begin by itself");
 });
 
 /** The options of the stand-in that make it a peer that the shell must refuse, and the code of the cause. */
@@ -117,6 +145,7 @@ for (const [options, code, reported] of REFUSED) {
       ...(reported ? ["link.stats 1"] : []),
       `unreachable ${code} true`,
       "core.unreachable",
+      TOLD,
       `answer error ${ASKED}`,
     ]);
   });
@@ -131,7 +160,7 @@ test("a stop while an answer is awaited closes the connection, reports once and 
   // Long enough for the request to leave; that it has arrived shows when the stand-in cannot send its answer.
   await sleep(300);
   assert.equal(shell.link.stop(), true, "the stop closed a connection");
-  const heard = ["up 1", "core.connected", "link.stats 1"];
+  const heard = ["up 1", "core.connected", TOLD, "link.stats 1"];
   assert.deepEqual(shell.heard, heard);
   await until(() => core.logged("standIn.notSent").length > 0, () => core.lines);
   await sleep(500);

@@ -297,6 +297,7 @@ fn diagnostics_admit_test_clients_and_build_deterministic_projects() {
     let test = Fixture::new(true, Some(Options::default()));
     let mut client = test.client("test");
     test.running(&mut client);
+    client.settle();
     let request = TestProject {
         template: TestTemplate::WavPlayback,
         seed: 123,

@@ -129,11 +129,12 @@ audio stays off, is also the end of the exports in it ("Exports" below).
 
 What a page can show of this today: the product page (`ui/src/App.tsx`) shows
 nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
-English detail of a refused play, stop or export as its last failure, and so the
+English detail of a refused play, pause, stop or export as its last failure, and so the
 error of an end after which audio stays off, and the same of an export that core
-accepted and that then failed. No page shows `engine.status`; the pages read it only
-to ask for their language and the document again. The shells pass core's
-answers and notifications to the pages unchanged.
+accepted and that then failed. It shows what the shell says of its link to core
+([protocol.md](protocol.md), "Relays"), and no transport while core is away. No page
+shows `engine.status`; the pages read it only to ask for their language and for the tasks
+again. The shells pass core's answers and notifications to the pages unchanged.
 
 ## Admission and methods
 
@@ -148,7 +149,9 @@ Ready shell and test sessions receive `doc.changed`, `settings.changed`, `task.u
 `transport.stateChanged` and `engine.status` in production order. Probe sessions
 receive none. The session that connects first and every session that connects
 after it receive current engine status before the last transport state from the
-current audio link, when one exists. A send with no queue room is dropped and
+current audio link, when one exists. Then comes `doc.changed` with `refetch: true` and the
+revision, 0 without a document, unless core is still at its first opening of the journal,
+whose end every session hears. A send with no queue room is dropped and
 counted, with at most one `core.fanoutDropped` line per session per minute. A reply refused by the sender
 logs `core.forwardFailed` with its method and error, then attempts the same id
 once with JSON-RPC -32603 carrying that error object. A reply that fails because
@@ -860,7 +863,10 @@ with its progress, and how the last 16 ended ([audio.md](audio.md)):
 - One that core does not have was begun by a core before it. If it runs, it becomes a
   running task and the windows hear of it. If it ended, it only enters the table, because
   its end may have been told already; without an end timestamp, since nobody knows it. So a
-  window that knew it as running asks with `task.list` after each new link to core.
+  window that knew it as running asks with `task.list` after each new link to core, and
+  again when `engine.status` says that audio runs or stays off: only then core knows what
+  audio has. If the export is not in that answer, nobody knows its end, and the window
+  shows it as lost.
 - One that core has and audio does not name is an export that audio does not have any more.
   So are all of them when the guardian says that the audio process that had the last link
   ended, or that audio stays off, but only after everything that this link still delivers: an
@@ -1119,8 +1125,7 @@ not settled by this implementation.
 | Panic record and dump followed by process exit 101 | ADR-0013 panic-strategy decision. |
 
 Known gaps: only a test page shows that there is no document or that a file was kept
-under another name, and offers `doc.recover`. After a restart of core in the same run that
-page can go on showing what the core before it said. A document whose
+under another name, and offers `doc.recover`. A document whose
 `engine.loadProject` is longer than one message (1 MiB) cannot be played or exported,
 because audio gets the whole project at once. Audio does not tell of which document its
 project is. If the journal gets another document while no core runs, or if a core ends after
