@@ -704,7 +704,6 @@ impl Audio {
                             Ok(t) => job.thread = Some(t),
                             Err(e) => {
                                 job.status.store(export::ENDED, Ordering::Release);
-                                export::remove_temp(&job.request.temp_path, &self.log);
                                 let job = self.exports.remove(&task).expect("the job");
                                 let finished = ExportFinished {
                                     task_id: task,
@@ -863,7 +862,6 @@ impl Audio {
                         .is_some_and(|j| j.thread.is_none())
                 {
                     let job = self.exports.remove(&cancel.task_id).expect("waiting job");
-                    export::remove_temp(&job.request.temp_path, &self.log);
                     let finished = ExportFinished {
                         task_id: cancel.task_id,
                         outcome: Outcome::Cancelled,
@@ -1103,7 +1101,9 @@ impl Audio {
             .collect();
         for (task, mut job, cancelled) in jobs {
             let finished = if cancelled {
-                export::remove_temp_until(&job.request.temp_path, &self.log, deadline);
+                if job.thread.is_some() {
+                    export::remove_temp_until(&job.request.temp_path, &self.log, deadline);
+                }
                 // Cancellation won, so the worker never commits: cancelled is the outcome
                 // even when the worker is still running at the deadline.
                 terminal_until(&mut job, deadline).unwrap_or(ExportFinished {

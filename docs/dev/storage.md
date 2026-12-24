@@ -186,9 +186,9 @@ target that is held with 5 (measured). Errors 2 and 3 are not repeated: for a fi
 normal answer, and waiting would cost a second at each first start.
 
 `retry` sleeps, so it belongs on a thread that no other work waits for. There are two exceptions. The dispatcher of the
-audio engine removes the temporary file of an export that is cancelled before it runs, that cannot start, or that ends
-with the session, and waits up to one second when that file is held. The dispatcher of core reads and writes the
-settings; after a wait in vain it tries only once per request for 5 seconds, so that many requests do not add up.
+audio engine removes the temporary files of the exports that still run when audio ends, and waits up to one second when
+one is held. The dispatcher of core reads and writes the settings; after a wait in vain it tries only once per request
+for 5 seconds, so that many requests do not add up.
 
 Windows does not say who holds a file. The texts of `STORAGE_CANNOT_READ` and `STORAGE_CANNOT_WRITE` therefore name
 security software as one possible cause among others (ADR-0014 item 16). The caller logs each wait as `storage.held`, and

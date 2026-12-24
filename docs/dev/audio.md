@@ -579,8 +579,9 @@ only before that point; its answer precedes the cancelled notice. Failures and
 cancellation remove the temporary file. Thread completion atomically changes the
 status to ended and uses its previous value to decide whether cancellation won,
 even if work failed concurrently. A thread-start failure uses `EXPORT_FAILED`
-with fixed English text and the numeric OS error, and removes its temporary
-file. Write/finish/rename errors always name the chosen `outputPath` in
+with fixed English text and the numeric OS error. An export that never ran has no
+temporary file, so nothing is removed for one that is cancelled while it waits for a
+load. Write/finish/rename errors always name the chosen `outputPath` in
 `STORAGE_CANNOT_WRITE`, retaining the OS error.
 Commit rename and cleanup removal wait for a file that another program holds, for
 at most about one second ([storage.md](storage.md), "Waiting for other programs");

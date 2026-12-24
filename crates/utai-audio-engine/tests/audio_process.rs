@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod support;
 use std::{
-    fs, thread,
+    fs,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    thread,
     time::{Duration, Instant},
 };
 use support::*;
 use utai_ipc::{ConnectionEvent, Envelope, Event};
 use utai_protocol::{methods::*, types::*};
+use windows_sys::Win32::{
+    Foundation::{HANDLE, NTSTATUS},
+    System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME},
+};
 
 fn transport(client: &mut Client) -> TransportChanged {
     let described = client.call::<EngineDescribeMethod>(&Empty {});
@@ -1548,72 +1554,45 @@ fn playback_through_loads_and_ends_of_sessions_is_the_export_to_the_bit() {
     assert_eq!(transport(&mut f.reconnect()).state, TransportState::Held);
     f.shutdown();
 }
+/// Holds all threads of a process of the test until it is dropped.
+struct Suspended(OwnedHandle);
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
+    fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
+}
+impl Suspended {
+    fn new(pid: u32) -> Self {
+        // SAFETY: The pid is that of a running child of the test, and the handle is owned below.
+        let raw = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+        assert!(!raw.is_null(), "OpenProcess");
+        // SAFETY: A successful open gives a new handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: The handle has the right for this call.
+        assert_eq!(unsafe { NtSuspendProcess(process.as_raw_handle()) }, 0);
+        Self(process)
+    }
+}
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        // SAFETY: As above. The process may have ended.
+        unsafe { NtResumeProcess(self.0.as_raw_handle()) };
+    }
+}
 #[test]
 fn core_disconnect_with_pending_answers_logs_no_forward_failure() {
-    // An attempt proves nothing if this test was stalled for most of a second; see below.
-    assert!(
-        (0..3).any(|_| closed_core_with_pending_answers_is_not_logged()),
-        "no attempt closed core while the dispatcher was still waiting"
-    );
-}
-/// One attempt with its own audio process; false when the held files were released too late.
-fn closed_core_with_pending_answers_is_not_logged() -> bool {
     let f = Fixture::new(false, "null", false);
-    let mut core = f.client();
-    let format = utai_audio_wav::SampleFormat::Int16;
-    let (source, _) = f.source("held.wav", format, 2, 48000, 8);
-    let run = f.export("held", 8, SampleFormat::Int, 16);
-    fs::write(&run.temp_path, b"").unwrap();
-    // Nobody can read the source, and nobody can delete the temporary file.
-    let held = [(&source, 0), (&run.temp_path, 0x1 | 0x2)].map(|(path, share)| hold(path, share));
-    // How the answers of core are known to be pending when it closes:
-    // - The load waits up to one second for its source, so the export behind it has no worker yet when it is
-    //   cancelled. Then the dispatcher answers the cancel and retries removing the temporary file for up to one
-    //   second. It handles nothing else until that ends. This test relies on that removal running on the
-    //   dispatcher; if it moves elsewhere, the test needs another way to hold the dispatcher.
-    // - Core sends its other requests after the answer to the cancel and closes, and only then are the files
-    //   released.
-    // - The release comes within a second of the load (checked below), so both were still waiting then: the
-    //   dispatcher answers every request of core, and sends its notice, on a link that is already closed.
-    let begun = Instant::now();
-    core.send::<EngineLoadProjectMethod>(&project(&source, 8));
-    core.call::<ExportRunMethod>(&run).unwrap();
-    let task_id = run.task_id.clone();
-    core.call::<TaskCancelMethod>(&TaskCancel { task_id })
-        .unwrap();
+    let core = f.client();
     let requests = 64_u64;
+    // The requests wait in the pipe, and audio reads the first of them when core has closed its end already.
+    let suspended = Suspended::new(f.audio.pid());
     for seq in 1..=requests {
         let frame = seq as i64 * 100;
         core.send::<TransportCommandMethod>(&command(seq, TransportOp::Seek, Some(frame), None));
     }
-    // The drain only lets the writer finish, so every request has left when the handle closes.
-    assert_eq!(
-        core.connection.close(Duration::from_secs(5)),
-        0,
-        "requests were left unsent"
-    );
-    // Audio's reader does not wait for the dispatcher; this gives it time to meet the closed pipe.
-    // It is the one step here that is assumed and not checked.
-    thread::sleep(Duration::from_millis(200));
-    drop(held.map(|held| held.unwrap()));
-    let released = begun.elapsed();
-    if released >= Duration::from_secs(1) {
-        eprintln!("the files were released only {released:?} after the load");
-        return false;
-    }
-    let mut answered = 0;
-    loop {
-        match core.events.recv_timeout(Duration::from_secs(5)).unwrap() {
-            ConnectionEvent::Event(Event::Message(Envelope::Response { .. })) => answered += 1,
-            ConnectionEvent::Ended(_) => break,
-            _ => {}
-        }
-    }
-    eprintln!(
-        "released {:.3} s after the load; core read {answered} answers",
-        released.as_secs_f64()
-    );
-    assert_eq!(answered, 0, "core was answered before it closed");
+    let unsent = core.connection.close(Duration::from_secs(5));
+    assert_eq!(unsent, 0, "requests were left unsent");
+    drop(suspended);
     let mut next = f.reconnect();
     // Every request was handled, so its answer and its notice were sent.
     let transport = transport(&mut next);
@@ -1622,8 +1601,6 @@ fn closed_core_with_pending_answers_is_not_logged() -> bool {
         (requests, requests as i64 * 100)
     );
     assert_eq!(transport.state, TransportState::Stopped);
-    assert!(f.audio.0.lock().unwrap().try_wait().unwrap().is_none());
-    assert!(!std::path::Path::new(&run.temp_path).exists());
     f.shutdown();
     let lines = f.log_lines();
     let failures: Vec<_> = lines
@@ -1638,5 +1615,46 @@ fn closed_core_with_pending_answers_is_not_logged() -> bool {
             .count(),
         2
     );
-    true
+}
+#[test]
+fn an_export_that_is_cancelled_before_it_runs_touches_no_file() {
+    let format = utai_audio_wav::SampleFormat::Int16;
+    let f = Fixture::new(false, "null", false);
+    let mut core = f.client();
+    // The load waits up to one second for its source, and the export waits for the load.
+    let waits = |core: &mut Client, task: &str| {
+        let (source, _) = f.source(&format!("{task}-held.wav"), format, 2, 48000, 8);
+        let run = f.export(task, 8, SampleFormat::Int, 16);
+        fs::write(&run.temp_path, b"not of the export").unwrap();
+        let held = hold(&source, 0).unwrap();
+        core.send::<EngineLoadProjectMethod>(&project(&source, 8));
+        core.call::<ExportRunMethod>(&run).unwrap();
+        (run, held)
+    };
+    // An attempt proves nothing if this test was stalled for most of a second.
+    let in_time = (0..3).any(|attempt| {
+        let begun = Instant::now();
+        let (run, held) = waits(&mut core, &format!("waits-{attempt}"));
+        let task_id = run.task_id.clone();
+        let cancel = core.call::<TaskCancelMethod>(&TaskCancel { task_id });
+        let accepted = cancel.unwrap().accepted;
+        if begun.elapsed() >= Duration::from_secs(1) {
+            eprintln!("attempt {attempt}: the load may have ended before the cancel");
+            return false;
+        }
+        assert!(accepted);
+        let finished = core.notice::<ExportFinishedMethod>(5);
+        assert_eq!(finished.outcome, Outcome::Cancelled);
+        drop(held);
+        // This answer comes from the dispatcher after everything that it did for the export.
+        transport(&mut core);
+        assert_eq!(fs::read(&run.temp_path).unwrap(), b"not of the export");
+        true
+    });
+    assert!(in_time, "no attempt cancelled the export before it ran");
+    // The end of audio cancels the exports too.
+    let (run, held) = waits(&mut core, "waits-at-the-end");
+    f.shutdown();
+    drop(held);
+    assert_eq!(fs::read(&run.temp_path).unwrap(), b"not of the export");
 }
