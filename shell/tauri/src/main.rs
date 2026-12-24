@@ -3,6 +3,7 @@
 //! environment described in docs/dev/shell.md. It owns the windows and passes messages on; it keeps no document state.
 #![windows_subsystem = "windows"]
 #![deny(clippy::undocumented_unsafe_blocks)]
+mod clock;
 mod core_relay;
 mod crash;
 mod engine;

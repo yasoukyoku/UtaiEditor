@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The engine's settings and events for one window.
 use crate::views::{self, with_view, within_budget};
-use crate::{coded, guardian, log, pages, pins::Refusal, relay};
+use crate::{clock, coded, guardian, log, pages, pins::Refusal, relay};
 use serde_json::json;
 use std::time::Instant;
 use tauri::Url;
@@ -168,6 +168,14 @@ fn guard_audio(label: &str, webview: &ICoreWebView2) -> Result<()> {
     }
 }
 
+/// What the engine says about the mute that `guard_audio` has set.
+pub fn is_muted(webview: &ICoreWebView2) -> Result<bool> {
+    let mut muted = BOOL(0);
+    // SAFETY: a live webview of this thread and a valid out pointer.
+    unsafe { webview.cast::<ICoreWebView2_8>()?.IsMuted(&mut muted)? };
+    Ok(muted.as_bool())
+}
+
 /// Names of COREWEBVIEW2_PROCESS_FAILED_KIND and _REASON, in the order of their values. The bindings do not name the
 /// last reason yet; the runtime reports it for a process that ended with exit code 0.
 const FAILED_KINDS: [&str; 10] = [
@@ -201,9 +209,15 @@ fn name(names: &[&str], value: i32) -> String {
 /// restarts its helper processes itself.
 fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Result<()> {
     let (mut kind, mut reason, mut exit_code) = Default::default();
-    // SAFETY: plain property reads on the live event arguments.
+    // SAFETY: a plain property read on the live event arguments.
+    unsafe { args.ProcessFailedKind(&mut kind)? };
+    let browser = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+    if browser {
+        // Before anything that may take long: nobody says how long the memory of a lost engine stays valid.
+        clock::engine_lost(label);
+    }
+    // SAFETY: as above.
     unsafe {
-        args.ProcessFailedKind(&mut kind)?;
         let args: ICoreWebView2ProcessFailedEventArgs2 = args.cast()?;
         args.Reason(&mut reason)?;
         args.ExitCode(&mut exit_code)?;
@@ -218,7 +232,6 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
     let Some((window_id, page)) = found else {
         return Ok(());
     };
-    let browser = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
     if browser || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
         relay::retire(label, "rendererGone");
     }

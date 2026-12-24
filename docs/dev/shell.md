@@ -20,6 +20,7 @@ document state. It is a client of core's pipe (see "Core" below) and of the guar
 | `relay.rs` | Handles the messages of the pages: answers those for the shell and passes on those for core; carries out what `core_relay.rs` decides |
 | `core_relay.rs` | Decides what happens to the messages between the pages and core, without threads or windows: the link's state, the requests at core and those that wait for the link |
 | `link.rs` | The connection to core, on a thread of its own: connects, says hello, checks the peer, hands core's messages to the main thread and connects again after a loss |
+| `clock.rs` | Takes audio's clock records on a thread of its own and copies them into the buffer that the pages read; makes that buffer and gives it to each page |
 | `guardian.rs` | The connection to the guardian: heartbeats from the main thread, what the shell reports about itself, and its last words |
 | `start.rs` | Knows which step of the start is open, and logs the end of each |
 | `log.rs` | Writes the shell's log file; describes every event and keeps the system's error texts out of it |
@@ -216,11 +217,45 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
 | `core.notSent` | A notification for core, or the refusal of a request of core, that could not be sent |
 | `core.evicted` | A request given up because 1024 requests already waited for core: its method and its age |
 
+## Clock
+
+The pages follow the sound with audio's clock record ([protocol.md](protocol.md)). The thread `clock-link` takes the
+records from the pipe of audio and copies each into a buffer of WebView2 that all windows of an engine share. The main
+thread makes that buffer for the first page of an engine and gives it, for reading only, to each page at its first
+message. It does nothing else for the clock.
+
+- The shell numbers the records itself, and its numbers go on in the buffer of the next engine. The epoch stays audio's.
+- The buffer belongs to all windows, so nothing happens to it when a window closes. When the browser process ends, the
+  thread first of all stops writing to it, and keeps only the newest record. The buffer of the next engine begins with
+  that record.
+- A connection counts from its first good record on. One that opened may still wait for its turn, because audio serves
+  one client at a time, and may be that of an audio that has nothing to say yet. It has no line in the log until that
+  record comes, however long that takes.
+- When a connection ends, the thread forgets the newest record and makes the one in the buffer unreadable. A page keeps
+  the last record that it has read, whose age (`lastGoodAgeMs`) then grows, and a new page has none. An audio that
+  stands still while its pipe stays open does not show.
+- After a loss the thread connects again, with the pauses of the link to core. It is not waited for at the end of the
+  shell, whatever it is doing. A panic (`shell.panic`) ends this thread only: the windows stay, but no page gets a new
+  record in this run.
+- The audio process does not serve the pipe yet, so a start has one `clock.unreachable` and nothing more.
+- With the diagnostic methods the buffer has room for a second record, which the writer of a test keeps itself.
+
+| Event | When |
+| --- | --- |
+| `clock.connected` | The first good record of a connection came: the attempts since the last one that brought a record, and as `serverPid` the process id of the pipe's server |
+| `clock.unreachable` | An attempt brought no record: the `cause`. Each cause (its code and system number) has one line until a record comes. A frame before the first good record that is none is a cause too |
+| `clock.lost` | A connection that brought records ended: their number (`records`) and that of the frames that were none (`frameErrors`) |
+| `clock.buffer` | The buffer of an engine was made: the number of the `engine` and the `size` in bytes |
+| `clock.posted` | A page was given the buffer: its `view` and the `engine` |
+| `clock.bufferFailed` | A page was not given the buffer: its `view`, the `call` that failed and the `hresult`. The next page tries again |
+| `clock.copied` | Only with the diagnostic methods, at most every 10 s while records come: how long they took from the count of the performance counter that they carry to the copy (`p50Us`, `p95Us`, `maxUs`), and their `count` |
+
 ## What a page cannot do
 
 It cannot call Tauri's commands (the shell declares no capability), open a window other than through `shell.openWindow`,
 leave the UI's page, download a file, show a script dialog, or get a permission such as the microphone. Every window is
-muted, and a page that plays sound anyway is reported as `UI_AUDIO_EMITTED`.
+muted, `muted` in `window.opened` is what the engine answered when it was asked after that, and a page that plays sound
+anyway is reported as `UI_AUDIO_EMITTED`.
 
 The engine has no network: its arguments let no name and no address resolve and use no proxy. This matters on runtime 158
 even for what the shell blocks. A blocked navigation still sends its request, and the first request that a page makes after
@@ -272,7 +307,7 @@ announce a peer that the shell refuses.
 ## The clock test page
 
 `ui/test-pages/clock` shows how the clock record ([protocol.md](protocol.md)) reaches a window, for a person and for UI
-Automation. No shell hands the record over yet, so its sources stay empty.
+Automation. Shell B does not hand the record over yet, so there its sources stay empty.
 
 Each button has its answer beside it, in the element `<button>-answer`: `none` before the first press, then
 `<number of the press>: ` and `waiting`, the answer, or `failed: ` with the error. The numbers begin at 1 again when the

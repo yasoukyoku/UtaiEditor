@@ -112,6 +112,9 @@ static DIAG: AtomicBool = AtomicBool::new(false);
 pub fn enable_diagnostics(enabled: bool) {
     DIAG.store(cfg!(feature = "diag") && enabled, Ordering::Relaxed);
 }
+pub fn diagnostics() -> bool {
+    DIAG.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Target {
@@ -120,7 +123,7 @@ pub enum Target {
     Refused,
 }
 pub fn target(method: &str) -> Target {
-    route(method, DIAG.load(Ordering::Relaxed))
+    route(method, diagnostics())
 }
 fn route(method: &str, diag: bool) -> Target {
     match method {
@@ -494,6 +497,25 @@ mod tests {
             assert_eq!(late(&mut pages, page), Some(StatusCode::GONE), "{page}");
         }
         assert_eq!(pages.former.len(), 8);
+    }
+
+    #[test]
+    fn every_page_is_new_once_and_so_is_the_first_one_of_a_window() {
+        let mut pages = Pages::default();
+        let mut new = |page: &str, batch: &str| {
+            let received = pages.receive(page, batch, b"", 0).ok().flatten();
+            received.map(|received| received.is_new)
+        };
+        assert_eq!(new("p1", "2"), Some(true));
+        assert_eq!(new("p1", "2"), None);
+        assert_eq!(new("p1", "3"), Some(false));
+        assert_eq!(new("p2", "1"), Some(true));
+        assert_eq!(new("p2", "2"), Some(false));
+        // A late batch does not bring the former page back.
+        assert_eq!(new("p1", "4"), None);
+        pages.retire();
+        let received = pages.receive("p3", "1", b"", 0).unwrap().unwrap();
+        assert!(received.is_new && received.replaced.is_none());
     }
 
     #[test]
