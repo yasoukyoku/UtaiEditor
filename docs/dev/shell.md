@@ -207,6 +207,22 @@ The guardian remembers for the next start of the shell which windows are open ([
   `window.paramsLeftOut` has their `count`. Such a window comes back without its parameters.
 - If the guardian answers with an error, `guardian.notAnswered` has it, and only the main window opens.
 
+## Which window is in front
+
+- **The first main window of a run**, and that of a shell without a guardian, comes in front of all others and gets the
+  keyboard: somebody has just started the program and waits for it. Windows lets a program do that only if the program in
+  front has started it or hands it that right, and the shell is started by the guardian, which has no window. So the
+  guardian hands its own right on when the shell asks for the windows of before
+  ([guardian.md](guardian.md)), and the shell calls `SetForegroundWindow` (`src/front.rs`). If the user has done something
+  else since the start, Windows refuses that, and the taskbar button flashes.
+- **A window that comes back**, that is every one that the shell before had open, comes on the screen without the keyboard:
+  the user may be typing in another program. Tauri can show a window only with commands of Windows that make it active, so
+  while it does that, a hook of the thread (`WH_CBT`) refuses every activation.
+- Any other window, which a page has asked for or which is made again on a new engine, gets the keyboard when it comes on the
+  screen if a window of ours has it.
+- No window gets the keyboard while it is hidden. Tauri gives it to the page of a new window unless it is told not to, and
+  the hidden window would become the active one.
+
 ## Guardian
 
 The shell connects to the guardian before its first check, so that the guardian hears of a refusal too. The link needs no

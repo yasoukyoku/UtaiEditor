@@ -329,6 +329,8 @@ pub struct Notice {
     /// The window opens from its taskbar button.
     pub opens: bool,
     pub flashes: bool,
+    /// The window comes to the front and gets the keyboard: the user has just started the program and waits for it.
+    pub to_the_front: bool,
 }
 
 /// What still has to be done when the situation changes.
@@ -349,6 +351,7 @@ impl Attention {
             minimised: comes_up && self.minimised,
             opens: false,
             flashes: view.is_urgent() || (comes_up && self.minimised),
+            to_the_front: matches!(view.state, State::NotStarted { .. }) && !self.minimised,
         }
     }
 
@@ -363,9 +366,9 @@ impl Attention {
         self.minimised &= !opens;
         self.flash_due &= !flashes;
         Notice {
-            minimised: false,
             opens,
             flashes,
+            ..Notice::default()
         }
     }
 
@@ -693,6 +696,7 @@ pub mod tests {
 
     #[test]
     fn the_taskbar_button_flashes_when_the_user_should_look() {
+        let mut to_the_front = 0;
         for facts in fullest() {
             for can_play in [true, false] {
                 let view = state(&Facts {
@@ -705,17 +709,24 @@ pub mod tests {
                     State::Slow | State::Ending => false,
                     _ => true,
                 };
+                // Only this window belongs to a start that the user waits for.
+                let is_awaited = matches!(view.state, State::NotStarted { .. });
+                to_the_front += u32::from(is_awaited);
                 let notice = Attention::default().shown(&view, true, Situation::AtWork);
                 assert_eq!(
                     notice,
                     Notice {
                         flashes: expected,
+                        to_the_front: is_awaited,
                         ..Notice::default()
                     },
                     "{view:?}"
                 );
+                let notice = Attention::default().shown(&view, true, Situation::FullScreen);
+                assert!(notice.minimised && !notice.to_the_front, "{view:?}");
             }
         }
+        assert_ne!(to_the_front, 0);
     }
 
     #[test]

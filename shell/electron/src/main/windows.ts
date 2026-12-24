@@ -106,15 +106,15 @@ export class Windows {
 
   /** The start is over when this window is on the screen. The windows of the shell before this one follow it. */
   openMain(): void {
-    const show = (window: BrowserWindow) => {
+    const show = (bringUp: () => void) => {
       logStep("page.loaded", {}, "show");
-      window.show();
+      bringUp();
       logStep("window.shown", {}, null);
       guardian.tell(SHELL_READY, {});
       this.#tell();
       later(() => this.#openAgain());
     };
-    this.#open(MAIN, show, this.#before.shift()?.place);
+    this.#open(MAIN, show, this.#before.shift());
     setInterval(() => {
       this.#closeLate();
       this.#tell();
@@ -132,16 +132,16 @@ export class Windows {
   #openAgain(): void {
     const next = this.#before.shift();
     if (next === undefined) return;
-    const { number, kind, params, place } = next;
-    const error = this.#openOther({ number, kind, params: JSON.stringify(params) }, place);
+    const { number, kind, params } = next;
+    const error = this.#openOther({ number, kind, params: JSON.stringify(params) }, next);
     if (error) this.#act(this.#hop.windowLost({ windowId: windowId(number), error }));
     later(() => this.#openAgain());
   }
 
   /** Opens a window besides the main one. Gives the reason if it did not open. */
-  #openOther(spec: WindowSpec, before?: WindowPlace): ErrorObject | null {
+  #openOther(spec: WindowSpec, before?: ShellWindowState): ErrorObject | null {
     try {
-      this.#open(spec, (window) => window.show(), before);
+      this.#open(spec, (bringUp) => bringUp(), before);
       return null;
     } catch (error) {
       this.#views.get(labelOf(spec))?.window.destroy();
@@ -216,10 +216,11 @@ export class Windows {
   }
 
   /**
-   * `show` is called when the page has loaded for the first time. `before` is where the window comes up, unless that
-   * screen is gone.
+   * `show` is called when the page has loaded for the first time, with what brings the window on the screen. `before` is
+   * this window as the shell before this one had it. It comes up at its place, unless that screen is gone, and without
+   * the keyboard: the user may be at work in another program.
    */
-  #open(spec: WindowSpec, show: (window: BrowserWindow) => void, before?: WindowPlace): BrowserWindow {
+  #open(spec: WindowSpec, show: (bringUp: () => void) => void, before?: ShellWindowState): void {
     const id = windowId(spec.number);
     const label = labelOf(spec);
     const window = new BrowserWindow({
@@ -238,9 +239,10 @@ export class Windows {
         disableDialogs: true,
       },
     });
-    const area = before && screen.screenToDipRect(null, before);
+    const was = before?.place;
+    const area = was && screen.screenToDipRect(null, was);
     const screens = screen.getAllDisplays().map(({ bounds }) => bounds);
-    const place = area && isOnAScreen(area, screens) ? before : undefined;
+    const place = area && isOnAScreen(area, screens) ? was : undefined;
     if (area && place) window.setBounds(area);
     const losses = new PageLosses(id);
     const loadsSince = performance.now();
@@ -263,17 +265,19 @@ export class Windows {
         log("page.notLoaded", { view: label, error: why });
         this.#goOn(label, losses.add(performance.now()));
       },
-      show: () => {
-        // This shows a hidden window, so it cannot be done before.
-        if (place?.maximized) window.maximize();
-        show(window);
-      },
+      show: () =>
+        show(() => {
+          // This shows a hidden window, so it cannot be done before. Electron makes such a window active too, and then
+          // only Windows keeps it from the front.
+          if (place?.maximized) window.maximize();
+          else if (before) window.showInactive();
+          else window.show();
+        }),
     };
     // Last, because it loads the first page.
     setUpContents(window.webContents, windowAddress(spec), page, log);
     const muted = window.webContents.isAudioMuted();
     logStep("window.opened", { window: id, kind: spec.kind, engine: 1, muted }, "page");
-    return window;
   }
 
   #connect(view: View, label: string, id: string): void {

@@ -422,6 +422,18 @@ it is the main window alone, since another window may be the cause of the ends. 
 start is to open is settled before its process runs, so what the process tells later
 does not change the answer. The numbers of windows go on in every case (`next`).
 
+If that is nothing, no window was open in this run, so the user still waits for the
+first one, and it is to come up in front of all others ([shell.md](shell.md)). Windows
+gives that right to the guardian, which the user has started, and not to a process that
+the guardian starts. So right before this answer the guardian hands it on to the shell
+with `AllowSetForegroundWindow`; before that the shell has no windows yet, and Windows
+refuses it. `shell.toTheFront` (info) says so, with the fields of the child and with the
+`error` if Windows has refused it, as when the user has done something else since the
+start. A shell that starts again after its windows were open gets nothing. For this the
+guardian loads `user32` at its start, as an ordinary program with windows does; without
+that library it has no such right itself
+([report-window.md](report-window.md#libraries)).
+
 The loop ends when no child of the plan runs, none waits for its restart, none is
 left to start and no report waits for an answer of the user, or when the end of the
 program is over (both below).
@@ -746,8 +758,8 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
 `session.reported`, `session.windowsIgnored`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
-`job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, those of the dump server,
-`report.notShown`, `report.pressIgnored`, `stop.asked`, `stop.answered` and
+`job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, `shell.toTheFront`, those of
+the dump server, `report.notShown`, `report.pressIgnored`, `stop.asked`, `stop.answered` and
 `stop.unanswered`, and `report.shown` and `report.failed` of a guardian that could not
 start ([report-window.md](report-window.md#events)). The two events of the error
 mode can be about any process of the job, and

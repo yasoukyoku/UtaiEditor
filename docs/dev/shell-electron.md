@@ -238,6 +238,15 @@ The section of the same name in `docs/dev/shell.md` holds. `windows.ts` reads th
 - Electron does not say of a window in the taskbar whether it goes back to filling the screen, so the shell takes what it
   saw last.
 
+## Which window is in front
+
+The section of the same name in `docs/dev/shell.md` holds, by Electron's means: `show()` puts the first window in front as
+`SetForegroundWindow` does, and `showInactive()` brings back a window without the keyboard. Only a window that filled the
+screen comes back otherwise: `maximize()` is the one way to that, and it makes the window active, although Electron's
+documentation says that it does not. Such a window comes to the front if Windows lets it. It does not while the user works
+in another program, but it may if there was no input for longer than its foreground lock time-out, or if no window at all is
+in front at that moment (Microsoft's page of `SetForegroundWindow` has the conditions).
+
 ## Assembly
 
 `tools/dev/electron_package.py` assembles the program from Electron's release archive, whose SHA-256 the installed npm

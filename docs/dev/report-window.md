@@ -146,10 +146,14 @@ sound in any case.
 
 ## How the user notices it
 
-The window does not make itself active when it comes up or changes: a user who types elsewhere types on.
-`SW_SHOWNOACTIVATE` does not suffice for that: when the window opens from its taskbar button, Windows now and then
-activates it all the same. So while the window changes itself, a hook of its own thread (`WH_CBT`) refuses every
+Except for *Not started*, the window does not make itself active when it comes up or changes: a user who types elsewhere
+types on. `SW_SHOWNOACTIVATE` does not suffice for that: when the window opens from its taskbar button, Windows now and
+then activates it all the same. So while the window changes itself, a hook of its own thread (`WH_CBT`) refuses every
 activation.
+
+*Not started* is the answer to a start that the user has just made and waits for, so this window comes to the front and gets
+the keyboard. Windows allows that to a program that the one in front has started, until the user does something else; then
+it flashes the taskbar button instead.
 
 When the window in front goes, Windows chooses the next one, and that can be the report. So no button gets the keyboard
 with the activation: the window itself has it, and Enter, the space bar and letters do nothing until the user goes to a
@@ -202,6 +206,10 @@ The guardian runs for as long as the program does and needs no window in that ti
 loads all of them by name from the folder of Windows before anything else of the window runs, and a missing one is an
 error like any other: `report.failed` in the log and exit code 1. `build.rs` has the only list of them and gives it to
 the linker and to `window.rs`.
+
+The guardian loads `user32`, and with it `gdi32`, right at its start (`window::take_part`), because only a process with
+this library can put a window in front or hand that right on to the shell ([guardian.md](guardian.md)). It goes on without
+it if it does not load.
 
 `report.manifest` asks for version 6 of the common controls and for windows that Windows does not stretch
 (`PerMonitorV2`). The linker embeds it.

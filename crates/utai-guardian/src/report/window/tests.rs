@@ -223,33 +223,70 @@ impl Other {
                 ptr::null(),
             );
             assert!(!edit.is_null());
-            SetActiveWindow(edit);
-            SetFocus(edit);
             let other = Self(edit);
-            assert!(other.has_keyboard());
+            other.take_keyboard();
             other
         }
+    }
+    fn take_keyboard(&self) {
+        // SAFETY: The window belongs to this thread.
+        unsafe {
+            SetActiveWindow(self.0);
+            SetFocus(self.0);
+        }
+        assert!(self.has_keyboard());
     }
     fn has_keyboard(&self) -> bool {
         // SAFETY: Both calls only ask.
         unsafe { GetActiveWindow() == self.0 && GetFocus() == self.0 }
     }
+    /// Whether Windows lets a plain window of this thread come to the front now. It refuses every one while the user's
+    /// desktop does not have the input, as behind the lock screen.
+    fn another_may_come_to_the_front(&self) -> bool {
+        let plain = Self::new();
+        self.take_keyboard();
+        // SAFETY: The window belongs to this thread, and the second call only asks.
+        let came = unsafe {
+            SetForegroundWindow(plain.0);
+            GetActiveWindow() == plain.0
+        };
+        self.take_keyboard();
+        came
+    }
 }
 
 #[test]
-fn no_report_takes_the_keyboard() {
+fn no_report_takes_the_keyboard_but_that_of_a_guardian_that_could_not_start() {
     on_desktop(|| {
         let other = Other::new();
-        for facts in fullest() {
+        let views = || fullest().into_iter().map(view);
+        let (first, later): (Vec<_>, Vec<_>) =
+            views().partition(|view| matches!(view.state, State::NotStarted { .. }));
+        for view in later {
             let (window, _) = window();
             assert!(!is_visible(window.frame), "it was visible without a report");
-            window.show(view(facts));
+            window.show(view);
             assert!(is_visible(window.frame) && !is_minimised(&window));
             assert!(other.has_keyboard(), "it came up with the keyboard");
-            for next in fullest() {
-                window.show(view(next));
+            for next in views().filter(|next| !matches!(next.state, State::NotStarted { .. })) {
+                window.show(next);
                 assert!(other.has_keyboard(), "it took the keyboard with a new text");
             }
+        }
+        assert!(!first.is_empty());
+        for view in first {
+            let (window, _) = window();
+            let may_come = other.another_may_come_to_the_front();
+            window.show(view);
+            assert!(is_visible(window.frame) && !is_minimised(&window));
+            if may_come {
+                // The window itself and no button, so an Enter from before does nothing.
+                assert_eq!(focus(), window.frame, "it came up without the keyboard");
+            } else {
+                assert!(other.has_keyboard());
+                eprintln!("Not judged: Windows lets no window come to the front now.");
+            }
+            other.take_keyboard();
         }
     });
 }

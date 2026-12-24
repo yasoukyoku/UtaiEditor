@@ -206,6 +206,12 @@ fn a_shell_that_is_started_again_hears_which_windows_were_open() {
     let answers = answers(&app.output("shell"));
     let expected = [&none, &none, &open, &open, &main, &main];
     assert_eq!(answers[..6].iter().collect::<Vec<_>>(), expected);
+    // The user waits only for the first one, and it may come to the front.
+    let lines = app.logs();
+    let first = &about(&lines, "proc.started", "shell")[0]["pid"];
+    let in_front = about(&lines, "shell.toTheFront", "shell");
+    assert_eq!(in_front.len(), 2, "one for each question");
+    assert!(in_front.iter().all(|fields| fields["pid"] == *first));
     app.stop();
     app.cleanup();
 }

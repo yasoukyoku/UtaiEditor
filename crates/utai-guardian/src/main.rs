@@ -80,6 +80,8 @@ fn main() {
     // Before anything else: every child inherits the error mode (ADR-0027 item 1). There is no socket, because the
     // guardian is the one that writes the dumps of the others and has nobody to write its own.
     let capture = utai_crash::start(utai_crash::Start { socket: None });
+    // Early, as in a program with windows. If it fails, the log says so when the shell asks for its windows.
+    let _ = report::take_part();
     // Not above: the report window goes with the interface.
     let level = ShutdownLevel::set(shutdown::GUARDIAN);
     let outcome = match parse(args) {

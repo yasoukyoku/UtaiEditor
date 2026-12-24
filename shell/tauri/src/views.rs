@@ -8,7 +8,7 @@ use crate::hop::Pages;
 use crate::pins::{self, Engine, Refusal};
 use crate::retry::{self, Failure};
 use crate::steps::{self, give_up, later, step};
-use crate::{PAGE, engine, guardian, log, pages, place, relay, start, wire};
+use crate::{PAGE, engine, front, guardian, log, pages, place, relay, start, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -121,6 +121,8 @@ pub struct View {
     /// Since when its page loads, until it has.
     loads_since: Option<Instant>,
     window: HWND,
+    /// The shell before this one had it open. The user may be at work in another program, so it comes without the keyboard.
+    comes_back: bool,
     /// Where the window was when it was asked last, or where it is to come up.
     place: Option<WindowPlace>,
     /// It was closed, and goes once the engine has finished another one.
@@ -250,7 +252,8 @@ impl retry::FirstStart for First<'_> {
             kind: MAIN.into(),
             params: BTreeMap::new(),
         };
-        open(spec, main.and_then(|main| main.place)).map(drop)
+        let comes_back = main.is_some();
+        open(spec, main.and_then(|main| main.place), comes_back).map(drop)
     }
     fn clean_up(&mut self) {
         /// Longer than the end of a process takes, and short enough for the heartbeats.
@@ -325,7 +328,7 @@ pub fn open_new(
 fn open_owned(spec: Spec) -> Result<WindowOpened, ErrorObject> {
     let token = windows::core::GUID::new().map_err(|e| failed("token", e).error)?;
     let window_id = spec.id();
-    open(spec, None).map_err(|failure| failure.refusal.error)?;
+    open(spec, None, false).map_err(|failure| failure.refusal.error)?;
     Ok(WindowOpened {
         window_id,
         owner_token: format!("{token:?}"),
@@ -364,7 +367,7 @@ fn open_again() {
         params: window.params,
     };
     let id = spec.id();
-    if let Err(failure) = open(spec, window.place) {
+    if let Err(failure) = open(spec, window.place, true) {
         lost(id, failure.refusal.error);
     }
     later(open_again);
@@ -445,8 +448,9 @@ fn tell_windows() {
     }
 }
 
-/// `place`: where the window comes up, unless that screen is gone. Returns the label of the window.
-fn open(spec: Spec, place: Option<WindowPlace>) -> Result<String, Failure> {
+/// `place`: where the window comes up, unless that screen is gone. `comes_back`: [`View::comes_back`]. Returns the label of
+/// the window.
+fn open(spec: Spec, place: Option<WindowPlace>, comes_back: bool) -> Result<String, Failure> {
     let (app, environment, user_data, label) = with_shell(|shell| {
         (
             shell.app.clone(),
@@ -462,7 +466,7 @@ fn open(spec: Spec, place: Option<WindowPlace>) -> Result<String, Failure> {
         true => Refusal::window("window: the web engine did not finish it").into(),
         false => Failure::window(&e, failed("window", &e)),
     })?;
-    if let Err(refusal) = connect(&window, &label, spec, place) {
+    if let Err(refusal) = connect(&window, &label, spec, place, comes_back) {
         with_shell(|shell| shell.views.remove(&label));
         let _ = window.destroy();
         return Err(refusal.into());
@@ -482,6 +486,9 @@ fn build(
         .title(TITLE)
         .inner_size(1280.0, 800.0)
         .visible(false)
+        // Else the new page takes the keyboard at once, and the hidden window becomes the active one with it. Once a window
+        // is active its page gets the keyboard.
+        .focused(false)
         .with_environment(environment)
         // The environment decides where the data goes. Without this Tauri makes a folder of its own in the profile.
         .data_directory(user_data)
@@ -537,11 +544,11 @@ pub fn page_loaded(label: &str, result: Result<(), String>) {
         }
         return;
     }
-    let stays = with_view(label, |view| {
+    let view = with_view(label, |view| {
         view.loads_since = None;
-        !view.is_closing
+        (!view.is_closing).then_some((view.window, view.comes_back))
     });
-    let Some(window) = window(label).filter(|_| stays == Some(true)) else {
+    let (Some(window), Some((handle, comes_back))) = (window(label), view.flatten()) else {
         return;
     };
     if is_main(label) {
@@ -550,9 +557,16 @@ pub fn page_loaded(label: &str, result: Result<(), String>) {
     if ends_the_start {
         start::log("page.loaded", json!({}), Some("show"));
     }
-    if let Err(error) = window.show() {
+    let shown = match comes_back {
+        true => front::without_keyboard(|| window.show()),
+        false => window.show(),
+    };
+    if let Err(error) = shown {
         log::event("window.notShown", json!({"error": log::english(&error)}));
     } else if ends_the_start {
+        if !comes_back {
+            front::take(handle);
+        }
         start::log("window.shown", json!({}), None);
         guardian::tell::<ShellReadyMethod>(&Empty {});
         tell_windows();
@@ -626,6 +640,7 @@ fn connect(
     label: &str,
     spec: Spec,
     place: Option<WindowPlace>,
+    comes_back: bool,
 ) -> Result<(), Refusal> {
     let (sender, receiver) = mpsc::channel();
     let name = label.to_string();
@@ -662,6 +677,7 @@ fn connect(
             failures: VecDeque::new(),
             loads_since: Some(Instant::now()),
             window: handle,
+            comes_back,
             place,
             is_closing: false,
             is_lost: false,
@@ -779,7 +795,7 @@ fn remake_next() {
     relay::retire(&label, "recreated");
     let id = spec.id();
     // The new window comes first: Tauri ends the program with its last window.
-    let opened = open(spec, place);
+    let opened = open(spec, place, false);
     let is_lost_again = with_shell(|shell| shell.lost_engine).unwrap_or_default();
     // The user can have closed it meanwhile. It goes after this.
     let is_closing = with_view(&label, |view| view.is_closing).unwrap_or(true);

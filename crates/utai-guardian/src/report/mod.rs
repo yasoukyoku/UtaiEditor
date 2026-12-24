@@ -36,8 +36,8 @@ use utai_ipc::{
 };
 use utai_log::{Level, Logger};
 use utai_protocol::{constants::*, methods::*, types::*};
-pub use window::signs_out;
 use window::{Event, Window};
+pub use window::{let_to_the_front, signs_out, take_part};
 use windows_sys::Win32::System::{
     Performance::QueryPerformanceCounter,
     Threading::{GetStartupInfoW, STARTF_USESTDHANDLES, STARTUPINFOW},

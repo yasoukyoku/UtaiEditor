@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The report window: a plain window with standard controls (docs/dev/report-window.md). It never makes itself active.
-//! Everything here belongs to the thread that made it.
+//! The report window: a plain window with standard controls (docs/dev/report-window.md). It makes itself active only where
+//! [`Notice::to_the_front`] says so. Everything here belongs to the thread that made it.
 use super::{
     state::{Attention, Button, Notice, Situation, State, Stop, View, could_be_read},
     texts::{Language, Words, words},
@@ -107,10 +107,28 @@ fn load_one(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Makes this process one that has to do with windows, as an ordinary program is from its start on. Windows lets a program
+/// put a window in front only if the program in front has started it or hands it that right, and a process without this
+/// library has no part in that.
+pub fn take_part() -> Result<()> {
+    load_one("user32.dll")
+}
+
+/// Hands on to a process the right to put its window in front. This one has it for as long as the user has done nothing
+/// else since the start of the program.
+pub fn let_to_the_front(pid: u32) -> Result<()> {
+    take_part()?;
+    // SAFETY: Takes a number, and the library is loaded.
+    match unsafe { AllowSetForegroundWindow(pid) } {
+        0 => Err(failed("AllowSetForegroundWindow")),
+        _ => Ok(()),
+    }
+}
+
 /// Whether Windows signs the user out or shuts down. If the library that knows it cannot be loaded, this says no.
 pub fn signs_out() -> bool {
     // SAFETY: The call has no conditions, and its library is loaded.
-    load_one("user32.dll").is_ok() && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+    take_part().is_ok() && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
 }
 
 /// Why nobody would see a window of this thread: a service has a window station without a screen, and the desktop gets no
@@ -600,9 +618,9 @@ impl Window {
         unsafe { GetDlgItem(self.frame, id) }
     }
 
-    /// Shows a report, or changes the one that is there. The window does not become active.
+    /// Shows a report, or changes the one that is there. The window becomes active only for a start that failed at once.
     pub fn show(&self, view: View) {
-        let _quiet = Quiet::new();
+        let quiet = Quiet::new();
         self.going.set(false);
         let words = words(&view, self.language);
         let before = self.shown.take();
@@ -667,6 +685,11 @@ impl Window {
         if says_new {
             // SAFETY: The control is there. Without a listener the call does nothing.
             unsafe { NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, self.words, OBJID_CLIENT, 0) };
+        }
+        drop(quiet);
+        if notice.to_the_front {
+            // SAFETY: The window belongs to this thread. If Windows refuses it, the taskbar button flashes.
+            unsafe { SetForegroundWindow(self.frame) };
         }
     }
 

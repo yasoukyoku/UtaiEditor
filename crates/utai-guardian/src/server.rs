@@ -3,6 +3,7 @@ use crate::{
     crash::Say,
     hang::{beat, between},
     interface::no_windows,
+    report,
     runtime::{self, Record, Shared, call_error, error, io_error},
 };
 use serde_json::json;
@@ -624,6 +625,22 @@ impl Told {
         );
     }
 }
+/// No window was open in this run, so the user still waits for the one of this shell, and it may come up in front. The shell
+/// has to deal with windows already, or Windows refuses it. A shell that starts again gets nothing: the user may be at work
+/// in another program.
+fn let_to_the_front(record: &Record, shared: &Shared) {
+    let mut fields = record.fields();
+    if let Err(error) = report::let_to_the_front(record.process.pid()) {
+        fields["error"] = json!(call_error(error));
+    }
+    shared.log(
+        Level::Info,
+        "shell.toTheFront",
+        "The first window of the shell may come to the front, unless Windows has refused it.",
+        fields,
+        None,
+    );
+}
 /// `record`: that of the child that asks. A test client is none.
 fn answer(
     sender: &Sender,
@@ -665,9 +682,13 @@ fn answer(
             && role == Some(Role::SHELL)
             && let Some(record) = record
         {
+            let before = record.windows_before.get_or_init(no_windows);
+            if before.windows.is_empty() {
+                let_to_the_front(record, shared);
+            }
             return sender.send_response::<ShellWindowsBeforeMethod>(
                 id.clone(),
-                record.windows_before.get_or_init(no_windows),
+                before,
                 SendWait::NoWait,
             );
         }
