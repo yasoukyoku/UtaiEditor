@@ -87,6 +87,7 @@ pub fn stopped(stop: &Stop) -> End {
     let reason = match stop {
         Stop::Behind(class) => format!("a window of the class {class:?} was in front"),
         Stop::NoFocus => "the window was in front, but its field did not have the focus".into(),
+        Stop::KeptFocus => "the window was in front, but the focus did not leave its field".into(),
         Stop::Deaf => "the window was in front, but no key arrived in it".into(),
         Stop::Failed(failure) => failure.to_string(),
         Stop::Page(reason) => format!("the page could not be read: {reason}"),
@@ -170,9 +171,9 @@ fn attempt<S: Sink>(
     plan: &Plan,
     seen: &mut Seen,
 ) -> Result<(), Stop> {
-    seen.after_attempt = Some(typist.until_arrived(VK_HOME)?);
+    seen.after_attempt = Some(typist.until_arrived(&[VK_HOME])?);
     typist.target.clear();
-    seen.after_clear = Some(typist.until_arrived(VK_HOME)?);
+    seen.after_clear = Some(typist.until_arrived(&[VK_HOME])?);
     seen.mode = Some(typist.target.mode());
     seen.word = Some(typist.word(plan)?);
     Ok(())
@@ -268,6 +269,7 @@ mod tests {
         for (stop, part) in [
             (Stop::Behind("Shell_TrayWnd".into()), "\"Shell_TrayWnd\""),
             (Stop::NoFocus, "did not have the focus"),
+            (Stop::KeptFocus, "did not leave"),
             (Stop::Deaf, "no key arrived"),
             (Stop::Page("notFound".into()), "notFound"),
         ] {

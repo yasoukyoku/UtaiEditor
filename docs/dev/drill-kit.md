@@ -1131,12 +1131,13 @@ in `tests/programs.rs` does the same with real crashes: as expected they pass, a
 with one wrong expectation exactly the check that it belongs to is a finding. A
 new check needs a row in both.
 
-## Keys for an input method
+## Checks on the shown desktop
 
 ```sh
 shell-screen facts [--pid PID]
 shell-screen compose --machine NAME --language ja|zh
 shell-screen ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control]
+shell-screen alt --machine NAME --app-root ROOT --shell tauri|electron
 ```
 
 `shell-screen` is for the checks that need the shown desktop and real key input.
@@ -1152,8 +1153,8 @@ that one with a broken guard could not reach the user either.
 into a guest, must be exactly NAME. That value stays on the disk of the guest,
 also when the disk starts another machine, so `SystemProductName` under
 `HKLM\HARDWARE\DESCRIPTION\System\BIOS`, which Windows writes anew at each start,
-must be `Virtual Machine` too. Otherwise `compose` and `ime` end with 3 before they
-read anything else, make a window or start an application. Only `guard::permit`
+must be `Virtual Machine` too. Otherwise a command with keys ends with 3 before it
+reads anything else, makes a window or starts an application. Only `guard::permit`
 makes a `Permit`, and the key sender, the window, the activation of an input method
 and an application on the shown desktop (`page::run_shown`) cannot be had without
 one. A new command that sends anything takes the same way.
@@ -1277,6 +1278,39 @@ before `UtaiEditor.exe` of ROOT is ended, which takes the other processes with i
 `result.json` in the folder `media.*` of ROOT that the line `result` names holds the
 checks `IME_*`, and those on the end of the application, its logs and its web engine.
 
+### Alt with a letter
+
+`alt` is the last sentence of gate 11 of ADR-0015 item 11. A letter with Alt reaches
+a window as `WM_SYSCHAR`. One that hands it on to Windows, because it means nothing
+to it, makes Windows play its default sound. The case about the
+[tone in a muted window](#tone-in-a-muted-window) looks at the audio sessions of the
+shell, and that sound need not have one there.
+
+Windows tells of each such sound with `EVENT_SYSTEM_SOUND` and names a thread, also
+where nobody can hear it (`src/screen/sounds.rs`). Only a sound from a process of the
+shell's tree is a finding; the others are written and counted.
+
+First two controls run in a window of the program itself, with Alt and Q, J and Z,
+each five times:
+
+- The window hands the letters on: each one must cause a sound, and the thread that
+  Windows names must be the one of the window.
+- The window keeps them: none may.
+
+If a control fails, the sound is **not covered** on this machine: the run ends with
+4 and starts no application, because silence would prove nothing.
+
+Then it starts the application of ROOT with `WORK/lyric-page` as `ime` does, and
+presses the same letters in the main window, first with the focus in the lyric field
+and then outside it, which the button `leave-field` of the page brings about. A
+letter counts only if the page got it with `altKey`, with the key code of the letter
+(an input method that takes it leaves 229 there) and in the right place (`inField`).
+One that never arrived is pressed again. If not all 30 count, the run is 4, but a
+sound of the shell is a finding all the same.
+
+`result.json` holds the checks `ALT_ROUND` and `ALT_SOUND`, how many letters counted
+(`counted`) and whose the sounds were (`sounds`).
+
 ### Verdict and script
 
 The last line is the verdict:
@@ -1288,28 +1322,33 @@ The last line is the verdict:
 | 3 | wrong arguments | wrong arguments, not the named machine, or a fact is bad or unknown | as `compose`, or ROOT is not right or did not start |
 | 4 | a fact could not be read | the input method did not become active, no Home arrived, the field lost the front or the focus, or Windows did not take a key | as `compose`, too many void attempts, the page could not be read, or the control did not commit |
 
+`alt` ends with 0 if every letter counted and none caused a sound of the shell, with
+1 for one sound of it or a finding on the application, and with 3 and 4 as `ime`; 4
+also stands for a sound that is not covered or whose program is not known.
+
 `screen/run.ps1` runs all this in a test machine, as the user who is logged on and
 without elevation. It asks for the machine as the program does, before it starts
 anything. Beside it lie
 
 - `shell-screen.exe`,
 - `machine.txt`, whose first line is the name of the machine,
-- for `ime`, the app roots `electron` and `tauri`, or one of them, and the pages
-  `pages/lyric` and `pages/gates`. The script puts the page of each round into the
-  root itself.
+- for `ime` and `alt`, the app roots `electron` and `tauri`, or one of them, and the
+  pages `pages/lyric` and `pages/gates`. The script puts the page of each round into
+  the root itself.
 
 It runs `facts`, `compose` for each language, and then for each shell and language
-the trial, after all trials the controls, and after those the full rounds.
+the trial, after all trials the controls, and after those the full rounds. `alt`
+comes after the trials of each shell.
 
 The script writes each step, how each run ended and why. The output of each run goes
 to the folder `out` beside the script. So do the logs and the `media.*` folders of
 each root without their sound, after each run, so that they are there also if the
 script is ended from outside. A run of `compose` that does not end within five minutes
 hangs, or hardly any of its keys gets an answer; the script ends it, counts it as 4
-and goes on. For `ime` the limit is twelve minutes, longer than the one of the program
-itself, which ends the application too. The exit code of the script is 1 if a run has
-a finding, otherwise 3, which also means that the script could not go on, otherwise 4,
-otherwise 0.
+and goes on. The limit is the same for `alt` and twelve minutes for `ime`, always
+longer than the one of the program itself, which ends the application too. The exit
+code of the script is 1 if a run has a finding, otherwise 3, which also means that the
+script could not go on, otherwise 4, otherwise 0.
 
 The machine is not as before then: the input method stays activated for the session,
 and the folder `ui` of each root holds another page. So the script is for a machine

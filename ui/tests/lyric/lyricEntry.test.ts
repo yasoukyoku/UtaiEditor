@@ -56,7 +56,15 @@ test("the Enter after the composition commits once, under the number of its atte
     commits: 0,
     processKeys: 3,
     text: "kanji",
-    lastKey: { count: 3, code: "Enter", key: "Process", keyCode: 229, isComposing: true, altKey: false },
+    lastKey: {
+      count: 3,
+      code: "Enter",
+      key: "Process",
+      keyCode: 229,
+      isComposing: true,
+      altKey: false,
+      inField: true,
+    },
     failure: "none",
   });
   lyric.press(ENTER);
@@ -69,7 +77,7 @@ test("the Enter after the composition commits once, under the number of its atte
   assert.deepEqual(lyric.view(), {
     ...START,
     attempt: 2,
-    lastKey: { count: 5, ...ESCAPE, isComposing: false, altKey: false },
+    lastKey: { count: 5, ...ESCAPE, isComposing: false, altKey: false, inField: true },
   });
 
   lyric.compose("pinyin");
@@ -125,6 +133,7 @@ test("a key outside the field is counted and does nothing", async () => {
     keyCode: 81,
     isComposing: false,
     altKey: true,
+    inField: false,
   });
   lyric.press(ENTER, false);
   lyric.press(ESCAPE, false);

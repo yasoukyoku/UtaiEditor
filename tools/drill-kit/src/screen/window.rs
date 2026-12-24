@@ -3,7 +3,7 @@
 use crate::{Failure, guard::Permit, keys::Injected, typing::Target};
 use std::{
     ptr,
-    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 use windows_sys::{
@@ -32,6 +32,8 @@ static STARTED: AtomicU32 = AtomicU32::new(0);
 static ENDED: AtomicU32 = AtomicU32::new(0);
 static KEYS: AtomicU32 = AtomicU32::new(0);
 static PROCESSED: AtomicU32 = AtomicU32::new(0);
+/// Whether the field keeps a letter that comes with Alt.
+static KEEPS_ALT: AtomicBool = AtomicBool::new(false);
 
 /// What the field was told since the start of the program.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub enum Stop {
     Behind(String),
     /// The right window is in front, but its field does not have the focus.
     NoFocus,
+    /// The field still has the focus, although something else in the window should have it.
+    KeptFocus,
     /// The right window is in front, but no key arrives in it.
     Deaf,
     Failed(Failure),
@@ -234,6 +238,11 @@ impl Field {
     pub fn text(&self) -> String {
         text(self.edit)
     }
+    /// Whether a letter with Alt stays in the field. Otherwise the field hands it to Windows, as a window does with a key
+    /// that means nothing to it, and Windows plays a sound.
+    pub fn keep_alt(&self, keep: bool) {
+        KEEPS_ALT.store(keep, Relaxed);
+    }
     pub fn clear(&self) {
         // SAFETY: A live window and a terminated text.
         unsafe { SetWindowTextW(self.edit, w!("")) };
@@ -383,11 +392,19 @@ unsafe extern "system" fn edit_procedure(
     l: LPARAM,
 ) -> LRESULT {
     count(message, w);
+    if keeps(message) {
+        return 0;
+    }
     // SAFETY: `edit` keeps the procedure of the class here before this one can be called.
     unsafe {
         let own = std::mem::transmute::<isize, WNDPROC>(GetWindowLongPtrW(edit, GWLP_USERDATA));
         CallWindowProcW(own, edit, message, w, l)
     }
+}
+
+/// The letter comes as this message after the one of its key.
+fn keeps(message: u32) -> bool {
+    message == WM_SYSCHAR && KEEPS_ALT.load(Relaxed)
 }
 
 fn count(message: u32, w: WPARAM) {
@@ -398,7 +415,8 @@ fn count(message: u32, w: WPARAM) {
         WM_IME_ENDCOMPOSITION => {
             ENDED.fetch_add(1, Relaxed);
         }
-        WM_KEYDOWN => {
+        // Alt, and a key that comes with it, have a message of their own.
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             KEYS.fetch_add(1, Relaxed);
             if w == WPARAM::from(VK_PROCESSKEY) {
                 PROCESSED.fetch_add(1, Relaxed);
@@ -429,16 +447,34 @@ mod tests {
         tell(WM_KEYDOWN, u16::from(b'K'));
         tell(WM_CHAR, 0x304B);
         count(WM_IME_ENDCOMPOSITION, 0);
+        // A key with Alt. It does not go to the field, because Windows could play a sound for it.
+        count(WM_SYSKEYDOWN, b'Q'.into());
         let counts = Counts::now().since(before);
         let expected = Counts {
             started: 1,
             ended: 1,
-            keys: 2,
+            keys: 3,
             processed: 1,
         };
         assert_eq!(counts, expected);
         assert!(!counts.composing());
         assert_eq!(field.text(), "\u{304B}");
+    }
+
+    /// Only the decision: a letter that the field does not keep would play a sound.
+    #[test]
+    fn a_field_keeps_a_letter_with_alt_only_when_it_is_told_to() {
+        let field = Field::unseen();
+        assert!(!keeps(WM_SYSCHAR));
+        field.keep_alt(true);
+        assert!(keeps(WM_SYSCHAR));
+        assert!(
+            ![WM_CHAR, WM_KEYDOWN, WM_SYSKEYDOWN, WM_SYSCOMMAND]
+                .map(keeps)
+                .contains(&true)
+        );
+        field.keep_alt(false);
+        assert!(!keeps(WM_SYSCHAR));
     }
 
     /// `request_language` is not called, because it would change the language of this thread.

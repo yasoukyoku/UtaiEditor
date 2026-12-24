@@ -2,11 +2,11 @@
 //! Whether the Enter that ends a composition leaves the lyric field of a shell alone, and the next one commits the lyric
 //! exactly once (ADR-0015 item 11 gate 1).
 use crate::{
-    End, Verdict, compose, facts,
-    guard::{self, Permit},
+    End, Verdict, compose,
+    guard::Permit,
     keys::{Injected, Sink},
     methods::{Language, Methods},
-    page::{self, Page, ShellPage, View},
+    page::{self, Build, Page, ShellPage, View},
     typing::{Fate, Plan, TRIES, Typist, sample},
     window::Stop,
 };
@@ -15,7 +15,7 @@ use std::{path::PathBuf, time::Duration};
 use utai_drill_kit::{
     Check, Status,
     app_case::{Case, Running},
-    shell_layout::{self, ShellKind},
+    shell_layout::ShellKind,
 };
 use utai_harness::logs::Line;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
@@ -31,6 +31,14 @@ enum Kind {
     /// The fixture page, whose handler commits on the Enter that ends the composition too, so that a judge which never
     /// sees that is noticed.
     Control,
+}
+impl Kind {
+    fn page(self) -> Build {
+        match self {
+            Self::Full | Self::Trial => Build::Lyric,
+            Self::Control => Build::Gates,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,28 +112,22 @@ struct Attempt {
 }
 
 pub fn run(order: Order, print: &mut dyn FnMut(Value)) -> End {
-    let refused = |reason: String| (Verdict::CouldNotBegin, reason);
-    let permit = match guard::permit(&order.machine) {
-        Ok(permit) => permit,
-        Err(refusal) => return refused(refusal.reason()),
+    let languages = [order.language];
+    let page = order.kind.page();
+    let (permit, layout) = match page::prepare(
+        &order.machine,
+        &order.root,
+        order.shell,
+        page,
+        &languages,
+        print,
+    ) {
+        Ok(ready) => ready,
+        Err(end) => return end,
     };
-    let layout = match shell_layout::read(&order.root, env!("CARGO_PKG_VERSION"), order.shell) {
-        Ok(layout) => layout,
-        Err(error) => return refused(error),
-    };
-    if let Err(error) = right_page(page::is_fixture(&order.root), order.kind) {
-        return refused(error.into());
-    }
-    let facts = facts::judge(&facts::see(None), &[order.language]);
-    for fact in &facts {
-        print(fact.line());
-    }
-    if let Some(end) = compose::refusal(&facts) {
-        return end;
-    }
     let methods = match Methods::new() {
         Ok(methods) => methods,
-        Err(failure) => return refused(failure.to_string()),
+        Err(failure) => return (Verdict::CouldNotBegin, failure.to_string()),
     };
     let root = order.root.clone();
     let mut ime = Ime {
@@ -136,48 +138,8 @@ pub fn run(order: Order, print: &mut dyn FnMut(Value)) -> End {
         attempts: Vec::new(),
         stop: None,
     };
-    match page::run_shown(&permit, &mut ime, &root, &layout) {
-        Ok(outcome) => {
-            // Beside it in the folder of the run lies what the page driver read.
-            let folder = outcome.media.file_name().unwrap_or_default();
-            print(json!({"result": folder.to_string_lossy()}));
-            end(&outcome.result)
-        }
-        Err(error) => refused(error.to_string()),
-    }
-}
-
-/// Each round needs its own page, and with the wrong one the control would pass for the product or the other way round.
-fn right_page(fixture: Option<bool>, kind: Kind) -> Result<(), &'static str> {
-    match (fixture, kind) {
-        (None, _) => Err("app root: the page is missing"),
-        (Some(false), Kind::Control) => {
-            Err("app root: --control needs the build of tools/drill-kit/pages/gates")
-        }
-        (Some(true), Kind::Full | Kind::Trial) => {
-            Err("app root: only --control takes the build of tools/drill-kit/pages/gates")
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The verdict of the whole result, with the first thing that decided it.
-fn end(result: &Value) -> End {
-    let checks = result["checks"].as_array();
-    let detail = |wanted: &str| {
-        checks
-            .into_iter()
-            .flatten()
-            .find(|check| check["result"] == wanted)
-            .and_then(|check| check["detail"].as_str())
-    };
-    let (verdict, reason) = match result["exitCode"].as_u64() {
-        Some(0) => (Verdict::Pass, detail("pass")),
-        Some(4) => (Verdict::CouldNotJudge, detail("could not judge")),
-        // A finding can also come from the end of the application or from its logs.
-        _ => (Verdict::Finding, result["findings"][0]["detail"].as_str()),
-    };
-    (verdict, reason.unwrap_or("no reason is known").into())
+    let ended = page::run_shown(&permit, &mut ime, &root, &layout);
+    page::end(ended, print)
 }
 
 struct Ime<'a> {
@@ -193,33 +155,23 @@ impl Ime<'_> {
     /// Gives the reason if the round could not be typed.
     fn type_round(&mut self, running: &mut Running) -> Result<(), String> {
         let language = self.order.language;
-        // Windows drops a key for a process of a higher level without an error.
-        let mut facts = facts::judge(&facts::see(Some(running.shell.pid)), &[language]);
-        if self.order.shell == ShellKind::Tauri {
-            let lines = running
-                .app
-                .logs("guardian", running.wait)
-                .map_err(|error| error.to_string())?;
-            facts.push(runtime_access(&lines));
-        }
-        for fact in &facts {
-            (self.print)(fact.line());
-        }
-        if let Some((_, reason)) = compose::refusal(&facts) {
-            return Err(reason);
-        }
-        let stopped = |stop: Stop| compose::stopped(&stop).1;
-        let page = ShellPage::open(running, self.permit).map_err(stopped)?;
         let input = Injected::new(self.permit);
-        let front = page.front();
-        front.come(&input, || front.check()).map_err(stopped)?;
-        let fact = compose::prepare(self.permit, &self.methods, front, language);
+        let page = ShellPage::in_front(
+            running,
+            self.order.shell,
+            self.permit,
+            &input,
+            &[language],
+            self.print,
+        )?;
+        let fact = compose::prepare(self.permit, &self.methods, page.front(), language);
         (self.print)(fact.line());
         if fact.good != Some(true) {
             return Err("the input method did not become active".into());
         }
         let mut typist = Typist::new(input, page);
-        round(&self.order, &mut typist, self.print, &mut self.attempts).map_err(stopped)
+        round(&self.order, &mut typist, self.print, &mut self.attempts)
+            .map_err(|stop| compose::stopped(&stop).1)
     }
 }
 impl Case for Ime<'_> {
@@ -244,20 +196,6 @@ impl Case for Ime<'_> {
         let kind = format!("{:?}", self.order.kind).to_lowercase();
         result["round"] = json!({"kind": kind, "language": self.order.language.name()});
     }
-}
-
-/// Without this access the helper processes of WebView2 do not start on Windows 10, and a page that does not answer would
-/// look like one that gets no keys.
-fn runtime_access(guardian: &[Line]) -> facts::Fact {
-    let failed = guardian
-        .iter()
-        .find(|line| line.value["evt"] == "shell.runtimeAccess")
-        .and_then(|line| line.value["f"]["failed"].as_u64());
-    facts::Fact::new(
-        "runtimeAccess",
-        failed.map(|failed| failed == 0),
-        json!({"failed": failed}),
-    )
 }
 
 /// The numbers of the commits that core logged. The page's own count alone proves nothing.
@@ -335,7 +273,7 @@ fn type_one<S: Sink, P: Page>(
     line["failure"] = over.failure.into();
     if attempt.good && order.kind != Kind::Control {
         // An Enter that never arrived is not the page's fault, so it is pressed again. The output tells of it.
-        let presses = typist.until_arrived(VK_RETURN)?;
+        let presses = typist.until_arrived(&[VK_RETURN])?;
         // Time for a second commit, which must not come.
         typist.settle()?;
         let after = typist.target.view()?;
@@ -785,58 +723,13 @@ mod tests {
     }
 
     #[test]
-    fn each_round_takes_only_its_own_page() {
-        for (fixture, kind, right) in [
-            (Some(true), Kind::Control, true),
-            (Some(false), Kind::Control, false),
-            (Some(false), Kind::Full, true),
-            (Some(true), Kind::Full, false),
-            (Some(false), Kind::Trial, true),
-            (Some(true), Kind::Trial, false),
-            (None, Kind::Control, false),
-            (None, Kind::Full, false),
+    fn only_the_control_takes_the_fixture_page() {
+        for (kind, page) in [
+            (Kind::Full, Build::Lyric),
+            (Kind::Trial, Build::Lyric),
+            (Kind::Control, Build::Gates),
         ] {
-            let given = right_page(fixture, kind);
-            assert_eq!(given.is_ok(), right, "{fixture:?} {kind:?}");
-        }
-    }
-
-    #[test]
-    fn the_runtime_is_ready_only_if_the_guardian_says_so() {
-        let line = |value| Line {
-            file: "guardian".into(),
-            number: 1,
-            value,
-        };
-        let access = |failed: u32| json!({"evt": "shell.runtimeAccess", "f": {"failed": failed}});
-        for (lines, expected) in [
-            (vec![json!({"evt": "started"}), access(0)], Some(true)),
-            (vec![access(2)], Some(false)),
-            (vec![json!({"evt": "started"})], None),
-        ] {
-            let lines: Vec<Line> = lines.into_iter().map(line).collect();
-            assert_eq!(runtime_access(&lines).good, expected);
-        }
-    }
-
-    #[test]
-    fn the_verdict_names_what_decided_it() {
-        let result = |code: u8| {
-            json!({
-                "exitCode": code,
-                "checks": [
-                    {"result": "pass", "detail": "round"},
-                    {"result": "could not judge", "detail": "stopped"},
-                ],
-                "findings": [{"detail": "commit"}],
-            })
-        };
-        for (code, expected) in [
-            (0, (Verdict::Pass, "round")),
-            (1, (Verdict::Finding, "commit")),
-            (4, (Verdict::CouldNotJudge, "stopped")),
-        ] {
-            assert_eq!(end(&result(code)), (expected.0, expected.1.into()));
+            assert_eq!(kind.page(), page, "{kind:?}");
         }
     }
 }

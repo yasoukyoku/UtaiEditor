@@ -148,21 +148,28 @@ impl<S: Sink, T: Target> Typist<S, T> {
     }
 
     pub fn press(&mut self, key: u16) -> Result<Fate, Stop> {
+        self.press_together(&[key])
+    }
+
+    /// The first key goes down first and comes up last. They are lost if one of them is.
+    pub fn press_together(&mut self, keys: &[u16]) -> Result<Fate, Stop> {
         let before = self.target.counts()?;
         self.target.ready()?;
-        self.keyboard.press(key).map_err(Stop::Failed)?;
-        if !self.wait(T::ARRIVAL, |now| now.keys != before.keys)? {
+        self.keyboard.press(keys).map_err(Stop::Failed)?;
+        // A smaller number counts too: a page that was loaded again begins at 0.
+        let arrived = |now: Counts| now.keys.wrapping_sub(before.keys) as usize >= keys.len();
+        if !self.wait(T::ARRIVAL, arrived)? {
             return Ok(Fate::Lost);
         }
         let taken = self.target.counts()?.processed > before.processed;
         Ok(if taken { Fate::Taken } else { Fate::Raw })
     }
 
-    /// Presses the key until one arrives, and says how often. With a key that changes nothing this shows that the target
-    /// gets keys again.
-    pub fn until_arrived(&mut self, key: u16) -> Result<u32, Stop> {
+    /// Presses the keys together until they arrive, and says how often. With a key that changes nothing this shows that the
+    /// target gets keys again.
+    pub fn until_arrived(&mut self, keys: &[u16]) -> Result<u32, Stop> {
         for press in 1..=TRIES {
-            if self.press(key)? != Fate::Lost {
+            if self.press_together(keys)? != Fate::Lost {
                 return Ok(press);
             }
         }
@@ -212,7 +219,7 @@ impl<S: Sink, T: Target> Typist<S, T> {
             let limit = match self.press(plan.letters[0].into())? {
                 // The letter stands in the target now.
                 Fate::Raw => {
-                    self.until_arrived(VK_BACK)?;
+                    self.until_arrived(&[VK_BACK])?;
                     continue;
                 }
                 Fate::Taken => ANSWER,
@@ -377,7 +384,7 @@ mod tests {
         *,
     };
     use std::{cell::RefCell, rc::Rc};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_HOME;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_HOME, VK_MENU};
 
     /// Types one word with an input method of this kind: what came of it, whether it is good, and the keys.
     fn typed(language: Language, space: bool, state: State) -> (Word, bool, Vec<u16>) {
@@ -522,8 +529,22 @@ mod tests {
                 ..State::default()
             })));
             let mut typist = Typist::new(made.clone(), made);
-            assert_eq!(typist.until_arrived(VK_HOME), presses);
+            assert_eq!(typist.until_arrived(&[VK_HOME]), presses);
         }
+    }
+
+    /// Key 1 is Alt and key 2 the letter. Alt alone is not the shortcut, so both are pressed again.
+    #[test]
+    fn keys_that_belong_together_arrive_together() {
+        let made = MadeUp(Rc::new(RefCell::new(State {
+            lost: vec![2],
+            ..State::default()
+        })));
+        let mut typist = Typist::new(made.clone(), made.clone());
+        assert_eq!(typist.until_arrived(&[VK_MENU, 0x51]), Ok(2));
+        let state = made.0.borrow();
+        assert_eq!(state.pressed, [VK_MENU, 0x51, VK_MENU, 0x51]);
+        assert!(state.down.is_empty());
     }
 
     #[test]

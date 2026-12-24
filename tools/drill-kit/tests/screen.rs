@@ -69,14 +69,16 @@ fn screen(arguments: &[OsString]) -> (u32, Vec<Value>) {
     (code, lines)
 }
 
-/// The app root of `ime` is not there. It is not looked at either: the machine is asked first.
+/// The app root of the last three is not there. It is not looked at either: the machine is asked first.
 #[test]
 fn no_command_with_keys_runs_on_a_machine_that_is_not_the_named_one() {
     let name = no_machine();
     let compose = |language| vec!["compose", "--machine", &name, "--language", language];
     let ime = ["ime", "--app-root", "absent", "--shell", "tauri"];
     let ime = |language| [&ime[..], &compose(language)[1..]].concat();
-    for arguments in [compose("ja"), compose("zh"), ime("ja"), ime("zh")] {
+    let mut alt = vec!["alt", "--app-root", "absent", "--shell", "tauri"];
+    alt.extend(["--machine", &name]);
+    for arguments in [compose("ja"), compose("zh"), ime("ja"), ime("zh"), alt] {
         let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
         let (code, lines) = screen(&arguments);
         assert_eq!(code, 3);
@@ -109,6 +111,7 @@ fn wrong_arguments_are_refused() {
         &["facts", "--pid", "x"],
         &["facts", "--machine", &name],
         &["ime", "--machine", &name, "--language", "ja"],
+        &["alt", "--machine", &name, "--app-root", "absent"],
     ]
     .iter()
     .map(|row| row.iter().map(OsString::from).collect())
@@ -217,6 +220,9 @@ fn the_script_gives_each_round_its_page_and_keeps_the_results() {
     for (round, page) in [("trial", "lyric"), ("control", "gates"), ("full", "lyric")] {
         expected.push(format!("electron has the page {page}"));
         expected.extend(["ja", "zh"].map(|it| ended(&format!("ime-electron-{it}-{round}"))));
+        if round == "trial" {
+            expected.push(ended("alt-electron"));
+        }
     }
     assert_eq!(
         (code, steps),
