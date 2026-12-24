@@ -733,17 +733,12 @@
         }
       }
     },
-    "StopReason": {
-      "kind": "enum",
-      "values": [
-        "reportWindowStop"
-      ]
-    },
     "StopAll": {
       "kind": "object",
       "fields": {
-        "reason": {
-          "type": "StopReason"
+        "stops": {
+          "type": "u32",
+          "note": "How often the user has asked for a Stop in the report window of this run."
         }
       }
     },
@@ -751,7 +746,8 @@
       "kind": "object",
       "fields": {
         "stopped": {
-          "type": "bool"
+          "type": "bool",
+          "note": "The count was new to audio, so it did what Stop does."
         }
       }
     },
@@ -1488,6 +1484,18 @@
       "candidate": true,
       "note": "What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements."
     },
+    "ReportStop": {
+      "kind": "enum",
+      "values": [
+        "none",
+        "offered",
+        "asked",
+        "stopped",
+        "failed"
+      ],
+      "candidate": true,
+      "note": "How far a Stop of the playback from the report window is. none: it cannot be asked for. Settled by process supervision and restart measurements."
+    },
     "ReportShow": {
       "kind": "object",
       "fields": {
@@ -1498,13 +1506,20 @@
         "state": {
           "type": "ReportState"
         },
+        "stop": {
+          "type": "ReportStop"
+        },
         "tryAgain": {
           "type": "bool",
           "note": "The interface can be started once more."
         },
         "goesOn": {
           "type": "bool",
-          "note": "Playback and exports go on, and the end of the program would end them."
+          "note": "Core and audio run, so playback and exports go on."
+        },
+        "audioRuns": {
+          "type": "bool",
+          "note": "Audio runs, also if core does not, so exports go on, and the end of the program would end what plays and what it exports."
         },
         "error": {
           "type": "ErrorObject",
@@ -1533,6 +1548,7 @@
     "ReportButton": {
       "kind": "enum",
       "values": [
+        "stop",
         "tryAgain",
         "exit",
         "close"
@@ -1630,6 +1646,10 @@
         "hold": {
           "type": "Hold",
           "optional": true
+        },
+        "stops": {
+          "type": "u32",
+          "note": "The highest count of transport.stopAll that audio knows."
         }
       }
     },
@@ -1649,6 +1669,11 @@
         "loop": {
           "type": "Loop",
           "optional": true
+        },
+        "stops": {
+          "type": "u32",
+          "optional": true,
+          "note": "The count of the last transport.stateChanged that the sender knew when the user asked. Audio refuses a play that is older than its own count. Core sets a missing one when the command comes."
         }
       }
     },
@@ -3321,7 +3346,7 @@
       "route": "guardian->audio",
       "diagnostic": false,
       "candidate": true,
-      "note": "Settled by the audio engine prototype and recovery measurements."
+      "note": "The first request on every link of an audio process, which lets core in after it. Settled by the audio engine prototype and recovery measurements."
     },
     {
       "name": "clock.describe",
@@ -4183,7 +4208,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 22,
+      "value": 23,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

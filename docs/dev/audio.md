@@ -120,6 +120,11 @@ same position and state. The diagnostic null form keeps its fixed format.
 
 ## Sessions and shutdown
 
+The audio pipe exists from the start, but audio lets nobody in before the guardian has said
+with its first request, `transport.stopAll`, how many Stops there were in this run ("Transport,
+generations and positions" below). Without that request a play that is older than a Stop could
+come first. A client that connects earlier waits for its hello.
+
 The audio pipe admits `core`, and `test` when diagnostics are enabled. The hello
 PID must equal the pipe client's PID. A compare-and-swap reserves the sole place
 inside the hello check. Every role, PID or occupancy refusal uses
@@ -195,13 +200,14 @@ no `session.done`, and exits 1; an explicit shutdown exits 0.
 | --- | --- |
 | `engine.loadProject` | Prepare off the dispatcher, then atomically commit a successful project before replying with its epoch. |
 | `transport.command` | Apply commands serially; answer then notify for accepted operations. |
+| `transport.stopAll` | From the guardian alone: stop the playback if the count of the Stops is new, and let core in after the first one. |
 | `export.run` | Validate and accept immediately; render the named revision on a worker after earlier loads. |
 | `task.cancel` | Accept only before an export's commit arbitration point. |
 | `engine.describe` | Current epoch, revision, transport position, exports that run and the last ones that ended, and counters. |
 | `engine.counters` | Engine underruns and suspected device starvation; other contract counters are zero or empty. |
 
 Every other request on any link receives method-not-found (-32601), component
-`audio`. This includes apply-edits, devices, audition, stop-all, clocks, peaks
+`audio`. This includes apply-edits, devices, audition, clocks, peaks
 and imports. Other notifications are ignored. All dispatcher sends use
 `SendWait::NoWait`. Dispatcher input is a bounded channel of 256 messages;
 producers wait for room. As in core, only `NoRoom` drops are counted, per link,
@@ -357,6 +363,16 @@ no notice.
   just as it keeps Paused; while playing it continues from the new position.
 - SetLoop requires a loop; an enabled one needs a nonnegative start before its
   end. It preserves position and state, including Held.
+
+The Stop of the report window ([report-window.md](report-window.md#stop)) comes from the
+guardian as `transport.stopAll {stops}`, which counts the Stops of the run. If that is more
+than audio knew, audio does what Stop does, also to a held playback, and sends
+`transport.stateChanged` even if it had stopped already. The answer `stopped` says whether the
+count was new. An export goes on. Every `transport.stateChanged`, also the one in
+`engine.describe`, has the count, and a Play brings back the one that its window knew when the
+user pressed. If that is less than the count of audio, the user has asked for silence since, and
+audio answers `accepted: false` before it opens an output. A Play without a count is taken, and
+no command changes the count.
 
 Invalid Seek or SetLoop answers `accepted: false`. Pause, Stop, Seek, playing
 SetLoop, output reopen, and a project rate change change generation. So does
@@ -635,6 +651,8 @@ normal termination ends with `audio.exiting {exitCode}`. Events include `link.st
 revision, clip count and decodedFiles), `audio.loadRefused` with its code,
 `audio.sessionAccepted`, `audio.sessionRefused`, `audio.sessionEnded`,
 `audio.coreAway` (playback is held without a core: `frame`),
+`transport.stopAll` (a new Stop of the report window: `stops`, and the `state` and `frame` that
+it ended), `transport.oldPlay` (a Play from before it: its `stops`, and the `newest`),
 `export.started` (task id and revision), `export.ended`, `audio.shutdown`,
 `audio.guardianEnded`,
 `rt.counters`, `tap.overflow`, `tap.failed`, `listener.acceptFailed`,

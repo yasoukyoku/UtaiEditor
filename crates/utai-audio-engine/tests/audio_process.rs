@@ -616,6 +616,116 @@ fn transport_sequence_positions_and_output_unavailable() {
     );
     f.shutdown();
 }
+/// A Play of a user who knows of so many Stops.
+fn play(client: &mut Client, seq: u64, stops: u32) -> TransportResult {
+    let play = TransportCommand {
+        stops: Some(stops),
+        ..command(seq, TransportOp::Play, None, None)
+    };
+    client.call::<TransportCommandMethod>(&play).unwrap()
+}
+#[test]
+fn a_stop_of_the_guardian_ends_playback_and_refuses_every_play_that_is_older() {
+    use TransportState::{Playing, Stopped};
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let long = f.export("long", 300_000_000, SampleFormat::Int, 16);
+    assert!(c.call::<ExportRunMethod>(&long).unwrap().accepted);
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(500), None))
+        .unwrap();
+    assert!(play(&mut c, 2, 0).accepted);
+    for _ in 0..2 {
+        c.notice::<TransportStateChangedMethod>(2);
+    }
+    wait_until(|| transport(&mut c).frame > 500, 2);
+
+    // A count that audio knows already stops nothing.
+    assert!(!f.stop_all(0));
+    assert_eq!(transport(&mut c).state, Playing);
+    c.assert_no_notice("transport.stateChanged");
+    let started = transport(&mut c).frame;
+    wait_until(|| transport(&mut c).frame > started, 2);
+
+    assert!(f.stop_all(1));
+    let stopped = c.notice::<TransportStateChangedMethod>(2);
+    // As after a Stop: back to where the Play began.
+    assert_eq!((&stopped.state, stopped.frame), (&Stopped, 500));
+    assert_eq!((stopped.seq, stopped.stops), (2, 1));
+    assert_eq!(transport(&mut c), stopped);
+
+    // Two that core had held, and a Seek, which no Stop makes old.
+    for seq in [3, 4] {
+        let refused = play(&mut c, seq, 0);
+        assert_eq!((refused.accepted, refused.state), (false, Stopped));
+    }
+    c.assert_no_notice("transport.stateChanged");
+    let seek = TransportCommand {
+        stops: Some(0),
+        ..command(5, TransportOp::Seek, Some(900), None)
+    };
+    assert!(c.call::<TransportCommandMethod>(&seek).unwrap().accepted);
+    assert_eq!(c.notice::<TransportStateChangedMethod>(2).frame, 900);
+    assert!(!play(&mut c, 6, 0).accepted);
+    assert_eq!(transport(&mut c).state, Stopped);
+
+    // The next Play of a user who has heard of the Stop, or of somebody who does not count.
+    assert!(play(&mut c, 7, 1).accepted);
+    let playing = c.notice::<TransportStateChangedMethod>(2);
+    assert_eq!((playing.state, playing.stops), (Playing, 1));
+    c.call::<TransportCommandMethod>(&command(8, TransportOp::Stop, None, None))
+        .unwrap();
+    assert_eq!(c.notice::<TransportStateChangedMethod>(2).state, Stopped);
+
+    // Nothing plays, but the pages need the new count.
+    assert!(f.stop_all(2));
+    let stopped = c.notice::<TransportStateChangedMethod>(2);
+    assert_eq!((stopped.state, stopped.stops), (Stopped, 2));
+    c.call::<TransportCommandMethod>(&command(9, TransportOp::Play, None, None))
+        .unwrap();
+    assert_eq!(c.notice::<TransportStateChangedMethod>(2).state, Playing);
+
+    // No Stop has touched the export.
+    let described = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+    assert_eq!(described.exports.len(), 1);
+    assert_eq!(described.exports[0].finished, None);
+    f.shutdown();
+}
+#[test]
+fn a_play_from_before_a_stop_of_the_guardian_opens_no_output() {
+    let missing = "id:{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}";
+    let f = Fixture::new(false, missing, false);
+    let mut c = f.client();
+    assert!(f.stop_all(1));
+    assert!(!play(&mut c, 1, 0).accepted);
+    let newer = TransportCommand {
+        stops: Some(1),
+        ..command(2, TransportOp::Play, None, None)
+    };
+    let error = c.call::<TransportCommandMethod>(&newer).unwrap_err();
+    assert_eq!(error.data.code, "AUDIO_OUTPUT_OPEN_FAILED");
+    f.shutdown();
+}
+#[test]
+fn audio_lets_core_in_after_the_first_word_of_the_guardian() {
+    let f = Fixture::silent();
+    let run = f.run.clone();
+    let (ready, is_ready) = std::sync::mpsc::channel();
+    let connecting = thread::spawn(move || {
+        let client = Client::connect(&run, "core", None).unwrap();
+        let _ = ready.send(());
+        client
+    });
+    // Its link stands, and audio says nothing over it.
+    let early = is_ready.recv_timeout(Duration::from_millis(300));
+    assert!(f.stop_all(3));
+    let mut c = connecting.join().unwrap();
+    assert!(early.is_err(), "core was let in before the first stopAll");
+    assert_eq!(transport(&mut c).stops, 3);
+    assert!(!play(&mut c, 1, 2).accepted);
+    assert!(play(&mut c, 2, 3).accepted);
+    f.shutdown();
+}
 #[test]
 fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
     let start = Instant::now();
@@ -936,6 +1046,21 @@ fn playback_goes_on_without_core_until_it_is_held() {
     assert_eq!(away.len(), 1);
     assert_eq!(away[0]["code"], "AUDIO_CORE_AWAY");
     assert_eq!(away[0]["f"], serde_json::json!({"frame":held.frame}));
+}
+#[test]
+fn a_stop_of_the_guardian_ends_playback_that_is_held() {
+    let f = Fixture::new(false, "null", false);
+    let mut c = f.client();
+    c.call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
+        .unwrap();
+    drop(c);
+    let is_away = |line: &serde_json::Value| line["evt"] == "audio.coreAway";
+    wait_until(|| f.log_lines().iter().any(is_away), 15);
+    assert!(f.stop_all(1));
+    let stopped = transport(&mut f.reconnect());
+    assert_eq!(stopped.state, TransportState::Stopped);
+    assert_eq!((stopped.frame, stopped.stops, stopped.hold), (0, 1, None));
+    f.shutdown();
 }
 #[test]
 fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core() {
@@ -1464,6 +1589,17 @@ fn diagnostic_tap_is_finished_by_a_shutdown_during_playback() {
             .iter()
             .any(|v| v["evt"] == "tap.failed" || v["evt"] == "tap.overflow")
     );
+}
+#[cfg(feature = "diag")]
+#[test]
+fn diagnostic_tap_is_finished_by_a_stop_of_the_guardian() {
+    let f = Fixture::new(true, "null", true);
+    let mut c = f.client();
+    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
+    let tap = record_into_tap(&f, &mut c);
+    assert!(f.stop_all(1));
+    wait_until(|| tap_is_finished(&tap), 5);
+    f.shutdown();
 }
 #[cfg(feature = "diag")]
 #[test]

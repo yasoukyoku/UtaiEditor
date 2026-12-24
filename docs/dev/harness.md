@@ -220,6 +220,10 @@ Core begins each link to audio with `engine.describe`. Its answer has room for o
 export that audio worked on for another core; the last 16 outcomes that it can also
 carry are more than an ordinary run has.
 
+The link of the guardian to audio always carries `transport.stopAll`, the first request
+on it ([guardian.md](guardian.md), "What audio hears"), so a run without one is a
+finding.
+
 The link of the guardian to core also carries what core hears of the other
 processes ([guardian.md](guardian.md), "What core hears"); that to audio does
 not. Their ceilings come from the source and are not measured. `proc.started` and
@@ -247,10 +251,11 @@ come from the source and are not measured.
 | session.shutdown | not observed | 128 | 0 |
 | diag.jobMembers | 354 for two members | 128 + 320/member | 0 |
 | diag.kill | 123 | 256 | 0 |
-| engine.describe | 327 without an export; one with an export not measured | 2048 | 2 |
+| engine.describe | 337 without an export; one with an export not measured | 2048 | 2 |
 | engine.loadProject | 728 (560 without path) | 1120 | 1 |
-| transport.command | 100; a coded error answer not measured | 208; 704 for a client | 0 |
-| transport.stateChanged | 123 | 256 | 0 |
+| transport.command | 110; a coded error answer not measured | 208; 704 for a client | 0 |
+| transport.stateChanged | 133 | 256 | 0 |
+| transport.stopAll | 74 | 160 | 0 |
 | export.run | 629 (271 without paths) | 528 | 2 |
 | export.progress | 150 | 304 | 0 |
 | export.finished | 125 | 256 | 0 |

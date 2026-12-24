@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::time::Duration;
 use utai_protocol::{
     constants::{RESTART_MAX, RESTART_WINDOW_SEC},
-    types::{ErrorObject, ReportShow, ReportState},
+    types::{ErrorObject, ReportShow, ReportState, ReportStop},
 };
 
 /// A window that has come up stays at least that long, so that it can be read.
@@ -40,10 +40,6 @@ pub enum Shell {
 
 /// How far a Stop from the report window is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the guardian cannot pass a Stop on yet")
-)]
 pub enum Stop {
     /// It cannot be asked for.
     #[default]
@@ -71,8 +67,10 @@ pub struct Facts {
     pub was_open: bool,
     /// The last start of the interface failed, or ended before its window was open.
     pub start_failed: bool,
-    /// Core and audio run. Without one of them nothing plays and no export goes on.
+    /// Core and audio run. Without core audio holds the playback before long.
     pub can_play: bool,
+    /// Audio runs, with core or without it. Its exports go on in both cases.
+    pub audio_runs: bool,
     /// The end of the program has begun.
     pub ending: bool,
     /// A report is on the screen.
@@ -90,6 +88,7 @@ impl From<Shell> for Facts {
             was_open: false,
             start_failed: false,
             can_play: false,
+            audio_runs: false,
             ending: false,
             shown: false,
             stop: Stop::default(),
@@ -158,8 +157,10 @@ pub struct View {
     /// The interface can be started once more.
     pub try_again: bool,
     pub logs: bool,
-    /// Playback and exports go on, and an exit would end them.
+    /// Playback and exports go on.
     pub goes_on: bool,
+    /// Exports go on, and an exit would end them and what still sounds.
+    pub audio_runs: bool,
     pub error: Option<ErrorObject>,
     pub place: Option<Place>,
 }
@@ -191,8 +192,16 @@ impl View {
         Some(ReportShow {
             number,
             state,
+            stop: match self.stop {
+                Stop::None => ReportStop::None,
+                Stop::Offered => ReportStop::Offered,
+                Stop::Asked => ReportStop::Asked,
+                Stop::Stopped => ReportStop::Stopped,
+                Stop::Failed => ReportStop::Failed,
+            },
             try_again: self.try_again,
             goes_on: self.goes_on,
+            audio_runs: self.audio_runs,
             error: self.error.clone(),
             restarts,
             minutes,
@@ -238,10 +247,17 @@ impl From<ReportShow> for View {
         };
         Self {
             state,
-            stop: Stop::None,
+            stop: match show.stop {
+                ReportStop::None => Stop::None,
+                ReportStop::Offered => Stop::Offered,
+                ReportStop::Asked => Stop::Asked,
+                ReportStop::Stopped => Stop::Stopped,
+                ReportStop::Failed => Stop::Failed,
+            },
             try_again: show.try_again,
             logs: state.lasts(),
             goes_on: show.goes_on,
+            audio_runs: show.audio_runs,
             error: show.error,
             place: None,
         }
@@ -290,6 +306,7 @@ pub fn state(facts: &Facts) -> Option<View> {
             _ => state.lasts(),
         },
         goes_on: may_sound && facts.can_play,
+        audio_runs: may_sound && facts.audio_runs,
         error: facts.error.clone().filter(|_| has_error),
         place: facts.place,
     })
@@ -380,6 +397,7 @@ pub mod tests {
         Facts {
             was_open: true,
             can_play: true,
+            audio_runs: true,
             ..facts(shell)
         }
     }
@@ -552,7 +570,11 @@ pub mod tests {
             let view = state(&facts).unwrap_or_else(|| panic!("no report for {facts:?}"));
             assert_eq!(view.state, expected, "{facts:?}");
             assert_eq!(view.buttons(), buttons, "{facts:?}");
-            assert_eq!(view.goes_on, goes_on, "{facts:?}");
+            assert_eq!(
+                (view.goes_on, view.audio_runs),
+                (goes_on, goes_on),
+                "{facts:?}"
+            );
         }
     }
 
@@ -570,20 +592,21 @@ pub mod tests {
     #[test]
     fn the_report_process_shows_what_the_guardian_found() {
         for facts in fullest() {
-            // The guardian cannot pass a Stop on yet.
-            let view = state(&Facts {
-                stop: Stop::None,
-                ..facts
-            })
-            .unwrap();
-            let sent = view.message(7);
-            if matches!(view.state, State::NotStarted { .. }) {
-                assert_eq!(sent, None);
-                continue;
+            for stop in [Stop::Offered, Stop::Asked, Stop::Stopped, Stop::Failed] {
+                let view = state(&Facts {
+                    stop,
+                    ..facts.clone()
+                })
+                .unwrap();
+                let sent = view.message(7);
+                if matches!(view.state, State::NotStarted { .. }) {
+                    assert_eq!(sent, None);
+                    continue;
+                }
+                let line = serde_json::to_string(&sent.unwrap()).unwrap();
+                let came: ReportShow = serde_json::from_str(&line).unwrap();
+                assert_eq!((came.number, View::from(came)), (7, view), "{line}");
             }
-            let line = serde_json::to_string(&sent.unwrap()).unwrap();
-            let came: ReportShow = serde_json::from_str(&line).unwrap();
-            assert_eq!((came.number, View::from(came)), (7, view), "{line}");
         }
     }
 
@@ -600,15 +623,20 @@ pub mod tests {
     }
 
     #[test]
-    fn without_core_or_audio_nothing_goes_on_but_stop_can_be_asked_for() {
+    fn without_core_only_exports_go_on_and_without_audio_nothing_but_stop_can_be_asked_for() {
         for facts in fullest() {
-            let silent = Facts {
-                can_play: false,
-                ..facts.clone()
-            };
-            let (view, loud) = (state(&silent).unwrap(), state(&facts).unwrap());
-            assert!(!view.goes_on, "{silent:?}");
-            assert_eq!(view.buttons(), loud.buttons(), "{silent:?}");
+            let loud = state(&facts).unwrap();
+            for audio_runs in [true, false] {
+                let alone = Facts {
+                    can_play: false,
+                    audio_runs,
+                    ..facts.clone()
+                };
+                let view = state(&alone).unwrap();
+                assert!(!view.goes_on, "{alone:?}");
+                assert_eq!(view.audio_runs, audio_runs && loud.audio_runs, "{alone:?}");
+                assert_eq!(view.buttons(), loud.buttons(), "{alone:?}");
+            }
         }
     }
 
@@ -624,7 +652,7 @@ pub mod tests {
             let view = state(&ending(true)).unwrap();
             assert_eq!(view.state, State::Ending);
             assert_eq!(view.buttons(), []);
-            assert!(!view.goes_on && view.error.is_none());
+            assert!(!view.goes_on && !view.audio_runs && view.error.is_none());
         }
     }
 

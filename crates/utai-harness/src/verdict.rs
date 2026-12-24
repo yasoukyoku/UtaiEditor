@@ -88,6 +88,7 @@ fn rule(entries: &[(&str, u64, u64)], required: &[&str], measured: bool) -> Link
                             "engine.loadProject" => 1120,
                             "transport.command" => 208,
                             "transport.stateChanged" => 256,
+                            "transport.stopAll" => 160,
                             "export.run" => 528,
                             "export.progress" => 304,
                             "export.finished" => 256,
@@ -179,10 +180,13 @@ pub fn table() -> Table {
                 ("proc.restarting", 0, 0), // guardian: runtime.rs::decide.
             ]);
         }
-        table.insert(
-            Pair::new("guardian", peer),
-            rule(&methods, &["session.hello"], true),
-        );
+        let mut required = vec!["session.hello"];
+        if peer == "audio" {
+            // guardian: runtime.rs::audio_linked, always, and stop_playback.
+            methods.push(("transport.stopAll", 0, 0));
+            required.push("transport.stopAll");
+        }
+        table.insert(Pair::new("guardian", peer), rule(&methods, &required, true));
     }
     table.insert(
         Pair::new("guardian", "shell"),

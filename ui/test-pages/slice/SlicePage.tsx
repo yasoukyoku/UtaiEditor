@@ -16,7 +16,7 @@ const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetai
 const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
 
 export function SlicePage({ shell }: { shell: ShellWindow | null }) {
-  const [{ link, transport, task }, setCore] = useState(UNKNOWN);
+  const [{ link, transport, stops, task }, setCore] = useState(UNKNOWN);
   const [sync, setSync] = useState("not measured");
   const [failure, setFailure] = useState("none");
   const [exportPath, setExportPath] = useState("");
@@ -47,7 +47,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
       .catch((error: unknown) => setFailure(describe(error)))
       .finally(() => setInFlight((count) => count - 1));
   };
-  const command = (op: TransportOp) => run(bridge.request("transport.command", { seq: ++seq.current, op }));
+  const command = (op: TransportOp) => run(bridge.request("transport.command", { seq: ++seq.current, op, stops }));
   const startExport = () =>
     run(
       bridge.request("export.start", {

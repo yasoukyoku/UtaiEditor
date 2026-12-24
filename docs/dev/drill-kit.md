@@ -289,8 +289,9 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    `transport.stateChanged`, `task.updated`, `engine.status` and `doc.changed`, and
    the shell itself `shell.coreLink`.
    Pages send no `session.hello`. Ceilings are
-   188 and 236 for `shell.qpcSync` and `shell.openWindow` and 234 for the state
-   notice, all from measured messages, and 1024 for `shell.coreLink`, room for its coded
+   188 and 236 for `shell.qpcSync` and `shell.openWindow`, from measured messages, 234 for
+   the state notice, whose largest one had 133 bytes on the link of core to audio
+   ([harness.md](harness.md)), and 1024 for `shell.coreLink`, room for its coded
    error. `settings.get` and `doc.getSnapshot`, which a page sends at its start,
    `task.list`, which it sends after each new link to core, and `transport.command` and
    `export.start`, which core may

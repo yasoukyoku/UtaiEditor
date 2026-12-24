@@ -366,7 +366,7 @@ mod tests {
         pages.receive("p1", "1", text.as_bytes(), 0).unwrap();
         let notice = Envelope::Notification {
             method: TRANSPORT_STATE_CHANGED.into(),
-            params: json!({"seq": 1, "state": "playing", "frame": 0, "epoch": 1}),
+            params: json!({"seq": 1, "state": "playing", "frame": 0, "epoch": 1, "stops": 0}),
         };
         let delivered = |pages: &mut Pages| {
             let (text, error) = pages.deliver(&notice);

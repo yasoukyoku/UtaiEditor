@@ -15,6 +15,7 @@ use crate::{
     restart::{self, Decision, Instances, Why},
     runtime_access,
     server::Server,
+    stop::{self, Asked, LastStop},
     tree::Tree,
 };
 use serde_json::{Value, json};
@@ -40,7 +41,7 @@ use utai_protocol::{
     constants::*,
     methods::{
         REPORT_HIDE, REPORT_SHOW, ReportHideMethod, ReportShowMethod, SESSION_SHUTDOWN,
-        SessionShutdownMethod,
+        SessionShutdownMethod, TRANSPORT_STOP_ALL,
     },
     types::{
         Empty, EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, ReportButton,
@@ -119,6 +120,8 @@ pub enum Event {
     Shown(Arc<Record>),
     /// The user has pressed a button of the report window.
     Pressed(ReportPressed),
+    /// Audio has answered the request with this id, which told it how many Stops there were. Whether it has stopped for it.
+    StopAnswered(Arc<Record>, utai_ipc::Id, bool),
     /// The process has ended. What it left can still be on its way.
     Exited(Arc<Record>),
     /// Everything that belongs to its end is here.
@@ -275,6 +278,8 @@ pub struct Shared {
     pub records: Mutex<Vec<Arc<Record>>>,
     /// Leads to the supervision loop, once there is one.
     events: OnceLock<Sender<Event>>,
+    /// How often the user has asked for a Stop in the report window.
+    stops: Mutex<u32>,
     pub failed: AtomicBool,
     pub diag: bool,
 }
@@ -284,9 +289,38 @@ impl Shared {
             log,
             records: Mutex::default(),
             events: OnceLock::new(),
+            stops: Mutex::default(),
             failed: AtomicBool::new(false),
             diag,
         }
+    }
+    /// An audio process is linked. Its first request says how many Stops there were, also if there was none, because it lets
+    /// core in only after that. The count cannot rise meanwhile, so audio hears of every Stop: in this request or after it.
+    pub fn audio_linked(&self, audio: &Record, link: utai_ipc::Sender) {
+        let stops = self.stops.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = stop::send(&link, *stops) {
+            not_sent(self, audio, TRANSPORT_STOP_ALL, None, error);
+        }
+        audio.linked(link);
+    }
+    /// One more Stop, for this audio process if it is linked.
+    fn stop_playback(&self, audio: Option<&Record>) -> Asked {
+        let mut stops = self.stops.lock().unwrap_or_else(PoisonError::into_inner);
+        *stops += 1;
+        let asked = match audio.and_then(|audio| Some((audio, audio.link()?))) {
+            None => Asked::Nobody,
+            Some((audio, link)) => stop::send(&link, *stops).map_or_else(
+                |error| {
+                    not_sent(self, audio, TRANSPORT_STOP_ALL, None, error);
+                    Asked::InVain
+                },
+                Asked::Audio,
+            ),
+        };
+        let msg = "The user has asked for a Stop in the report window.";
+        let fields = json!({"stops": *stops, "audioIsLinked": !matches!(asked, Asked::Nobody)});
+        self.log(Level::Info, "stop.asked", msg, fields, None);
+        asked
     }
     pub fn tell(&self, event: Event) {
         if let Some(events) = self.events.get() {
@@ -650,6 +684,8 @@ struct Hooks {
     /// When the guardian started. Every time of the loop counts from here.
     begun: Instant,
     patience: Duration,
+    /// How long audio may take to answer a Stop.
+    stop_wait: Duration,
     /// The report process, or why there is none.
     report: Result<(Entry, PathBuf), &'static str>,
     report_wait: Duration,
@@ -687,6 +723,7 @@ impl Default for Hooks {
             looks: Arc::default(),
             begun: Instant::now(),
             patience: PATIENCE,
+            stop_wait: stop::ANSWER_WAIT,
             // A test names a program that opens no window.
             report: match cfg!(test) {
                 true => Err("test"),
@@ -777,6 +814,8 @@ fn supervise(
         looks: hooks.looks,
         ending: None,
         reporting,
+        last_stop: LastStop::none(),
+        stop_wait: hooks.stop_wait,
         report_wait: hooks.report_wait,
         begun: hooks.begun,
         looked: Duration::ZERO,
@@ -931,6 +970,8 @@ struct Supervision<'a> {
     ending: Option<TheEnd>,
     /// Missing if the plan has no shell.
     reporting: Option<Reporting>,
+    last_stop: LastStop,
+    stop_wait: Duration,
     report_wait: Duration,
     /// The times of the loop count from here.
     begun: Instant,
@@ -988,17 +1029,29 @@ impl Supervision<'_> {
             let mut children = self.children.iter();
             children.any(|child| child.record.entry.role.0 == role && !child.exited)
         };
-        let can_play = runs(Role::CORE) && runs(Role::AUDIO);
+        let audio_runs = runs(Role::AUDIO);
+        let can_play = audio_runs && runs(Role::CORE);
         let now = self.begun.elapsed();
+        // What came before this turn has been taken, so an answer that is there now is not late.
+        if self.last_stop.look(now) {
+            let msg = "Audio has not answered a Stop in time.";
+            self.shared
+                .log(Level::Warn, "stop.unanswered", msg, json!({}), None);
+        }
         let Some(reporting) = &mut self.reporting else {
             return;
         };
         let view = report::state(&report::Facts {
             can_play,
+            audio_runs,
             ending: self.ending.is_some(),
             shown: reporting.is_shown(),
+            stop: self.last_stop.stage,
             ..reporting.interface.facts(now)
         });
+        if view.is_none() {
+            self.last_stop.interface_is_back();
+        }
         if view != reporting.view {
             let state = |view: &Option<View>| view.as_ref().map(|view| view.state);
             let is_new = state(&view) != state(&reporting.view);
@@ -1056,14 +1109,15 @@ impl Supervision<'_> {
         }
     }
 
-    /// The user has pressed a button of the report window. *Exit* counts always, the others only for what is on the screen
-    /// now.
+    /// The user has pressed a button of the report window. *Stop* and *Exit* count always, the others only for what is on the
+    /// screen now.
     fn pressed(&mut self, pressed: ReportPressed) {
         let Some(reporting) = &mut self.reporting else {
             return;
         };
         let view = (reporting.view.as_ref()).filter(|_| pressed.number == reporting.number);
         let begins_the_end = match pressed.button {
+            ReportButton::Stop => return self.stop_playback(),
             ReportButton::Exit => true,
             ReportButton::Close => view.is_some_and(|view| view.state.lasts()),
             ReportButton::TryAgain => false,
@@ -1087,6 +1141,16 @@ impl Supervision<'_> {
         let fields = json!({"button": pressed.button, "number": pressed.number});
         self.shared
             .log(Level::Info, "report.pressIgnored", msg, fields, None);
+    }
+
+    /// Tells audio to be silent, and goes on without its answer.
+    fn stop_playback(&mut self) {
+        let mut children = self.children.iter();
+        let audio =
+            children.find(|child| child.record.entry.role.0 == Role::AUDIO && !child.exited);
+        let asked = (self.shared).stop_playback(audio.map(|child| &*child.record));
+        let until = self.begun.elapsed() + self.stop_wait;
+        self.last_stop.pressed(asked, until);
     }
 
     /// Keeps what an end or a failed start is to the user, if it is one of the interface. `shown`: its window was open before.
@@ -1256,12 +1320,24 @@ impl Supervision<'_> {
                 }
             }
             Event::Pressed(pressed) => self.pressed(pressed),
+            Event::StopAnswered(record, id, stopped) => {
+                // The next process counts its ids anew, so one whose end is finished answers nothing any more.
+                if self.child_of(&record).is_some() && self.last_stop.answered(&id, stopped) {
+                    let msg = "Audio has answered a Stop.";
+                    let fields = json!({"stopped": stopped});
+                    self.shared
+                        .log(Level::Info, "stop.answered", msg, fields, None);
+                }
+            }
             Event::Exited(record) => {
                 let Some(at) = self.child_of(&record) else {
                     return;
                 };
                 let child = &mut self.children[at];
                 child.exited = true;
+                if record.entry.role.0 == Role::AUDIO {
+                    self.last_stop.audio_ended();
+                }
                 self.instances.released(child.place);
                 // A dump that is written now needs a clone of the process in the same job, so then the last step of the end
                 // does this.
@@ -4104,15 +4180,18 @@ mod tests {
             };
             self.shows(count).into_iter().map(state).collect()
         }
-        fn press(&self, button: &str, number: u32) {
-            let commands = self.folder.join("report.commands");
+        /// Adds a line to a file of commands in the folder of the run.
+        fn tells(&self, commands: &str, command: &str) {
             let mut commands = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(commands)
+                .open(self.folder.join(commands))
                 .unwrap();
-            let line = format!("press {}\n", json!({"button": button, "number": number}));
-            io::Write::write_all(&mut commands, line.as_bytes()).unwrap();
+            io::Write::write_all(&mut commands, format!("{command}\n").as_bytes()).unwrap();
+        }
+        fn press(&self, button: &str, number: u32) {
+            let pressed = json!({"button": button, "number": number});
+            self.tells("report.commands", &format!("press {pressed}"));
         }
         fn waits_for(&self, event: &str, count: usize) -> Vec<Value> {
             until(&format!("not {count} {event}"), || {
@@ -4157,7 +4236,8 @@ mod tests {
         looks_go_by(&looks, 2);
         assert_eq!(child.started(), ["child", "core", "audio"]);
         child.open().process.terminate(7).unwrap();
-        let closed = json!({"number": 1, "state": "closed", "tryAgain": true, "goesOn": true});
+        let closed = json!({"number": 1, "state": "closed", "stop": "offered", "tryAgain": true, "goesOn": true,
+            "audioRuns": true});
         assert_eq!(child.shows(1), [closed]);
         // A press for something else does nothing.
         child.press("tryAgain", 0);
@@ -4195,6 +4275,216 @@ mod tests {
         child.end();
     }
 
+    /// Core, and an audio process that does what the test writes into `audio.commands` and starts again after a failure.
+    fn with_an_audio_that_obeys() -> [Value; 2] {
+        let args = json!(["connect", "--commands", "audio.commands"]);
+        [
+            json!({"role": "core", "instance": "core", "exe": test_child(), "args": ["connect"], "connects": true}),
+            json!({"role": "audio", "instance": "audio", "exe": test_child(), "args": args, "connects": true,
+                "restart": "onFailure"}),
+        ]
+    }
+    impl Supervised {
+        /// What the audio processes were asked, once that is so much.
+        fn stops(&self, count: usize) -> Vec<Value> {
+            let said = self.said("heard transport.stopAll", count).into_iter();
+            said.map(|asked| serde_json::from_str(&asked).unwrap())
+                .collect()
+        }
+        /// The number of each report, and what it says of the Stop.
+        fn stages(&self, count: usize) -> Vec<(u64, String)> {
+            let stage = |show: Value| {
+                let stop = show["stop"].as_str().unwrap();
+                (show["number"].as_u64().unwrap(), stop.to_owned())
+            };
+            self.shows(count).into_iter().map(stage).collect()
+        }
+    }
+    fn stop_all(stops: u32) -> Value {
+        json!({"stops": stops})
+    }
+
+    #[test]
+    fn a_stop_of_the_report_reaches_audio_and_the_report_says_when_it_is_over() {
+        let hooks = Hooks {
+            stop_wait: LONG,
+            ..with_a_report()
+        };
+        let looks = hooks.looks.clone();
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::plan(hooks, "ready\n", more, with_an_audio_that_obeys());
+        // The first word to audio, before anybody has asked for a Stop.
+        assert_eq!(child.stops(1), [stop_all(0)]);
+        child.open().process.terminate(7).unwrap();
+        assert_eq!(child.stages(1), [said_state(1, "offered")]);
+        // A Stop counts also if it was pressed for something else.
+        child.press("stop", 0);
+        assert_eq!(child.stops(2)[1], stop_all(1));
+        assert_eq!(child.stages(2)[1], said_state(1, "asked"));
+        // The loop waits for no answer.
+        looks_go_by(&looks, 2);
+        assert_eq!(child.all("stop.answered"), [json!(null); 0]);
+        child.tells("audio.commands", "answer {\"stopped\": true}");
+        assert_eq!(child.stages(3)[2], said_state(1, "stopped"));
+        // The next one, which audio does not follow.
+        child.press("stop", 1);
+        assert_eq!(child.stops(3)[2], stop_all(2));
+        assert_eq!(child.stages(4)[3], said_state(1, "asked"));
+        child.tells("audio.commands", "answer {\"stopped\": false}");
+        assert_eq!(child.stages(5)[4], said_state(1, "failed"));
+        // The user wants silence, not another interface or an end.
+        assert_eq!(child.started(), ["child", "core", "audio", "report"]);
+        for event in ["quit.begun", "report.pressIgnored", "stop.unanswered"] {
+            assert_eq!(child.all(event), [json!(null); 0]);
+        }
+        // Once the interface has been back, the next report offers a new Stop.
+        child.press("tryAgain", 1);
+        child.said("heard report.hide", 1);
+        child.open().process.terminate(7).unwrap();
+        until("the next report offers no Stop", || {
+            (child.stages(7).last().unwrap().1 == "offered").then_some(())
+        });
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        child.end();
+    }
+
+    #[test]
+    fn a_stop_that_finds_no_room_on_the_link_to_audio_has_failed_and_can_be_asked_for_again() {
+        let hooks = Hooks {
+            stop_wait: LONG,
+            ..with_a_report()
+        };
+        let child = Supervised::product(hooks, "ready\n");
+        child.stops(1);
+        let audio = child.record_of("audio");
+        let works = until("audio has no link", || audio.link());
+        child.open().process.terminate(7).unwrap();
+        child.shows(1);
+        let (full, _far) = unready_link();
+        audio.linked(full.sender());
+        child.press("stop", 1);
+        let stages = ["offered", "failed"].map(|stage| said_state(1, stage));
+        assert_eq!(child.stages(2), stages);
+        assert_eq!(
+            child.until("stop.asked"),
+            json!({"stops": 1, "audioIsLinked": true})
+        );
+        let failed = child.until("session.notifyFailed");
+        assert_eq!(
+            (&failed["method"], &failed["instance"]),
+            (&json!("transport.stopAll"), &json!("audio"))
+        );
+        // The next request has the count of both.
+        audio.linked(works);
+        child.press("stop", 1);
+        assert_eq!(child.stops(2)[1], stop_all(2));
+        assert_eq!(child.stages(3)[2], said_state(1, "asked"));
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        drop(audio);
+        child.end();
+    }
+
+    #[test]
+    fn a_late_answer_of_an_audio_process_that_has_ended_is_none_to_a_stop_of_the_next_one() {
+        let hooks = Hooks {
+            stop_wait: LONG,
+            ..with_a_report()
+        };
+        let looks = hooks.looks.clone();
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::plan(hooks, "ready\n", more, with_an_audio_that_obeys());
+        child.stops(1);
+        child.open().process.terminate(7).unwrap();
+        child.shows(1);
+        child.press("stop", 1);
+        child.stops(2);
+        let first = child.record_of("audio");
+        first.process.terminate(7).unwrap();
+        // The next process hears of that Stop first, and then of one of its own, with the same ids as the first one.
+        child.stops(3);
+        child.press("stop", 1);
+        assert_eq!(child.stops(4)[3], stop_all(2));
+        for id in 0..10 {
+            let id = utai_ipc::Id::Number(id);
+            (child.shared).tell(Event::StopAnswered(first.clone(), id, true));
+        }
+        looks_go_by(&looks, 2);
+        assert_eq!(child.all("stop.answered"), [json!(null); 0]);
+        child.tells("audio.commands", "answer {\"stopped\": true}");
+        child.waits_for("stop.answered", 1);
+        let stages = ["offered", "asked", "stopped", "asked", "stopped"];
+        let expected = stages.map(|stage| said_state(1, stage));
+        // While no audio process runs the report has other words for the same stage.
+        until("the report does not follow both", || {
+            let mut stages = child.stages(5);
+            stages.dedup();
+            (stages == expected).then_some(())
+        });
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        drop(first);
+        child.end();
+    }
+
+    #[test]
+    fn without_an_answer_the_report_says_that_the_playback_did_not_stop_until_audio_has_ended() {
+        assert_eq!(Hooks::default().stop_wait, Duration::from_secs(3));
+        let hooks = Hooks {
+            stop_wait: Duration::from_millis(100),
+            ..with_a_report()
+        };
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::plan(hooks, "ready\n", more, with_an_audio_that_obeys());
+        child.stops(1);
+        child.open().process.terminate(7).unwrap();
+        child.shows(1);
+        child.press("stop", 1);
+        let stages = ["offered", "asked", "failed"].map(|stage| said_state(1, stage));
+        assert_eq!(child.stages(3), stages);
+        assert_eq!(child.waits_for("stop.unanswered", 1).len(), 1);
+        // With its process every sound ends, whatever became of the request.
+        child.record_of("audio").process.terminate(7).unwrap();
+        until("the report does not say that it has stopped", || {
+            (child.stages(4).last().unwrap().1 == "stopped").then_some(())
+        });
+        // The next audio process hears of it before it plays anything.
+        assert_eq!(child.stops(3)[1..], [stop_all(1), stop_all(1)]);
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        child.end();
+    }
+
+    #[test]
+    fn a_stop_without_an_audio_process_that_is_linked_is_over_at_once_and_the_next_one_hears_of_it()
+    {
+        let hooks = Hooks {
+            stop_wait: LONG,
+            ..with_a_report()
+        };
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        // Audio connects once this test lets it.
+        let child = Supervised::plan(hooks, "ready\n", more, with_a_late_audio());
+        let shell = child.open();
+        child.waits_for("proc.started", 3);
+        shell.process.terminate(7).unwrap();
+        child.shows(1);
+        child.press("stop", 1);
+        let stages = ["offered", "stopped"].map(|stage| said_state(1, stage));
+        assert_eq!(child.stages(2), stages);
+        assert_eq!(
+            child.until("stop.asked"),
+            json!({"stops": 1, "audioIsLinked": false})
+        );
+        fs::write(child.folder.join("now"), "").unwrap();
+        assert_eq!(child.stops(1), [stop_all(1)]);
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        drop(shell);
+        child.end();
+    }
+
     #[test]
     fn a_report_that_is_on_the_screen_says_that_the_program_ends_and_goes_last() {
         let more = json!({"role": "shell", "restart": "never", "connects": false});
@@ -4206,7 +4496,8 @@ mod tests {
         child.shows(1);
         child.press("exit", 1);
         // The user can press nothing any more, and nothing is told of exports that would go on.
-        let ending = json!({"number": 2, "state": "ending", "tryAgain": false, "goesOn": false});
+        let ending = json!({"number": 2, "state": "ending", "stop": "none", "tryAgain": false, "goesOn": false,
+            "audioRuns": false});
         assert_eq!(child.shows(2)[1], ending);
         // A press for it starts nothing.
         child.press("tryAgain", 2);
@@ -4261,7 +4552,7 @@ mod tests {
         let works = report.link().unwrap();
         let (full, _far) = unready_link();
         report.linked(full.sender());
-        // Without core audio plays and exports nothing, so there is something new to say.
+        // Without core only the exports go on, so there is something new to say.
         core.process.terminate(7).unwrap();
         child.until("session.notifyFailed");
         looks_go_by(&looks, 3);
@@ -4271,7 +4562,8 @@ mod tests {
         assert_eq!(failed[0]["f"]["instance"], "report");
         assert_eq!(child.shows(1).len(), 1);
         report.linked(works);
-        let closed = json!({"number": 1, "state": "closed", "tryAgain": true, "goesOn": false});
+        let closed = json!({"number": 1, "state": "closed", "stop": "offered", "tryAgain": true, "goesOn": false,
+            "audioRuns": true});
         assert_eq!(child.shows(2)[1], closed);
         child.press("close", 1);
         child.waits_for_its_end();
@@ -4315,7 +4607,8 @@ mod tests {
             ..with_a_report()
         };
         let child = Supervised::product(hooks, "");
-        let slow = json!({"number": 1, "state": "slow", "tryAgain": false, "goesOn": false});
+        let slow = json!({"number": 1, "state": "slow", "stop": "none", "tryAgain": false, "goesOn": false,
+            "audioRuns": false});
         assert_eq!(child.shows(1), [slow]);
         assert_eq!(child.started(), ["report"]);
         // The close box only puts such a report away.

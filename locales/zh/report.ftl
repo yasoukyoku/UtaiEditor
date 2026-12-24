@@ -35,7 +35,7 @@ report-not-started = UtaiEditor 无法启动
 
 report-ending = UtaiEditor 正在退出
 
-# Only while the audio part runs and a window was open before. "exports" is for the time after a Stop.
+# Only while the audio part runs and a window was open before. "exports" is for the time after a Stop, and without core.
 report-goes-on = 正在播放的声音和正在进行的导出会继续。
     .exports = 正在进行的导出会继续。
 report-exit-note = 退出后，播放会停止，正在进行的导出会取消。

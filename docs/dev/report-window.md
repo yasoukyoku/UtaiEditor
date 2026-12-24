@@ -62,16 +62,17 @@ starts it by hand, it says what is missing on stderr and exits with 1. `--report
 
 Three messages belong to it (candidates of the [protocol](protocol.md)):
 
-- `report.show` from the guardian has everything that the window shows: the `state`, whether it can be tried again
-  (`tryAgain`), whether playback and exports go on (`goesOn`), the counts that the text names (`restarts`, `minutes`,
-  `starts`), an `error`, and a `number`, which rises with every new state. It replaces the one before.
+- `report.show` from the guardian has everything that the window shows: the `state`, how far a [Stop](#stop) is (`stop`),
+  whether it can be tried again (`tryAgain`), whether playback and exports go on (`goesOn`), whether audio runs at all
+  (`audioRuns`), the counts that the text names (`restarts`, `minutes`, `starts`), an `error`, and a `number`, which rises
+  with every new state. It replaces the one before.
 - `report.hide` from the guardian takes the window away, since there is nothing to say any more. The process stays for the
   next time.
-- `report.pressed` from the process has the `button` and the `number` of what stood there. *Try again*, *Exit* and the
-  close box of a state that lasts (`close`) are for the guardian to act on; nothing in the window changes until it says
-  so. A press of *Try again* or of the close box with another number than that of the last state does nothing, so an
-  impatient second press cannot mean what has come up meanwhile. *Exit* counts always. The process opens the log folder
-  itself.
+- `report.pressed` from the process has the `button` and the `number` of what stood there. *Stop*, *Try again*, *Exit* and
+  the close box of a state that lasts (`close`) are for the guardian to act on; nothing in the window changes until it
+  says so. A press of *Try again* or of the close box with another number than that of the last state does nothing, so an
+  impatient second press cannot mean what has come up meanwhile. *Stop* and *Exit* count always. The process opens the log
+  folder itself.
 
 `session.shutdown` ends it with `session.done` and exit code 0; it does not wait for the time that a text stays readable.
 Without its guardian it exits with 1. A call that fails is `report.failed` in its log, and a failure at the start is exit
@@ -98,24 +99,50 @@ run, whether core and audio run, whether the end of the program has begun, how f
 | Not started | The guardian could not start | | | if it exists | yes |
 | Ending | The end of the program has begun while a report was on the screen | | | | |
 
-The guardian cannot pass a Stop on, so its button is not there in any state, and `report.show` has nothing about it.
 *Try again* is missing in Closed, Keeps closing and Off if the last process of the interface may still run; the text of
 Closed then says to exit and to start UtaiEditor again.
 
 A window of the interface is open once a shell has said `shell.ready`, whatever the launch plan says of its link.
 
 Closed, Keeps closing, Off, Refused and Not started last until the user does something; the others go by themselves. A
-window that goes stays until it was there for 3 s, so that it can be read. That playback and exports go on, and that an
-exit ends them, stands there only while core and audio both run and a window was open before: once core has gone, audio
-stops its playback and cancels its exports ([audio.md](audio.md)). While a Stop is under way its button is grey.
-Afterwards the button and a line say that the playback has stopped, and exports go on while both run. If it did not stop,
-a line says so while both run, and the button can be pressed again.
+window that goes stays until it was there for 3 s, so that it can be read.
+
+If a window was open before, the text says what goes on: playback and exports while core and audio both run (`goesOn`),
+and only exports while audio runs without core, because audio then holds the playback after 5 s and works on at its
+exports ([audio.md](audio.md#sessions-and-shutdown)). While audio runs (`audioRuns`), a note says that an exit ends both.
 
 Off says how many starts in a row showed no window, if more than one did. If only the last one did, its windows had
 opened before, and the text has no number.
 
 The close box of a state that lasts is the button for the exit. In the other states it minimises the window, whose
 taskbar button stays until nothing is left to say. Esc does nothing.
+
+## Stop
+
+The user can end the playback while there is no interface to do it in. The Stop goes from the guardian to the audio
+process directly (ADR-0002 item 3b): the interface is gone, and core can be away as well.
+
+1. The guardian counts the Stops of the run. A press raises the count, whatever the number of the state is, and sends
+   `transport.stopAll` with it (`stops`) to audio.
+2. Audio stops the playback, ends one that it holds, and answers `stopped`. Exports go on. From then on it refuses every
+   Play that is older than this Stop ([audio.md](audio.md)), such as one that was still on its way from a window that
+   hangs.
+3. The first request to each new audio process is `transport.stopAll` with the count so far, also if it is 0, and audio
+   lets core in only after it. So a Stop also counts for an audio process that was not there when the user pressed.
+
+The guardian goes on without waiting for the answer. `stop` in `report.show` has the stage, and with it the window
+changes and the number does not:
+
+| `stop` | When | Button |
+| --- | --- | --- |
+| `none` | No window of the interface was open in this run, or the program ends | Not there |
+| `offered` | No Stop since the interface was well for the last time | *Stop playback* |
+| `asked` | Audio has not answered yet | Grey |
+| `stopped` | Audio has answered, its process has ended, or none was linked when the user pressed | Grey, *Playback stopped*, and a line that says so, and while audio runs another one that exports go on |
+| `failed` | No answer for 3 s (`ANSWER_WAIT` in `stop.rs`), an error, or no room for the request | *Stop playback* again, and while audio runs a line says that the playback did not stop |
+
+After `failed` an answer that comes late or the end of the audio process still makes it `stopped`. *Exit* ends every
+sound in any case.
 
 ## How the user notices it
 
@@ -187,9 +214,12 @@ the linker and to `window.rs`.
 | `report.failed` | error | Both | `error` |
 | `report.notShown` | info | The guardian | `reason` |
 | `report.started` | info | The process | `diagnostics` |
-| `report.pressed` | info | The process | `number` of the state, `button`: `tryAgain`, `logs`, `exit` or `close` |
+| `report.pressed` | info | The process | `number` of the state, `button`: `stop`, `tryAgain`, `logs`, `exit` or `close` |
 | `report.pressIgnored` | info | The guardian | `button` and `number` of a press for something that is no longer there |
 | `report.pressIgnored` | warn | The guardian | The fields of the child and the `error` of a press that cannot be read |
+| `stop.asked` | info | The guardian | `stops`, the count with this one, and `audioIsLinked` |
+| `stop.answered` | info | The guardian | `stopped`: whether audio has stopped for it |
+| `stop.unanswered` | warn | The guardian | |
 | `report.shutdown` | info | The process | Those of `session.shutdown` |
 | `report.guardianEnded` | warn | The process | |
 | `report.panic` | error | The process | Those of a panic ([crash-capture.md](crash-capture.md)) |

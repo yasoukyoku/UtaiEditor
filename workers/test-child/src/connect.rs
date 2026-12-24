@@ -208,10 +208,12 @@ fn ask<M: Method>(
         }
     }
 }
-/// Prints a notification as `heard <method> <params>`, wherever the child waits: what the guardian tells a child in the
-/// role of core.
+/// Prints a notification or a request as `heard <method> <params>`, wherever the child waits: what the guardian tells a
+/// child in its role.
 fn heard(event: &ConnectionEvent) {
-    if let ConnectionEvent::Event(Event::Message(Envelope::Notification { method, params })) = event
+    if let ConnectionEvent::Event(Event::Message(
+        Envelope::Notification { method, params } | Envelope::Request { method, params, .. },
+    )) = event
     {
         println!("heard {method} {params}");
     }
@@ -309,6 +311,8 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
         }
         hang.run().map_err(|error| runtime(&error.to_string()))?;
     }
+    // The last request that nobody has answered.
+    let mut asked = None;
     // None while the process is silent.
     let mut heartbeat = Some(started);
     loop {
@@ -352,6 +356,14 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             Some(Command::Press(pressed)) => {
                 if let Err(error) =
                     sender.send_notification::<ReportPressedMethod>(&pressed, SendWait::NoWait)
+                {
+                    return send_failure(&connection, &sender, error);
+                }
+            }
+            Some(Command::Answer(result)) => {
+                let id = asked.take().ok_or_else(|| runtime("no request"))?;
+                if let Err(error) =
+                    sender.send_response::<TransportStopAllMethod>(id, &result, SendWait::NoWait)
                 {
                     return send_failure(&connection, &sender, error);
                 }
@@ -405,12 +417,15 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             Some(ConnectionEvent::Ended(_)) => return Ok(0),
             Some(event) => {
                 heard(&event);
-                if let ConnectionEvent::Event(Event::Message(Envelope::Notification {
-                    method, ..
-                })) = event
-                    && method == SESSION_SHUTDOWN
-                {
-                    options.done = Some(Duration::ZERO);
+                match event {
+                    ConnectionEvent::Event(Event::Message(Envelope::Notification {
+                        method,
+                        ..
+                    })) if method == SESSION_SHUTDOWN => options.done = Some(Duration::ZERO),
+                    ConnectionEvent::Event(Event::Message(Envelope::Request { id, .. })) => {
+                        asked = Some(id);
+                    }
+                    _ => {}
                 }
             }
             None => {}

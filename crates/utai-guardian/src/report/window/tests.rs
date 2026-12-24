@@ -639,13 +639,25 @@ fn the_controls_say_what_the_report_says() {
              Playback and exports that are running go on.\n\
              Exiting also stops playback and cancels exports that are running."
         );
-        assert_eq!(text(window.control(id(Button::Stop))), "&Stop playback");
-        window.show(View {
-            stop: Stop::Stopped,
-            goes_on: false,
-            ..full("away")
-        });
-        assert_eq!(text(window.control(id(Button::Stop))), "Playback stopped");
+        // Only a Stop that would do something can be pressed.
+        for (stop, label, can_press) in [
+            (Stop::Offered, "&Stop playback", true),
+            (Stop::Asked, "&Stop playback", false),
+            (Stop::Failed, "&Stop playback", true),
+            (Stop::Stopped, "Playback stopped", false),
+        ] {
+            window.show(View {
+                stop,
+                goes_on: false,
+                audio_runs: false,
+                ..full("away")
+            });
+            let button = window.control(id(Button::Stop));
+            assert_eq!(text(button), label, "{stop:?}");
+            // SAFETY: The call only asks.
+            let is_enabled = unsafe { IsWindowEnabled(button) } != 0;
+            assert_eq!(is_enabled, can_press, "{stop:?}");
+        }
         assert_eq!(
             text(window.words),
             "The UtaiEditor window closed unexpectedly\nIt is opening again.\nPlayback stopped."

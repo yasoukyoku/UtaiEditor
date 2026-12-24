@@ -203,6 +203,7 @@ fn answer(sender: &Sender, id: Id, method: &str, params: Value, task: u64) {
                     frame: 0,
                     epoch: 1,
                     hold: None,
+                    stops: 0,
                 };
                 sender
                     .send_response::<TransportCommandMethod>(id, &result, wait)
@@ -381,6 +382,7 @@ mod tests {
             op,
             frame: None,
             r#loop: None,
+            stops: None,
         };
         for (n, op) in [(1, TransportOp::Play), (2, TransportOp::Stop)] {
             let id = sender.allocate_request_id().unwrap();

@@ -333,6 +333,7 @@ impl State {
                 frame: 0,
                 epoch,
                 hold: None,
+                stops: 0,
             },
             loop_range: None,
             exports: Arc::default(),

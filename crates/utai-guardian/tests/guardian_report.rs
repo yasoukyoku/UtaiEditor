@@ -792,16 +792,18 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
     let refused = request::<JobProcessesMethod>(&reporting.guardian, &Empty {});
     assert_eq!(refused.unwrap_err().data.code, IPC_METHOD_NOT_FOUND);
     reporting.tells::<ReportShowMethod>(json!({
-        "number": 7, "state": "keepsClosing", "restarts": 3, "minutes": 5, "tryAgain": true, "goesOn": true,
+        "number": 7, "state": "keepsClosing", "stop": "offered", "restarts": 3, "minutes": 5, "tryAgain": true,
+        "goesOn": true, "audioRuns": true,
     }));
     let window = window.shown();
     assert!(window.words().contains("3 times within 5 minutes"));
-    assert_eq!(window.buttons(), [TRY_AGAIN, LOGS, EXIT]);
+    assert_eq!(window.buttons(), [STOP, TRY_AGAIN, LOGS, EXIT]);
     // A button is for the guardian to act on, so nothing ends here.
+    window.press(STOP);
     window.press(TRY_AGAIN);
     window.press(EXIT);
     window.close();
-    for button in ["tryAgain", "exit", "close"] {
+    for button in ["stop", "tryAgain", "exit", "close"] {
         let pressed = json!({"number": 7, "button": button});
         assert_eq!(reporting.hears(REPORT_PRESSED), pressed);
     }
@@ -809,9 +811,9 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
     reporting.tells::<ReportHideMethod>(json!({}));
     until("the window stays", || (!window.is_visible()).then_some(()));
     reporting.hears(SESSION_HEARTBEAT);
-    reporting.tells::<ReportShowMethod>(
-        json!({"number": 8, "state": "slow", "tryAgain": false, "goesOn": false}),
-    );
+    reporting.tells::<ReportShowMethod>(json!({
+        "number": 8, "state": "slow", "stop": "none", "tryAgain": false, "goesOn": false, "audioRuns": false,
+    }));
     let window = window.shown();
     assert_eq!(window.buttons(), [EXIT]);
     // Its end does not wait until the text could be read.
@@ -831,6 +833,7 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
         "crash.capture",
         "shutdown.level",
         "report.shown",
+        "report.pressed",
         "report.pressed",
         "report.pressed",
         "report.pressed",
@@ -898,7 +901,9 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
     let words = window.words();
     let closed = ["report-closed", "report-closed.detail"].map(|id| text(id, "en"));
     assert!(words.starts_with(&closed.join("\n")), "{words}");
-    assert_eq!(window.buttons(), [TRY_AGAIN, LOGS, EXIT]);
+    assert_eq!(window.buttons(), [STOP, TRY_AGAIN, LOGS, EXIT]);
+    // This audio process answers nothing, and the user goes on meanwhile.
+    window.press(STOP);
     window.press(TRY_AGAIN);
     let shell = ready("shell", 2);
     until("the window stays", || (!window.is_visible()).then_some(()));
@@ -907,6 +912,8 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
     window.shown().close();
     assert_eq!(guardian.code(LIMIT), 0);
     let lines = events(&root, "guardian");
+    let asked = json!({"stops": 1, "audioIsLinked": true});
+    assert_eq!(one(&lines, "stop.asked")["f"], asked);
     assert_eq!(one(&lines, "quit.begun")["f"]["source"], "report");
     let ends = lines.iter().filter(|line| line["evt"] == "proc.ended");
     let ends: Vec<_> = ends
@@ -917,7 +924,9 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
     let lines = events(&root, "report");
     one(&lines, "report.started");
     let shown = lines.iter().filter(|line| line["evt"] == "report.shown");
-    let shown: Vec<_> = shown.map(|line| line["f"]["state"].clone()).collect();
+    let mut shown: Vec<_> = shown.map(|line| line["f"]["state"].clone()).collect();
+    // The steps of the Stop leave the state as it is.
+    shown.dedup();
     assert_eq!(shown, ["closed", "away", "closed", "ending"]);
     // At a sign-out Windows ends the report window like the interface, and the guardian after both: a child takes over
     // neither the level of the guardian nor its flag.
@@ -1070,8 +1079,12 @@ fn a_screen_reader_hears_every_new_text() {
         // The state stays, and its text changes.
         ("away", true, json!({})),
         ("away", false, json!({})),
+        ("away", false, json!({"audioRuns": true})),
+        ("away", true, json!({"stop": "stopped"})),
+        ("away", true, json!({"stop": "failed"})),
     ] {
-        let mut show = json!({"number": 1, "state": state, "tryAgain": false, "goesOn": goes_on});
+        let mut show = json!({"number": 1, "state": state, "stop": "none", "tryAgain": false, "goesOn": goes_on,
+            "audioRuns": goes_on});
         let more = more.as_object().unwrap().clone();
         show.as_object_mut().unwrap().extend(more);
         reporting.tells::<ReportShowMethod>(show.clone());
@@ -1081,7 +1094,7 @@ fn a_screen_reader_hears_every_new_text() {
         told.insert(text);
     }
     // The first one came twice.
-    assert_eq!(told.len(), 9);
+    assert_eq!(told.len(), 12);
     assert!(told.iter().any(|text| text.contains("Voices & more")));
     let seen = reader.sees(&window);
     assert!(seen.contains(&(window.words(), reader::TEXT)), "{seen:?}");

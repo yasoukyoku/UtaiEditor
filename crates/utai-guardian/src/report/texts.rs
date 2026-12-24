@@ -196,18 +196,19 @@ pub fn words(view: &View, language: Language) -> Words {
     }
     lines.extend(message.into_iter().flatten());
     let sound: &[&str] = match view.stop {
-        Stop::Stopped if view.goes_on => &["report-stopped.detail", "report-goes-on.exports"],
+        Stop::Stopped if view.audio_runs => &["report-stopped.detail", "report-goes-on.exports"],
         Stop::Stopped => &["report-stopped.detail"],
         // Nothing sounds without the audio process, whatever became of a Stop.
-        _ if !view.goes_on => &[],
+        _ if !view.audio_runs => &[],
         Stop::Failed => &["report-stop-failed"],
-        _ => &["report-goes-on"],
+        _ if view.goes_on => &["report-goes-on"],
+        _ => &["report-goes-on.exports"],
     };
     lines.extend(sound.iter().map(|id| language.text(id).to_owned()));
     Words {
         head: language.text(&id),
         body: lines.join("\n"),
-        note: view.goes_on.then(|| language.text("report-exit-note")),
+        note: (view.audio_runs).then(|| language.text("report-exit-note")),
     }
 }
 
@@ -243,7 +244,7 @@ pub mod tests {
                     assert!(!words.head.is_empty() && !bare(words.head) && !bare(&words.body));
                     let is_ending = view.state == State::Ending;
                     assert_eq!(words.body.is_empty(), is_ending, "{language:?} {view:?}");
-                    assert_eq!(words.note.is_some(), view.goes_on);
+                    assert_eq!(words.note.is_some(), view.audio_runs);
                     for button in view.buttons() {
                         assert!(!language.label(button).is_empty());
                     }
@@ -364,41 +365,32 @@ pub mod tests {
 
     #[test]
     fn a_stop_changes_what_is_said_about_the_playback() {
-        for (stop, can_play, expected) in [
-            (
-                Stop::Offered,
-                true,
-                "Playback and exports that are running go on.",
-            ),
-            (
-                Stop::Asked,
-                true,
-                "Playback and exports that are running go on.",
-            ),
-            (
-                Stop::Stopped,
-                true,
-                "Playback stopped.\nExports that are running go on.",
-            ),
-            (
-                Stop::Failed,
-                true,
-                "Playback did not stop. To silence it, exit UtaiEditor.",
-            ),
-            // Core or audio has ended, so nothing sounds and nothing goes on.
-            (Stop::Offered, false, ""),
-            (Stop::Asked, false, ""),
-            (Stop::Stopped, false, "Playback stopped."),
-            (Stop::Failed, false, ""),
+        let all = "Playback and exports that are running go on.";
+        let exports = "Exports that are running go on.";
+        let stopped = "Playback stopped.\nExports that are running go on.";
+        let failed = "Playback did not stop. To silence it, exit UtaiEditor.";
+        for (stop, with_core, audio_alone, without_audio) in [
+            (Stop::Offered, all, exports, ""),
+            (Stop::Asked, all, exports, ""),
+            (Stop::Stopped, stopped, stopped, "Playback stopped."),
+            (Stop::Failed, failed, failed, ""),
         ] {
-            let facts = Facts {
-                stop,
-                can_play,
-                ..fullest().remove(0)
-            };
-            let body = words(&state(&facts).unwrap(), Language::English).body;
-            let told = body.strip_prefix("It is opening again.").unwrap();
-            assert_eq!(told.trim_start(), expected, "{stop:?} {can_play}");
+            for (can_play, audio_runs, expected) in [
+                (true, true, with_core),
+                (false, true, audio_alone),
+                (false, false, without_audio),
+            ] {
+                let facts = Facts {
+                    stop,
+                    can_play,
+                    audio_runs,
+                    ..fullest().remove(0)
+                };
+                let words = words(&state(&facts).unwrap(), Language::English);
+                let told = words.body.strip_prefix("It is opening again.").unwrap();
+                assert_eq!(told.trim_start(), expected, "{facts:?}");
+                assert_eq!(words.note.is_some(), audio_runs, "{facts:?}");
+            }
         }
     }
 

@@ -234,6 +234,7 @@ fn transport_state_machine_and_sequence_echo() {
                 None
             },
             op,
+            stops: None,
         };
         if command.frame.is_some() {
             frame = 1234;
@@ -259,6 +260,7 @@ fn transport_state_machine_and_sequence_echo() {
             op,
             frame: None,
             r#loop: None,
+            stops: None,
         });
         assert!(!result.accepted);
         assert_eq!(result.seq, 99);
@@ -401,6 +403,7 @@ fn held_answers_do_not_change_transport_until_released() {
                 op: TransportOp::Seek,
                 frame: Some(789),
                 r#loop: None,
+                stops: None,
             },
             SendWait::NoWait,
         )
@@ -567,6 +570,7 @@ fn option_changes_validate_atomically_and_releases_do_not_cover_later_commands()
                 op: TransportOp::Seek,
                 frame: Some(99),
                 r#loop: None,
+                stops: None,
             },
             SendWait::NoWait,
         )

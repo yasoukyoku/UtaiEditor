@@ -443,17 +443,48 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(diag: bool, output: &str, tap: bool) -> Self {
-        Self::build(diag, output, tap, false, 90, "tap.wav", |_| {})
+        Self::build(diag, output, tap, false, 90, "tap.wav", |_| {}).greeted()
     }
     pub fn missing_tap_folder() -> Self {
-        Self::build(true, "null", true, false, 90, "missing/tap.wav", |_| {})
+        Self::build(true, "null", true, false, 90, "missing/tap.wav", |_| {}).greeted()
     }
     pub fn with_device(diag: bool, output: &str, tap: bool, watchdog_seconds: u64) -> Self {
-        Self::build(diag, output, tap, true, watchdog_seconds, "tap.wav", |_| {})
+        Self::build(diag, output, tap, true, watchdog_seconds, "tap.wav", |_| {}).greeted()
     }
     /// With a null output. `change` gets the command that starts audio.
     pub fn with_command(change: impl FnOnce(&mut Command)) -> Self {
-        Self::build(false, "null", false, false, 90, "tap.wav", change)
+        Self::build(false, "null", false, false, 90, "tap.wav", change).greeted()
+    }
+    /// With a null output. The guardian has not said its first word yet.
+    pub fn silent() -> Self {
+        Self::build(false, "null", false, false, 90, "tap.wav", |_| {})
+    }
+    /// As every guardian: its first request is the count of the Stops, and here there was none.
+    fn greeted(self) -> Self {
+        assert!(!self.stop_all(0));
+        self
+    }
+    /// The guardian says how many Stops of the report window there were. Returns whether that was news.
+    pub fn stop_all(&self, stops: u32) -> bool {
+        let sender = self.guardian.sender();
+        let id = sender.allocate_request_id().unwrap();
+        let request = StopAll { stops };
+        sender
+            .send_request::<TransportStopAllMethod>(id.clone(), &request, SendWait::NoWait)
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.guardian_events.recv_timeout(left) {
+                Ok(ConnectionEvent::Event(Event::Message(answer @ Envelope::Response { .. }))) => {
+                    let answer =
+                        envelope::typed_result::<TransportStopAllMethod>(&answer, "guardian");
+                    return answer.unwrap().stopped;
+                }
+                Ok(ConnectionEvent::Ready(_) | ConnectionEvent::Event(_)) => {}
+                other => panic!("the answer to transport.stopAll: {other:?}"),
+            }
+        }
     }
     fn build(
         diag: bool,
@@ -746,6 +777,7 @@ pub fn command(
         op,
         frame,
         r#loop: range,
+        stops: None,
     }
 }
 pub fn finished(client: &mut Client, task: &str) -> ExportFinished {

@@ -227,9 +227,8 @@ export interface DiagClockChannel {
 export interface Armed {
   armed: boolean;
 }
-export type StopReason = "reportWindowStop";
 export interface StopAll {
-  reason: StopReason;
+  stops: number;
 }
 export interface Stopped {
   stopped: boolean;
@@ -463,19 +462,23 @@ export interface QuitRequested {
 }
 // Candidate: What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements.
 export type ReportState = "away" | "hung" | "slow" | "closed" | "keepsClosing" | "off" | "refused" | "ending";
+// Candidate: How far a Stop of the playback from the report window is. none: it cannot be asked for. Settled by process supervision and restart measurements.
+export type ReportStop = "none" | "offered" | "asked" | "stopped" | "failed";
 // Candidate: Settled by process supervision and restart measurements.
 export interface ReportShow {
   number: number;
   state: ReportState;
+  stop: ReportStop;
   tryAgain: boolean;
   goesOn: boolean;
+  audioRuns: boolean;
   error?: ErrorObject;
   restarts?: number;
   minutes?: number;
   starts?: number;
 }
 // Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
-export type ReportButton = "tryAgain" | "exit" | "close";
+export type ReportButton = "stop" | "tryAgain" | "exit" | "close";
 // Candidate: Settled by process supervision and restart measurements.
 export interface ReportPressed {
   number: number;
@@ -503,12 +506,14 @@ export interface TransportChanged {
   frame: number;
   epoch: number;
   hold?: Hold;
+  stops: number;
 }
 export interface TransportCommand {
   seq: number;
   op: TransportOp;
   frame?: number;
   loop?: Loop;
+  stops?: number;
 }
 export interface TransportResult {
   seq: number;

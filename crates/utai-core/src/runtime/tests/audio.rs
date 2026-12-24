@@ -8,7 +8,7 @@ pub(super) fn told(
     state: TransportState,
     exports: Value,
 ) -> Option<EngineDescription> {
-    let transport = json!({"seq":41,"state":state,"frame":480,"epoch":1});
+    let transport = json!({"seq":41,"state":state,"frame":480,"epoch":1,"stops":2});
     let counters = json!({"underruns":0,"starvation":0,"clockDiscontinuities":0,"rebuildsByReason":{},"poolBytes":0,
         "readAheadFillFrames":0,"callbackUs":{"p50":0.0,"p99":0.0,"max":0.0}});
     let told = json!({"epoch":1,"loadedRevision":revision,"transport":transport,"exports":exports,
@@ -26,6 +26,7 @@ fn ask(client: &Client, op: TransportOp) -> Id {
         frame: (op == TransportOp::Seek).then_some(5),
         op,
         r#loop: None,
+        stops: None,
     })
 }
 /// The number that core gave a request for transport that audio took.
@@ -92,6 +93,75 @@ fn audio_tells_first_then_what_waited_goes_on_and_then_it_gets_the_document() {
     // Now audio has the document of core.
     let play = ask(&client, TransportOp::Play);
     assert_eq!(taken(&mut client, &play), 44);
+    core.end();
+}
+
+#[test]
+fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came() {
+    let ours = made_by(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    let audio = Options {
+        unanswered: vec![ENGINE_DESCRIBE],
+        ..Default::default()
+    };
+    let (core, open) = opening_beside(audio, &journal_of(OTHER_DOCUMENT, &ours));
+    let mut client = Client::connect(&core.run, "shell", None).unwrap();
+    let play = |client: &Client, stops| {
+        client.send::<TransportCommandMethod>(&TransportCommand {
+            seq: 0,
+            op: TransportOp::Play,
+            frame: None,
+            r#loop: None,
+            stops,
+        })
+    };
+    // It comes to a new core that has not heard of audio.
+    let mut plays = vec![play(&client, None)];
+    client.call::<TaskListMethod>(&Empty {}).unwrap();
+    core.asks(&["describe"]);
+    let answers = |options: &mut Options| options.unanswered.clear();
+    core.audio.set_options(answers).unwrap();
+    core.audio.end_connection();
+    let mut changed = client.notice::<TransportStateChangedMethod>(5);
+    assert_eq!(changed.stops, 0);
+    changed.stops = 3;
+    core.audio.notify::<TransportStateChangedMethod>(&changed);
+    assert_eq!(client.notice::<TransportStateChangedMethod>(5), changed);
+    plays.push(play(&client, None));
+    // The page may know less than core.
+    plays.push(play(&client, Some(1)));
+    // Another audio process has heard of more Stops, and the next Play comes before it.
+    let mut next = told(0, TransportState::Stopped, json!([])).unwrap();
+    next.transport.seq = 0;
+    next.transport.stops = 5;
+    core.audio
+        .set_options(|options| options.unanswered.push(ENGINE_DESCRIBE))
+        .unwrap();
+    core.audio.end_connection();
+    until(|| core.asked_of_audio().len() == 3);
+    plays.push(play(&client, None));
+    client.call::<TaskListMethod>(&Empty {}).unwrap();
+    core.audio
+        .set_options(|options| {
+            options.unanswered.clear();
+            options.describe = Some(next);
+        })
+        .unwrap();
+    core.audio.end_connection();
+    assert_eq!(client.notice::<TransportStateChangedMethod>(5).stops, 5);
+
+    drop(open);
+    for play in &plays {
+        taken(&mut client, play);
+    }
+    let received = core.audio.received().into_iter();
+    let counts = received.filter_map(|request| match request {
+        Received::Transport(command) => Some(command.stops),
+        _ => None,
+    });
+    assert_eq!(
+        counts.collect::<Vec<_>>(),
+        [Some(0), Some(3), Some(1), Some(3)]
+    );
     core.end();
 }
 

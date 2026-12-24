@@ -10,6 +10,11 @@ export interface CoreState {
   readonly link: CoreLink | null;
   /** Null while nobody can say it: until core has told it, and while core is away. */
   readonly transport: TransportChanged | null;
+  /**
+   * How many Stops of the report window this window has heard of. A Play says it, so that audio refuses one that is older
+   * than the last Stop. It stays while core is away, and is missing until core has told of it.
+   */
+  readonly stops?: number;
   /** The task that changed last. It is lost if core does not know it any more and it had not ended. */
   readonly task: Task | null;
 }
@@ -63,7 +68,7 @@ export function followCore(
       const off = error !== undefined && error.code !== IPC_PEER_GONE;
       if (engine === "running" || off) readTasks(true);
     }),
-    bridge.onNotification("transport.stateChanged", (transport) => update({ transport })),
+    bridge.onNotification("transport.stateChanged", (transport) => update({ transport, stops: transport.stops })),
     bridge.onNotification("task.updated", ({ task }) => follow(task)),
   ];
   return {

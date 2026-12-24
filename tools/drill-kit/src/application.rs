@@ -573,6 +573,7 @@ impl Page for TestPage {
                             },
                             frame: None,
                             r#loop: None,
+                            stops: None,
                         },
                         wait,
                     )?

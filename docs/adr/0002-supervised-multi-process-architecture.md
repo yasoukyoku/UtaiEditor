@@ -68,6 +68,8 @@ External facts (2026-12):
 
 3a. When the user closes the main window, the shell says goodbye to the guardian, and that goodbye ends the program, whatever the shell does afterwards. The guardian then starts nothing again, tells core and the audio process at the same time to end, and closes the job when they have ended or after a time limit. An exit in the guardian's report window (item 3) begins the same end, and so does the end of any child while Windows signs the user out or shuts down. Any other end of the shell before the end of the program has begun is a UI death. (settled on 2026-12-23)
 
+3b. The Stop of the report window goes from the guardian to the audio process directly. The guardian counts the Stops of a run, and the audio process refuses every start that is older than the last one. Core hears of it as of every change of the transport. (settled on 2026-12-24)
+
 4. Core is a separate process from the UI, for three reasons:
    - Headless operation. Core needs no window. End-to-end tests drive the real core, so verification follows the real program path. Command-line batch render and export come with it.
    - Replaceable shell. Windows uses the shell chosen in ADR-0015. A community Mac port replaces the shell and leaves core unchanged.
@@ -122,6 +124,7 @@ Risks and how we watch them:
 - Core inside the shell's main process. Not chosen: no headless operation, no shell replacement for a Mac port, and a shell crash takes the document with it.
 - Core acting as the supervisor. Not chosen: core is large, and under kill-on-close a supervisor death ends everything. The supervisor must be minimal.
 - A sandbox process per model or per plugin for all workers. Not chosen as the default: inference is grouped per lane to save memory. For plugin-host, one process per instance remains allowed.
+- The Stop of the report window passed through core (item 3b). Not chosen: playback goes on while core is away or starts (item 8b), and then this Stop would reach nobody.
 - ASIO drivers loaded into the audio process as an exception to item 6. Not chosen: third-party driver code would share the failure domain of all playback (ADR-0020).
 
 ## Open questions
@@ -136,5 +139,4 @@ Risks and how we watch them:
 - Whether the UI can still control playback and audition while core restarts. This depends on ADR-0003's open question on a direct UI-to-audio path.
 - The quit sequence (item 3a): what core flushes, what a quit does while an export runs, and how the workers are ended.
 - Whether a UI start that the shell refuses because its pin check failed (ADR-0015 item 8) is final, so that the guardian does not start the UI again under item 3. Related: ADR-0018 item 15 rolls back automatically when a new version fails its start-up self-check (whether the pin check is part of that self-check is not stated), and the crash budget that would end a restart loop is open in ADR-0013; ADR-0028 owns how such an exit is classified.
-- How the Stop that the guardian's native report window offers (item 3) reaches the audio process while the UI is gone: the guardian sends it to audio directly, or passes it through core. No ADR names the path. The prototype phase builds both and compares them, for example by the time from pressing Stop to silence in a loopback capture.
 - What happens when a second guardian starts from an app root whose guardian is still running: for example, whether the second start is refused with a visible message or hands over to the running instance, and how the running instance is detected. Two guardians on one app root would share its data root by default (ADR-0014 item 1).

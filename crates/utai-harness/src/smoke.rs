@@ -127,6 +127,7 @@ pub fn transport(
                 op,
                 frame,
                 r#loop: None,
+                stops: None,
             },
             wait,
         )?

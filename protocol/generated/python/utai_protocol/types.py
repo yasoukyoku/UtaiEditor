@@ -192,9 +192,8 @@ class DiagClockChannel(TypedDict):
     channel: str
 class Armed(TypedDict):
     armed: bool
-StopReason = Literal['reportWindowStop']
 class StopAll(TypedDict):
-    reason: StopReason
+    stops: int
 class Stopped(TypedDict):
     stopped: bool
 # Candidate: Settled by the two shell prototypes and window isolation measurements.
@@ -390,18 +389,22 @@ class QuitRequested(TypedDict):
     source: str
 # Candidate: What the report window tells about the interface (docs/dev/report-window.md). Settled by process supervision and restart measurements.
 ReportState = Literal['away', 'hung', 'slow', 'closed', 'keepsClosing', 'off', 'refused', 'ending']
+# Candidate: How far a Stop of the playback from the report window is. none: it cannot be asked for. Settled by process supervision and restart measurements.
+ReportStop = Literal['none', 'offered', 'asked', 'stopped', 'failed']
 # Candidate: Settled by process supervision and restart measurements.
 class ReportShow(TypedDict):
     number: int
     state: ReportState
+    stop: ReportStop
     tryAgain: bool
     goesOn: bool
+    audioRuns: bool
     error: NotRequired[ErrorObject]
     restarts: NotRequired[int]
     minutes: NotRequired[int]
     starts: NotRequired[int]
 # Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
-ReportButton = Literal['tryAgain', 'exit', 'close']
+ReportButton = Literal['stop', 'tryAgain', 'exit', 'close']
 # Candidate: Settled by process supervision and restart measurements.
 class ReportPressed(TypedDict):
     number: int
@@ -425,11 +428,13 @@ class TransportChanged(TypedDict):
     frame: int
     epoch: int
     hold: NotRequired[Hold]
+    stops: int
 class TransportCommand(TypedDict):
     seq: int
     op: TransportOp
     frame: NotRequired[int]
     loop: NotRequired[Loop]
+    stops: NotRequired[int]
 class TransportResult(TypedDict):
     seq: int
     accepted: bool

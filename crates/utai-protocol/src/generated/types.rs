@@ -526,15 +526,10 @@ pub struct Armed {
     #[serde(rename = "armed")]
     pub armed: bool,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StopReason {
-    #[serde(rename = "reportWindowStop")]
-    ReportWindowStop,
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StopAll {
-    #[serde(rename = "reason")]
-    pub reason: StopReason,
+    #[serde(rename = "stops")]
+    pub stops: u32,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stopped {
@@ -1054,6 +1049,20 @@ pub enum ReportState {
     #[serde(rename = "ending")]
     Ending,
 }
+/// Candidate: How far a Stop of the playback from the report window is. none: it cannot be asked for. Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportStop {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "offered")]
+    Offered,
+    #[serde(rename = "asked")]
+    Asked,
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "failed")]
+    Failed,
+}
 /// Candidate: Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReportShow {
@@ -1061,10 +1070,14 @@ pub struct ReportShow {
     pub number: u32,
     #[serde(rename = "state")]
     pub state: ReportState,
+    #[serde(rename = "stop")]
+    pub stop: ReportStop,
     #[serde(rename = "tryAgain")]
     pub try_again: bool,
     #[serde(rename = "goesOn")]
     pub goes_on: bool,
+    #[serde(rename = "audioRuns")]
+    pub audio_runs: bool,
     #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
     #[serde(rename = "restarts", default, skip_serializing_if = "Option::is_none")]
@@ -1077,6 +1090,8 @@ pub struct ReportShow {
 /// Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReportButton {
+    #[serde(rename = "stop")]
+    Stop,
     #[serde(rename = "tryAgain")]
     TryAgain,
     #[serde(rename = "exit")]
@@ -1152,6 +1167,8 @@ pub struct TransportChanged {
     pub epoch: u32,
     #[serde(rename = "hold", default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,
+    #[serde(rename = "stops")]
+    pub stops: u32,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransportCommand {
@@ -1168,6 +1185,8 @@ pub struct TransportCommand {
     pub frame: Option<i64>,
     #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
     pub r#loop: Option<Loop>,
+    #[serde(rename = "stops", default, skip_serializing_if = "Option::is_none")]
+    pub stops: Option<u32>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransportResult {

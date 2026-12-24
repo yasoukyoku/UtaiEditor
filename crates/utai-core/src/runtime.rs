@@ -226,6 +226,8 @@ struct Core {
     /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
     audio_off: Option<ErrorObject>,
     last_transport: Option<TransportChanged>,
+    /// How many Stops of the report window audio has told of. It outlives the link, and is missing until the first one.
+    stops: Option<u32>,
     started: Instant,
     accept_control: Arc<Control>,
     audio_control: Arc<Control>,
@@ -405,6 +407,7 @@ fn serve(
         },
         audio_off: None,
         last_transport: None,
+        stops: None,
         started: Instant::now(),
         accept_control,
         audio_control,
@@ -833,7 +836,10 @@ impl Core {
                 self.document_request(Request::new(session, id, method, params))
             }
             TRANSPORT_COMMAND => {
-                self.ask_audio(Waiting::Transport(Asker { session, id }, decode(params)))
+                let mut command: TransportCommand = decode(params);
+                // Now and not when it is sent: a Stop of the report window that comes meanwhile is newer than it.
+                command.stops = command.stops.or(self.stops);
+                self.ask_audio(Waiting::Transport(Asker { session, id }, command))
             }
             SETTINGS_GET => {
                 let request: SettingsGet = decode(params);
@@ -1318,6 +1324,12 @@ impl Core {
             epoch: Some(audio.epoch),
             error: None,
         });
+        // These came before core knew of any count.
+        for waiting in &mut self.waiting {
+            if let Waiting::Transport(_, command) = waiting {
+                command.stops.get_or_insert(audio.transport.stops);
+            }
+        }
         self.transport_changed(audio.transport);
         self.take_exports(audio.exports);
         self.go_on();
@@ -1538,6 +1550,7 @@ impl Core {
     }
     fn transport_changed(&mut self, changed: TransportChanged) {
         self.fanout::<TransportStateChangedMethod>(&changed);
+        self.stops = Some(changed.stops);
         self.last_transport = Some(changed);
     }
     /// Audio is described, or the opening of the journal has ended. What waited for that goes on: first the requests for
@@ -1709,6 +1722,7 @@ impl Core {
             op: TransportOp::Stop,
             frame: None,
             r#loop: None,
+            stops: None,
         }
     }
     /// Sends the project to audio. Returns why it could not be sent.

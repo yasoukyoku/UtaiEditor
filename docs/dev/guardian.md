@@ -489,6 +489,13 @@ about), and `reason` (`noRoom` or `closed`), or `error` and its code. Such a mes
 is not sent again: a core that missed the `proc.ended` with an `error` of audio
 hears it only when it becomes ready once more.
 
+What audio hears. The first request on every link to a child in the role `audio` is
+`transport.stopAll`, with the count of the Stops that the user has asked for in the report
+window of this run. Audio lets core in only after it. Each further Stop is one more such
+request, and the loop goes on without its answer:
+[report-window.md](report-window.md#stop) has the whole way. One that cannot be sent is a
+`session.notifyFailed` without `about`.
+
 What the user hears of the interface (ADR-0002 item 3). The interface is the first shell
 of the plan. After each event and each look the loop finds out from what it knows what
 there is to say about it (`src/interface.rs`), and the report process says it:
@@ -705,8 +712,9 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
 `session.reported`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
 `job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, those of the dump server,
-`report.notShown` and `report.pressIgnored`, and `report.shown` and `report.failed` of a
-guardian that could not start ([report-window.md](report-window.md#events)). The two events of the error
+`report.notShown`, `report.pressIgnored`, `stop.asked`, `stop.answered` and
+`stop.unanswered`, and `report.shown` and `report.failed` of a guardian that could not
+start ([report-window.md](report-window.md#events)). The two events of the error
 mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events (`proc.*`) contain role,
@@ -802,7 +810,7 @@ These additional modes are test-only and are not added to the contract:
 | `requestDump` | Ask the dump server of `UTAI_CRASH_SOCKET` for a dump without crashing, print `trigger <thread id> requestDump` and then `dump <outcome>` for each request, and exit zero. Without a server exit 1. |
 | `requestDump --trigger crashHandler\|panicHook`, `--pid <n>`, `--start <FILETIME>` | What the announcement says; by default `panicHook` and the truth about the process. |
 | `requestDump --count <n>`, `--silent`, `--exit-after-ms <n>`, `--exit <n>` | Ask that many times, leave the announcement out, stay for that time after the last request, exit with that code. |
-| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. Print `heard <method> <params>` for each notification that comes, with the parameters as JSON, such as those that a child in the role `core` hears. After `session.shutdown` do the same as with `--done-after-ms 0`. |
+| `connect` | Validate environment and pipe spelling, retry a missing name up to ten seconds, handshake and send heartbeats. Print `heard <method> <params>` for each notification or request that comes, with the parameters as JSON, such as those that a child in the role `core` hears. Without a command nothing answers a request. After `session.shutdown` do the same as with `--done-after-ms 0`. |
 | `connect --after <file>` | Connect only once this file is there, however long that takes. |
 | `connect --ask-job-members` | Ask once, print the result and only then start the timers. |
 | `connect --ask-inject-after-ms <n>` | After that time ask for the access violation of `diag.inject` and print the result. It ends the guardian and with it every other child. |
@@ -835,6 +843,7 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `ready` | Send `shell.ready`, as a shell does when its main window is on the screen. |
 | `start <mode> [<argument>]` | Start `test-third-party` in this mode and print `started <pid>`. It goes on when `test-child` ends. The rest of the line is one argument. |
 | `press <JSON>` | Send `report.pressed` with these parameters, as the report process does when the user presses a button. |
+| `answer <JSON>` | Answer the last request that came with this result of `transport.stopAll`, as the audio process does. Without a request it ends as `runtime-failed`. |
 | `goodbye` | Send done and go on, like a shell whose end hangs. |
 | `done` | Send done and exit zero, like `--done-after-ms`. |
 

@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use utai_protocol::types::ReportPressed;
+use utai_protocol::types::{ReportPressed, Stopped};
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -23,6 +23,8 @@ pub enum Command {
     Start(Vec<String>),
     /// Says as the report process that the user pressed a button.
     Press(ReportPressed),
+    /// Answers as the audio process the last request that it heard.
+    Answer(Stopped),
     /// Says goodbye and goes on, as if its end hung.
     Goodbye,
     /// Ends in order.
@@ -40,6 +42,9 @@ fn parse(line: &str) -> Result<Command, String> {
         Some(("start", mode)) => Command::Start(mode.splitn(2, ' ').map(Into::into).collect()),
         Some(("press", pressed)) => {
             Command::Press(serde_json::from_str(pressed).map_err(|error| error.to_string())?)
+        }
+        Some(("answer", result)) => {
+            Command::Answer(serde_json::from_str(result).map_err(|error| error.to_string())?)
         }
         _ => return Err(format!("unknown command {line}")),
     })
@@ -100,7 +105,7 @@ mod tests {
         fs::write(
             &path,
             "silent\nbusy 5000\nbeat\nready\nstart hold a file\n\
-             press {\"number\": 2, \"button\": \"exit\"}\ngoodbye\ndone\nbusy\n",
+             press {\"number\": 2, \"button\": \"exit\"}\nanswer {\"stopped\": true}\ngoodbye\ndone\nbusy\n",
         )
         .unwrap();
         for command in [
@@ -112,6 +117,7 @@ mod tests {
                 number: 2,
                 button: ReportButton::Exit,
             }),
+            Command::Answer(Stopped { stopped: true }),
             Command::Goodbye,
             Command::Done,
         ] {

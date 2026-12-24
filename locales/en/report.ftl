@@ -35,7 +35,7 @@ report-not-started = UtaiEditor could not start
 
 report-ending = UtaiEditor is closing
 
-# Only while the audio part runs and a window was open before. "exports" is for the time after a Stop.
+# Only while the audio part runs and a window was open before. "exports" is for the time after a Stop, and without core.
 report-goes-on = Playback and exports that are running go on.
     .exports = Exports that are running go on.
 report-exit-note = Exiting also stops playback and cancels exports that are running.

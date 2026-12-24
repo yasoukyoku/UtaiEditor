@@ -27,7 +27,8 @@ use std::{
 use utai_crash::{StartReport, shutdown::ShutdownLevel};
 use utai_errors::ErrorCode;
 use utai_ipc::{
-    Connection, ConnectionEvent, Envelope, Event, Id, RpcError, SendError, SendWait, envelope,
+    Connection, ConnectionEvent, Envelope, Event, Id, RpcError, RunId, SendError, SendWait,
+    envelope,
     pipe::{PipeCloser, PipeListener, PipeName, PipeSuffix},
 };
 use utai_log::{Level, Logger};
@@ -117,6 +118,8 @@ pub(crate) fn write_log(
         "audio.sessionRefused" => "Audio refused the peer identity or session limit.",
         "audio.sessionEnded" => "The core session ended.",
         "audio.coreAway" => "Playback went on without a core for too long and is held.",
+        "transport.stopAll" => "The user stopped the playback in the report window.",
+        "transport.oldPlay" => "A Play from before the last Stop of the report window was refused.",
         "export.started" => "An export was accepted.",
         "export.ended" => "An export reached a terminal state.",
         "audio.shutdown" => "Audio is shutting down.",
@@ -156,6 +159,14 @@ pub(crate) fn log_held(log: &Logger, path: &str, waited: Option<Waited>, ok: boo
         );
     }
 }
+/// The closed door for core. It opens once audio has heard from the guardian how many Stops there were in this run, so that
+/// no Play that is older than one of them can come first.
+struct Door {
+    listener: PipeListener,
+    hello: Hello,
+    run: RunId,
+    admission: links::Admission,
+}
 struct Audio {
     log: Arc<Logger>,
     guardian: Arc<Connection>,
@@ -166,6 +177,9 @@ struct Audio {
     count: Arc<AtomicUsize>,
     accept: Arc<Control>,
     closer: PipeCloser,
+    door: Option<Door>,
+    /// How many Stops of the report window the guardian has told. A Play that knows of fewer is refused.
+    stops: u32,
     epoch: u32,
     project: Option<Arc<Project>>,
     state: TransportState,
@@ -306,22 +320,17 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         ..Control::default()
     });
     let closer = listener.closer();
-    let threads = (|| -> Result<(), ErrorObject> {
-        links::pump(guardian.clone(), Source::Guardian, send.clone())?;
-        links::accept(
-            listener,
-            hello,
-            config.run,
-            links::Admission {
-                diag: config.diag,
-                count: count.clone(),
-                log: log.clone(),
-            },
-            accept.clone(),
-            send.clone(),
-        )?;
-        Ok(())
-    })();
+    let door = Door {
+        listener,
+        hello,
+        run: config.run,
+        admission: links::Admission {
+            diag: config.diag,
+            count: count.clone(),
+            log: log.clone(),
+        },
+    };
+    let pumped = links::pump(guardian.clone(), Source::Guardian, send.clone());
     let mut audio = Audio {
         log,
         guardian,
@@ -332,6 +341,8 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         count,
         accept,
         closer,
+        door: Some(door),
+        stops: 0,
         epoch,
         project: None,
         state: TransportState::Stopped,
@@ -353,16 +364,9 @@ fn start(config: Config, log: Arc<Logger>, registry: Arc<links::Registry>) -> i3
         next_export: 0,
         cleaned: false,
     };
-    let code = if let Err(error) = threads {
-        audio.log(
-            Level::Error,
-            "audio.failed",
-            json!({"error":error}),
-            Some(&error.code),
-        );
-        1
-    } else {
-        audio.dispatch(receive)
+    let code = match pumped {
+        Ok(()) => audio.dispatch(receive),
+        Err(error) => audio.failed(error),
     };
     audio.cleanup(code, Duration::from_secs(2), false);
     stop.store(true, Ordering::Release);
@@ -414,15 +418,66 @@ impl Audio {
         self.state = TransportState::Held;
         self.hold = Some(hold);
         self.bump();
-        #[cfg(not(feature = "leak-samples"))]
-        self.notice::<TransportStateChangedMethod>(&self.changed());
-        #[cfg(feature = "leak-samples")]
-        self.notice::<TransportStateChangedMethod>(&crate::leak::with_samples(
-            self.project.as_deref(),
-            self.changed(),
-        ));
+        self.tell_state();
         // The notice precedes the bounded tap finish, so it cannot delay the report.
         self.output.finish_tap_within(TAP_FINISH_LIMIT);
+    }
+    /// What Stop does, up to its answer.
+    fn stop(&mut self) {
+        self.state = TransportState::Stopped;
+        self.position = self.play_start;
+        self.bump();
+    }
+    fn tell_state(&self) {
+        let changed = self.changed();
+        #[cfg(feature = "leak-samples")]
+        let changed = crate::leak::with_samples(self.project.as_deref(), changed);
+        self.notice::<TransportStateChangedMethod>(&changed);
+    }
+    /// The Stop of the report window, which the guardian tells audio itself. The first request on the link is one also if
+    /// there was none, and only after it audio lets core in. Returns the exit code if that fails.
+    fn stop_all(&mut self, id: Id, stops: u32) -> Option<i32> {
+        let stopped = stops > self.stops;
+        if stopped {
+            self.log(
+                Level::Info,
+                "transport.stopAll",
+                json!({"stops":stops,"state":self.state,"frame":self.current_position()}),
+                None,
+            );
+            self.stops = stops;
+            self.stop();
+            // Also if it had stopped before: the pages need the new count for their next Play.
+            self.tell_state();
+        }
+        let sent = self
+            .guardian
+            .sender()
+            .send_response::<TransportStopAllMethod>(id, &Stopped { stopped }, SendWait::NoWait);
+        self.sent(Link::Guardian, sent);
+        if stopped {
+            self.output.finish_tap_within(TAP_FINISH_LIMIT);
+        }
+        let Door {
+            listener,
+            hello,
+            run,
+            admission,
+        } = self.door.take()?;
+        let (accept, send) = (self.accept.clone(), self.send.clone());
+        links::accept(listener, hello, run, admission, accept, send)
+            .err()
+            .map(|error| self.failed(error))
+    }
+    /// Audio cannot go on. Returns its exit code.
+    fn failed(&self, error: ErrorObject) -> i32 {
+        self.log(
+            Level::Error,
+            "audio.failed",
+            json!({"error":error}),
+            Some(&error.code),
+        );
+        1
     }
     fn log(&self, level: Level, event: &str, fields: Value, code: Option<&str>) {
         write_log(&self.log, level, event, fields, code);
@@ -445,6 +500,7 @@ impl Audio {
             } else {
                 None
             },
+            stops: self.stops,
         }
     }
     fn bump(&mut self) {
@@ -814,8 +870,12 @@ impl Audio {
             }
             (
                 Source::Guardian,
-                ConnectionEvent::Event(Event::Message(Envelope::Request { id, method, .. })),
+                ConnectionEvent::Event(Event::Message(Envelope::Request { id, method, params })),
             ) => {
+                if method == TRANSPORT_STOP_ALL {
+                    let StopAll { stops } = decode(params);
+                    return self.stop_all(id, stops);
+                }
                 if let Envelope::Error { error, .. } =
                     envelope::unknown_request(id.clone(), &method, "audio")
                 {
@@ -903,6 +963,22 @@ impl Audio {
         }
     }
     fn transport(&mut self, session: u64, id: Id, command: TransportCommand) {
+        // Before the output opens: the user has pressed Stop in the report window since this Play.
+        if command.op == TransportOp::Play && command.stops.is_some_and(|stops| stops < self.stops)
+        {
+            self.log(
+                Level::Info,
+                "transport.oldPlay",
+                json!({"stops":command.stops,"newest":self.stops}),
+                None,
+            );
+            let refused = TransportResult {
+                seq: command.seq,
+                accepted: false,
+                state: self.state.clone(),
+            };
+            return self.reply::<TransportCommandMethod>(session, id, &refused);
+        }
         if command.op == TransportOp::Play && self.output_kind.is_device() {
             self.apply_loss();
             if !self.output_open || self.shared.failure.load(Ordering::Acquire) != 0 {
@@ -972,9 +1048,7 @@ impl Audio {
                     self.output.finish_tap();
                 }
                 TransportOp::Stop => {
-                    self.state = TransportState::Stopped;
-                    self.position = self.play_start;
-                    self.bump();
+                    self.stop();
                     self.output.finish_tap();
                 }
                 TransportOp::Seek => {

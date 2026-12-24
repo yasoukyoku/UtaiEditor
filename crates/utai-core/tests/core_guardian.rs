@@ -145,7 +145,8 @@ fn real_guardian_starts_core_and_audio_and_owns_their_lifetimes() {
                 seq: 0,
                 op: TransportOp::Play,
                 frame: None,
-                r#loop: None
+                r#loop: None,
+                stops: None
             })
             .unwrap()
             .accepted
@@ -362,6 +363,7 @@ fn audio_that_the_guardian_gave_up_is_let_go_although_its_link_is_still_open() {
         op: TransportOp::Play,
         frame: None,
         r#loop: None,
+        stops: None,
     };
     let held = client.send::<TransportCommandMethod>(&play);
     let audio = test.audio.as_ref().unwrap();
@@ -461,6 +463,7 @@ fn audio_of_which_no_process_ever_ran_stays_off_with_the_error_of_its_start() {
         op: TransportOp::Play,
         frame: None,
         r#loop: None,
+        stops: None,
     };
     let refused = client.call::<TransportCommandMethod>(&play).unwrap_err();
     assert_eq!(refused.data.code, "PROC_START_FAILED");
@@ -540,6 +543,7 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
         op: TransportOp::Play,
         frame: None,
         r#loop: None,
+        stops: None,
     };
     let refused = client.call::<TransportCommandMethod>(&play).unwrap_err();
     assert_eq!(refused.data.code, "PROC_RESTART_BUDGET_SPENT");

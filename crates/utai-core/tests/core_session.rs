@@ -94,6 +94,7 @@ fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
                     op: TransportOp::Pause,
                     frame: None,
                     r#loop: None,
+                    stops: None,
                 })
                 .unwrap()
                 .accepted
@@ -540,6 +541,7 @@ fn transport_sequences_are_shared_and_fanout_excludes_probe() {
             op: TransportOp::Seek,
             frame: Some(frame),
             r#loop: None,
+            stops: None,
         });
         sent.push((owner, id, frame));
     }
@@ -991,6 +993,7 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
         op: TransportOp::Play,
         frame: None,
         r#loop: None,
+        stops: None,
     };
     let errors = |client: &mut Client| {
         let waiting = [
@@ -1096,6 +1099,7 @@ fn audio_loss_forgets_transport_until_audio_tells_its_state_again() {
         op: TransportOp::Play,
         frame: None,
         r#loop: None,
+        stops: None,
     };
     assert!(
         original
@@ -1175,6 +1179,7 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
                         op: TransportOp::Seek,
                         frame: Some(n),
                         r#loop: None,
+                        stops: None,
                     },
                     SendWait::Until(Instant::now() + Duration::from_secs(5)),
                 )
@@ -1254,6 +1259,7 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
             op: TransportOp::Seek,
             frame: Some(2000),
             r#loop: None,
+            stops: None,
         })
         .unwrap();
     assert_eq!(result.seq, count as u64 + 1);

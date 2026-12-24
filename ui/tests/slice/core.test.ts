@@ -9,7 +9,7 @@ import { coded, fakeBridge } from "./bridge.ts";
 
 const gone = coded("IPC_PEER_GONE", { component: "core" });
 const full = coded("EXPORT_DISK_FULL");
-const PLAYING = { seq: 1, state: "playing", frame: 480, epoch: 1 };
+const PLAYING = { seq: 1, state: "playing", frame: 480, epoch: 1, stops: 2 };
 const RUNNING = { state: "running", epoch: 1 };
 
 /** An export, which began in this minute of an hour. */
@@ -65,6 +65,7 @@ test("the window says how the link is, and nothing of the sound while core is aw
     assert.equal(describeLink(window.state().link), words);
   }
   await window.list();
+  assert.equal(window.state().stops, undefined);
   window.notify("transport.stateChanged", PLAYING);
   assert.deepEqual(window.state().transport, PLAYING);
   // The sound goes on without core or is held, and nobody can say which.
@@ -72,6 +73,8 @@ test("the window says how the link is, and nothing of the sound while core is aw
   assert.deepEqual([describeLink(window.state().link), window.state().transport], ["away: IPC_PEER_GONE: why", null]);
   window.link("up");
   assert.equal(window.state().transport, null);
+  // A Play of now is as old as the last thing that this window heard.
+  assert.equal(window.state().stops, 2);
   window.notify("transport.stateChanged", PLAYING);
   assert.deepEqual(window.state().transport, PLAYING);
 });

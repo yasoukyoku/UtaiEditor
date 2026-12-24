@@ -413,11 +413,44 @@ fn only_the_link_of_the_guardian_to_core_carries_what_core_hears() {
         for (peer, codes) in [("core", vec![]), ("audio", vec!["LINK_METHOD"])] {
             let expected = [ExpectedEnd::new("guardian", peer, "guardian", 1)];
             let pair = Pair::new("guardian", peer);
-            let end = verdict::counted(pair, "guardian", 1, stats(method, bytes));
+            let mut stats = stats(method, bytes);
+            if peer == "audio" {
+                stats.insert("transport.stopAll".into(), stats["session.hello"].clone());
+            }
+            let end = verdict::counted(pair, "guardian", 1, stats);
             let verdict = verdict::judge(&[end], &expected, &table, &context(), &wait()).unwrap();
             let found: Vec<_> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
             assert_eq!(found, codes, "{method} {peer}");
         }
+    }
+}
+/// The guardian tells audio of the Stops of its report window with its first request, also if there was none.
+#[test]
+fn only_audio_hears_of_the_stops_and_always() {
+    let table = verdict::table();
+    let row = MethodStats {
+        msgs_in: 1,
+        bytes_in: 160,
+        msgs_out: 1,
+        bytes_out: 160,
+        max_bytes: 160,
+    };
+    for (peer, methods, codes) in [
+        ("audio", vec!["session.hello", "transport.stopAll"], vec![]),
+        ("audio", vec!["session.hello"], vec!["LINK_REQUIRED"]),
+        (
+            "core",
+            vec!["session.hello", "transport.stopAll"],
+            vec!["LINK_METHOD"],
+        ),
+    ] {
+        let expected = [ExpectedEnd::new("guardian", peer, "guardian", 1)];
+        let counts = methods.iter().map(|name| ((*name).into(), row.clone()));
+        let pair = Pair::new("guardian", peer);
+        let end = verdict::counted(pair, "guardian", 1, counts.collect());
+        let verdict = verdict::judge(&[end], &expected, &table, &context(), &wait()).unwrap();
+        let found: Vec<_> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(found, codes, "{peer} {methods:?}");
     }
 }
 #[test]
@@ -436,9 +469,13 @@ fn only_core_and_audio_are_told_to_end() {
         ("shell", vec!["LINK_METHOD"]),
     ] {
         let expected = [ExpectedEnd::new("guardian", peer, "guardian", 1)];
-        let methods = ["session.hello", "session.shutdown"].map(|name| (name.into(), row.clone()));
+        let mut methods = vec!["session.hello", "session.shutdown"];
+        if peer == "audio" {
+            methods.push("transport.stopAll");
+        }
+        let methods = methods.into_iter().map(|name| (name.into(), row.clone()));
         let pair = Pair::new("guardian", peer);
-        let end = verdict::counted(pair, "guardian", 1, methods.into());
+        let end = verdict::counted(pair, "guardian", 1, methods.collect());
         let verdict = verdict::judge(&[end], &expected, &table, &context(), &wait()).unwrap();
         let found: Vec<_> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
         assert_eq!(found, codes, "{peer}");

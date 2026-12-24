@@ -15,6 +15,7 @@ mod restart;
 mod runtime;
 mod runtime_access;
 mod server;
+mod stop;
 mod tree;
 use report::NotStarted;
 use runtime::Failure;

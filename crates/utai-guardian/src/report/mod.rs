@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use state::Button;
 #[cfg(test)]
 pub use state::tests::refusal;
-pub use state::{Facts, Shell, State, View, state};
+pub use state::{Facts, Shell, State, Stop, View, state};
 use std::{
     cell::{Cell, OnceCell},
     io::{self, Write},
@@ -420,11 +420,10 @@ impl Report {
                 let log = self.log.clone();
                 open_folder(Some(&self.logs), move |error| log_failure(&log, &error));
             }
+            Event::Pressed(Button::Stop) => self.pass_on(ReportButton::Stop),
             Event::Pressed(Button::TryAgain) => self.pass_on(ReportButton::TryAgain),
             Event::Pressed(Button::Exit) => self.pass_on(ReportButton::Exit),
             Event::Closed => self.pass_on(ReportButton::Close),
-            // The guardian cannot pass a Stop on yet, so there is no such button.
-            Event::Pressed(Button::Stop) => {}
         }
     }
 

@@ -1,6 +1,6 @@
-# Protocol contract 0.21
+# Protocol contract 0.23
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 22.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 23.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -590,8 +590,9 @@ dump placement and shutdown ordering remain shell integration responsibilities.
 process, which shows a window of Windows while there is no interface or while it hangs.
 The guardian sends the whole content with every change and a `number` that rises with
 every new state, and `report.pressed` brings the number back, so that a press for what
-is no longer there does nothing. What the window says, and what the guardian does with
-each button, is in [report-window.md](report-window.md).
+is no longer there does nothing. Only a Stop and an exit count always. What the window
+says, and what the guardian does with each button, is in
+[report-window.md](report-window.md).
 
 `shell.rendererGone` (`RendererGone`) names the window, the kind and the
 action; reason, pid and exit code are optional. Shell A names the window whose
@@ -605,7 +606,10 @@ project replaces all prior voices. Graph includes tracks and clips and reserved
 empty bus, send and insert arrays. Source paths do not imply sample conversion.
 Edits take effect at block boundaries and become audible within two blocks.
 Transport commands use a serial sequence queue; an earlier play cannot follow
-a later stop. Preview is latest-owner-wins. Audition uses an immediate bus,
+a later stop. The Stop of the report window has no place in that queue, because it comes
+from the guardian (`transport.stopAll`). So `stops` counts it: `transport.stateChanged`
+tells the windows the count, a play brings it back, and audio refuses one that is older
+than the last such Stop. Preview is latest-owner-wins. Audition uses an immediate bus,
 with keep-alive and release timing still candidates. Offline exports use the
 same renderer, write a temporary sibling file, and rename only after success.
 Formats, bit depth, range and metronome inclusion are explicit. Progress is in

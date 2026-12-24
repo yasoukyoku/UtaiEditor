@@ -762,6 +762,12 @@ never advances time itself. Audio loss clears the retained state, so new session
 receive engine status alone until the next link is described. Restoring transport
 position after an audio restart remains later work.
 
+A Play carries the count of the Stops of the report window (`stops`) that its window knew, so
+that audio can refuse one from before the last Stop ([audio.md](audio.md)). Core changes none.
+If it is missing, core sets the one that it heard from audio last, and it does so when the
+command comes and not when it is sent: a Stop that comes while the command waits is newer than
+it. A core that has heard of none yet sets it from the answer to its first `engine.describe`.
+
 Audio requests time out after 10000 ms. Late answers are dropped, except that to
 `export.run` ("Exports" below) and that to `engine.loadProject`: audio decodes whole
 sources within a load, so a large one can take longer. The engine status has the

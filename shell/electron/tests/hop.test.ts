@@ -62,7 +62,7 @@ const fromCore = (hop: Hop, message: Envelope) =>
 const PLAYING: Envelope = {
   kind: "notification",
   method: "transport.stateChanged",
-  params: { seq: 1, state: "playing", frame: 0, epoch: 1 },
+  params: { seq: 1, state: "playing", frame: 0, epoch: 1, stops: 0 },
 };
 const navigation = { url: OURS, isMainFrame: true, isSameDocument: false };
 

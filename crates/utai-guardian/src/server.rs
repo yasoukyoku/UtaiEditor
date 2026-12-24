@@ -374,7 +374,10 @@ fn serve(
                 {
                     told.frequency = hello.qpc_frequency;
                     // Before the loop hears of its readiness, so that a core then hears the state over it.
-                    record.linked(sender.clone());
+                    match record.entry.role.0.as_str() {
+                        Role::AUDIO => shared.audio_linked(record, sender.clone()),
+                        _ => record.linked(sender.clone()),
+                    }
                     // A shell says itself when the user can see it.
                     if record.entry.role.0 != Role::SHELL {
                         record.ready(&shared);
@@ -404,6 +407,21 @@ fn serve(
             }
             Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
                 answer(&sender, message, &shared, &job)
+            }
+            // The guardian asks nobody but audio, and nothing but this.
+            Some(ConnectionEvent::Event(Event::Message(
+                answer @ (Envelope::Response { .. } | Envelope::Error { .. }),
+            ))) => {
+                let said = envelope::typed_result::<TransportStopAllMethod>(&answer, "guardian");
+                let stopped = said.is_ok_and(|said| said.stopped);
+                if let Envelope::Response { id, .. } | Envelope::Error { id: Some(id), .. } = answer
+                    && let Some(audio) = admitted
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                {
+                    shared.tell(runtime::Event::StopAnswered(audio.clone(), id, stopped));
+                }
             }
             Some(ConnectionEvent::Ended(reason)) => {
                 if let Some(error) = reason.error() {

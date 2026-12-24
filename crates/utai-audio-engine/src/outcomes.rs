@@ -60,7 +60,7 @@ mod tests {
     }
     /// The tasks in the answer when these exports run.
     fn told(outcomes: &Outcomes, running: Vec<ExportState>) -> Vec<String> {
-        let transport = json!({"seq":0,"state":"stopped","frame":0,"epoch":1});
+        let transport = json!({"seq":0,"state":"stopped","frame":0,"epoch":1,"stops":0});
         let counters = json!({"underruns":0,"starvation":0,"clockDiscontinuities":0,"rebuildsByReason":{},
             "poolBytes":0,"readAheadFillFrames":0,"callbackUs":{"p50":0.0,"p99":0.0,"max":0.0}});
         let answer = json!({"epoch":1,"loadedRevision":1,"transport":transport,"exports":running,"counters":counters});
