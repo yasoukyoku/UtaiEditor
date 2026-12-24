@@ -116,6 +116,8 @@ pub enum Event {
     Created(usize, utai_supervise::Result<Box<Created>>),
     /// The child is ready.
     Ready(Arc<Record>),
+    /// This shell has a link to the guardian. Its window comes later.
+    Linked(Arc<Record>),
     /// The main window of this shell is on the screen.
     Shown(Arc<Record>),
     /// The user has pressed a button of the report window.
@@ -860,7 +862,7 @@ struct Running {
     ending: Option<Duration>,
     /// It did not go in time, and its waiter no longer waits for it.
     given_up: bool,
-    /// A core that has heard the state of the other instances, and so hears what becomes of them.
+    /// It has heard the state of the other instances, and so hears what becomes of them, as far as that is for its role.
     told: bool,
     /// When it was told to end with the program.
     told_to_end: Option<Duration>,
@@ -1311,6 +1313,11 @@ impl Supervision<'_> {
                     self.tell_to_end(at);
                 }
             }
+            Event::Linked(record) => {
+                if let Some(at) = self.child_of(&record) {
+                    self.tell_state(at);
+                }
+            }
             Event::Shown(record) => {
                 if let Some(at) = self.child_of(&record)
                     && let Some(Reporting { interface, .. }) = &mut self.reporting
@@ -1638,14 +1645,14 @@ impl Supervision<'_> {
         }
     }
 
-    /// A core that has just become ready hears the state of every other instance, and from then on what becomes of them
-    /// (docs/dev/guardian.md, "What core hears").
+    /// A core that has just become ready and a shell that has just been linked hear the state of the other instances, and
+    /// from then on what becomes of them, as far as it is for them (docs/dev/guardian.md, "What core hears").
     fn tell_state(&mut self, at: usize) {
         let child = &self.children[at];
-        if child.told || child.record.entry.role.0 != Role::CORE {
+        if child.told {
             return;
         }
-        // A child without a link to the guardian hears nothing.
+        // A child without a link to the guardian hears nothing. That of a shell can come after its readiness.
         let Some(link) = child.record.link() else {
             return;
         };
@@ -2022,7 +2029,7 @@ fn never_ready_error(entry: &Entry) -> ErrorObject {
     error(ErrorCode::ProcNeverReady, params, detail)
 }
 
-/// Tells every core that has heard the state what became of the instance at this place. A core that is linked but has not
+/// Tells every child that has heard the state what became of the instance at this place. One that is linked but has not
 /// heard the state yet hears nothing, because the state that it hears next already has it.
 fn tell(shared: &Shared, children: &[Running], place: usize, messages: &[Message]) {
     if messages.is_empty() {
@@ -2038,13 +2045,14 @@ fn tell(shared: &Shared, children: &[Running], place: usize, messages: &[Message
     }
 }
 
-/// Sends these messages to a core, and writes one line for each that cannot be sent.
-fn send(shared: &Shared, core: &Record, link: &utai_ipc::Sender, messages: &[Message]) {
-    for message in messages {
+/// Sends a child those of these messages that are for it, and writes one line for each that cannot be sent.
+fn send(shared: &Shared, child: &Record, link: &utai_ipc::Sender, messages: &[Message]) {
+    let role = &child.entry.role.0;
+    for message in messages.iter().filter(|message| message.is_for(role)) {
         if let Err(error) = message.send(link) {
             let (role, instance) = message.about();
             let about = json!({"role": role, "instance": instance});
-            not_sent(shared, core, message.method(), Some(about), error);
+            not_sent(shared, child, message.method(), Some(about), error);
         }
     }
 }
@@ -4272,6 +4280,52 @@ mod tests {
         ends.sort_by_key(|(instance, _)| instance.to_string());
         let clean = |instance| (json!(instance), json!("cleanExit"));
         assert_eq!(ends, ["audio", "core", "report"].map(clean));
+        child.end();
+    }
+
+    #[test]
+    fn a_shell_hears_why_core_stays_off_at_once_or_when_it_is_linked_and_nothing_else() {
+        let child = Supervised::product(with_a_report(), "ready\n");
+        // What the processes of the shell heard.
+        let heard = |count: usize| {
+            until("the shell hears nothing", || {
+                let files = fs::read_dir(child.folder.join("logs")).unwrap();
+                let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+                files.sort();
+                let text = files.iter().filter_map(|path| {
+                    let name = path.file_name()?.to_str()?;
+                    let is_its = name.starts_with("child.") && name.contains(".stdio.");
+                    is_its.then(|| fs::read_to_string(path).unwrap())
+                });
+                let text: String = text.collect();
+                let heard = text
+                    .split_inclusive('\n')
+                    .filter(|line| line.ends_with('\n'));
+                let heard = heard.filter_map(|line| line.trim_end().split_once(" out heard "));
+                let heard: Vec<_> = heard.map(|(_, heard)| heard.to_owned()).collect();
+                (heard.len() >= count).then_some(heard)
+            })
+        };
+        let shell = child.open();
+        // Core hears of that, and tells the windows itself what it means for them.
+        child.record_of("audio").process.terminate(7).unwrap();
+        child.said("heard proc.ended", 1);
+        child.record_of("core").process.terminate(7).unwrap();
+        let first = heard(1);
+        let ended = first[0].strip_prefix("proc.ended ").unwrap();
+        let ended: Value = serde_json::from_str(ended).unwrap();
+        assert_eq!(ended["role"], "core");
+        assert_eq!(ended["exitCode"], "0x00000007");
+        assert_eq!(ended["error"]["code"], "PROC_STAYS_OFF");
+        // The next shell cannot have seen it.
+        shell.process.terminate(7).unwrap();
+        child.shows(1);
+        child.press("tryAgain", 1);
+        assert_eq!(heard(2), [first[0].clone(), first[0].clone()]);
+        child.press("exit", 1);
+        child.waits_for_its_end();
+        assert_eq!(heard(2).len(), 2);
+        drop(shell);
         child.end();
     }
 

@@ -379,7 +379,9 @@ fn serve(
                         _ => record.linked(sender.clone()),
                     }
                     // A shell says itself when the user can see it.
-                    if record.entry.role.0 != Role::SHELL {
+                    if record.entry.role.0 == Role::SHELL {
+                        shared.tell(runtime::Event::Linked(record.clone()));
+                    } else {
                         record.ready(&shared);
                     }
                 }

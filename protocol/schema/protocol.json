@@ -3237,8 +3237,9 @@
       "params": "ProcEnded",
       "result": null,
       "notification": true,
-      "route": "guardian->core",
-      "diagnostic": false
+      "route": "guardian->core,shell",
+      "diagnostic": false,
+      "note": "A shell gets only that of a core that stays off, which has an error."
     },
     {
       "name": "proc.restarting",

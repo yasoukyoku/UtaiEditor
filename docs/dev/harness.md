@@ -241,7 +241,8 @@ The harness requires no report of the guardian on its link to a shell; the
 and the goodbye of the shell and its four reports: `shell.ready`,
 `shell.pinCheck` with six paths, `shell.refused` with one and
 `shell.rendererGone`. Their ceilings of 2048 bytes and the allowance for the paths
-come from the source and are not measured.
+come from the source and are not measured. It may also carry the `proc.ended` of a core
+that stays off, with the ceiling of the link to core.
 
 | Method | Largest measured body | Base ceiling | Path count |
 | --- | ---: | ---: | ---: |

@@ -461,8 +461,13 @@ the line of the same name. A core hears them from its readiness on. Then it firs
 hears the last word about every other instance, in the order of the plan:
 `proc.started` of one whose process runs, `proc.restarting` of one that waits for
 its restart, the last `proc.ended` of one that stays off, and nothing of one whose
-first start has not come yet. It hears nothing about itself, and children of other
-roles hear nothing of this.
+first start has not come yet. It hears nothing about itself.
+
+A shell hears one thing of all this: the `proc.ended` of a core that has an `error`, at
+once or, if core stays off already, as soon as the shell has its link to the guardian,
+whatever the plan says of its `connects`. That core has gone a shell sees by itself, and it
+looks for the next one; that none comes any more, and why, only the guardian knows. Neither
+shell does anything with it so far. Children of other roles hear nothing of all this.
 
 `proc.ended` has the fields of its line except `processStartTime` and
 `longestSilenceMs`, and an `error` of its own, which is there whenever the instance

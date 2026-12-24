@@ -499,6 +499,7 @@ fn the_link_of_a_shell_to_the_guardian_is_judged_when_there_is_one() {
         ("shell.pinCheck", vec![]),
         ("shell.refused", vec![]),
         ("shell.rendererGone", vec![]),
+        ("proc.ended", vec![]),
         ("proc.started", vec!["LINK_METHOD"]),
     ] {
         // Only the link of core is expected.

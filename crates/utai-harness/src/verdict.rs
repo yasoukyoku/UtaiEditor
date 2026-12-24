@@ -199,6 +199,7 @@ pub fn table() -> Table {
                 ("shell.pinCheck", 6, 0), // shell: views.rs::check_engine; two modules, the browser process, three folders.
                 ("shell.refused", 1, 0),  // shell: main.rs, Refusal::last_words.
                 ("shell.rendererGone", 0, 0), // shell: wire.rs::process_failed.
+                ("proc.ended", 2, 0), // guardian: runtime.rs::end, only of a core that stays off.
             ],
             &["session.hello"],
             false,

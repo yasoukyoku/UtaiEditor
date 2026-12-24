@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What core hears about the other processes of the plan (docs/dev/guardian.md, "What core hears"): each start, end and
-//! restart as it happens, and, when it becomes ready, the last word about every other instance. This part keeps that word;
-//! the supervision loop sends what it gives.
+//! restart as it happens, and, when it becomes ready, the last word about every other instance. A shell hears of all that
+//! only why core stays off. This part keeps the last word; the supervision loop sends what it gives.
 use utai_ipc::{SendError, SendWait, Sender};
 use utai_protocol::{
     methods::{
@@ -34,6 +34,17 @@ impl Message {
             Self::Started(started) => (&started.role, &started.instance),
             Self::Ended(ended) => (&ended.role, &ended.instance),
             Self::Restarting(restarting) => (&restarting.role, &restarting.instance),
+        }
+    }
+
+    /// Whether a child in this role hears it. A shell sees by itself that core has gone, and looks for the next one; only
+    /// that none comes any more, and why, it cannot know.
+    pub fn is_for(&self, role: &str) -> bool {
+        match self {
+            Self::Ended(ended) if role == Role::SHELL => {
+                ended.role.0 == Role::CORE && ended.error.is_some()
+            }
+            _ => role == Role::CORE,
         }
     }
 
@@ -133,8 +144,8 @@ impl News {
         messages
     }
 
-    /// What a core that has just become ready hears: the last word about every other instance, in the order of the plan.
-    /// An instance whose first start has not come yet has none.
+    /// The last word about every other instance, in the order of the plan, for a child that can hear from now on. An
+    /// instance whose first start has not come yet has none.
     pub fn state(&self, except: usize) -> Vec<Message> {
         self.last
             .iter()
@@ -274,6 +285,33 @@ mod tests {
         // Before a restart the end has none either.
         let said = news.ended(AUDIO, Some(given_up), Next::Again(restarting(1)));
         assert_eq!(said[0], Message::Ended(Box::new(ended(10))));
+    }
+
+    #[test]
+    fn a_shell_hears_only_why_core_stays_off() {
+        let error = error("PROC_STAYS_OFF");
+        let about = |role: &str, error: Option<&ErrorObject>| {
+            Message::Ended(Box::new(ProcEnded {
+                role: Role(role.into()),
+                error: error.cloned(),
+                ..ended(10)
+            }))
+        };
+        for (message, for_shell) in [
+            (about("core", Some(&error)), true),
+            // It ended cleanly or is started again.
+            (about("core", None), false),
+            // Core says to the windows what becomes of audio.
+            (about("audio", Some(&error)), false),
+            (Message::Started(started(10)), false),
+            (Message::Restarting(restarting(1)), false),
+        ] {
+            assert_eq!(message.is_for("shell"), for_shell, "{message:?}");
+            assert!(message.is_for("core"));
+            for role in ["audio", "report", "test"] {
+                assert!(!message.is_for(role), "{role}");
+            }
+        }
     }
 
     #[test]

@@ -918,7 +918,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   `shell.refused`. Nobody sends `shell.uiAudioEmitted`.
   Of the `proc.*` notifications the guardian sends core `proc.started`,
   `proc.ended` and `proc.restarting`, and the last of them about each other
-  instance when core becomes ready (docs/dev/guardian.md, "What core hears").
+  instance when core becomes ready, and a shell the `proc.ended` of a core that
+  stays off (docs/dev/guardian.md, "What core hears"). Neither shell passes that on
+  in `shell.coreLink`.
 - Elsewhere: the guardian starts a process again only under `restart:
   onFailure`, which no plan of the application sets, the shell included, or a shell
   when the user asks for it in the report window, answers
