@@ -25,10 +25,11 @@ impl Waiting {
     }
     /// Whether audio can take it now. `project` is whether audio has a project of the document, and nothing before audio is
     /// described. While the journal is being opened, audio without a project has nothing to play yet. A Play has its own
-    /// error for an opening that takes longer.
-    pub fn can_go(&self, now: Duration, project: Option<bool>, opening: bool) -> bool {
+    /// error for an opening that takes longer. `runs` is whether core says that audio runs, which for a new audio process it
+    /// does only after the answer to its first project.
+    pub fn can_go(&self, now: Duration, project: Option<bool>, opening: bool, runs: bool) -> bool {
         let needs_project = self.is_play() || matches!(self, Self::Export(..));
-        project.is_some_and(|has| has || !needs_project || !opening || now >= PATIENCE)
+        project.is_some_and(|has| !needs_project || runs && (has || !opening || now >= PATIENCE))
     }
     /// Who waits for the answer.
     pub fn asker(self) -> Option<Asker> {
@@ -86,6 +87,10 @@ impl Line {
     /// The Plays, which a `stop` or a `pause` after them takes back.
     pub fn take_plays(&mut self) -> Vec<Waiting> {
         self.take_if(|_, waiting| waiting.is_play())
+    }
+    /// What is asked of the transport, whose document is gone. A `stop` or a `pause` that has its answer stays.
+    pub fn take_commands(&mut self) -> Vec<Waiting> {
+        self.take_if(|_, waiting| matches!(waiting, Waiting::Transport(Some(_), _)))
     }
     /// The exports, whose document is gone.
     pub fn take_exports(&mut self) -> Vec<Waiting> {
@@ -190,11 +195,16 @@ mod tests {
         ] {
             for now in [0, 4999, 5000] {
                 let expected = if now < 5000 { before } else { after };
-                for waiting in [request(1, TransportOp::Play), export(1)] {
-                    assert_eq!(waiting.can_go(ms(now), project, opening), expected);
+                let can_go =
+                    |waiting: Waiting, runs| waiting.can_go(ms(now), project, opening, runs);
+                for waiting in [|| request(1, TransportOp::Play), || export(1)] {
+                    assert_eq!(can_go(waiting(), true), expected);
+                    assert!(!can_go(waiting(), false));
                 }
                 for op in [TransportOp::Stop, TransportOp::Pause, TransportOp::Seek] {
-                    assert_eq!(request(1, op).can_go(ms(now), project, opening), others);
+                    for runs in [true, false] {
+                        assert_eq!(can_go(request(1, op.clone()), runs), others);
+                    }
                 }
             }
         }
@@ -270,6 +280,21 @@ mod tests {
         line.leave(1);
         assert_eq!(says(line.take_exports()), ["export 2"]);
         assert_eq!(all(&mut line), ["Stop kept", "Seek 2"]);
+    }
+
+    #[test]
+    fn another_document_takes_the_commands_out_but_neither_a_kept_stop_nor_an_export() {
+        let mut line = Line::default();
+        for waiting in [
+            request(1, TransportOp::Play),
+            export(1),
+            request(2, TransportOp::Seek),
+        ] {
+            assert!(line.add(ms(5000), waiting).is_ok());
+        }
+        line.keep(command(TransportOp::Pause));
+        assert_eq!(says(line.take_commands()), ["Play 1", "Seek 2"]);
+        assert_eq!(all(&mut line), ["export 1", "Pause kept"]);
     }
 
     #[test]

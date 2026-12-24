@@ -679,7 +679,9 @@ follows is `crates/utai-core/src/takeover.rs`; it has no clock and no link.
 2. **Take over.** The sequence of transport goes on above the last one that audio has
    seen, so that the windows never see it go back. The engine status is running with the
    epoch, `core.audioUp` is logged once for the link, and the windows get the state of the
-   transport. Exports become tasks, or end the ones that core has ("Exports" below).
+   transport. Exports become tasks, or end the ones that core has ("Exports" below). An audio
+   process that took the place of one that this core had gets its place and the project before
+   that ("While audio is away").
 3. **Compare.** Audio plays what it has until it gets something else, also when it cannot
    load that. So core never leaves it a project that is not of the recorded document:
 
@@ -694,8 +696,15 @@ follows is `crates/utai-core/src/takeover.rs`; it has no clock and no link.
    The project is sent also when audio names the revision that core has, because a
    revision counts the changes and does not say what they were. Revision 0 is not nothing:
    the project of the core before can still be on its way in audio, which then plays it as
-   soon as it is loaded. Audio has nothing only if it names revision 0 and has not taken a
-   transport command yet, or once core has sent it the project without tracks.
+   soon as it is loaded. Audio has nothing only if it names revision 0, has not taken a
+   transport command yet and has got no project of this core over an earlier link, or once core
+   has sent it the project without tracks. If a transport command has gone to it since then and
+   another document takes the place of the recorded one, it counts as one with another document
+   all the same: audio plays without a project too, and would go on with the new one.
+
+   One case is left. An audio that names revision 0 and has not taken a command yet can still
+   have a project of the core before on its way. If the document is another one by then, a Play
+   sounds that project until the one of this core is loaded.
 
 The same comparison runs when a link is described, when an opening of the journal ends,
 after each group of recorded changes, and when another document takes the place of the
@@ -707,7 +716,7 @@ user in between does not count, and does not put off that of core. If that try o
 too, or after any other error, audio gets what the table says for no document.
 
 Core cannot work with audio that does not answer `engine.describe`, or does not take the
-`stop` or the project without tracks. If one of them cannot be sent, is refused or has no
+`stop`, the project without tracks or its place. If one of them cannot be sent, is refused or has no
 answer after 10 s, core closes the link, and the next one begins with `engine.describe`
 again.
 
@@ -734,7 +743,8 @@ recorded when it came.
 
 A document without a format has nothing to play, and that is no error. Neither is a project
 that is still being loaded: audio plays an earlier state of it, and before the first one it
-counts on in silence until that is there.
+counts on in silence until that is there. Only with a new audio process in the place of
+another one a Play waits for the first load.
 
 ### While audio is away
 
@@ -756,9 +766,29 @@ comes from the guardian or the shells. What is decided without a clock and a lin
    the status is `down` with `IPC_PEER_GONE` if no audio has been described. Core goes on
    looking for one, and `running` can follow. The same goes for a core that has never had audio,
    whose status is `down` without an error before that.
-4. **With the next link** audio is described. The windows hear `running` and what audio says of
-   itself, also that it plays: often only the link was gone, and the sound went on. An audio
-   process that is new stands at the beginning.
+4. **With the next link** audio is described, and its epoch says which audio it is:
+   - **The same epoch:** only the link was gone. The windows hear `running` and what audio says of
+     itself, also that it plays.
+   - **Another epoch:** the process is new and stands at the beginning. Core sends it `seek` to the
+     frame that the windows see, `pause` if the transport is paused there, and then the project. The
+     place comes first, so that a load that is slow or refused does not hold it up. The status stays
+     what it was until audio has answered to the load. Then it is `running`, with the error of a
+     load that was refused. A Play and an export wait for that, in the line and with its limit; other
+     requests go to audio behind the place. If the load has no answer after 10 s, the status is
+     `running` with `IPC_TIMEOUT`, and only the wait is over: when the answer comes, the status
+     loses the error and a Play is heard. Without a project to send the status is `running` at once.
+
+   A new audio process never plays by itself: it plays only for a Play that it gets.
+
+**The place belongs to the document.** If another one takes its place while audio is away, or
+`project.setFormat` is recorded, which gives the frames another length, the transport is `stopped`
+at 0, and what the ended process had said before does not move it any more. A Play, a seek or a loop
+that waits when another document comes is answered `accepted: false`, also if it waits for a load:
+nobody hears another document for a Play of the one before. If a new audio process names a higher
+count of Stops of the report window than core knows (`stops`), the user has pressed Stop since, and
+the transport stays `stopped` at 0 too. Lost with the process are its loop and the place to which a
+`stop` returns, so a `stop` returns to 0 before the next Play. Core keeps the place in its memory
+only: if core ends too, the transport is stopped at 0.
 
 What had been sent to audio gets `IPC_PEER_GONE`, whose detail says that audio may have carried it
 out. Core never sends it again. What comes while audio is away:
@@ -793,10 +823,10 @@ load errors report running with any known epoch and the error.
 Core assigns transport sequence numbers across all sessions and audio
 reconnections. A client's own `seq` has no meaning outside that client. Commands
 that are refused, that wait, or that are above the forwarding cap consume no sequence; a send
-that then finds no room consumes one, and so does a `stop` or a `pause` that is accepted while
-audio is away. Results and errors return to the requesting session
-unchanged; answers for departed sessions are dropped. Audio's transport notices
-are retained and broadcast unchanged while audio is there; the stand-in
+that then finds no room consumes one, and so does what puts the transport elsewhere while audio is
+away: a `stop` or a `pause`, another document or another format. Results and errors return
+to the requesting session unchanged; answers for departed sessions are dropped. Audio's
+transport notices are retained and broadcast unchanged while audio is there; the stand-in
 never advances time itself.
 
 Core also keeps one frame, where the sound was when audio told of it last. Every
@@ -1008,7 +1038,7 @@ was lost, although it never began.
 Core logs to `<instance>.<run8>.<n>.jsonl`; [guardian.md](guardian.md) says how the
 files are numbered. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
-`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.docOpened`,
+`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.transportRestored`, `core.docOpened`,
 `core.noDocument`, `core.recover`, `core.docNotBegun`, `core.docCommitted` (debug),
 `core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
 `journal.damaged`, `journal.replaced`, `journal.notStartedAnew`, `journal.waited`,
@@ -1024,6 +1054,8 @@ received process lifecycle event names.
   last one that audio told, and `frame` is where the sound was then, or up to about 100 ms
   before the end of a playback. A link that ended before it was described has only this line,
   without these two. If audio stays off, the `code` says why.
+- `core.transportRestored {frame, state}`: a new audio process gets this place, `paused` or
+  `stopped`.
 - `core.docOpened {revision, setAside}`: the document is there. `setAside` is that of the
   snapshot.
 - `core.noDocument {error}`: there is no document. A later try that ends with the same

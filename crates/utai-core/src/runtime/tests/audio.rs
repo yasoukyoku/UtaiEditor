@@ -689,7 +689,9 @@ fn what_waits_for_audio_goes_with_its_document_and_with_core() {
     for id in [&next, &export] {
         assert_eq!(refusal(&mut client, id), not_recorded(&core.root));
     }
-    let export = core.export(&client);
+    let taken_back = client.result::<TransportCommandMethod>(&play, 5).unwrap();
+    assert!(!taken_back.accepted);
+    let (play, export) = (ask(&client, TransportOp::Play), core.export(&client));
     client.call::<TaskListMethod>(&Empty {}).unwrap();
     core.asks(&["describe"]);
     send_shutdown(&core.guardian.connection, 3000);
@@ -760,7 +762,9 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
             .send_notification::<ProcEndedMethod>(&ended, SendWait::NoWait)
             .unwrap()
     };
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+    // What the client has heard can be of the link before. Without audio an export waits, in a young core not for long.
+    let says = |core: &Running, state| until(|| core.engine_status().state == state);
+    says(&core, EngineState::Running);
     let (first, second) = (begin(&core, &mut client), begin(&core, &mut client));
     runs(&core, &second);
     say(ended(own));
@@ -776,11 +780,11 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
     is_lost(client.terminal(&second));
 
     // Without a link the word of the guardian is enough, if it is about the process that had the exports.
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+    says(&core, EngineState::Running);
     let task = begin(&core, &mut client);
     let run: ExportRun = decode(runs(&core, &task)[0]["run"].take());
     core.audio.stop();
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Restarting {}
+    says(&core, EngineState::Restarting);
     // The stand-in tidies up, and a process that dies does not.
     fs::write(&run.temp_path, "a part").unwrap();
     say(ended(own + 1));

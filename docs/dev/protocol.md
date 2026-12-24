@@ -614,8 +614,9 @@ with keep-alive and release timing still candidates. Offline exports use the
 same renderer, write a temporary sibling file, and rename only after success.
 Formats, bit depth, range and metronome inclusion are explicit. Progress is in
 rendered frames; injected timing delays must not change output bits. Audio death
-ends exports as failed or lost (ADR-0033), silences held audition and restarts
-stopped at the last published position with a new epoch. Core tells the windows, with
+ends exports as failed or lost (ADR-0033) and silences held audition. The next audio
+process has a new epoch, and core brings its transport to the last position that audio told,
+paused, or stopped if it was stopped. Core tells the windows, with
 `engine.status` and `transport.stateChanged` ([core.md](core.md), "While audio is away").
 Import decodes once to RF64/W64 intermediate storage using atomic writes.
 
@@ -895,12 +896,12 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
 - Audio loss: core says that audio is restarting and shows the transport at rest,
   fails what it had sent to audio with `IPC_PEER_GONE`, lets later requests wait
-  for up to 5 s, and reconnects (docs/dev/core.md, "While audio is away"). An export whose
+  for up to 5 s, reconnects, and sets the position of a new audio process, but not its loop
+  (docs/dev/core.md, "While audio is away"). An export whose
   end audio did not tell ends as failed or lost once the guardian says that the process ended
   (docs/dev/core.md, "Exports"). The guardian starts
   audio again only if its plan entry says `restart: onFailure`, which the plans
-  of the application do not; nothing restores the transport position, and such a
-  task carries no worker diagnostic.
+  of the application do not, and such a task carries no worker diagnostic.
   After a `proc.ended` of audio with an `error`, which under the plans of the
   application comes with every end of audio but a clean exit, and after a clean exit, core
   lets go of a link to audio that it still has and looks for none any more, reports the engine

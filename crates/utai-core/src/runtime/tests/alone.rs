@@ -74,6 +74,61 @@ fn notification<M: Method>(params: &M::Params) -> ConnectionEvent {
     })
 }
 
+/// A core that has just started.
+fn begun(
+    guardian: Arc<Connection>,
+    journal: mpsc::Sender<Job>,
+    settings: Settings,
+    records: Records,
+    listener_closer: PipeCloser,
+    log: Arc<Logger>,
+) -> Core {
+    Core {
+        diag: false,
+        guardian,
+        audio: None,
+        audio_pid: None,
+        audio_ended: false,
+        described: false,
+        audio_epoch: None,
+        away_since: Duration::ZERO,
+        audio_document: Some(0),
+        audio_revision: None,
+        cleared_at: 0,
+        audio_plays: false,
+        sessions: BTreeMap::new(),
+        count: Arc::default(),
+        document: State::Opening(Default::default()),
+        document_number: 0,
+        journal,
+        ending: None,
+        settings,
+        jobs: TaskTable::default(),
+        exports: BTreeMap::new(),
+        records,
+        line: Line::default(),
+        pending: BTreeMap::new(),
+        forwarded: 0,
+        logs: mpsc::sync_channel(1).0,
+        log_requests: BTreeSet::new(),
+        transport_seq: 0,
+        engine: EngineStatus {
+            state: EngineState::Down,
+            epoch: None,
+            error: None,
+        },
+        audio_off: None,
+        last_transport: None,
+        last_frame: 0,
+        stops: None,
+        started: Instant::now(),
+        accept_control: Arc::default(),
+        audio_control: Arc::default(),
+        listener_closer,
+        log,
+    }
+}
+
 /// What audio gets from core, in the words of [`Running::asked_of_audio`], with the id of the request.
 pub(super) type Asked = (Id, String);
 
@@ -86,6 +141,8 @@ pub(super) struct Alone {
     guardian: Wire,
     /// The requests of the window, by their ids.
     ops: Vec<TransportOp>,
+    /// How many ids of requests its connection knows.
+    ids: usize,
     run: RunId,
     _inputs: mpsc::Receiver<Input>,
     _jobs: mpsc::Receiver<Job>,
@@ -104,48 +161,14 @@ impl Alone {
         let listener = PipeListener::new(PipeName::new(&run, PipeSuffix::Core), "core", None);
         let wire = |role| Wire::new(&run, role);
         let (guardian, audio, window) = (wire("guardian"), wire("audio"), wire("shell"));
-        let core = Core {
-            diag: false,
-            guardian: guardian.core.clone(),
-            audio: None,
-            audio_pid: None,
-            audio_ended: false,
-            described: false,
-            away_since: Duration::ZERO,
-            audio_document: Some(0),
-            audio_revision: None,
-            audio_plays: false,
-            sessions: BTreeMap::new(),
-            count: Arc::default(),
-            document: State::Opening(Default::default()),
-            document_number: 0,
+        let core = begun(
+            guardian.core.clone(),
             journal,
-            ending: None,
-            settings: Settings::new(root.0.clone(), log.clone()),
-            jobs: TaskTable::default(),
-            exports: BTreeMap::new(),
-            records: Records::start(files, send).unwrap(),
-            line: Line::default(),
-            pending: BTreeMap::new(),
-            forwarded: 0,
-            logs: mpsc::sync_channel(1).0,
-            log_requests: BTreeSet::new(),
-            transport_seq: 0,
-            engine: EngineStatus {
-                state: EngineState::Down,
-                epoch: None,
-                error: None,
-            },
-            audio_off: None,
-            last_transport: None,
-            last_frame: 0,
-            stops: None,
-            started: Instant::now(),
-            accept_control: Arc::default(),
-            audio_control: Arc::default(),
-            listener_closer: listener.unwrap().closer(),
+            Settings::new(root.0.clone(), log.clone()),
+            Records::start(files, send).unwrap(),
+            listener.unwrap().closer(),
             log,
-        };
+        );
         let mut alone = Self {
             core,
             time: Duration::ZERO,
@@ -153,16 +176,36 @@ impl Alone {
             window,
             guardian,
             ops: vec![],
+            ids: 0,
             run,
             _inputs: inputs,
             _jobs: jobs,
             _root: root,
         };
-        let document = Arc::new(made_by(commands));
-        alone.core.opened(Ok(document), None, false);
-        let opened = alone.opens_a_window();
-        assert_eq!(opened[0], "down");
+        alone.begins(Arc::new(made_by(commands)));
+        assert_eq!(alone.told()[0], "down");
         alone
+    }
+    /// Another core with this document takes the place of this one, with the same links and files.
+    pub fn again(self, document: Arc<Document>) -> Self {
+        let Core {
+            guardian,
+            journal,
+            settings,
+            records,
+            listener_closer,
+            log,
+            ..
+        } = self.core;
+        let core = begun(guardian, journal, settings, records, listener_closer, log);
+        let time = Duration::ZERO;
+        let mut alone = Self { core, time, ..self };
+        alone.begins(document);
+        alone
+    }
+    fn begins(&mut self, document: Arc<Document>) {
+        self.core.opened(Ok(document), None, false);
+        self.begins_a_session();
     }
     /// The clock of core stands between two events.
     fn event(&mut self, source: Source, event: ConnectionEvent) {
@@ -185,7 +228,12 @@ impl Alone {
         }
         if self.window.core.is_closed() {
             self.window = Wire::new(&self.run, "shell");
+            self.ids = self.ops.len();
         }
+        self.begins_a_session();
+        self.told()
+    }
+    fn begins_a_session(&mut self) {
         let hello = Hello {
             role: Role("shell".into()),
             ..platform::hello("shell").unwrap()
@@ -209,30 +257,69 @@ impl Alone {
             peer_process_id: None,
         };
         self.event(Source::Session(WINDOW), ConnectionEvent::Ready(ready));
-        self.told()
     }
     pub fn window_ends(&mut self) {
         let reason = ConnectionEvent::Ended(EndReason::LocalClose);
         self.event(Source::Session(WINDOW), reason);
     }
+    /// The journal gives this document after an opening, in the place of the one before if it is `new`.
+    pub fn opens(&mut self, document: Arc<Document>, new: bool) {
+        self.core.document = State::Opening(Default::default());
+        self.core.opened(Ok(document), None, new);
+    }
+    /// A command that nobody waits for is on the disk.
+    pub fn records(&mut self, command: DocCommand) {
+        let State::Open(open) = &mut self.core.document else {
+            panic!("no document");
+        };
+        let asker = Asker {
+            session: 0,
+            id: Id::Number(0),
+        };
+        let request = DocApply {
+            client_seq: 0,
+            command,
+        };
+        let job = open.apply(asker, request, &mut platform::uuid).unwrap();
+        assert!(job.is_some());
+        self.core.recorded(None);
+    }
     /// The window asks for this. What it hears then names the op.
     pub fn asks(&mut self, op: TransportOp) {
+        let frame = (op == TransportOp::Seek).then_some(5);
+        self.asks_with(op, frame, None);
+    }
+    pub fn asks_with(&mut self, op: TransportOp, frame: Option<i64>, stops: Option<u32>) {
         let command = TransportCommand {
             seq: 0,
-            frame: (op == TransportOp::Seek).then_some(5),
+            frame,
             op: op.clone(),
             r#loop: None,
-            stops: None,
+            stops,
         };
-        let id = Id::Number(self.ops.len() as i64);
+        if self.ops.len() == self.ids {
+            // The connection of core answers only what came through it. The way takes time, so many go it at once.
+            let ids = self.ids..self.ids + 64;
+            for id in ids.clone() {
+                let id = Id::Number(id as i64);
+                let sender = self.window.peer.sender();
+                sender
+                    .send_request::<TransportCommandMethod>(id, &command, SendWait::NoWait)
+                    .unwrap();
+            }
+            for _ in ids {
+                let until = Some(Instant::now() + DEADLINE);
+                self.window.core.next_event(until).unwrap();
+            }
+            self.ids += 64;
+        }
+        let request = Envelope::Request {
+            id: Id::Number(self.ops.len() as i64),
+            method: TRANSPORT_COMMAND.into(),
+            params: json!(command),
+        };
         self.ops.push(op);
-        // The connection of core answers only what came through it.
-        let sender = self.window.peer.sender();
-        let sent = sender.send_request::<TransportCommandMethod>(id, &command, SendWait::NoWait);
-        sent.unwrap();
-        let until = Some(Instant::now() + DEADLINE);
-        let request = self.window.core.next_event(until).unwrap();
-        self.event(Source::Session(WINDOW), request);
+        self.event(Source::Session(WINDOW), event(request));
     }
     /// What the window has heard since the last call, without news of the document.
     pub fn told(&mut self) -> Vec<String> {
@@ -284,7 +371,11 @@ impl Alone {
             let word = match method.as_str() {
                 ENGINE_DESCRIBE => "describe".to_owned(),
                 ENGINE_LOAD_PROJECT => format!("load {}", params["revision"]),
-                TRANSPORT_COMMAND => format!("{:?}", decode::<TransportCommand>(params).op),
+                TRANSPORT_COMMAND => {
+                    let command: TransportCommand = decode(params);
+                    let frame = command.frame.map(|frame| format!(" {frame}"));
+                    format!("{:?}{}", command.op, frame.unwrap_or_default())
+                }
                 other => panic!("{other}"),
             };
             (id, word)
@@ -327,6 +418,25 @@ impl Alone {
     }
     pub fn audio_says<M: Method>(&mut self, params: &M::Params) {
         self.event(Source::Audio, notification::<M>(params));
+    }
+    /// These are for a test that reads the messages itself.
+    pub fn hears_audio(&mut self, message: Envelope) {
+        self.event(Source::Audio, event(message));
+    }
+    pub fn asks_audio(&mut self) -> Vec<Envelope> {
+        self.audio.sent()
+    }
+    /// What the window has got since the last call, each with its number.
+    pub fn window_hears(&mut self) -> impl Iterator<Item = (u64, Envelope)> {
+        let first = self.window.seen;
+        (first..).zip(self.window.sent())
+    }
+    /// The number that the next message to the window gets.
+    pub fn next_to_window(&self) -> u64 {
+        self.window.core.counters().queued_frames
+    }
+    pub fn has_let_audio_go(&self) -> bool {
+        self.audio.core.is_closed()
     }
     pub fn link_ends(&mut self) {
         let reason = EndReason::PeerClosed(gone());

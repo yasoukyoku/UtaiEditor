@@ -7,13 +7,13 @@ use super::{
 use TransportOp::{Pause, Play, Seek, Stop};
 use TransportState::{Held, Paused, Playing, Stopped};
 
-const SECOND: Duration = Duration::from_secs(1);
-const NOTHING: [&str; 0] = [];
-const RESTARTING: &str = "restarting AUDIO_RESTARTING";
+pub(super) const SECOND: Duration = Duration::from_secs(1);
+pub(super) const NOTHING: [&str; 0] = [];
+pub(super) const RESTARTING: &str = "restarting AUDIO_RESTARTING";
 const DOWN: &str = "down IPC_PEER_GONE";
 
 /// A core whose audio plays there, 900 frames after it said so last.
-fn playing_at(frame: i64) -> Alone {
+pub(super) fn playing_at(frame: i64) -> Alone {
     let mut core = Alone::new(&[set_format()]);
     core.links(Playing, frame - 900, 1);
     core.audio_says::<TransportPositionMethod>(&TransportPosition { epoch: 1, frame });
@@ -208,8 +208,8 @@ fn after_thirty_seconds_core_says_that_audio_is_gone_and_later_that_it_runs_all_
     assert_eq!(core.told(), [DOWN]);
     core.pass(60 * SECOND);
     assert_eq!(core.told(), NOTHING);
-    core.links(Stopped, 0, 2);
-    assert_eq!(core.told(), ["running", "stopped at 0"]);
+    core.links(Playing, 2000, 1);
+    assert_eq!(core.told(), ["running", "playing at 2000"]);
 
     // It counts from the last start, and a link that says nothing is none.
     core.link_ends();
@@ -248,7 +248,7 @@ fn a_request_waits_five_seconds_for_audio_and_goes_when_audio_is_back() {
     assert_eq!(core.told(), ["Play: AUDIO_RESTARTING"]);
     core.asks(Play);
     core.links(Paused, 1400, 1);
-    assert_eq!(core.asked_for(), ["Seek", "Play", "load 1"]);
+    assert_eq!(core.asked_for(), ["Seek 5", "Play", "load 1"]);
     core.pass(5 * SECOND);
     assert_eq!(core.told(), ["running", "paused at 1400"]);
 
@@ -302,7 +302,7 @@ fn a_stop_that_has_its_answer_goes_to_audio_until_audio_has_taken_it() {
     core.asks(Pause);
     core.asks(Seek);
     core.links(Playing, 2000, 1);
-    assert_eq!(core.asked_for(), ["Stop", "Pause", "Seek", "load 1"]);
+    assert_eq!(core.asked_for(), ["Stop", "Pause", "Seek 5", "load 1"]);
     // The link ends before audio has answered. Nobody can know what it got.
     core.link_ends();
     core.told();

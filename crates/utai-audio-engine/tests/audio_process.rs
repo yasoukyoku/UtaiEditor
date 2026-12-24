@@ -642,6 +642,36 @@ fn audio_tells_where_it_plays_until_it_pauses() {
     c.assert_no_notice("transport.position");
     f.shutdown();
 }
+#[test]
+fn a_place_from_before_the_first_project_is_kept_until_a_play_goes_on_from_there() {
+    // The output runs at 48000 Hz before, so the other rate opens it again.
+    for rate in [48000, 44100] {
+        let f = Fixture::new(false, "null", false);
+        let mut c = f.client();
+        for command in [
+            command(1, TransportOp::Seek, Some(1400), None),
+            command(2, TransportOp::Pause, None, None),
+        ] {
+            let answer = c.call::<TransportCommandMethod>(&command).unwrap();
+            assert!(answer.accepted);
+        }
+        let format = utai_audio_wav::SampleFormat::Int16;
+        let (path, _) = f.source("place.wav", format, 2, rate, 4096);
+        let mut p = project(&path, 4096);
+        p.sample_rate_hz = rate;
+        c.call::<EngineLoadProjectMethod>(&p).unwrap();
+        let place = transport(&mut c);
+        assert_eq!((place.state, place.frame), (TransportState::Paused, 1400));
+        c.call::<TransportCommandMethod>(&command(3, TransportOp::Play, None, None))
+            .unwrap();
+        c.call::<TransportCommandMethod>(&command(4, TransportOp::Stop, None, None))
+            .unwrap();
+        // Stop goes back to where the Play began.
+        let place = transport(&mut c);
+        assert_eq!((place.state, place.frame), (TransportState::Stopped, 1400));
+        f.shutdown();
+    }
+}
 /// A Play of a user who knows of so many Stops.
 fn play(client: &mut Client, seq: u64, stops: u32) -> TransportResult {
     let play = TransportCommand {

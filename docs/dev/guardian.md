@@ -948,7 +948,7 @@ the first file and the last three, and the retention of 30 days and 256 MiB are 
 | Eight uppercase exit hex digits, listed names, `unknown` fallback | Shell log interoperability and the exit-decoding decision. |
 | Clean, silent, native and error classification from the code, `hang` from the end by the guardian; no `pythonError` yet | Crash drills and the first Python worker. |
 | `proc.notRestarted` only under `onFailure`, `clean` at info; a restart has no `proc.readyTimeout` | What core and the pages need of these lines. |
-| Core hears the last word about each instance at its readiness; no `error` after a clean exit, and one after every other end or failed start after which the instance stays off; no `pid` if no start of it succeeded | What core and the pages need of these messages (ADR-0013, the open question on how the UI learns that audio is restarting). |
+| Core hears the last word about each instance at its readiness; no `error` after a clean exit, and one after every other end or failed start after which the instance stays off; no `pid` if no start of it succeeded | What core and the pages need of these messages (ADR-0013 item 25b). |
 | Test-only mode set and names | Supervision test requirements; later contract review if needed. |
 | Strict JSON plan, instance constraints, defaults | Packaged launch-plan decision and filename portability tests. |
 | Spawned/InJob/Running/Ready/Ended lifecycle, readiness at the handshake and for a shell at `shell.ready` | Restart measurements of the shell; later. |

@@ -16,7 +16,9 @@ use utai_stand_in_audio::{Handle, Options, Received};
 mod alone;
 mod audio;
 mod away;
+mod back;
 mod export_records;
+mod orders;
 #[path = "../../tests/support/peers.rs"]
 mod peers;
 use peers::{Client, Guardian, is_done, send_shutdown};
