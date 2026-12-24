@@ -69,16 +69,34 @@ fn screen(arguments: &[OsString]) -> (u32, Vec<Value>) {
     (code, lines)
 }
 
-/// The app root of the last three is not there. It is not looked at either: the machine is asked first.
+const PICTURE: [&str; 7] = [
+    "picture",
+    "--app-root",
+    "absent",
+    "--card",
+    "10DE:0000",
+    "--rounds",
+    "2",
+];
+
+/// The app root of all but the first two is not there. It is not looked at either: the machine is asked first.
 #[test]
-fn no_command_with_keys_runs_on_a_machine_that_is_not_the_named_one() {
+fn no_command_for_a_test_machine_runs_on_one_that_is_not_the_named_one() {
     let name = no_machine();
     let compose = |language| vec!["compose", "--machine", &name, "--language", language];
     let ime = ["ime", "--app-root", "absent", "--shell", "tauri"];
     let ime = |language| [&ime[..], &compose(language)[1..]].concat();
     let mut alt = vec!["alt", "--app-root", "absent", "--shell", "tauri"];
     alt.extend(["--machine", &name]);
-    for arguments in [compose("ja"), compose("zh"), ime("ja"), ime("zh"), alt] {
+    let picture = [&PICTURE[..], &["--rehearsal", "--machine", &name]].concat();
+    for arguments in [
+        compose("ja"),
+        compose("zh"),
+        ime("ja"),
+        ime("zh"),
+        alt,
+        picture,
+    ] {
         let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
         let (code, lines) = screen(&arguments);
         assert_eq!(code, 3);
@@ -98,6 +116,19 @@ fn no_command_with_keys_runs_on_a_machine_that_is_not_the_named_one() {
     }
 }
 
+/// No test gives a good day, because the run could begin then. The desktop here is a hidden one all the same.
+#[test]
+fn no_picture_is_taken_without_the_leave_of_the_user() {
+    for day in ["2020-02-29", "9999-12-31", "today"] {
+        let arguments = [&PICTURE[..], &["--i-was-told-to", day]].concat();
+        let arguments: Vec<_> = arguments.iter().map(OsString::from).collect();
+        let (code, lines) = screen(&arguments);
+        assert_eq!((code, lines.len()), (3, 1), "{lines:?}");
+        let reason = lines[0]["reason"].as_str().unwrap();
+        assert!(reason.starts_with("--i-was-told-to: "), "{reason}");
+    }
+}
+
 #[test]
 fn wrong_arguments_are_refused() {
     let name = no_machine();
@@ -112,6 +143,7 @@ fn wrong_arguments_are_refused() {
         &["facts", "--machine", &name],
         &["ime", "--machine", &name, "--language", "ja"],
         &["alt", "--machine", &name, "--app-root", "absent"],
+        &PICTURE,
     ]
     .iter()
     .map(|row| row.iter().map(OsString::from).collect())
@@ -171,11 +203,11 @@ fn script() -> String {
 }
 
 /// Everything that the script wants, but with another program under the name of `shell-screen`. That one can send no key,
-/// so the script may run without its question about the machine.
+/// so the script may run without its question about the machine, and without other lines that a test does not want.
 ///
 /// `slice-e2e` refuses every command of `shell-screen` with 3. The command interpreter of Windows runs the given line
 /// where the script names the machine, and otherwise it finds nothing to do and ends with 0.
-fn rounds_folder(name: &str, line: Option<&str>) -> PathBuf {
+fn rounds_folder(name: &str, line: Option<&str>, wants: impl Fn(&str) -> bool) -> PathBuf {
     let (program, machine) = match line {
         None => (env!("CARGO_BIN_EXE_slice-e2e").into(), "made up".into()),
         Some(line) => (
@@ -188,6 +220,7 @@ fn rounds_folder(name: &str, line: Option<&str>) -> PathBuf {
         .map(str::to_string)
         .partition(|line| line.starts_with("Assert-Value "));
     assert_eq!(question.len(), 2);
+    let rest: Vec<_> = rest.into_iter().filter(|line| wants(line)).collect();
     let folder = script_folder(name, &rest.join("\r\n"));
     fs::copy(program, folder.join("shell-screen.exe")).unwrap();
     fs::write(folder.join("machine.txt"), machine).unwrap();
@@ -205,10 +238,41 @@ fn rounds_folder(name: &str, line: Option<&str>) -> PathBuf {
     folder
 }
 
+/// Here a run that must be refused, or that must not judge, is the only one.
+#[test]
+fn a_run_of_the_script_is_good_only_with_the_code_that_it_must_have() {
+    for (index, (line, only, expected)) in [
+        (None, "picture-refused", 0),
+        (Some(""), "picture-refused", 1),
+        (Some(""), "facts", 0),
+        (None, "picture-rehearsal", 3),
+        // A rehearsal has its code also if its controls failed.
+        (Some("exit 4"), "picture-rehearsal", 4),
+        (
+            Some("echo it ended with Pass& exit 4"),
+            "picture-rehearsal",
+            0,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let runs = |line: &str| line.contains("Invoke-Screen") && !line.starts_with("function");
+        let folder = rounds_folder(&format!("code-{index}"), line, |line| {
+            !runs(line) || line.contains(&format!("'{only}'"))
+        });
+        let (code, text) = run_script(&folder);
+        assert_eq!(code, expected, "{only}: {text}");
+        let ended = text.lines().filter(|line| line.contains(" ended with "));
+        assert_eq!(ended.count(), 1, "{text}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
 /// No run does anything here, so the output shows what the script starts, with which page, and what it keeps.
 #[test]
 fn the_script_gives_each_round_its_page_and_keeps_the_results() {
-    let folder = rounds_folder("rounds", None);
+    let folder = rounds_folder("rounds", None, |_| true);
     let (code, text) = run_script(&folder);
     let steps: Vec<_> = text
         .lines()
@@ -224,6 +288,8 @@ fn the_script_gives_each_round_its_page_and_keeps_the_results() {
             expected.push(ended("alt-electron"));
         }
     }
+    expected.push("electron has the page gates".into());
+    expected.extend(["picture-refused", "picture-rehearsal"].map(ended));
     assert_eq!(
         (code, steps),
         (3, expected.iter().map(String::as_str).collect())
@@ -240,7 +306,7 @@ fn the_script_gives_each_round_its_page_and_keeps_the_results() {
     assert_eq!(result.as_deref(), Some("result"));
     assert_eq!(kept("out/electron/media.1/source.wav"), None);
     let page = kept("electron/app/1.2.3/ui/index.html");
-    assert_eq!(page.as_deref(), Some("lyric"));
+    assert_eq!(page.as_deref(), Some("gates"));
     assert!(!folder.join("electron/app/1.2.3/ui/old").exists());
     fs::remove_dir_all(folder).unwrap();
 }
@@ -250,7 +316,7 @@ fn the_script_gives_each_round_its_page_and_keeps_the_results() {
 fn a_script_that_stops_keeps_its_results_and_its_findings() {
     for (found, expected) in [(0, 3), (1, 1)] {
         let line = format!("exit {found}");
-        let folder = rounds_folder(&format!("stops-{found}"), Some(&line));
+        let folder = rounds_folder(&format!("stops-{found}"), Some(&line), |_| true);
         fs::create_dir(folder.join("tauri")).unwrap();
         let (code, text) = run_script(&folder);
         assert_eq!(code, expected, "{text}");

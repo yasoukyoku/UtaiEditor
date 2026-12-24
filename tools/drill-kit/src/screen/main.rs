@@ -2,13 +2,17 @@
 //! `shell-screen`: the checks that need the shown desktop of a test machine, such as keys for an input method. It is a
 //! program of its own, so that `slice-e2e` can never send a key (docs/dev/drill-kit.md).
 mod alt;
+mod capture;
 mod compose;
+mod display;
 mod facts;
+mod frames;
 mod guard;
 mod ime;
 mod keys;
 mod methods;
 mod page;
+mod picture;
 mod sounds;
 mod typing;
 mod window;
@@ -16,9 +20,12 @@ mod window;
 use methods::Language;
 use serde_json::{Value, json};
 use std::{ffi::OsString, fmt, panic};
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::{
+    Foundation::GetLastError,
+    UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+};
 
-const USAGE: &str = "arguments: facts [--pid PID], compose --machine NAME --language ja|zh, ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control] or alt --machine NAME --app-root ROOT --shell tauri|electron is required";
+const USAGE: &str = "arguments: facts [--pid PID], compose --machine NAME --language ja|zh, ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control], alt --machine NAME --app-root ROOT --shell tauri|electron or picture --app-root ROOT --card VENDOR:DEVICE --rounds NUMBER (--i-was-told-to YYYY-MM-DD|--rehearsal --machine NAME) is required";
 
 /// A call of Windows that failed, with its Win32 error or its HRESULT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,11 +110,17 @@ fn run(arguments: &[OsString], print: &mut dyn FnMut(Value)) -> End {
             Some(order) => alt::run(order, print),
             None => (Verdict::CouldNotBegin, USAGE.into()),
         },
+        ["picture", ref rest @ ..] => match picture::Order::parse(rest) {
+            Some(order) => picture::run(order, print),
+            None => (Verdict::CouldNotBegin, USAGE.into()),
+        },
         _ => (Verdict::CouldNotBegin, USAGE.into()),
     }
 }
 
 fn main() {
+    // SAFETY: Set before the first window of the program, and before it asks for the place of another one.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     // A panic unwinds, so a key that is down comes up before the program ends.
     let (verdict, mut reason) =

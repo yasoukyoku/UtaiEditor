@@ -22,6 +22,8 @@ pub mod held;
 #[cfg(windows)]
 pub mod launch;
 #[cfg(windows)]
+pub mod leave;
+#[cfg(windows)]
 pub mod matrix;
 pub mod page_links;
 pub mod processes;

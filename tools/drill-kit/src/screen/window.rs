@@ -11,7 +11,6 @@ use windows_sys::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             Input::{
                 Ime::{ImmGetContext, ImmGetConversionStatus, ImmGetOpenStatus, ImmReleaseContext},
                 KeyboardAndMouse::{
@@ -168,8 +167,6 @@ pub struct Field {
 impl Field {
     /// Shows the window above all others. The calling thread owns it and has to call `pump`.
     pub fn show(_permit: &Permit) -> Result<Self, Failure> {
-        // SAFETY: Set before the first window of the program. A failure leaves only the size of the window different.
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_procedure),
             // SAFETY: The handle of the program itself.

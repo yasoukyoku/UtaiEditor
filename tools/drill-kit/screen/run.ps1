@@ -35,8 +35,9 @@ $null = New-Item -ItemType Directory -Force -Path $out
 # Twenty good attempts of `compose` take less than a minute. A run that takes longer than its limit hangs in a call of
 # Windows, or hardly any of its keys gets an answer. It must not cost the runs after it. But the application of a run that
 # is ended here stays, and with it no other run with its app root begins. So the limit of such a run is longer than the
-# one after which the program ends the application by itself.
-function Invoke-Screen([string]$Name, [string[]]$Arguments, [int]$Minutes = 5) {
+# one after which the program ends the application by itself. Some runs must end with another code than 0, and a rehearsal,
+# which always ends with the same one, must also say that it was good.
+function Invoke-Screen([string]$Name, [string[]]$Arguments, [int]$Minutes = 5, [int]$Wanted = 0, [string]$Says = '') {
     # The program stays in the hidden console of this script, because a new console would come to the front.
     $start = New-Object Diagnostics.ProcessStartInfo $program, ($Arguments -join ' ')
     $start.UseShellExecute = $false
@@ -49,6 +50,7 @@ function Invoke-Screen([string]$Name, [string[]]$Arguments, [int]$Minutes = 5) {
     if ($process.WaitForExit($Minutes * 60000)) {
         $code = $process.ExitCode
         $end = "ended with $code"
+        if ($code -eq $Wanted -and $output.Result.Contains($Says)) { $code = 0 } elseif ($code -eq 0) { $code = 1 }
     } else {
         $process.Kill()
         $process.WaitForExit()
@@ -79,14 +81,27 @@ foreach ($language in 'ja', 'zh') {
 # A few attempts in each shell come first, so that a shell that gets no keys shows early. An app root holds one page.
 $shells = @('electron', 'tauri' | Where-Object { Test-Path -LiteralPath (Join-Path $PSScriptRoot $_) })
 Write-Output "app roots here: $($shells.Count) $shells"
-foreach ($round in 'trial', 'control', 'full') {
-    $page = if ($round -eq 'control') { 'gates' } else { 'lyric' }
+foreach ($round in 'trial', 'control', 'full', 'picture') {
+    $page = if ($round -in 'control', 'picture') { 'gates' } else { 'lyric' }
     foreach ($shell in $shells) {
+        # The pictures are a question to shell B only.
+        if ($round -eq 'picture' -and $shell -ne 'electron') { continue }
         $root = Join-Path $PSScriptRoot $shell
         $ui = Join-Path (Get-Item -Path (Join-Path $root 'app\*')).FullName 'ui'
         Remove-Item -LiteralPath $ui -Recurse -Force
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "pages\$page") -Destination $ui -Recurse
         Write-Output "$shell has the page $page"
+        if ($round -eq 'picture') {
+            # No test machine has a card of this number or a screen of its own, so a run that judges must be refused, and
+            # a rehearsal, which never judges, says so too and goes on. The program ends the application of two rounds after
+            # four and a half minutes.
+            $picture = 'picture', '--app-root', "`"$root`"", '--card', '10DE:0000', '--rounds', '2'
+            $today = [DateTime]::Now.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            Invoke-Screen 'picture-refused' ($picture + '--i-was-told-to', $today) -Wanted 3
+            $rehearsal = $picture + '--rehearsal', '--machine', "`"$machine`""
+            Invoke-Screen 'picture-rehearsal' $rehearsal 8 -Wanted 4 -Says 'it ended with Pass'
+            continue
+        }
         $application = '--machine', "`"$machine`"", '--app-root', "`"$root`"", '--shell', $shell
         foreach ($language in 'ja', 'zh') {
             $arguments = @('ime') + $application + '--language', $language

@@ -19,6 +19,7 @@ use std::{
 use utai_drill_kit::{
     app_case::{self, Case, Running},
     application::{Outcome, Page as _},
+    leave::Leave,
     shell_layout::{self, Layout, ShellKind},
 };
 use utai_harness::logs::Line;
@@ -54,10 +55,7 @@ pub fn prepare(
 ) -> Result<(Permit, Layout), End> {
     let refused = |reason: String| (Verdict::CouldNotBegin, reason);
     let permit = guard::permit(machine).map_err(|refusal| refused(refusal.reason()))?;
-    let version = env!("CARGO_PKG_VERSION");
-    let layout = shell_layout::read(root, version, shell).map_err(refused)?;
-    let index = root.join("app").join(version).join("ui/index.html");
-    right_page(fs::read_to_string(index).ok().as_deref(), page).map_err(refused)?;
+    let layout = layout(root, shell, page).map_err(refused)?;
     let facts = facts::judge(&facts::see(None), languages);
     for fact in &facts {
         print(fact.line());
@@ -66,6 +64,15 @@ pub fn prepare(
         Some(end) => Err(end),
         None => Ok((permit, layout)),
     }
+}
+
+/// What the app root holds, if it is this shell with this page.
+pub fn layout(root: &Path, shell: ShellKind, page: Build) -> Result<Layout, String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let layout = shell_layout::read(root, version, shell)?;
+    let index = root.join("app").join(version).join("ui/index.html");
+    right_page(fs::read_to_string(index).ok().as_deref(), page)?;
+    Ok(layout)
 }
 
 /// With the page of another command a control would pass for the product, or the other way round.
@@ -78,9 +85,14 @@ fn right_page(index: Option<&str>, wanted: Build) -> Result<(), String> {
     Err(format!("app root: this run needs the build of {source}"))
 }
 
+/// The right to show the application: this is the named test machine, or its user knows of the run.
+pub trait MayShow {}
+impl MayShow for Permit {}
+impl MayShow for Leave {}
+
 /// Runs the case with the application on the desktop that the user sees.
 pub fn run_shown<C: Case>(
-    _permit: &Permit,
+    _right: &dyn MayShow,
     case: &mut C,
     root: &Path,
     layout: &Layout,

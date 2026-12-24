@@ -30,11 +30,11 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Copy, Debug)]
-struct Session {
-    own: u32,
-    console: u32,
-    state: i32,
-    flags: u32,
+pub struct Session {
+    pub own: u32,
+    pub console: u32,
+    pub state: i32,
+    pub flags: u32,
 }
 
 /// What was read, each part with the failure if it could not be.
@@ -61,7 +61,7 @@ impl Fact {
         line["good"] = good.into();
         Self { good, line }
     }
-    fn unknown(name: &str, failure: &Failure) -> Self {
+    pub fn unknown(name: &str, failure: &Failure) -> Self {
         Self::new(name, None, json!({"error": failure.to_string()}))
     }
     pub fn line(&self) -> Value {
@@ -87,32 +87,34 @@ pub fn verdict(facts: &[Fact]) -> End {
     }
 }
 
+/// Whether somebody works in the session, and whether it is locked.
+pub fn of_session(session: &Result<Session, Failure>) -> [Fact; 2] {
+    let session = match session {
+        Ok(session) => session,
+        Err(failure) => return ["session", "lock"].map(|name| Fact::unknown(name, failure)),
+    };
+    let active = session.state == WTSActive;
+    let locked = match session.flags {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    };
+    [
+        Fact::new(
+            "session",
+            Some(active),
+            json!({"own": session.own, "console": session.console, "active": active}),
+        ),
+        Fact::new(
+            "lock",
+            locked.map(|locked| !locked),
+            json!({"locked": locked}),
+        ),
+    ]
+}
+
 pub fn judge(seen: &Seen, languages: &[Language]) -> Vec<Fact> {
-    let mut facts = Vec::new();
-    match &seen.session {
-        Ok(session) => {
-            let active = session.state == WTSActive;
-            facts.push(Fact::new(
-                "session",
-                Some(active),
-                json!({"own": session.own, "console": session.console, "active": active}),
-            ));
-            let locked = match session.flags {
-                WTS_SESSIONSTATE_LOCK => Some(true),
-                WTS_SESSIONSTATE_UNLOCK => Some(false),
-                _ => None,
-            };
-            facts.push(Fact::new(
-                "lock",
-                locked.map(|locked| !locked),
-                json!({"locked": locked}),
-            ));
-        }
-        Err(failure) => {
-            facts.push(Fact::unknown("session", failure));
-            facts.push(Fact::unknown("lock", failure));
-        }
-    }
+    let mut facts = Vec::from(of_session(&seen.session));
     facts.push(match &seen.desktops {
         Ok([input, own]) => Fact::new(
             "desktop",
@@ -172,7 +174,7 @@ pub fn see(pid: Option<u32>) -> Seen {
     }
 }
 
-fn session() -> Result<Session, Failure> {
+pub fn session() -> Result<Session, Failure> {
     let mut own = 0;
     // SAFETY: The id of this process and a writable number.
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own) } == 0 {
