@@ -326,8 +326,16 @@ fn parts<'a>(words: &'a Words, fonts: &Fonts) -> impl Iterator<Item = (HFONT, &'
     all.into_iter().filter(|(_, part, _)| !part.is_empty())
 }
 
-/// The row of buttons decides the width, but it is not less than 420; the texts wrap in it.
-fn layout(view: &View, words: &Words, language: Language, fonts: &Fonts, dpi: u32) -> Layout {
+/// The row of buttons decides the width, but it is not less than 420; the texts wrap in it. `room` is the greatest width
+/// that the screen has for it. Where the row is wider, the buttons go on in a further one.
+fn layout(
+    view: &View,
+    words: &Words,
+    language: Language,
+    fonts: &Fonts,
+    dpi: u32,
+    room: i32,
+) -> Layout {
     let px = |length| pixels(length, dpi);
     let (margin, gap, icon) = (px(20), px(8), px(32));
     let widths: Vec<_> = view
@@ -344,8 +352,20 @@ fn layout(view: &View, words: &Words, language: Language, fonts: &Fonts, dpi: u3
             (button, (label + px(28)).max(px(88)))
         })
         .collect();
-    let row = widths.iter().map(|(_, width)| width + gap).sum::<i32>() - gap;
-    let inner = row.max(px(420));
+    let length =
+        |row: &[(Button, i32)]| row.iter().map(|(_, width)| width + gap).sum::<i32>() - gap;
+    let widest = widths.iter().map(|(_, width)| *width).max().unwrap_or(0);
+    let inner = length(&widths).max(px(420)).min(room - 2 * margin);
+    let inner = inner.max(widest);
+    let mut rows: Vec<Vec<(Button, i32)>> = vec![vec![]];
+    for (button, width) in widths {
+        let last = rows.last_mut().expect("there is always one");
+        if last.is_empty() || length(last) + gap + width <= inner {
+            last.push((button, width));
+        } else {
+            rows.push(vec![(button, width)]);
+        }
+    }
     let left = margin + icon + px(14);
     let width = margin + inner - left;
     let height = parts(words, fonts)
@@ -358,19 +378,20 @@ fn layout(view: &View, words: &Words, language: Language, fonts: &Fonts, dpi: u3
         width,
         height,
     };
-    let mut right = margin + inner - row;
     // Windows can make its texts larger without the rest.
     let button_height = px(28).max(measure(fonts.text, "X", None).cy + px(12));
-    let buttons: Vec<_> = widths
-        .into_iter()
-        .map(|(button, width)| {
-            let place = area(right, below + px(20), width, button_height);
-            right += width + gap;
-            (button, place)
-        })
-        .collect();
+    let mut buttons = vec![];
+    let mut top = below + px(20);
+    for row in rows {
+        let mut left = margin + inner - length(&row);
+        for (button, width) in row {
+            buttons.push((button, area(left, top, width, button_height)));
+            left += width + gap;
+        }
+        top += button_height + gap;
+    }
     let end = buttons
-        .first()
+        .last()
         .map_or(below, |(_, place)| place.top + place.height);
     Layout {
         size: SIZE {
@@ -789,6 +810,30 @@ impl Window {
     fn resize(&self, middle_of: Option<&MONITORINFO>) {
         self.set_fonts();
         let dpi = self.dpi.get();
+        let mut screen = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        let mut frame = RECT::default();
+        // SAFETY: The structures are live, and the window belongs to this thread.
+        let is_known = unsafe {
+            AdjustWindowRectExForDpi(&mut frame, STYLE, 0, 0, dpi);
+            match middle_of {
+                Some(middle_of) => {
+                    screen = *middle_of;
+                    true
+                }
+                None => {
+                    let monitor = MonitorFromWindow(self.frame, MONITOR_DEFAULTTONEAREST);
+                    GetMonitorInfoW(monitor, &mut screen) != 0
+                }
+            }
+        };
+        let work = screen.rcWork;
+        let room = match is_known && work.right > work.left {
+            true => work.right - work.left - (frame.right - frame.left),
+            false => i32::MAX,
+        };
         let layout = match self.shown.borrow().as_ref() {
             Some(shown) => layout(
                 &shown.view,
@@ -796,6 +841,7 @@ impl Window {
                 self.language,
                 &self.fonts.borrow(),
                 dpi,
+                room,
             ),
             None => return,
         };
