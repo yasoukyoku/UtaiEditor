@@ -8,6 +8,7 @@ mod journal;
 mod links;
 mod logs;
 pub mod platform;
+mod records;
 mod runtime;
 mod settings;
 mod takeover;

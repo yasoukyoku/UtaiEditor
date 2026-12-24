@@ -63,6 +63,8 @@ pub(crate) struct Answer {
     /// The file that was set aside in this run, by this core or by one before it, or the damaged one that could not be
     /// set aside yet. The document is then the one before the damage.
     pub set_aside: Option<DocSetAside>,
+    /// Whether this core has the lock, and with it all that lies in the folder.
+    pub locked: bool,
 }
 
 #[derive(Debug)]
@@ -306,6 +308,7 @@ impl<S: Store> Journal<S> {
         Answer {
             outcome,
             set_aside: self.told(),
+            locked: self.store.has_lock(),
         }
     }
     /// What the user has to know about the file.

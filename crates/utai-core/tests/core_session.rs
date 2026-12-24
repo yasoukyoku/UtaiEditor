@@ -748,6 +748,63 @@ fn export_cancel_is_cooperative_and_terminal_tasks_cannot_be_cancelled() {
 }
 
 #[test]
+fn a_core_that_is_killed_in_an_export_leaves_it_to_the_next_one_to_tell_how_it_ended() {
+    for audio_lives in [true, false] {
+        // The export takes four seconds, or longer than the test.
+        let mut test = Fixture::new(
+            false,
+            Some(Options {
+                export_steps: if audio_lives { 40 } else { 10_000 },
+                ..Default::default()
+            }),
+        );
+        let mut client = test.client("shell");
+        test.running(&mut client);
+        test.project(&mut client);
+        let request = test.export();
+        let task = client.call::<ExportStartMethod>(&request).unwrap().task_id;
+        let records = test.folder.0.join(r"data\recovery\exports");
+        let record = records.join(format!("{task}.json"));
+        assert!(record.exists());
+        test.core.kill().unwrap();
+        let partial = format!("{}.{}.utai-partial", request.output_path, &task[..8]);
+        if !audio_lives {
+            test.audio.take().unwrap().stop();
+            // The stand-in tidies up, and a process that is killed does not.
+            fs::write(&partial, "a part").unwrap();
+        }
+        test.restart();
+        if !audio_lives {
+            let audio = utai_stand_in_audio::start(test.run.clone(), Options::default());
+            test.audio = Some(audio.unwrap());
+        }
+        let mut client = test.client("shell");
+        let mut ended = None;
+        let has_ended = || {
+            let tasks = client.call::<TaskListMethod>(&Empty {}).unwrap().tasks;
+            ended = tasks.into_iter().find(|t| t.state != TaskState::Running);
+            ended.is_some()
+        };
+        wait_until(has_ended, 10);
+        let ended = ended.unwrap();
+        assert_eq!(ended.task_id, task);
+        let code = ended.error.map(|error| error.code);
+        let output = fs::exists(&request.output_path).unwrap();
+        if audio_lives {
+            assert_eq!((ended.state, code), (TaskState::Completed, None));
+            assert!(output);
+        } else {
+            let interrupted = Some("EXPORT_INTERRUPTED".to_owned());
+            assert_eq!((ended.state, code), (TaskState::Failed, interrupted));
+            assert!(!output);
+        }
+        assert!(!fs::exists(&partial).unwrap());
+        wait_until(|| fs::read_dir(&records).unwrap().count() == 0, 5);
+        test.shutdown();
+    }
+}
+
+#[test]
 fn export_refusal_failure_and_validation_use_the_assigned_codes() {
     let test = Fixture::new(
         false,

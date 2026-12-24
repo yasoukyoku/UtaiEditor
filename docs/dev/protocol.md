@@ -495,8 +495,10 @@ named delay steps instead of forbidden numeric arrays. Exhaustion reports
 Core owns long tasks with identity, progress, cancellation and a terminal state.
 Worker diagnostics include exit decoding, log tail and optional dump. Updates
 are limited to 10 Hz; UI changes at most once per second. Import remains a
-candidate task kind. Cooperative cancellation followed by deadline termination,
-and failed versus lost classification, need supervision measurements. Guardian
+candidate task kind. A task is failed when it ended without a result and the
+reason is known, and lost when core cannot tell how it ended (ADR-0003 item 5b).
+Cooperative cancellation followed by deadline termination needs supervision
+measurements. Guardian
 can start and kill workers using pid plus processStartTime, with explicit args,
 environment and nested-Job choice. Diagnostic kill takes an optional exit code
 and must verify identity and Job membership on the same held process handle. It
@@ -584,8 +586,9 @@ with keep-alive and release timing still candidates. Offline exports use the
 same renderer, write a temporary sibling file, and rename only after success.
 Formats, bit depth, range and metronome inclusion are explicit. Progress is in
 rendered frames; injected timing delays must not change output bits. Audio death
-fails exports, silences held audition and restarts stopped at the last published
-position with a new epoch; cleanup owner and notification path remain candidates.
+ends exports as failed or lost (ADR-0033), silences held audition and restarts
+stopped at the last published position with a new epoch; the notification path
+remains a candidate.
 Import decodes once to RF64/W64 intermediate storage using atomic writes.
 
 Device selection reports default or explicit endpoint, mix format and Bluetooth
@@ -860,10 +863,11 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
 - Audio loss: core reports the engine down, fails pending
   relayed requests with `IPC_PEER_GONE`, and reconnects. An export whose end audio did
-  not tell is lost once the guardian says that the process ended. The guardian starts
+  not tell ends as failed or lost once the guardian says that the process ended
+  (docs/dev/core.md, "Exports"). The guardian starts
   audio again only if its plan entry says `restart: onFailure`, which the plans
-  of the application do not; nothing restores the transport position, and a
-  lost task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
+  of the application do not; nothing restores the transport position, and such a
+  task carries no worker diagnostic. Core clears the lost audio's transport state; later sessions
   receive engine status alone until the next audio link is described.
   After a `proc.ended` of audio with an `error`, which under the plans of the
   application comes with every end of audio but a clean exit, core lets go of a

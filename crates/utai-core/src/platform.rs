@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::io;
+use std::{
+    fs::OpenOptions,
+    io,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::Path,
+};
 use utai_ipc::RunId;
 use utai_protocol::{constants::*, types::*};
 use windows_sys::Win32::{
     Foundation::FILETIME,
+    Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FileDispositionInfo, GetFileInformationByHandle,
+        SetFileInformationByHandle,
+    },
     System::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         Threading::{GetCurrentProcess, GetProcessTimes},
@@ -68,6 +78,38 @@ pub fn uuid() -> String {
         &hex[16..20],
         &hex[20..]
     )
+}
+/// Removes a file that nobody has open to write. A folder, a link and a file that has a second name are left alone. The
+/// handle that was looked at also removes it, and while it is open nobody can put another file under its name.
+pub(crate) fn remove_plain_file(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The file is open, and the output is live and has the type that the call writes.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Some files, such as those of a cloud drive, have a reparse point that leads to no other name.
+    if !file.metadata()?.is_file() || info.nNumberOfLinks != 1 {
+        return Err(io::Error::other("a folder, a link or a second name"));
+    }
+    let remove = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: The file is open with the right to delete it, and the input is live and has the size that the call gets.
+    let removed = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const remove).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if removed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 fn os_error(call: &str) -> ErrorObject {
     let number = io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;

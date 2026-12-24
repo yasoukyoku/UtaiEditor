@@ -341,6 +341,9 @@ impl Store for Disk {
         }
         self.0.claim(until)
     }
+    fn has_lock(&self) -> bool {
+        self.0.has_lock()
+    }
     fn open(&mut self, write: bool, until: Instant) -> Result<bool, Failure> {
         self.0.open(write, until)
     }

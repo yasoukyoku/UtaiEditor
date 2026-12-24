@@ -52,6 +52,8 @@ External precedents (2026-12):
 
 5a. A cancel is a request to the process that runs the task. Once that process has accepted it, the task can leave no result. If its end is not reported within 10 seconds after that, core ends the task as cancelled, or as failed if core cancelled it by itself. (settled on 2026-12-23)
 
+5b. A task is failed when it ended without a result and the reason is known; it always carries an error. It is lost when core can no longer tell how it ended, so the result can be there or not. (settled on 2026-12-24)
+
 6. The control channel does no compute and carries no bulk data. Requests on it carry commands and state. Compute runs in tasks, never in the handler that serves the channel.
 
 7. Bulk data (audio, features, tensors, render artefacts) moves only by reference: a path to a file or a reference to shared memory. It is never embedded in a message. Files passed by reference follow the atomic-write rules of ADR-0014.
@@ -109,7 +111,6 @@ Risks and how we watch them:
 - How `{code, params, englishDetail}` maps onto the JSON-RPC error object, whose numeric code field reserves -32768 to -32000.
 - Whether Python workers need a dedicated channel for control messages and heartbeats, as in Jupyter, or share the protocol pipe with a reader thread that is never blocked by compute.
 - What follows a cancel (item 5a) that a worker does not carry out. Research suggests a hard kill of the worker after a deadline. Research also suggests latest-wins coalescing of automatic re-renders.
-- The exact difference between the terminal states failed and lost.
 - Compatibility rules for message evolution: whether unknown fields and message types are allowed, as Jupyter recommends, and whether a version mismatch refuses the connection or disables features.
 - Named-pipe access control: per-run pipe names, the pipe's access list, and rejection of remote clients.
 - How the web renderer reaches the protocol, which depends on the shell chosen in ADR-0015. Renderer script cannot open a named pipe, so every UI command passes through the shell's main process. The prototype measures that hop, and it counts against the audition latency budget (ADR-0008). Also open: whether latency-critical ephemeral commands (transport, audition, scrub, preview, A/B) use a direct UI-to-audio pipe that core brokers, or always go through core. Research notes that a direct pipe is faster and keeps working while core restarts, and that going through core keeps one control point.

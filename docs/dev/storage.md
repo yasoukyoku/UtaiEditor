@@ -5,7 +5,8 @@ uses the standard library only, has no `unsafe` code and depends on no other cra
 `replace` and opens the user's audio with `retry`, as the guardian does with the file that names the current version;
 core, the guardian and shell A use `check_name`. Core keeps the
 settings with `read`, `Slot::write` and `Bad::set_aside` ([core.md](core.md), "Settings"), and the command journal with
-`claim` and `Held` ([core.md](core.md), "The command journal"). Core writes the mark of that
+`claim` and `Held` ([core.md](core.md), "The command journal"). The records of exports are read with `read` and written
+with `Slot::write` ([core.md](core.md), "Records of exports"). Core writes the mark of the
 journal beside this crate, in place and without a flush, because it only has to outlive the process (ADR-0014 item 12b),
 and removes it with `retry`.
 
@@ -34,7 +35,8 @@ A file that antivirus software has removed looks absent. Windows does not tell t
 `Slot::write` creates missing folders below the root, never the root itself, and then:
 
 1. opens `<name>.utai-partial` beside the file; same volume, so the rename never copies. The name is always the same: a
-   crash leaves at most this one file, and the next write overwrites it. A second writer gets error 32 and waits;
+   crash leaves at most this one file, and the next write overwrites it. A second writer gets error 32 and waits. If the
+   name is a second one of another file, the content of that file is lost;
 2. writes and flushes the content, so that it is on the disk before the name points to it;
 3. renames the partial file over the file, while its handle is still open, so that there is no moment in which it is
    closed and has not got its name. A program that shares writing can open it all the same (measured); the rename then
@@ -212,7 +214,10 @@ ADR-0014 says that all disk access goes through it. These places do not, on purp
   shell A. They lie below the app root, from which the programs themselves run, so its drive is there. Once the data root
   can be moved to another drive, they have to be made only below a root that is there, as `Slot::write` does.
 - **The content of an export** is a stream of any size, which the engine writes itself. Its temporary name is made by core
-  and removed by the engine. The recording of the output in a diagnostic build is such a stream too, without a rename.
+  and removed by the engine, or by core when no engine works on the export any more. Core removes that file, and the
+  record of an export, through a handle that shows first that it is a plain file with one name, with `retry` around it
+  ([core.md](core.md), "Records of exports"). The recording of the output in a diagnostic build is such a stream too,
+  without a rename.
 - **The content of the user's audio** is read by the decoder from the file that `retry` opened. An error in the middle is
   not repeated.
 - **Access rights** of the shell's runtime folder are not file content.

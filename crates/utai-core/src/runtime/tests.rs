@@ -14,6 +14,7 @@ use utai_ipc::RunId;
 use utai_stand_in_audio::{Handle, Options, Received};
 
 mod audio;
+mod export_records;
 #[path = "../../tests/support/peers.rs"]
 mod peers;
 use peers::{Client, Guardian, is_done, send_shutdown};
@@ -22,10 +23,50 @@ const CLIP: &str = "00000000-0000-4000-8000-0000000000c1";
 const OTHER_CLIP: &str = "00000000-0000-4000-8000-0000000000c2";
 const OTHER_DOCUMENT: &str = "00000000-0000-4000-8000-0000000000d2";
 
+/// The gates at which the next calls for the files of the exports wait, and what was written.
+#[derive(Default)]
+struct ExportCalls {
+    /// Behind the reading, before core gets the records.
+    read: Option<Gate>,
+    write: Option<Gate>,
+    look: Option<Gate>,
+    written: Vec<Stage>,
+}
+/// The real files of the exports, on a disk that stands still when a test wants it.
+struct ExportDisk(records::Files, Arc<Mutex<ExportCalls>>);
+impl ExportDisk {
+    fn pass(&self, which: fn(&mut ExportCalls) -> &mut Option<Gate>) {
+        let gate = which(&mut self.1.lock().unwrap()).take();
+        if let Some(gate) = gate {
+            gate.pass();
+        }
+    }
+}
+impl records::Disk for ExportDisk {
+    fn read(&self) -> Vec<Record> {
+        let records = self.0.read();
+        self.pass(|calls| &mut calls.read);
+        records
+    }
+    fn write(&self, record: &Record, again: bool) -> Result<(), ErrorObject> {
+        self.1.lock().unwrap().written.push(record.stage);
+        self.pass(|calls| &mut calls.write);
+        self.0.write(record, again)
+    }
+    fn remove(&self, task: &str, again: bool) -> bool {
+        self.0.remove(task, again)
+    }
+    fn look(&self, run: &ExportRun) -> Remains {
+        self.pass(|calls| &mut calls.look);
+        self.0.look(run)
+    }
+}
+
 struct Running {
     root: Root,
     run: RunId,
     script: Arc<Mutex<Script>>,
+    export_calls: Arc<Mutex<ExportCalls>>,
     guardian: Guardian,
     audio: Handle,
     core: Option<JoinHandle<i32>>,
@@ -40,7 +81,10 @@ impl Running {
         let (disk, script) = Disk::new(&root);
         change(&mut script.lock().unwrap());
         let log_dir = root.0.join("logs");
-        let log = Logger::new(&log_dir, "core", "core", run.as_str()).unwrap();
+        let log = Arc::new(Logger::new(&log_dir, "core", "core", run.as_str()).unwrap());
+        let export_calls = Arc::<Mutex<ExportCalls>>::default();
+        let files = records::Files::new(root.0.clone(), log.clone());
+        let files = ExportDisk(files, export_calls.clone());
         let config = Config {
             run: run.clone(),
             instance: "core".into(),
@@ -54,12 +98,13 @@ impl Running {
         };
         let listener = Guardian::listen(&run);
         let audio = utai_stand_in_audio::start(run.clone(), audio).unwrap();
-        let core = thread::spawn(move || serve(config, Arc::new(log), disk));
+        let core = thread::spawn(move || serve(config, log, disk, files));
         Self {
             guardian: Guardian::accept(listener, &run),
             root,
             run,
             script,
+            export_calls,
             audio,
             core: Some(core),
         }
@@ -92,6 +137,15 @@ impl Running {
     fn gate(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (gate, stands, open) = Gate::new();
         self.script(|script| script.append_waits = Some(gate));
+        (stands, open)
+    }
+    /// The same for the next call of this kind for the files of the exports.
+    fn export_gate(
+        &self,
+        which: fn(&mut ExportCalls) -> &mut Option<Gate>,
+    ) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (gate, stands, open) = Gate::new();
+        *which(&mut self.export_calls.lock().unwrap()) = Some(gate);
         (stands, open)
     }
     fn export(&self, client: &Client) -> Id {
@@ -163,6 +217,22 @@ impl Running {
         self.ended();
         self.root.document()
     }
+    fn records(&self) -> Vec<String> {
+        records_of(&self.root)
+    }
+}
+/// The task ids of the records on the disk, in order.
+fn records_of(root: &Root) -> Vec<String> {
+    let Ok(files) = fs::read_dir(root.0.join(r"recovery\exports")) else {
+        return vec![];
+    };
+    let name = |file: std::io::Result<fs::DirEntry>| file.unwrap().file_name();
+    let names = files.map(|file| name(file).into_string().unwrap());
+    // A file with another ending is one that is being written.
+    let ids = names.filter_map(|name| name.strip_suffix(".json").map(str::to_owned));
+    let mut ids: Vec<_> = ids.collect();
+    ids.sort();
+    ids
 }
 impl Drop for Running {
     fn drop(&mut self) {
@@ -241,13 +311,6 @@ fn made_by(commands: &[DocCommand]) -> Document {
 }
 
 #[test]
-fn temporary_export_name_is_a_sibling_with_a_short_task_id() {
-    assert_eq!(
-        temporary_path("folder/file.wav", "12345678-0000-4000-8000-000000000000"),
-        "folder/file.wav.12345678.utai-partial"
-    );
-}
-#[test]
 fn random_ids_have_the_uuid_version_and_variant() {
     let a = platform::uuid();
     let b = platform::uuid();
@@ -323,15 +386,24 @@ fn nobody_hears_of_a_change_before_it_is_recorded_and_those_that_wait_share_a_re
     assert_eq!(heard, expected);
     let ended = client.terminal(&task.unwrap());
     assert_eq!(ended.state, TaskState::Completed);
-    // The export has the clip and none of the later changes, and each record is loaded once.
+    // The export has the clip and none of the later changes, and audio ends with those. They can be there before the
+    // export has its record.
     let clip = vec![CLIP.to_owned()];
-    let sent = [
-        ("load", 3, clip.clone()),
-        ("export", 3, vec![]),
-        ("load", 8, clip),
+    let (old, new) = (("load", 3, clip.clone()), ("load", 8, clip));
+    let export = ("export", 3, vec![]);
+    let after = [
+        old.clone(),
+        new.clone(),
+        old.clone(),
+        export.clone(),
+        new.clone(),
     ];
-    until(|| core.sent_to_audio().len() >= 5);
-    assert_eq!(core.sent_to_audio()[2..], sent);
+    let sent = [old, export, new];
+    let as_expected = || {
+        let received = &core.sent_to_audio()[2..];
+        received == sent || received == after
+    };
+    until(as_expected);
     let written = core.root.read()[recorded.len()..].to_vec();
     let records = written.iter().filter(|byte| **byte == b'\n').count();
     assert_eq!(records, 2);
