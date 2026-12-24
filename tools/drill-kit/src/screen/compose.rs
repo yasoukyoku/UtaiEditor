@@ -7,8 +7,8 @@ use crate::{
     guard::{self, Permit},
     keys::{Injected, Sink},
     methods::{Active, Language, Methods},
-    typing::{ANSWER, Plan, Typist, Word, sample},
-    window::{Counts, Field, Mode, Stop, pump},
+    typing::{ANSWER, Plan, Target as _, Typist, Word, sample},
+    window::{Counts, Field, Front, Mode, Stop, pump},
 };
 use serde_json::{Value, json};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_HOME;
@@ -32,10 +32,11 @@ pub fn run(machine: &str, language: Language, print: &mut dyn FnMut(Value)) -> E
         Err(failure) => return (Verdict::CouldNotBegin, failure.to_string()),
     };
     let input = Injected::new(&permit);
-    if let Err(stop) = field.come_to_front(&input) {
+    let front = field.front(&permit);
+    if let Err(stop) = front.come(&input, || field.ready()) {
         return stopped(&stop);
     }
-    let fact = prepare(&permit, &methods, &field, language);
+    let fact = prepare(&permit, &methods, front, language);
     print(fact.line());
     if fact.good != Some(true) {
         let reason = "the input method did not become active";
@@ -85,9 +86,10 @@ pub fn refusal(facts: &[Fact]) -> Option<End> {
 pub fn stopped(stop: &Stop) -> End {
     let reason = match stop {
         Stop::Behind(class) => format!("a window of the class {class:?} was in front"),
-        Stop::NoFocus => "our window was in front, but its field did not have the focus".into(),
-        Stop::Deaf => "the field had the focus, but no key arrived in it".into(),
+        Stop::NoFocus => "the window was in front, but its field did not have the focus".into(),
+        Stop::Deaf => "the window was in front, but no key arrived in it".into(),
         Stop::Failed(failure) => failure.to_string(),
+        Stop::Page(reason) => format!("the page could not be read: {reason}"),
     };
     (Verdict::CouldNotJudge, reason)
 }
@@ -107,11 +109,11 @@ fn verdict(attempts: &[bool]) -> End {
 }
 
 /// Asks for the input method and waits until Windows names it as the active one. Keys are typed only then.
-fn prepare(permit: &Permit, methods: &Methods, field: &Field, language: Language) -> Fact {
+pub fn prepare(permit: &Permit, methods: &Methods, front: Front, language: Language) -> Fact {
     let mut line = json!({"language": language.name()});
-    match field.request_language(permit, language.id()) {
+    match front.request_language(language.id()) {
         Ok(()) => {
-            line["changed"] = pump(ANSWER, || field.language() == language.id()).into();
+            line["changed"] = pump(ANSWER, || front.language() == language.id()).into();
         }
         Err(error) => line["error"] = error.into(),
     }
@@ -123,7 +125,7 @@ fn prepare(permit: &Permit, methods: &Methods, field: &Field, language: Language
         active.is(language)
     });
     line["profile"] = active.line(language);
-    line["inputLanguage"] = format!("0x{:04X}", field.language()).into();
+    line["inputLanguage"] = format!("0x{:04X}", front.language()).into();
     Fact::new("active", Some(may_type(code, &active, language)), line)
 }
 
@@ -146,7 +148,6 @@ struct Seen {
 impl Seen {
     fn line(&self) -> Value {
         let conversion = self.mode.and_then(|mode| mode.conversion);
-        let amiss = self.word.iter().flat_map(|word| &word.amiss);
         json!({
             "open": self.mode.map(|mode| mode.open),
             "conversion": conversion.map(|mode| format!("0x{mode:04X}")),
@@ -155,7 +156,8 @@ impl Seen {
                 "afterClear": self.after_clear,
                 "first": self.word.as_ref().and_then(|word| word.first),
             },
-            "amiss": amiss.map(|(key, fate)| format!("0x{key:02X} {fate:?}")).collect::<Vec<_>>(),
+            "amiss": self.word.as_ref().map(Word::amiss_line),
+            "endedEarly": self.word.as_ref().map(|word| word.ended_early),
         })
     }
 }
@@ -247,6 +249,7 @@ mod tests {
         let word = Word {
             first: Some(2),
             amiss: vec![(0x49, Fate::Lost), (0x0D, Fate::Raw)],
+            ended_early: false,
         };
         let seen = Seen {
             after_attempt: Some(1),
@@ -264,8 +267,9 @@ mod tests {
     fn typing_that_stopped_cannot_be_judged_and_says_why() {
         for (stop, part) in [
             (Stop::Behind("Shell_TrayWnd".into()), "\"Shell_TrayWnd\""),
-            (Stop::NoFocus, "our window was in front"),
+            (Stop::NoFocus, "did not have the focus"),
             (Stop::Deaf, "no key arrived"),
+            (Stop::Page("notFound".into()), "notFound"),
         ] {
             let (verdict, reason) = stopped(&stop);
             assert_eq!(verdict, Verdict::CouldNotJudge);

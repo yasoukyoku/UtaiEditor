@@ -4,8 +4,10 @@
 mod compose;
 mod facts;
 mod guard;
+mod ime;
 mod keys;
 mod methods;
+mod page;
 mod typing;
 mod window;
 
@@ -14,8 +16,7 @@ use serde_json::{Value, json};
 use std::{ffi::OsString, fmt, panic};
 use windows_sys::Win32::Foundation::GetLastError;
 
-const USAGE: &str =
-    "arguments: facts [--pid PID] or compose --machine NAME --language ja|zh is required";
+const USAGE: &str = "arguments: facts [--pid PID], compose --machine NAME --language ja|zh or ime --machine NAME --app-root ROOT --shell tauri|electron --language ja|zh [--trial|--control] is required";
 
 /// A call of Windows that failed, with its Win32 error or its HRESULT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +79,10 @@ fn run(arguments: &[OsString], print: &mut dyn FnMut(Value)) -> End {
                 None => (Verdict::CouldNotBegin, USAGE.into()),
             }
         }
+        ["ime", ref rest @ ..] => match ime::Order::parse(rest) {
+            Some(order) => ime::run(order, print),
+            None => (Verdict::CouldNotBegin, USAGE.into()),
+        },
         _ => (Verdict::CouldNotBegin, USAGE.into()),
     }
 }
