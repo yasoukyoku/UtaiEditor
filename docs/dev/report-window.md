@@ -92,7 +92,7 @@ run, whether core and audio run, whether the end of the program has begun, how f
 | Away | The interface ended after its window was open, and its next start is due or runs | yes | | | yes |
 | Hung | Its window is open and it is silent for 10 s | yes | | | yes |
 | Slow | A start takes 10 s, or one failed and the next one follows | if a window was open | | | yes |
-| Closed | It ended after its window was open, and it is not started again by itself | yes | yes | yes | yes |
+| Closed | It ended after its window was open, and it is not started again by itself: nobody knows how it ended, or its process does not end, or the launch plan allows no restart | yes | yes | yes | yes |
 | Keeps closing | It was started again as often as the budget allows, and its windows had opened | yes | yes | yes | yes |
 | Off | It is not started again, and the last start showed no window | if a window was open | yes | yes | yes |
 | Refused | It has refused its start | if a window was open | yes | yes | yes |

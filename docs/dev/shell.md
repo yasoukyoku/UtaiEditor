@@ -114,7 +114,8 @@ one: 200 ms, then twice as long each time, up to 1 s. `dataFolderHeld` says whet
 
 Any other error ends the shell at once. So it is with a second start of the program on the same desktop while the first
 one runs: WebView2 answers `0x8000FFFF`. On another desktop it answers `0x800700AA` as long as the first one runs (both
-measured on 158).
+measured on 158). The guardian of the second start tries it four times, so on the same desktop its report says after a few
+seconds that the window could not be opened. It does not say that the program runs already.
 
 Nothing of a failed try stays. Its window is hidden and goes with it, and an answer that WebView2 gives after that opens
 nothing. The shell also ends the browser processes that it has started, because WebView2 leaves them behind: one that

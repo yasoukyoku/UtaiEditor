@@ -327,8 +327,8 @@ the shell whose windows are not muted, which one control of the drill kit needs 
   server can impersonate the shell only at identification level. A process of the same user at the same label still
   passes, as it does for shell A. `native.json` catches a wrong or damaged module, not someone who can write the
   program's folder: such a person can change the archive and the program as well.
-- Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, and nothing starts
-  the shell again.
+- Main is the browser process. A crash there, or a GPU that fails in every mode, closes all windows, which come back
+  only with the next start of the shell.
 - It does not end as shell A does on a fault in a call with which the relay sends to core: here such a fault fails
   only the link, and the windows stay. In shell A those calls run on the main thread, outside the link thread's
   `catch_unwind`, so a panic there ends shell A.

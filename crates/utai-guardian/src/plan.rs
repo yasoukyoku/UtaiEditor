@@ -29,8 +29,8 @@ pub struct Entry {
     pub heartbeat_timeout_ms: Option<u64>,
     #[serde(default)]
     pub stdout: Stdout,
-    /// Whether a process of it is started again after it failed (ADR-0029 item 1); a hang also ends it (ADR-0013 item 27).
-    /// Only a child that connects can have `onFailure`. In the plans of the product audio has it.
+    /// Whether a process of it is started again after it failed (ADR-0030 item 1); a hang also ends it (ADR-0013 item 27).
+    /// Only a child that connects can have `onFailure`. In the plans of the product audio and the shell have it.
     #[serde(default)]
     pub restart: Restart,
 }
@@ -262,8 +262,10 @@ mod tests {
             let last = plan.children.last().unwrap();
             assert_eq!(last.role.0, "shell", "{shell}");
             assert_eq!(last.stdout, stdout, "{shell}");
-            // The sound comes back by itself. Core and the shell stay off after an end.
-            let restarts = [Restart::Never, Restart::OnFailure, Restart::Never];
+            assert_eq!(last.ready_timeout_ms, 300_000, "{shell}");
+            // The sound and the interface come back by themselves. Core stays off after an end.
+            let restarts = [Restart::Never, Restart::OnFailure, Restart::OnFailure];
+            assert!(plan.children.iter().all(|child| child.connects), "{shell}");
             assert!(
                 plan.children.iter().map(|child| child.restart).eq(restarts),
                 "{shell}"

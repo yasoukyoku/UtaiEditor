@@ -878,14 +878,13 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
 
 - Readiness: the guardian counts a child Ready when the child's guardian
   handshake completes, a child of the role shell when it sends `shell.ready`,
-  and any child once it runs if the launch plan says it does not connect. The
-  plans of the application say so of the shell, so its pin checks and primary
-  window play no part there, although both shells send `shell.ready`. Core
+  and any child once it runs if the launch plan says it does not connect, which
+  the plans of the application say of none. Core
   reaches Ready after reading its environment,
   opening its log and creating its listener; it does not wait for the journal or
   for audio.
 - Restart: the guardian starts core again only under
-  `restart: onFailure`, which the plans of the application do not set. The next
+  `restart: onFailure`, which the plans of the application do not set for it. The next
   core has the document of the journal and takes over the state of audio. `clientSeq` is
   only logged.
 - Snapshots: of the document, `doc.getSnapshot` carries the revision and the tracks'
@@ -928,11 +927,10 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   is so until the user starts the sound again with `engine.startAgain` and the guardian
   agrees to the `proc.startAgain` of core. The same request of a page gives audio a project
   that core keeps back.
-- Heartbeats: core and audio send them to the guardian, which reports a silent
-  process in its log and dumps it. It ends one only if its plan entry says
-  `restart: onFailure`, as that of audio does, or it is stuck in its own crash
-  (docs/dev/guardian.md, "A child that hangs"). Both shells send them too, but the plans of
-  the application say that the shell does not connect, so nobody watches it.
+- Heartbeats: core, audio and the shell send them to the guardian, which reports a
+  silent process in its log and dumps it. It ends one only if its plan entry says
+  `restart: onFailure`, as those of audio and the shell do, or it is stuck in its own
+  crash (docs/dev/guardian.md, "A child that hangs").
   Core checks no heartbeat deadline of its sessions. The guardian
   sends core, audio and its report process `session.shutdown`, always with the reason
   `userQuit`, when the end of the program begins (docs/dev/guardian.md, "The end of the program"),
@@ -946,7 +944,7 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   stays off (docs/dev/guardian.md, "What core hears"). Neither shell passes that on
   in `shell.coreLink`.
 - Elsewhere: the guardian starts a process again only under `restart:
-  onFailure`, which the plans of the application set for audio alone, or when the user
+  onFailure`, which the plans of the application set for audio and the shell, or when the user
   asks for it, a shell in the report window and audio through core, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
   does not infer the Python-error end class. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)

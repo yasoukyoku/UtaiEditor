@@ -7,7 +7,7 @@ report-away = UtaiEditor のウィンドウが予期せず閉じました
     .detail = ウィンドウを開き直しています。
 
 report-hung = UtaiEditor のウィンドウが応答していません
-    .detail = しばらくお待ちください。回復しない場合は、UtaiEditor を終了して、もう一度起動してください。
+    .detail = 回復しない場合は、ウィンドウを開き直します。
 
 report-slow = UtaiEditor はまだウィンドウを開いているところです
     .detail = 初回の起動時や、USB メモリーなどの低速なドライブから起動した場合は、数分かかることがあります。

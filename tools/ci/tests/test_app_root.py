@@ -64,8 +64,9 @@ class AppRootTests(CheckTest):
         self.assertTrue((folder / 'ui/index.html').is_file())
         children = json.loads((folder / 'plan.json').read_text(encoding='utf-8'))['children']
         self.assertEqual([child['role'] for child in children], ['core', 'audio', 'shell'])
-        self.assertEqual([child['connects'] for child in children], [True, True, False])
-        self.assertEqual([child.get('restart') for child in children], [None, 'onFailure', None])
+        self.assertEqual([child['connects'] for child in children], [True, True, True])
+        self.assertEqual([child.get('restart') for child in children], [None, 'onFailure', 'onFailure'])
+        self.assertEqual(children[2]['readyTimeoutMs'], 300000)
         copied = [(base / 'root' / child['exe']).read_text(encoding='utf-8') for child in children]
         self.assertEqual(copied, [f'build/{program}' for program in PROGRAMS[1:]])
 
@@ -107,7 +108,8 @@ class AppRootTests(CheckTest):
         self.assertTrue((folder / 'electron/utai-ui.exe').samefile(base / 'electron/utai-ui.exe'))
         shell = json.loads((folder / 'plan.json').read_text(encoding='utf-8'))['children'][2]
         self.assertEqual((base / 'root' / shell.pop('exe')).read_text(encoding='utf-8'), 'electron')
-        self.assertEqual(shell, {'role': 'shell', 'instance': 'shell', 'connects': False, 'stdout': 'jsonLines',
+        self.assertEqual(shell, {'role': 'shell', 'instance': 'shell', 'connects': True, 'restart': 'onFailure',
+                                 'readyTimeoutMs': 300000, 'stdout': 'jsonLines',
                                  'args': ['--user-data-dir=webview/electron-45']})
 
     def test_shell_b_needs_its_program_in_the_folder_of_its_engine(self):

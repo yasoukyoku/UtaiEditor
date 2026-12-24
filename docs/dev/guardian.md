@@ -71,8 +71,9 @@ looks about half a second apart, and a healthy child beats once a second.
 `restart` is `never` (the default) or `onFailure`; see "Starting again" below.
 `onFailure` needs `connects: true`: a child without a link cannot say goodbye,
 so each of its ends would count as a failure.
-In the plans of the assembled application audio has `onFailure`, and core and the
-shell keep `never` (a test of `plan.rs` reads them).
+In the plans of the assembled application audio and the shell have `onFailure`, and
+core keeps `never`; the shell has 300000 for its `readyTimeoutMs` (ADR-0030 items 1
+and 2), and the others keep the default. A test of `plan.rs` reads these plans.
 
 With `stdout` set to `jsonLines`, a child that has no access to files hands over
 its log: each line of its stdout that is whole, valid UTF-8 and a JSON object
@@ -298,15 +299,16 @@ link that breaks does not end it. `longestSilenceMs` in `proc.ended` is the long
 silence since the child was ready, or since the start for a child that never was, in
 steps of about half a second, and shows how near a healthy child comes to its limit.
 
-Both shells have a link to the guardian. The plans of the application say of the
-shell that it does not connect all the same, so nobody watches it: it is Ready once
-it runs, no limit of its start and no silence of it counts, and its beats are only
-measured. `session.beats` (info) says at the goodbye of a shell that was ready, or
-at the end of its link without one, how many heartbeats came since `shell.ready`
-(`count`) and the largest time without one (`largestGapMs`): between two of them by
-the clock of the shell, and before the first and after the last one by that of the
-guardian. It says nothing of the start, whose beats do not count. What the shell
-reports about itself, `shell.pinCheck`, `shell.refused` and `shell.rendererGone`,
+Both shells have a link to the guardian and are watched like core and audio. A shell
+whose plan entry says that it does not connect, as in the cases of the drill kit, has
+its link all the same, but nobody watches it: it is Ready once it runs, no limit of its
+start and no silence of it counts, and its beats are only measured. `session.beats`
+(info) says at the goodbye of a shell that was ready, or at the end of its link
+without one, how many heartbeats came since `shell.ready` (`count`) and the largest time
+without one (`largestGapMs`): between two of them by the clock of the shell, and before
+the first and after the last one by that of the guardian. It says nothing of the start,
+whose beats do not count. What the shell reports about itself, `shell.pinCheck`,
+`shell.refused` and `shell.rendererGone`,
 is logged as `session.reported` (info) with the fields of the child, the `method`
 and the `report`. The shell's own line about it has the level. If a shell ends while
 its link is still read two seconds later, these lines can follow its `proc.ended`.
@@ -367,7 +369,7 @@ child is never started again in this run, because the old process may still run.
 The guardian does not wait for it at its exit; the end of the job is the last thing
 that can end it. This sets no failure of the guardian.
 
-Starting again (ADR-0029 item 1). An entry with `restart: onFailure` is started
+Starting again (ADR-0030 item 1). An entry with `restart: onFailure` is started
 again after a failed start and after every end except a clean exit (code 0 with
 `session.done`, and no crash) and a refusal: an error exit, a silent exit, a crash
 and a hang all count. A refusal is the end of a shell with `shellPinRefusedExit`

@@ -18,7 +18,9 @@
         "role": "shell",
         "instance": "shell",
         "exe": "app/0.0.0/utai-ui.exe",
-        "connects": false
+        "connects": true,
+        "restart": "onFailure",
+        "readyTimeoutMs": 300000
       }
     ]
   },
@@ -41,7 +43,9 @@
         "role": "shell",
         "instance": "shell",
         "exe": "app/0.0.0/electron/utai-ui.exe",
-        "connects": false,
+        "connects": true,
+        "restart": "onFailure",
+        "readyTimeoutMs": 300000,
         "stdout": "jsonLines",
         "args": [
           "--user-data-dir=webview/electron-45"

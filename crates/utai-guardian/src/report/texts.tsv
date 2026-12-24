@@ -3,7 +3,7 @@ id	en	ja	zh
 report-away	The UtaiEditor window closed unexpectedly	UtaiEditor のウィンドウが予期せず閉じました	UtaiEditor 的窗口意外关闭了
 report-away.detail	It is opening again.	ウィンドウを開き直しています。	正在重新打开窗口。
 report-hung	The UtaiEditor window is not responding	UtaiEditor のウィンドウが応答していません	UtaiEditor 的窗口没有响应
-report-hung.detail	Wait a moment. If it does not recover, exit UtaiEditor and start it again.	しばらくお待ちください。回復しない場合は、UtaiEditor を終了して、もう一度起動してください。	请稍等。如果它没有恢复，请退出 UtaiEditor，然后重新启动。
+report-hung.detail	If it does not recover, UtaiEditor opens it again.	回復しない場合は、ウィンドウを開き直します。	如果它没有恢复，UtaiEditor 会重新打开窗口。
 report-slow	UtaiEditor is still opening its window	UtaiEditor はまだウィンドウを開いているところです	UtaiEditor 还在打开窗口
 report-slow.detail	This can take a few minutes the first time, or on a slow drive such as a USB stick.	初回の起動時や、USB メモリーなどの低速なドライブから起動した場合は、数分かかることがあります。	第一次启动时，或者从 U 盘等较慢的磁盘启动时，可能需要几分钟。
 report-closed	The UtaiEditor window closed unexpectedly	UtaiEditor のウィンドウが予期せず閉じました	UtaiEditor 的窗口意外关闭了

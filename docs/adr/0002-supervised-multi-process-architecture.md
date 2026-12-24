@@ -1,6 +1,6 @@
 # ADR-0002: Supervised multi-process architecture
 
-- Status: Accepted
+- Status: Accepted; item 2 superseded by ADR-0030
 - Date: 2026-12-06
 
 ## Context
@@ -55,7 +55,7 @@ External facts (2026-12):
 
    This table is the one list of UtaiEditor processes and of worker granularity; other ADRs refer to it. Conditional processes: a device-host process for ASIO drivers is added to this table only if ASIO is ever offered (item 6, ADR-0020); an update helper process may be added (see Open questions). The ui row includes the web runtime's own browser, GPU and utility processes.
 
-   In these ADRs, "host" means the application's own trusted processes, the guardian and core, as opposed to components. The process names plugin-host, script-host and device-host are names of component processes; they are not "host" in this sense. Where a rule concerns another process, the ADRs name that process (for example ui, the shell's main process, audio or a worker).
+   In these ADRs, "host" means the application's own trusted processes, the guardian and core, as opposed to components. The process names plugin-host, script-host and device-host are names of component processes; they are not "host" in this sense. Where a rule concerns another process, the ADRs name that process (for example ui, the shell's main process, audio or a worker). (superseded by ADR-0030)
 
 3. The guardian:
    - is the stable launcher executable and starts updates (ADR-0018). Download and verification may run in a helper process that it starts (see Open questions);
@@ -110,7 +110,7 @@ Harder:
 - Per-process memory overhead is not yet measured. It must fit the memory targets: UTAU on an 8 GB machine, the AI chain on a 16 GB machine.
 
 Risks and how we watch them:
-- If the guardian itself dies, kill-on-close ends every child by design. The guardian is kept small, with few dependencies.
+- If the guardian itself dies, kill-on-close ends every child (ADR-0030 item 4). The guardian is kept small, with few dependencies.
 - The guardian must stay small with very few dependencies, while updates need network access, signature checks and hash checks (ADR-0018). Running download and verification in a helper process that the guardian starts would keep that code out of the guardian; this is an open question.
 - Unverified: whether the WebView2 runtime (msedgewebview2.exe and its sandboxed children) and crashpad-style crash handlers work inside a kill-on-close Job without breakaway. The prototype gate must test this for each shell candidate (ADR-0015 gate 13) before the topology is final.
 - Job notifications alone would recreate silent deaths, because they are best effort and omit fast-fail codes. ADR-0028 classifies every exit from the exit code.
@@ -138,5 +138,5 @@ Risks and how we watch them:
 - Whether update download and verification run in a helper process that the guardian starts, and how the launcher itself is updated, are open in ADR-0018.
 - Whether the UI can still control playback and audition while core restarts. This depends on ADR-0003's open question on a direct UI-to-audio path.
 - The quit sequence (item 3a): what core flushes, what a quit does while an export runs, and how the workers are ended.
-- Whether a UI start that the shell refuses because its pin check failed (ADR-0015 item 8) is final, so that the guardian does not start the UI again under item 3. Related: ADR-0018 item 15 rolls back automatically when a new version fails its start-up self-check (whether the pin check is part of that self-check is not stated), and the crash budget that would end a restart loop is open in ADR-0013; ADR-0028 owns how such an exit is classified.
+- Whether the pin check of the shell (ADR-0015 item 8) is part of the start-up self-check of a new version, whose failure rolls back automatically (ADR-0018 item 15).
 - What happens when a second guardian starts from an app root whose guardian is still running: for example, whether the second start is refused with a visible message or hands over to the running instance, and how the running instance is detected. Two guardians on one app root would share its data root by default (ADR-0014 item 1).

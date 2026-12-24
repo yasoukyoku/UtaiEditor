@@ -39,7 +39,7 @@ fn assembled_shell_entries_and_single_change_refusals() {
     let folder = format!("app/{VERSION}");
     let child = |role: &str, program: &str| {
         json!({
-            "role":role, "instance":role, "exe": format!("{folder}/{program}"), "connects":role != "shell"
+            "role":role, "instance":role, "exe": format!("{folder}/{program}"), "connects":true
         })
     };
     for kind in [Tauri, Electron] {
@@ -57,13 +57,16 @@ fn assembled_shell_entries_and_single_change_refusals() {
         for name in ["utai-core.exe", "audio.exe", exe] {
             fs::write(programs.join(name), []).unwrap();
         }
+        let mut audio = child("audio", "audio.exe");
+        audio["restart"] = json!("onFailure");
         let mut shell = child("shell", exe);
+        shell["restart"] = json!("onFailure");
+        shell["readyTimeoutMs"] = json!(300_000);
         if kind == Electron {
             shell["args"] = json!(["--user-data-dir=webview/electron-45"]);
             shell["stdout"] = json!("jsonLines");
         }
-        let plan =
-            json!({"children":[child("core","utai-core.exe"),child("audio","audio.exe"),shell]});
+        let plan = json!({"children":[child("core","utai-core.exe"),audio,shell]});
         let file = programs.join("plan.json");
         let write = |plan: &serde_json::Value| fs::write(&file, plan.to_string()).unwrap();
         write(&plan);

@@ -132,7 +132,7 @@ Starting again
 - On Windows, faulthandler is a first-chance handler. It may log as fatal an exception that a native library later handles (inferred). Reports must rely on the exit code, not on that text alone.
 - A native call that holds the GIL can starve a Python heartbeat thread and cause false hang kills. Timeouts must be generous.
 - Dumps of GPU and ML workers can be large and can contain user audio and paths. The size cap and retention period limit disk use. Privacy depends on the dump type and on whether dumps enter the bundle, both still open; path redaction applies to text files only.
-- If the guardian itself dies, the kill-on-close job ends the whole tree by design (ADR-0002). Only the next start could report that, and only if the per-launch sentinel (see Open questions) is adopted; until then the app does not report a guardian death.
+- If the guardian itself dies, the kill-on-close job ends the whole tree (ADR-0030 item 4). Only the next start could report that, and only if the per-launch sentinel (see Open questions) is adopted; until then the app does not report a guardian death.
 - Unverified: whether the WebView2 runtime and crash handlers work inside a kill-on-close job with no breakaway. The ADR-0002 prototype must test it. Security software may flag a process that opens sibling processes and writes dumps (also unverified).
 - WER, `SetErrorMode`, NTSTATUS and job objects are Windows-only. `crash-handler` also supports macOS, but a Mac port needs its own equivalents for the rest (inferred, not researched in depth).
 
@@ -157,7 +157,7 @@ Starting again
 - Panic strategy for the guardian, core, the Rust workers and the shell's main process under Tauri: unwind (catch per task, keep serving) or abort (die and restart). For the guardian, abort means no restart: a guardian abort ends every child under kill-on-close (ADR-0002). The audio process uses unwind (item 24); how its panic hook knows whether a panic is inside a `catch_unwind` region is open. The v2 lesson is to use the same panic semantics in test and release builds.
 - Dump type (minidump only, or full dumps on request), size cap and retention period.
 - Heartbeat interval and timeout; Python `dump_traceback_later` as an in-process stack dump on hang.
-- Restart policy values that ADR-0029 item 1 leaves open: the fallback order (for example GPU to CPU) and the budget of the shell's main process. Precedents: Chromium counts GPU-process crashes and falls back to another mode when a crash limit is hit, usually 3 crashes in a short time; VS Code stops restarting a remote extension host after 3 crashes in 5 minutes. After a crash, does a render retry by itself or stop and show the diagnosis first?
+- A restart policy value that ADR-0030 item 1 leaves open: the fallback order (for example GPU to CPU). Precedents: Chromium counts GPU-process crashes and falls back to another mode when a crash limit is hit, usually 3 crashes in a short time; VS Code stops restarting a remote extension host after 3 crashes in 5 minutes. After a crash, does a render retry by itself or stop and show the diagnosis first?
 - A per-launch sentinel so that the next start can report guardian death and power loss (research recommends one). This also settles how a guardian death is reported (ADR-0002).
 - Bundle redaction scope (paths only, or also user names inside file and project names), whether dumps go into the bundle by default, and whether any upload channel is ever wanted.
 - The threshold for "nearly silent".

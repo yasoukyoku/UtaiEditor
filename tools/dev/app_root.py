@@ -50,18 +50,19 @@ def electron_major():
 
 
 def launch_plan(folder, shell):
-    def child(role, program, connects, **more):
-        return {'role': role, 'instance': role, 'exe': f'{folder}/{program}', 'connects': connects, **more}
-    # The sound comes back by itself.
-    children = [child('core', CORE, True), child('audio', AUDIO, True, restart='onFailure')]
-    # Of both shells the plan says that they do not connect, so the guardian does not watch them.
+    def child(role, program, **more):
+        return {'role': role, 'instance': role, 'exe': f'{folder}/{program}', 'connects': True, **more}
+    # The sound and the interface come back by themselves.
+    children = [child('core', CORE), child('audio', AUDIO, restart='onFailure')]
+    # From a slow drive its window can take minutes without a fault (ADR-0030).
+    comes_back = {'restart': 'onFailure', 'readyTimeoutMs': 300000}
     if shell == 'tauri':
-        children.append(child('shell', SHELL, False))
+        children.append(child('shell', SHELL, **comes_back))
     else:
         # Electron makes its data folder before any script of ours runs, so it has to be an argument. It is relative to
         # the app root, where the guardian starts every child. The shell has no access to files, so the guardian writes
         # its log.
-        children.append(child('shell', f'electron/{SHELL}', False, stdout='jsonLines',
+        children.append(child('shell', f'electron/{SHELL}', **comes_back, stdout='jsonLines',
                               args=[f'--user-data-dir=webview/electron-{electron_major()}']))
     return {'children': children}
 

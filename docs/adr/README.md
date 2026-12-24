@@ -7,7 +7,7 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Superseded by ADR-0021 |
-| [0002](0002-supervised-multi-process-architecture.md) | Supervised multi-process architecture | Accepted |
+| [0002](0002-supervised-multi-process-architecture.md) | Supervised multi-process architecture | Accepted; item 2 superseded by ADR-0030 |
 | [0003](0003-ipc-protocol.md) | IPC protocol | Accepted |
 | [0004](0004-component-model-and-extension-tiers.md) | Component model and extension tiers | Accepted |
 | [0005](0005-voice-pipeline-stage-chain.md) | Voice pipeline as a typed stage chain | Accepted |
@@ -34,7 +34,8 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0026](0026-crash-capture-crates.md) | The crates of crash capture | Accepted |
 | [0027](0027-no-windows-error-reports.md) | Our crashes do not go to Windows Error Reporting | Accepted |
 | [0028](0028-process-ends-without-a-crash-and-hung-workers.md) | Process ends without a crash, and hung workers | Accepted |
-| [0029](0029-instance-that-never-becomes-ready.md) | An instance that never becomes ready is not started again without end | Accepted |
+| [0029](0029-instance-that-never-becomes-ready.md) | An instance that never becomes ready is not started again without end | Accepted; item 1 superseded by ADR-0030 |
+| [0030](0030-the-interface-starts-again.md) | The interface starts again, and its report window is a process | Accepted |
 | [0033](0033-exports-without-their-audio-process.md) | An export whose audio process died ends as failed or lost | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Which instance of the launch plan starts next, and whether one that ended starts again (ADR-0029 item 1). This part knows
+//! Which instance of the launch plan starts next, and whether one that ended starts again (ADR-0030 item 1). This part knows
 //! no process and reads no clock: the loop in `runtime.rs` says what happened, and every time is the one since the guardian
 //! started.
 use serde::Deserialize;
