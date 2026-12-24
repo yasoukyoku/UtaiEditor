@@ -77,6 +77,8 @@ SHELL_QPC_SYNC = "shell.qpcSync"
 SHELL_OPEN_WINDOW = "shell.openWindow"
 # Candidate: Each page gets it at its start and at every change. Settled by supervision and recovery experiments.
 SHELL_CORE_LINK = "shell.coreLink"
+# Candidate: The page of the main window gets it once for each other window that the shell closed or could not open again. Settled by supervision and recovery experiments.
+SHELL_WINDOW_LOST = "shell.windowLost"
 # Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 SHELL_READY = "shell.ready"
 # Candidate: The windows that are open now, after one was opened, closed or moved, at most once a second. Settled by process supervision and restart measurements.
@@ -189,6 +191,7 @@ PRODUCT_READY: (T.ProductReady, None),
 SHELL_QPC_SYNC: (T.Empty, T.QpcSync),
 SHELL_OPEN_WINDOW: (T.WindowOpen, T.WindowOpened),
 SHELL_CORE_LINK: (T.CoreLink, None),
+SHELL_WINDOW_LOST: (T.WindowLost, None),
 SHELL_READY: (T.Empty, None),
 SHELL_WINDOWS: (T.ShellWindows, None),
 SHELL_WINDOWS_BEFORE: (T.Empty, T.ShellWindows),

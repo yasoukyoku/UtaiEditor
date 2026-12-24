@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The link to the guardian. Over it the shell says that the thread that serves its windows runs, that the main window is
 // on the screen, which windows are open, and that the user ended it. At its start it asks which windows were open before.
-// A timer of that thread sends the heartbeats, so they stop when the windows stop. The connection of this link is not made
-// again: when it ends, nobody would look after the shell any more, and it ends too.
+// A timer of that thread sends the heartbeats, so they stop when the windows stop. They also stop while the main window
+// has lost its page: the thread runs then, but the user can do nothing. The connection of this link is not made again: when
+// it ends, nobody would look after the shell any more, and it ends too.
 import {
   HEARTBEAT_INTERVAL_MS,
   IPC_FRAME_MALFORMED,
   IPC_TIMEOUT,
+  READINESS_TIMEOUT_MS,
 } from "../../../../ui/src/generated/protocol/constants.ts";
 import { SESSION_HEARTBEAT, SHELL_WINDOWS_BEFORE } from "../../../../ui/src/generated/protocol/methods.ts";
 import type { ErrorObject, Hello, ShellWindows } from "../../../../ui/src/generated/protocol/types.ts";
@@ -25,6 +27,8 @@ const GUARDIAN = "guardian";
 /** How long the shell looks for the pipe, as the other processes do. */
 const CONNECT_LIMIT_MS = 10_000;
 const CONNECT_RETRY_MS = 20;
+/** How long the main window may need for a new page before its silence counts. The guardian grants no more. */
+const PATIENCE_SEC = READINESS_TIMEOUT_MS / 1000;
 
 /** What the link needs to reach the guardian. */
 export interface Way {
@@ -47,6 +51,10 @@ export class GuardianLink {
   #asked: { readonly id: Id; readonly answered: (windows: ShellWindows | ErrorObject) => void } | undefined;
   #isUp = false;
   #isEnding = false;
+  /** The main window has no page, so no heartbeat is sent. */
+  #isStanding = false;
+  /** Sends a heartbeat, which can ask for patience and says why. Nothing before the link is up. */
+  #beat: (busy?: { reason: string }) => void = () => {};
   #retry: NodeJS.Timeout | undefined;
   #beats: NodeJS.Timeout | undefined;
 
@@ -145,6 +153,16 @@ export class GuardianLink {
     });
   }
 
+  /**
+   * The main window has lost its page, or has one again. The shell sets no limit for the page to come back. It asks the
+   * guardian for patience once and is silent until the page is there: so the user hears that the window does not respond,
+   * and a page that never comes back ends this shell like any other one that hangs.
+   */
+  setStanding(isStanding: boolean): void {
+    if (isStanding && !this.#isStanding && !this.#isEnding) this.#beat({ reason: "mainPageLost" });
+    this.#isStanding = isStanding;
+  }
+
   /** Closes the link once all that was told has left, and calls `closed`, at once if there is no link. */
   end(closed: () => void): void {
     this.#isEnding = true;
@@ -160,10 +178,15 @@ export class GuardianLink {
     this.#isUp = true;
     for (const [method, params] of this.#untold ?? []) this.tell(method, params);
     let seq = 0;
-    this.#beats = setInterval(() => {
+    this.#beat = (busy) => {
       seq += 1;
+      const { qpc: sentQpc, qpcFrequency: ticks } = clock.now();
+      const beat = { seq, sentQpc, ...(busy && { busy: { ...busy, untilQpc: sentQpc + ticks * PATIENCE_SEC } }) };
       // Without room for it the guardian takes nothing, and then a later one says as much.
-      connection.notify(SESSION_HEARTBEAT, { seq, sentQpc: clock.now().qpc });
+      connection.notify(SESSION_HEARTBEAT, beat);
+    };
+    this.#beats = setInterval(() => {
+      if (!this.#isStanding) this.#beat();
     }, HEARTBEAT_INTERVAL_MS);
   }
 

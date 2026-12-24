@@ -78,6 +78,8 @@ interface Definitions {
 "shell.openWindow": {params:T.WindowOpen; result:T.WindowOpened; notification:false};
   // Candidate: Each page gets it at its start and at every change. Settled by supervision and recovery experiments.
 "shell.coreLink": {params:T.CoreLink; result:void; notification:true};
+  // Candidate: The page of the main window gets it once for each other window that the shell closed or could not open again. Settled by supervision and recovery experiments.
+"shell.windowLost": {params:T.WindowLost; result:void; notification:true};
   // Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 "shell.ready": {params:T.Empty; result:void; notification:true};
   // Candidate: The windows that are open now, after one was opened, closed or moved, at most once a second. Settled by process supervision and restart measurements.
@@ -195,6 +197,7 @@ export const PRODUCT_READY = "product.ready" as const;
 export const SHELL_QPC_SYNC = "shell.qpcSync" as const;
 export const SHELL_OPEN_WINDOW = "shell.openWindow" as const;
 export const SHELL_CORE_LINK = "shell.coreLink" as const;
+export const SHELL_WINDOW_LOST = "shell.windowLost" as const;
 export const SHELL_READY = "shell.ready" as const;
 export const SHELL_WINDOWS = "shell.windows" as const;
 export const SHELL_WINDOWS_BEFORE = "shell.windowsBefore" as const;
@@ -283,6 +286,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "shell.qpcSync": ["Empty", "QpcSync"],
 "shell.openWindow": ["WindowOpen", "WindowOpened"],
 "shell.coreLink": ["CoreLink", null],
+"shell.windowLost": ["WindowLost", null],
 "shell.ready": ["Empty", null],
 "shell.windows": ["ShellWindows", null],
 "shell.windowsBefore": ["Empty", "ShellWindows"],

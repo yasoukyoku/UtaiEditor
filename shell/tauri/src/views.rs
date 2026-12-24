@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The windows of the UI. Everything here runs on the main thread, which owns every WebView2 object. A WebView2 event
 //! handler must not open a window or wait (the engine cannot call back into a handler), so such work is done `later`.
+//!
+//! Only one window is opened at a time, and the others go on meanwhile. So whatever comes after a wait for the engine
+//! looks again at which windows there are.
 use crate::hop::Pages;
 use crate::pins::{self, Engine, Refusal};
 use crate::retry::{self, Failure};
+use crate::steps::{self, give_up, later, step};
 use crate::{PAGE, engine, guardian, log, pages, place, relay, start, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -18,10 +22,11 @@ use tauri::{
 use utai_ipc::{Envelope, malformed};
 use utai_protocol::constants::*;
 use utai_protocol::methods::{
-    SHELL_PIN_CHECK, ShellPinCheckMethod, ShellReadyMethod, ShellWindowsMethod,
+    SHELL_PIN_CHECK, SHELL_WINDOW_LOST, ShellPinCheckMethod, ShellReadyMethod, ShellWindowsMethod,
 };
 use utai_protocol::types::{
-    Empty, ErrorObject, PinCheck, Policy, ShellWindowState, ShellWindows, WindowOpened, WindowPlace,
+    Empty, ErrorObject, PinCheck, Policy, ShellWindowState, ShellWindows, WindowLost, WindowOpened,
+    WindowPlace,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::Win32::Foundation::HWND;
@@ -39,6 +44,9 @@ const TITLE: &str = if cfg!(feature = "unmuted-control") {
 };
 /// What a new window gets from the one that opened it travels in its address.
 const MAX_PARAMS_BYTES: usize = 16 * 1024;
+/// How long the engine may need for a window besides the main one, and then for its page. After that this window is given
+/// up. The main window has no limit here: the guardian ends a shell without one, in its time.
+const WINDOW_LIMIT: Duration = Duration::from_millis(READINESS_TIMEOUT_MS);
 
 /// Where the parts of the program lie.
 #[derive(Clone)]
@@ -48,6 +56,7 @@ pub struct Folders {
 }
 
 /// What a window shows: enough to make it again when the engine was lost.
+#[derive(Clone)]
 pub struct Spec {
     number: u32,
     kind: String,
@@ -80,13 +89,15 @@ struct Shell {
     opened: u32,
     engines: u32,
     checked: bool,
-    opening: bool,
-    recreating: bool,
+    /// The engine is lost, and the windows are not being made again yet.
+    lost_engine: bool,
     losses: VecDeque<Instant>,
     /// What the shell before this one had open beside the main window and this one has not opened yet.
     before: VecDeque<ShellWindowState>,
     /// What the guardian heard last of the windows.
     told: Option<ShellWindows>,
+    /// What no page of the main window has heard yet: the windows that are gone although the user did not close them.
+    lost: Vec<Envelope>,
 }
 impl Shell {
     /// The windows that are open, the main window first, or nothing if it is not among them: before it is made, and once it
@@ -107,9 +118,15 @@ pub struct View {
     pub webview: ICoreWebView2,
     pub pages: Pages,
     pub failures: VecDeque<Instant>,
+    /// Since when its page loads, until it has.
+    loads_since: Option<Instant>,
     window: HWND,
     /// Where the window was when it was asked last, or where it is to come up.
     place: Option<WindowPlace>,
+    /// It was closed, and goes once the engine has finished another one.
+    is_closing: bool,
+    /// The shell closes it, and the user has heard that.
+    is_lost: bool,
 }
 impl View {
     fn place(&mut self) -> Option<WindowPlace> {
@@ -119,6 +136,9 @@ impl View {
             self.place = Some(place);
         }
         self.place.clone()
+    }
+    fn has_page(&self) -> bool {
+        self.pages.current.is_some()
     }
     fn state(&mut self) -> ShellWindowState {
         ShellWindowState {
@@ -132,7 +152,6 @@ impl View {
 
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
-    static WAITING: RefCell<VecDeque<Box<dyn FnOnce()>>> = const { RefCell::new(VecDeque::new()) };
 }
 /// Runs `f` on the shell's state. `f` must not call anything that can run the message loop.
 fn with_shell<T>(f: impl FnOnce(&mut Shell) -> T) -> Option<T> {
@@ -149,37 +168,6 @@ pub fn with_view<T>(label: &str, f: impl FnOnce(&mut View) -> T) -> Option<T> {
 }
 pub fn window(label: &str) -> Option<WebviewWindow> {
     with_shell(|shell| shell.app.get_webview_window(label)).flatten()
-}
-
-/// Runs `f` on the main thread after the current event handler has returned, in the order of the calls.
-pub fn later(f: impl FnOnce() + 'static) {
-    fn run_next() {
-        if let Some(next) = WAITING.with_borrow_mut(VecDeque::pop_front) {
-            next();
-        }
-    }
-    let Some(app) = with_shell(|shell| shell.app.clone()) else {
-        return;
-    };
-    WAITING.with_borrow_mut(|waiting| waiting.push_back(Box::new(f)));
-    // On the main thread itself run_on_main_thread would run its closure at once.
-    let posted = std::thread::Builder::new().spawn(move || app.run_on_main_thread(run_next));
-    if let Err(error) = posted {
-        log::event("shell.notPosted", json!({"error": log::english(&error)}));
-    }
-}
-
-/// Ends the shell when a step that waits for the engine does not finish in time: if a process of the engine ends at the
-/// wrong moment, the engine never reports that the step has failed. The step is over when the result is dropped.
-fn deadline(step: &'static str, limit_ms: u64) -> mpsc::Sender<()> {
-    let (over, watched) = mpsc::channel();
-    std::thread::spawn(move || {
-        let limit = Duration::from_millis(limit_ms);
-        if watched.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
-            Refusal::window(format!("{step} did not finish within {limit_ms} ms")).exit();
-        }
-    });
-    over
 }
 
 /// Counts a failure, unless there were already as many as a restart budget allows.
@@ -251,18 +239,18 @@ impl retry::FirstStart for First<'_> {
             opened: self.before.next.saturating_sub(1).max(MAIN_NUMBER),
             engines: number,
             checked: false,
-            opening: false,
-            recreating: false,
+            lost_engine: false,
             losses: VecDeque::new(),
             before,
             told: None,
+            lost: Vec::new(),
         }));
         let spec = Spec {
             number: MAIN_NUMBER,
             kind: MAIN.into(),
             params: BTreeMap::new(),
         };
-        open(spec, main.and_then(|main| main.place))
+        open(spec, main.and_then(|main| main.place)).map(drop)
     }
     fn clean_up(&mut self) {
         /// Longer than the end of a process takes, and short enough for the heartbeats.
@@ -310,11 +298,40 @@ pub fn fan_out(message: &Envelope) {
     }
 }
 
-/// Opens a window for a page (shell.openWindow).
+/// Opens a window for a page (shell.openWindow). `answer` returns whether that page was still there to hear it. If it was
+/// not, the page of the main window hears of a window that did not open.
 pub fn open_new(
     kind: String,
     params: BTreeMap<String, Value>,
-) -> Result<WindowOpened, ErrorObject> {
+    answer: impl FnOnce(Result<WindowOpened, ErrorObject>) -> bool,
+) {
+    let spec = match new_spec(kind, params) {
+        Ok(spec) => spec,
+        Err(error) => {
+            answer(Err(error));
+            return;
+        }
+    };
+    let window_id = spec.id();
+    let opened = open_owned(spec);
+    let error = opened.as_ref().err().cloned();
+    let is_heard = answer(opened);
+    match error {
+        Some(error) if is_heard => log_lost(&window_id, &error),
+        Some(error) => lost(window_id, error),
+        None => {}
+    }
+}
+fn open_owned(spec: Spec) -> Result<WindowOpened, ErrorObject> {
+    let token = windows::core::GUID::new().map_err(|e| failed("token", e).error)?;
+    let window_id = spec.id();
+    open(spec, None).map_err(|failure| failure.refusal.error)?;
+    Ok(WindowOpened {
+        window_id,
+        owner_token: format!("{token:?}"),
+    })
+}
+fn new_spec(kind: String, params: BTreeMap<String, Value>) -> Result<Spec, ErrorObject> {
     let named = |c: char| c.is_ascii_alphanumeric() || c == '-';
     if kind.is_empty() || kind.len() > 64 || !kind.chars().all(named) {
         return Err(malformed(PAGE, "invalid window kind"));
@@ -322,24 +339,15 @@ pub fn open_new(
     if json!(params).to_string().len() > MAX_PARAMS_BYTES {
         return Err(malformed(PAGE, "window parameters are too large"));
     }
-    let token = windows::core::GUID::new().map_err(|e| failed("token", e).error)?;
     let number = with_shell(|shell| {
         shell.opened += 1;
         shell.opened
     })
     .ok_or_else(|| busy().error)?;
-    let spec = Spec {
+    Ok(Spec {
         number,
         kind,
         params,
-    };
-    let window_id = spec.id();
-    // The engine never reports a window whose process ended meanwhile, so the page would wait for ever.
-    let _deadline = deadline("a new window", HEARTBEAT_TIMEOUT_MS);
-    open(spec, None).map_err(|failure| failure.refusal.error)?;
-    Ok(WindowOpened {
-        window_id,
-        owner_token: format!("{token:?}"),
     })
 }
 
@@ -357,23 +365,67 @@ fn open_again() {
     };
     let id = spec.id();
     if let Err(failure) = open(spec, window.place) {
-        let fields = json!({"window": id, "error": failure.refusal.error});
-        log::event("window.notOpened", fields);
+        lost(id, failure.refusal.error);
     }
     later(open_again);
 }
 
+fn log_lost(window: &str, error: &ErrorObject) {
+    log::event("window.lost", json!({"window": window, "error": error}));
+}
+/// The user has lost a window, which is not the main one, and hears it from the page of the main window.
+fn lost(window_id: String, error: ErrorObject) {
+    log_lost(&window_id, &error);
+    let message = Envelope::Notification {
+        method: SHELL_WINDOW_LOST.into(),
+        params: json!(WindowLost { window_id, error }),
+    };
+    with_shell(|shell| shell.lost.push(message));
+    tell_lost();
+}
+/// Tells the page of the main window which windows are lost, as far as no page of it has heard that. Without a page now, the
+/// next one hears it.
+pub fn tell_lost() {
+    let told = with_shell(|shell| {
+        let mut views = shell.views.iter_mut();
+        let (label, view) = views.find(|(label, view)| is_main(label) && view.has_page())?;
+        let texts = shell.lost.drain(..).map(|lost| view.pages.deliver(&lost).0);
+        let texts: Vec<_> = texts.flatten().collect();
+        Some((label.clone(), view.webview.clone(), texts))
+    });
+    if let Some((label, webview, texts)) = told.flatten() {
+        for text in texts {
+            relay::post(&label, &webview, text);
+        }
+    }
+}
+
+/// Whether a page has loaded for as long as it may.
+fn is_late(loads_since: Option<Instant>, now: Instant) -> bool {
+    loads_since.is_some_and(|since| now.duration_since(since) >= WINDOW_LIMIT)
+}
+
+/// Called with each heartbeat.
+pub fn each_second() {
+    let late = with_shell(|shell| {
+        let (views, now) = (shell.views.iter(), Instant::now());
+        let late = views.filter(|(label, view)| !is_main(label) && is_late(view.loads_since, now));
+        late.map(|(label, _)| label.clone()).collect::<Vec<_>>()
+    });
+    for label in late.unwrap_or_default() {
+        let limit = WINDOW_LIMIT.as_secs();
+        close_without_page(&label, &format!("its page did not load within {limit} s"));
+    }
+    tell_windows();
+}
+
 /// Tells the guardian which windows are open and where, if that is not what it heard last. It takes no word of them before
 /// `shell.ready`.
-pub fn tell_windows() {
+fn tell_windows() {
     if start::open_step().is_some() {
         return;
     }
     let changed = with_shell(|shell| {
-        // While a window is being opened again on a new engine, others may still be missing.
-        if shell.opening {
-            return None;
-        }
         let windows = shell.windows();
         if windows == shell.told {
             return None;
@@ -393,10 +445,9 @@ pub fn tell_windows() {
     }
 }
 
-/// `place`: where the window comes up, unless that screen is gone.
-fn open(spec: Spec, place: Option<WindowPlace>) -> Result<(), Failure> {
+/// `place`: where the window comes up, unless that screen is gone. Returns the label of the window.
+fn open(spec: Spec, place: Option<WindowPlace>) -> Result<String, Failure> {
     let (app, environment, user_data, label) = with_shell(|shell| {
-        shell.opening = true;
         (
             shell.app.clone(),
             shell.environment.clone(),
@@ -405,18 +456,18 @@ fn open(spec: Spec, place: Option<WindowPlace>) -> Result<(), Failure> {
         )
     })
     .ok_or_else(busy)?;
-    let window = build(&app, environment, user_data, &label)
-        .map_err(|e| Failure::window(&e, failed("window", &e)));
-    let result = window.and_then(|window| {
-        let connected = connect(&window, &label, spec, place);
-        if connected.is_err() {
-            with_shell(|shell| shell.views.remove(&label));
-            let _ = window.destroy();
-        }
-        Ok(connected?)
-    });
-    with_shell(|shell| shell.opening = false);
-    result
+    let limit = (!is_main(&label)).then_some(WINDOW_LIMIT);
+    let (window, given_up) = step(limit, || build(&app, environment, user_data, &label));
+    let window = window.map_err(|e| match given_up {
+        true => Refusal::window("window: the web engine did not finish it").into(),
+        false => Failure::window(&e, failed("window", &e)),
+    })?;
+    if let Err(refusal) = connect(&window, &label, spec, place) {
+        with_shell(|shell| shell.views.remove(&label));
+        let _ = window.destroy();
+        return Err(refusal.into());
+    }
+    Ok(label)
 }
 
 /// Makes a hidden window with an empty page: the engine check and the event handlers come before any page of ours.
@@ -448,10 +499,10 @@ fn build(
         .on_download(|_, _| false)
         .build()?;
     let label = label.to_string();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            closed(&label);
-        }
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } if !may_go(&label) => api.prevent_close(),
+        WindowEvent::Destroyed => closed(&label),
+        _ => {}
     });
     Ok(window)
 }
@@ -473,7 +524,7 @@ fn is_awaited(label: &str) -> bool {
 
 /// The page of a window has loaded, or it has not, and then `result` says why. With the first page of the main window that
 /// window comes on the screen, and the start is over. Without it nobody could use the program, so the shell ends. Any other
-/// window comes on the screen all the same, so that the user can close it.
+/// page is loaded again, as after the end of its renderer.
 pub fn page_loaded(label: &str, result: Result<(), String>) {
     let ends_the_start = is_awaited(label);
     if let Err(error) = result {
@@ -481,10 +532,21 @@ pub fn page_loaded(label: &str, result: Result<(), String>) {
             Refusal::window(format!("the first page did not load: {error}")).exit();
         }
         log::event("page.notLoaded", json!({"view": label, "error": error}));
+        if let Some(after) = after_loss(label) {
+            go_on(label, after);
+        }
+        return;
     }
-    let Some(window) = window(label) else {
+    let stays = with_view(label, |view| {
+        view.loads_since = None;
+        !view.is_closing
+    });
+    let Some(window) = window(label).filter(|_| stays == Some(true)) else {
         return;
     };
+    if is_main(label) {
+        guardian::set_standing(false);
+    }
     if ends_the_start {
         start::log("page.loaded", json!({}), Some("show"));
     }
@@ -495,6 +557,67 @@ pub fn page_loaded(label: &str, result: Result<(), String>) {
         guardian::tell::<ShellReadyMethod>(&Empty {});
         tell_windows();
         later(open_again);
+    }
+}
+
+/// What becomes of a window that has lost its page. None stays without one (ADR-0015 item 6a).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AfterLoss {
+    Load,
+    CloseWindow,
+    /// The guardian then starts it anew.
+    EndShell,
+}
+fn after(is_within_budget: bool, label: &str) -> AfterLoss {
+    match (is_within_budget, is_main(label)) {
+        (true, _) => AfterLoss::Load,
+        (false, true) => AfterLoss::EndShell,
+        (false, false) => AfterLoss::CloseWindow,
+    }
+}
+/// A window has lost its page: counts that and says what is next, unless there is no such window.
+pub fn after_loss(label: &str) -> Option<AfterLoss> {
+    with_view(label, |view| {
+        after(within_budget(&mut view.failures, Instant::now()), label)
+    })
+}
+pub fn go_on(label: &str, after: AfterLoss) {
+    const AGAIN: &str = "it has lost its page again and again";
+    match after {
+        AfterLoss::Load => load(label),
+        AfterLoss::CloseWindow => close_without_page(label, AGAIN),
+        AfterLoss::EndShell => Refusal::window(format!("the main window: {AGAIN}")).exit(),
+    }
+}
+/// Loads the window's own address. That is not Reload, which would repeat the empty first page if the renderer ended before
+/// ours was there.
+fn load(label: &str) {
+    let page = with_view(label, |view| {
+        view.loads_since = Some(Instant::now());
+        (view.webview.clone(), view.spec.address())
+    });
+    let Some((webview, address)) = page else {
+        return;
+    };
+    if is_main(label) {
+        guardian::set_standing(true);
+    }
+    // SAFETY: a live webview of this thread and a null-terminated string; the call returns at once.
+    if let Err(error) = unsafe { webview.Navigate(&HSTRING::from(address.as_str())) } {
+        let error = log::english(&error);
+        log::event("page.notLoaded", json!({"view": label, "error": error}));
+    }
+}
+/// Closes a window that is not the main one and has no page.
+fn close_without_page(label: &str, why: &str) {
+    let id = with_view(label, |view| {
+        let is_first = !std::mem::replace(&mut view.is_lost, true);
+        is_first.then(|| view.spec.id())
+    });
+    if let Some(id) = id.flatten() {
+        lost(id, Refusal::window(format!("window: {why}")).error);
+        let label = label.to_string();
+        later(move || close(&label));
     }
 }
 
@@ -537,8 +660,11 @@ fn connect(
             webview: webview.clone(),
             pages: Pages::default(),
             failures: VecDeque::new(),
+            loads_since: Some(Instant::now()),
             window: handle,
             place,
+            is_closing: false,
+            is_lost: false,
         };
         shell.views.insert(label.into(), view);
         shell.engines
@@ -589,18 +715,23 @@ fn judge(
 
 /// Called for every window when the browser process has ended. Returns whether the windows are made again (ADR-0015
 /// item 6); otherwise the shell cannot go on, and the guardian starts it anew.
-pub fn browser_lost() -> bool {
+pub fn browser_lost(label: &str) -> bool {
     let decided = with_shell(|shell| {
-        if shell.recreating {
+        // Another window has said it already, or this one is still there from an engine before.
+        if shell.lost_engine || engine_of(label) != shell.engines {
             return (true, false);
         }
-        // The window that is being opened never reports back, and nothing else runs until it does.
-        let again = !shell.opening && within_budget(&mut shell.losses, Instant::now());
-        shell.recreating = again;
-        (again, again)
+        shell.lost_engine = within_budget(&mut shell.losses, Instant::now());
+        for view in shell.views.values_mut() {
+            view.loads_since = None;
+        }
+        (shell.lost_engine, shell.lost_engine)
     });
     let (again, first) = decided.unwrap_or_default();
     if first {
+        guardian::set_standing(true);
+        // The engine never says what becomes of a window that it was making.
+        give_up();
         later(|| {
             if let Err(refusal) = recreate() {
                 refusal.exit();
@@ -610,47 +741,68 @@ pub fn browser_lost() -> bool {
     again
 }
 
+/// Makes the engine again, and after it every window.
 fn recreate() -> Result<(), Refusal> {
-    let _deadline = deadline("the restart of the web engine", READINESS_TIMEOUT_MS);
-    let Some((app, folders, mut old)) = with_shell(|shell| {
-        shell.recreating = false;
+    let folders = with_shell(|shell| {
+        shell.lost_engine = false;
         shell.checked = false;
         shell.engines += 1;
-        let old: Vec<_> = shell.views.drain().collect();
-        (shell.app.clone(), shell.folders.clone(), old)
-    }) else {
+        shell.folders.clone()
+    });
+    let Some(folders) = folders.filter(|_| !is_ending()) else {
         return Ok(());
     };
-    // The main window was closed meanwhile.
-    if old.is_empty() {
+    let (environment, _) = step(None, || make_engine(&folders));
+    if is_ending() {
         return Ok(());
     }
-    old.sort_by_key(|(_, view)| view.spec.number);
-    let environment = make_engine(&folders)?;
+    let environment = environment?;
     let _former = with_shell(|shell| std::mem::replace(&mut shell.environment, environment));
-    for (label, mut view) in old {
-        // A page that is still current ends with its window: what it left waiting for core is given up.
-        if let Some(page) = view.pages.retire() {
-            let fields = json!({"view": label, "reason": "recreated", "stats": page.stats()});
-            log::event("page.replaced", fields);
-            relay::page_ended(&label, &page.id);
-        }
-        let (id, missed) = (view.spec.id(), view.pages.missed);
-        let window = app.get_webview_window(&label);
-        let place = view.place();
-        // The new window comes first: Tauri ends the program with its last window.
-        open(view.spec, place)?;
-        // What the old window missed counts on in the new one, until its first page speaks.
-        if let Some(engines) = with_shell(|shell| shell.engines) {
-            with_view(&format!("{id}:{engines}"), |view| {
-                view.pages.missed += missed
-            });
-        }
-        if let Some(window) = window {
-            let _ = window.destroy();
+    later(remake_next);
+    Ok(())
+}
+/// Makes the next window of a former engine again, the main one first. If this engine is lost too, that window and those
+/// after it are left to the next engine.
+fn remake_next() {
+    let next = with_shell(|shell| {
+        let engine = shell.engines;
+        let views = shell.views.iter_mut();
+        let old = views.filter(|(label, view)| engine_of(label) != engine && !view.is_closing);
+        let (label, view) = old.min_by_key(|(_, view)| view.spec.number)?;
+        let next = (label.clone(), view.spec.clone(), view.place());
+        (!shell.lost_engine).then_some(next)
+    });
+    let Some((label, spec, place)) = next.flatten().filter(|_| !is_ending()) else {
+        return;
+    };
+    // A page that is still current ends with its window: what it left waiting for core is given up.
+    relay::retire(&label, "recreated");
+    let id = spec.id();
+    // The new window comes first: Tauri ends the program with its last window.
+    let opened = open(spec, place);
+    let is_lost_again = with_shell(|shell| shell.lost_engine).unwrap_or_default();
+    // The user can have closed it meanwhile. It goes after this.
+    let is_closing = with_view(&label, |view| view.is_closing).unwrap_or(true);
+    match opened {
+        Ok(new) if is_closing => close(&new),
+        Err(_) if is_closing || is_lost_again => {}
+        Err(failure) if is_main(&label) => failure.refusal.exit(),
+        opened => {
+            let was = with_shell(|shell| shell.views.remove(&label)).flatten();
+            if let Some(window) = window(&label) {
+                let _ = window.destroy();
+            }
+            match opened {
+                // What the old window missed counts on in the new one, until its first page speaks.
+                Ok(new) => {
+                    let missed = was.map_or(0, |was| was.pages.missed);
+                    with_view(&new, |view| view.pages.missed += missed);
+                }
+                Err(failure) => lost(id, failure.refusal.error),
+            }
         }
     }
-    Ok(())
+    later(remake_next);
 }
 
 /// Closes a window whose page has called window.close(); the engine itself only takes the page away.
@@ -659,6 +811,37 @@ pub fn close(label: &str) {
     if let Some(Err(error)) = window.map(|window| window.close()) {
         log::event("window.notClosed", json!({"error": log::english(&error)}));
     }
+}
+/// Whether a window that is to be closed may go now. Tauri takes the same lock of this thread to make a window and to let
+/// one go (WebviewWrapper::drop in tauri-runtime-wry), so while the engine makes a window the shell would stand still for
+/// good. The window disappears at once then, and goes after that. The program that ends with the main window waits for no
+/// other one.
+fn may_go(label: &str) -> bool {
+    if !steps::is_waiting() {
+        return true;
+    }
+    let is_first = with_view(label, |view| !std::mem::replace(&mut view.is_closing, true));
+    if is_first == Some(true) {
+        if is_main(label) {
+            give_up();
+        }
+        if let Some(Err(error)) = window(label).map(|window| window.hide()) {
+            log::event("window.notClosed", json!({"error": log::english(&error)}));
+        }
+        let label = label.to_string();
+        later(move || close(&label));
+    }
+    false
+}
+/// Whether the program ends as soon as the work of the main thread is done.
+fn is_ending() -> bool {
+    // While it is made again there are two of it.
+    let ending = with_shell(|shell| {
+        let views = shell.views.iter();
+        let mut mains = views.filter(|(label, _)| is_main(label)).peekable();
+        mains.peek().is_none() || mains.any(|(_, view)| view.is_closing)
+    });
+    ending.unwrap_or(true)
 }
 
 /// A window is gone. One that was made again on a new engine is no longer listed under its old label.
@@ -710,6 +893,27 @@ mod tests {
         ] {
             let now = start + Duration::from_secs(seconds);
             assert_eq!(within_budget(&mut failures, now), allowed, "{seconds} s");
+        }
+    }
+
+    #[test]
+    fn a_page_that_loads_is_late_at_the_limit_and_one_that_has_loaded_never_is() {
+        let start = Instant::now();
+        let just_before = start + WINDOW_LIMIT - Duration::from_millis(1);
+        assert!(!is_late(Some(start), just_before));
+        assert!(is_late(Some(start), start + WINDOW_LIMIT));
+        assert!(!is_late(None, start + WINDOW_LIMIT));
+    }
+
+    #[test]
+    fn no_window_stays_without_a_page() {
+        for (label, is_within_budget, expected) in [
+            ("main:1", true, AfterLoss::Load),
+            ("main:3", false, AfterLoss::EndShell),
+            ("w2:1", true, AfterLoss::Load),
+            ("w2:1", false, AfterLoss::CloseWindow),
+        ] {
+            assert_eq!(after(is_within_budget, label), expected, "{label}");
         }
     }
 

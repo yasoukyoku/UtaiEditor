@@ -172,6 +172,26 @@ test("a heartbeat goes out each second from the hello to the end", async () => {
   assert.deepEqual([pipe.got.length, seen.lost], [3, 0]);
 });
 
+test("a main window without its page asks for patience once and is silent", async () => {
+  const { link, pipe } = await up();
+  // Nobody hears a shell whose link is not up yet, and it has nothing to say.
+  linked(MISSING).link.setStanding(true);
+  link.setStanding(true);
+  pass(3 * BEAT_MS);
+  link.setStanding(true);
+  link.setStanding(false);
+  pass(BEAT_MS);
+  await turns();
+  assert.deepEqual(pipe.got.map(({ params }) => params), [
+    { seq: 1, sentQpc: 0, busy: { reason: "mainPageLost", untilQpc: 30 * FREQUENCY } },
+    { seq: 2, sentQpc: 4 * BEAT_MS },
+  ]);
+  link.end(() => {});
+  link.setStanding(true);
+  await turns();
+  assert.equal(pipe.got.length, 2);
+});
+
 test("the shell looks for a pipe that is not there or busy, for ten seconds", async () => {
   const pipe = new Pipe();
   const late = linked(MISSING, BUSY, MISSING, pipe);

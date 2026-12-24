@@ -40,6 +40,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   const [drawn, setDrawn] = useState<readonly Heard[]>([]);
   const [sync, setSync] = useState("not measured");
   const [failure, setFailure] = useState("none");
+  const [lost, setLost] = useState<readonly string[]>([]);
   const [exportPath, setExportPath] = useState("");
   const [inFlight, setInFlight] = useState(0);
   const seq = useRef(0);
@@ -49,11 +50,17 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
     if (bridge === undefined) return;
     // An export that was accepted can still fail.
     const followed = followCore(bridge, setCore, (error) => setFailure(coded(error)));
+    const stopLost = bridge.onNotification("shell.windowLost", ({ windowId, error }) =>
+      setLost((all) => [...all, `${windowId}: ${coded(error)}`]),
+    );
     bridge.qpc.resync().then(
       ({ offsetQpc, rttUs }) => setSync(`offset ${offsetQpc}, round trip ${rttUs.toFixed(0)} us`),
       (error: unknown) => setSync(`failed: ${describe(error)}`),
     );
-    return () => followed.stop();
+    return () => {
+      followed.stop();
+      stopLost();
+    };
   }, [bridge]);
 
   useEffect(() => {
@@ -139,6 +146,9 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
       </Reading>
       <Reading id="failure" label="Last failure">
         {failure}
+      </Reading>
+      <Reading id="lost-windows" label="Lost windows">
+        {lost.length === 0 ? "none" : lost.join("; ")}
       </Reading>
       <Reading id="in-flight" label="Requests without an answer">
         {inFlight}

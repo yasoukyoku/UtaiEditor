@@ -29,8 +29,8 @@ export function exitCodeText(code: number): string {
   return `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
 }
 
-/** The lost renderers of one window. It gets its page again, unless they keep failing. */
-export class RendererLosses {
+/** How often one window has lost its page: its renderer ended, or the page did not load. */
+export class PageLosses {
   readonly #windowId: string;
   #failures: number[] = [];
 
@@ -38,33 +38,28 @@ export class RendererLosses {
     this.#windowId = windowId;
   }
 
-  /** `now` is in milliseconds. The caller loads the page again if the action says so. */
-  add(reason: Reason, exitCode: number, now: number): RendererGone {
-    return {
-      windowId: this.#windowId,
-      kind: "renderProcessExited",
-      reason: REASONS[reason],
-      exitCode: exitCodeText(exitCode),
-      action: this.#withinBudget(now) ? "reload" : "none",
-    };
-  }
-
-  /** Counts a failure, unless there were already as many as a restart budget allows. */
-  #withinBudget(now: number): boolean {
+  /**
+   * What becomes of the window now. `now` is in milliseconds. It gets its page again, unless there were already as many
+   * losses as a restart budget allows. None stays without a page (ADR-0015 item 6a): another window is closed, and for the
+   * main one the shell ends, which the guardian then starts anew.
+   */
+  add(now: number): AfterLoss {
     this.#failures = this.#failures.filter((at) => now - at < RESTART_WINDOW_SEC * 1000);
-    if (this.#failures.length >= RESTART_MAX) return false;
+    if (this.#failures.length >= RESTART_MAX) return this.#windowId === "main" ? "end" : "close";
     this.#failures.push(now);
-    return true;
+    return "load";
   }
 }
+export type AfterLoss = "load" | "close" | "end";
 
-/**
- * What becomes of a window whose renderer has ended. None stays without a page (ADR-0015 item 6a): another window is
- * closed, and for the main one the shell ends, which the guardian then starts anew.
- */
-export function afterLoss({ windowId, action }: RendererGone): "load" | "close" | "end" {
-  if (action === "reload") return "load";
-  return windowId === "main" ? "end" : "close";
+export function rendererGone(windowId: string, reason: Reason, exitCode: number, after: AfterLoss): RendererGone {
+  return {
+    windowId,
+    kind: "renderProcessExited",
+    reason: REASONS[reason],
+    exitCode: exitCodeText(exitCode),
+    action: after === "load" ? "reload" : "none",
+  };
 }
 
 /** A renderer that does not answer. It may come back, so nothing is done. */

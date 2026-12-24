@@ -392,7 +392,10 @@ and nothing more of it until that changes ([core.md](core.md), "While audio is
 away"). Without a link, `error` is the last cause, if there was one. Only `error`
 tells a link that will never come, because none is configured or the shell's own
 link code failed, from one that is on its way. The notice comes before the
-answers to which the change leads. While the link to core is not up,
+answers to which the change leads. `shell.windowLost` is the shell's own too: the
+page of the main window gets it once for each other window that the shell has
+closed or could not open again ([shell.md](shell.md#a-window-without-its-page)).
+While the link to core is not up,
 a request waits for it `coreAwayMs` (5000 ms; the shell looks at the next
 message of the link or of a window, about every 250 ms while its main
 thread is free) and then ends with IPC_PEER_GONE; when the last attempt met a

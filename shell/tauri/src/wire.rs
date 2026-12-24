@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The engine's settings and events for one window.
-use crate::views::{self, with_view, within_budget};
-use crate::{clock, coded, guardian, log, pages, pins::Refusal, relay};
+use crate::views::{self, AfterLoss, with_view};
+use crate::{clock, coded, guardian, log, pages, pins::Refusal, relay, steps};
 use serde_json::json;
-use std::time::Instant;
 use tauri::Url;
 use utai_protocol::methods::{
     SHELL_RENDERER_GONE, SHELL_UI_AUDIO_EMITTED, ShellRendererGoneMethod,
@@ -11,7 +10,7 @@ use utai_protocol::methods::{
 use utai_protocol::types::{RendererAction, RendererGone, UiAudioEmitted};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
-use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result};
+use windows::core::{BOOL, Interface, PWSTR, Result};
 
 pub fn connect(label: &str, webview: &ICoreWebView2) -> Result<()> {
     // SAFETY: all calls are on the main thread with a live webview.
@@ -43,7 +42,7 @@ pub fn connect(label: &str, webview: &ICoreWebView2) -> Result<()> {
     }));
     let closing = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
         let label = of_close.clone();
-        views::later(move || views::close(&label));
+        steps::later(move || views::close(&label));
         Ok(())
     }));
     let mut token = 0;
@@ -222,30 +221,26 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
         args.Reason(&mut reason)?;
         args.ExitCode(&mut exit_code)?;
     }
-    let found = with_view(label, |view| {
-        let reload = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-            && within_budget(&mut view.failures, Instant::now());
-        let page = reload.then(|| (view.webview.clone(), view.spec.address()));
-        (view.spec.id(), page)
-    });
     // A window of a former engine, which has been made again already.
-    let Some((window_id, page)) = found else {
+    let Some(window_id) = with_view(label, |view| view.spec.id()) else {
         return Ok(());
     };
-    if browser || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+    let renderer = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+    if browser || renderer {
         relay::retire(label, "rendererGone");
     }
-    let recreated = browser && views::browser_lost();
+    let after = renderer.then(|| views::after_loss(label)).flatten();
+    let recreated = browser && views::browser_lost(label);
     let report = RendererGone {
         window_id,
         kind: name(&FAILED_KINDS, kind.0),
         reason: Some(name(&FAILED_REASONS, reason.0)),
         pid: None,
         exit_code: Some(format!("{exit_code:#010X}")),
-        action: match (&page, recreated) {
-            (Some(_), _) => RendererAction::Reload,
-            (None, true) => RendererAction::Recreate,
-            (None, false) => RendererAction::None,
+        action: match (&after, recreated) {
+            (Some(AfterLoss::Load), _) => RendererAction::Reload,
+            (_, true) => RendererAction::Recreate,
+            (_, false) => RendererAction::None,
         },
         service_name: None,
         name: None,
@@ -255,36 +250,10 @@ fn process_failed(label: &str, args: &ICoreWebView2ProcessFailedEventArgs) -> Re
     if browser && !recreated {
         Refusal::window("the browser process ended").exit();
     }
-    if let Some((webview, address)) = page {
-        // Not Reload, which would repeat the empty first page if the renderer ended before ours was there.
-        // SAFETY: a live webview of this thread and a null-terminated string; the call returns at once.
-        unsafe { webview.Navigate(&HSTRING::from(address.as_str()))? };
-    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-        match without_page(label) {
-            Without::Closed => {
-                let label = label.to_string();
-                views::later(move || views::close(&label));
-            }
-            Without::ShellEnds => {
-                Refusal::window("the renderer of the main window ended again and again").exit()
-            }
-        }
+    if let Some(after) = after {
+        views::go_on(label, after);
     }
     Ok(())
-}
-
-/// What becomes of a window whose renderer keeps failing. None stays without a page (ADR-0015 item 6a).
-#[derive(Debug, PartialEq, Eq)]
-enum Without {
-    Closed,
-    /// The guardian then starts it anew.
-    ShellEnds,
-}
-fn without_page(label: &str) -> Without {
-    match views::is_main(label) {
-        true => Without::ShellEnds,
-        false => Without::Closed,
-    }
 }
 
 #[cfg(test)]
@@ -312,13 +281,6 @@ mod tests {
         assert_eq!(load_result(page, false, cancelled, 0), None);
         assert_eq!(load_result("about:blank", true, unknown, 0), None);
         assert_eq!(load_result("about:blank", false, aborted, 0), None);
-    }
-
-    #[test]
-    fn no_window_stays_without_a_page() {
-        assert_eq!(without_page("main:1"), Without::ShellEnds);
-        assert_eq!(without_page("main:3"), Without::ShellEnds);
-        assert_eq!(without_page("w2:1"), Without::Closed);
     }
 
     #[test]

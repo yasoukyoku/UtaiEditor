@@ -26,25 +26,54 @@ interface Leaving extends Cancelable {
 export interface Contents {
   setAudioMuted(muted: boolean): void;
   setWebRTCIPHandlingPolicy(policy: "disable_non_proxied_udp"): void;
-  once(event: "did-finish-load", listener: () => void): unknown;
+  on(event: "did-finish-load", listener: () => void): unknown;
+  on(event: "did-navigate", listener: (event: unknown, url: string, status: number) => void): unknown;
+  on(
+    event: "did-fail-load",
+    listener: (event: unknown, code: number, name: string, url: string, isMainFrame: boolean) => void,
+  ): unknown;
   on(event: "will-frame-navigate" | "will-redirect", listener: (event: Leaving) => void): unknown;
   on(event: "will-prevent-unload", listener: (event: Cancelable) => void): unknown;
   setWindowOpenHandler(handler: (details: { readonly url: string }) => { action: "deny" }): void;
   loadURL(url: string): Promise<void>;
 }
 
+/** What a window does with the loads of its page. */
+export interface Loads {
+  /** The page has loaded, for the first time or again. */
+  loaded(): void;
+  notLoaded(why: string): void;
+  /** Shows the window. It comes after the first `loaded`. */
+  show(): void;
+}
+
 /**
  * Sets up the contents of a new window and then loads its first page, so that nothing of a page plays or leaves before
- * all of this stands. `show` shows the window once that page has loaded.
+ * all of this stands.
  */
-export function setUpContents(contents: Contents, address: string, show: () => void, log: Log): void {
+export function setUpContents(contents: Contents, address: string, page: Loads, log: Log): void {
   contents.setAudioMuted(true);
   // The switches that keep the engine off the network do not cover UDP.
   contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-  contents.once("did-finish-load", () => {
+  let isMissing = false;
+  let isShown = false;
+  contents.on("did-navigate", (_event, _url, status) => {
+    // An answer without our page is a document too, an empty one.
+    isMissing = status >= 400;
+    if (isMissing) page.notLoaded(`HTTP status ${status}`);
+  });
+  contents.on("did-fail-load", (_event, code, name, _url, isMainFrame) => {
+    // A page that loads itself again breaks off the load before, which is no failure.
+    if (isMainFrame && name !== "ERR_ABORTED") page.notLoaded(`${name} (${code})`);
+  });
+  contents.on("did-finish-load", () => {
+    if (isMissing) return;
+    page.loaded();
+    if (isShown) return;
+    isShown = true;
     // As in shell A, a window that cannot be shown is told, and the shell goes on.
     try {
-      show();
+      page.show();
     } catch (error) {
       log("window.notShown", { error: english(error) });
     }

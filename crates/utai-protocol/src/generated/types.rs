@@ -1032,6 +1032,14 @@ pub struct CoreLink {
     #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
 }
+/// Candidate: Settled by supervision and recovery experiments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowLost {
+    #[serde(rename = "windowId")]
+    pub window_id: String,
+    #[serde(rename = "error")]
+    pub error: ErrorObject,
+}
 /// Candidate: In pixels of the whole desktop. Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlace {

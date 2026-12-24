@@ -2,28 +2,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { postText, sendRecord, setUpContents } from "../src/plain/contents.ts";
-import type { ClockView, Contents, Reached } from "../src/plain/contents.ts";
+import type { ClockView, Contents, Loads, Reached } from "../src/plain/contents.ts";
 import { windowAddress } from "../src/plain/files.ts";
 import type { EventName } from "../src/plain/log.ts";
 
 const ADDRESS = windowAddress({ number: 1, kind: "main", params: "{}" });
 const PAGE = "5f0c6a52-2d4e-4f7b-9a43-0d2b8f61c7e9";
 
-type Listener = (event: { readonly url: string; preventDefault(): void }) => void;
+type Listener = (...args: never[]) => void;
 
 /** Contents that write down what is done to them, in order, and keep what they are given. */
 function recorded() {
   const done: string[] = [];
   const listeners = new Map<string, Listener>();
-  let finished = () => {};
   let opening: Parameters<Contents["setWindowOpenHandler"]>[0] = () => assert.fail("no handler");
   const contents: Contents = {
     setAudioMuted: (muted) => void done.push(`setAudioMuted ${muted}`),
     setWebRTCIPHandlingPolicy: (policy) => void done.push(`setWebRTCIPHandlingPolicy ${policy}`),
-    once: (event, listener) => {
-      done.push(`once ${event}`);
-      finished = listener;
-    },
     on: (event: string, listener: Listener) => {
       done.push(`on ${event}`);
       listeners.set(event, listener);
@@ -36,18 +31,27 @@ function recorded() {
   };
   const lines: [EventName, object][] = [];
   const log = (event: EventName, fields: object) => void lines.push([event, fields]);
-  return { contents, done, listeners, lines, log, finish: () => finished(), open: (url: string) => opening({ url }) };
+  const emit = (event: string, ...args: unknown[]) => listeners.get(event)?.(...(args as never[]));
+  return { contents, done, emit, lines, log, open: (url: string) => opening({ url }) };
 }
+/** A window that writes down what its page does. */
+const loads = (heard: string[]): Loads => ({
+  loaded: () => void heard.push("loaded"),
+  notLoaded: (why) => void heard.push(why),
+  show: () => void heard.push("show"),
+});
 
 test("a window's contents are muted, kept off UDP and guarded before their first page loads", () => {
   const { contents, done, log } = recorded();
-  setUpContents(contents, ADDRESS, () => {}, log);
+  setUpContents(contents, ADDRESS, loads([]), log);
   assert.equal(done.at(-1), `loadURL ${ADDRESS}`, "the first page is loaded last, and once");
   assert.deepEqual(done.slice(0, -1).sort(), [
+    "on did-fail-load",
+    "on did-finish-load",
+    "on did-navigate",
     "on will-frame-navigate",
     "on will-prevent-unload",
     "on will-redirect",
-    "once did-finish-load",
     "setAudioMuted true",
     "setWebRTCIPHandlingPolicy disable_non_proxied_udp",
     "setWindowOpenHandler",
@@ -55,14 +59,14 @@ test("a window's contents are muted, kept off UDP and guarded before their first
 });
 
 test("a page cannot leave the UI, open a window of its own or keep its window open", () => {
-  const { contents, listeners, lines, log, open } = recorded();
-  setUpContents(contents, ADDRESS, () => {}, log);
+  const { contents, emit, lines, log, open } = recorded();
+  setUpContents(contents, ADDRESS, loads([]), log);
   const prevented: string[] = [];
   const event = (url: string) => ({ url, preventDefault: () => void prevented.push(url) });
-  listeners.get("will-frame-navigate")?.(event(ADDRESS));
-  listeners.get("will-frame-navigate")?.(event("https://example.com/"));
-  listeners.get("will-redirect")?.(event("utai-ui://app/other.html"));
-  listeners.get("will-prevent-unload")?.(event(""));
+  emit("will-frame-navigate", event(ADDRESS));
+  emit("will-frame-navigate", event("https://example.com/"));
+  emit("will-redirect", event("utai-ui://app/other.html"));
+  emit("will-prevent-unload", event(""));
   assert.deepEqual(open("https://example.org/"), { action: "deny" });
   assert.deepEqual(prevented, ["https://example.com/", "utai-ui://app/other.html", ""]);
   assert.deepEqual(lines, [
@@ -72,18 +76,28 @@ test("a page cannot leave the UI, open a window of its own or keep its window op
   ]);
 });
 
-test("a window is shown when its first page has loaded, and one that cannot be shown is told", () => {
+test("a window is shown when its page has loaded for the first time, and one that cannot be shown is told", () => {
   for (const fails of [false, true]) {
-    const { contents, lines, log, finish } = recorded();
-    let shown = 0;
+    const { contents, lines, log, emit } = recorded();
+    const heard: string[] = [];
     const show = () => {
-      shown += 1;
+      heard.push("show");
       if (fails) throw new Error("the window is gone");
     };
-    setUpContents(contents, ADDRESS, show, log);
-    assert.equal(shown, 0, "not before the page has loaded");
-    finish();
-    assert.equal(shown, 1);
+    setUpContents(contents, ADDRESS, { ...loads(heard), show }, log);
+    // The first load fails, the second one brings an empty document, and the third one the page.
+    emit("did-fail-load", {}, -9, "ERR_UNEXPECTED", ADDRESS, true);
+    emit("did-navigate", {}, ADDRESS, 404);
+    emit("did-finish-load");
+    assert.deepEqual(heard.splice(0), ["ERR_UNEXPECTED (-9)", "HTTP status 404"]);
+    // Neither is the fault of the page.
+    emit("did-fail-load", {}, -3, "ERR_ABORTED", ADDRESS, true);
+    emit("did-fail-load", {}, -2, "ERR_FAILED", "about:blank", false);
+    for (let load = 0; load < 2; load++) {
+      emit("did-navigate", {}, ADDRESS, load === 0 ? 200 : -1);
+      emit("did-finish-load");
+    }
+    assert.deepEqual(heard, ["loaded", "show", "loaded"]);
     assert.deepEqual(lines, fails ? [["window.notShown", { error: "Error: the window is gone" }]] : []);
   }
 });

@@ -2,7 +2,7 @@
 // The windows of the UI. What an event of a window means for its page is decided in src/plain/hop.ts.
 import { app, BrowserWindow, screen } from "electron";
 import path from "node:path";
-import { HEARTBEAT_INTERVAL_MS } from "../../../../ui/src/generated/protocol/constants.ts";
+import { HEARTBEAT_INTERVAL_MS, READINESS_TIMEOUT_MS } from "../../../../ui/src/generated/protocol/constants.ts";
 import {
   SHELL_READY,
   SHELL_RENDERER_GONE,
@@ -10,6 +10,7 @@ import {
   SHELL_WINDOWS,
 } from "../../../../ui/src/generated/protocol/methods.ts";
 import type {
+  ErrorObject,
   RendererGone,
   ShellWindows,
   ShellWindowState,
@@ -18,12 +19,14 @@ import type {
 import { closedWindowFields } from "../plain/accessibility.ts";
 import type { Channel } from "../plain/channel.ts";
 import { loadPage, postText, sendRecord, setUpContents } from "../plain/contents.ts";
+import type { Loads } from "../plain/contents.ts";
 import { errorObject } from "../plain/errors.ts";
 import { windowAddress, windowId } from "../plain/files.ts";
 import type { WindowSpec } from "../plain/files.ts";
 import type { Effect, Hop } from "../plain/hop.ts";
 import { english } from "../plain/log.ts";
-import { afterLoss, helperGone, RendererLosses, rendererUnresponsive } from "../plain/losses.ts";
+import { helperGone, PageLosses, rendererGone, rendererUnresponsive } from "../plain/losses.ts";
+import type { AfterLoss } from "../plain/losses.ts";
 import { windowRefusal } from "../plain/pins.ts";
 import { fitting, isOnAScreen } from "../plain/places.ts";
 import { guardian, later, log, logStep, refuse, start } from "./ending.ts";
@@ -35,9 +38,19 @@ export const MAIN_ADDRESS = windowAddress(MAIN);
 interface View {
   readonly window: BrowserWindow;
   readonly spec: WindowSpec;
+  readonly losses: PageLosses;
+  /** Since when its page loads, by performance.now(), until it has. */
+  loadsSince: number | null;
+  /** The shell closes it, and the user has heard that. */
+  isLost: boolean;
   clockFails: boolean;
   /** Where the window was when it was asked last, or where it is to come up. */
   place: WindowPlace | undefined;
+}
+
+/** What the log calls a window. The number behind the id is that of the engine, as in shell A. */
+function labelOf(spec: WindowSpec): string {
+  return `${windowId(spec.number)}:1`;
 }
 
 /** Where a window is or, while it fills the screen or is in the taskbar, where it goes back to. */
@@ -71,7 +84,7 @@ export class Windows {
   readonly #hop: Hop;
   readonly #act: (effects: Effect[]) => void;
   readonly #userEnds: () => void;
-  /** By the label that the log has for them. The number behind the id is that of the engine, as in shell A. */
+  /** By their labels. */
   readonly #views = new Map<string, View>();
   /** What the shell before this one had open, the main window first, as far as this one has not opened it yet. */
   readonly #before: ShellWindowState[];
@@ -101,21 +114,18 @@ export class Windows {
       this.#tell();
       later(() => this.#openAgain());
     };
-    const { webContents } = this.#open(MAIN, show, this.#before.shift()?.place);
-    setInterval(() => this.#tell(), HEARTBEAT_INTERVAL_MS);
-    const failed = (_event: Electron.Event, code: number, name: string, _url: string, isMainFrame: boolean) => {
-      // A page that loads itself again breaks off the load before, which is no failure.
-      if (isMainFrame && name !== "ERR_ABORTED") refuse(windowRefusal(`page: ${name} (${code})`));
-    };
-    webContents.on("did-fail-load", failed);
-    webContents.once("did-finish-load", () => webContents.off("did-fail-load", failed));
+    this.#open(MAIN, show, this.#before.shift()?.place);
+    setInterval(() => {
+      this.#closeLate();
+      this.#tell();
+    }, HEARTBEAT_INTERVAL_MS);
   }
 
-  /** Opens another window and gives its id. */
-  openNew(shows: Pick<WindowSpec, "kind" | "params">): string {
+  /** Opens another window and gives its id, or why it did not open. */
+  openNew(shows: Pick<WindowSpec, "kind" | "params">): { windowId: string; error?: ErrorObject } {
     const spec = { ...shows, number: ++this.#opened };
-    this.#open(spec, (window) => window.show());
-    return windowId(spec.number);
+    const error = this.#openOther(spec);
+    return { windowId: windowId(spec.number), ...(error && { error }) };
   }
 
   /** Opens the next window of the shell before this one. One that does not open is lost; the others come all the same. */
@@ -123,12 +133,41 @@ export class Windows {
     const next = this.#before.shift();
     if (next === undefined) return;
     const { number, kind, params, place } = next;
-    try {
-      this.#open({ number, kind, params: JSON.stringify(params) }, (window) => window.show(), place);
-    } catch (error) {
-      log("window.notOpened", { window: windowId(number), error: windowRefusal(`window: ${english(error)}`).error });
-    }
+    const error = this.#openOther({ number, kind, params: JSON.stringify(params) }, place);
+    if (error) this.#act(this.#hop.windowLost({ windowId: windowId(number), error }));
     later(() => this.#openAgain());
+  }
+
+  /** Opens a window besides the main one. Gives the reason if it did not open. */
+  #openOther(spec: WindowSpec, before?: WindowPlace): ErrorObject | null {
+    try {
+      this.#open(spec, (window) => window.show(), before);
+      return null;
+    } catch (error) {
+      this.#views.get(labelOf(spec))?.window.destroy();
+      return windowRefusal(`window: ${english(error)}`).error;
+    }
+  }
+
+  /** A window whose page does not come costs only itself. The main one has no such limit (src/plain/guardian.ts). */
+  #closeLate(): void {
+    const now = performance.now();
+    for (const view of this.#views.values()) {
+      if (view.spec.number === MAIN.number || view.loadsSince === null) continue;
+      if (now - view.loadsSince >= READINESS_TIMEOUT_MS) {
+        this.#closeWithoutPage(view, `its page did not load within ${READINESS_TIMEOUT_MS / 1000} s`);
+      }
+    }
+  }
+
+  /** Closes a window that is not the main one and has no page. */
+  #closeWithoutPage(view: View, why: string): void {
+    if (view.isLost) return;
+    view.isLost = true;
+    const { error } = windowRefusal(`window: ${why}`);
+    this.#act(this.#hop.windowLost({ windowId: windowId(view.spec.number), error }));
+    // Its page can say nothing against it.
+    later(() => view.window.destroy());
   }
 
   /**
@@ -165,7 +204,10 @@ export class Windows {
   /** Loads the window's own address, also after its renderer was lost or it has shown something else. */
   load(label: string): void {
     const view = this.#views.get(label);
-    if (view !== undefined) loadPage(view.window, windowAddress(view.spec));
+    if (view === undefined) return;
+    view.loadsSince = performance.now();
+    if (view.spec.number === MAIN.number) guardian.setStanding(true);
+    loadPage(view.window, windowAddress(view.spec));
   }
 
   labelOf(contents: Electron.WebContents): string | undefined {
@@ -179,7 +221,7 @@ export class Windows {
    */
   #open(spec: WindowSpec, show: (window: BrowserWindow) => void, before?: WindowPlace): BrowserWindow {
     const id = windowId(spec.number);
-    const label = `${id}:1`;
+    const label = labelOf(spec);
     const window = new BrowserWindow({
       title: "UtaiEditor",
       width: 1280,
@@ -200,25 +242,42 @@ export class Windows {
     const screens = screen.getAllDisplays().map(({ bounds }) => bounds);
     const place = area && isOnAScreen(area, screens) ? before : undefined;
     if (area && place) window.setBounds(area);
-    this.#views.set(label, { window, spec, clockFails: false, place });
+    const losses = new PageLosses(id);
+    const loadsSince = performance.now();
+    const view: View = { window, spec, losses, loadsSince, isLost: false, clockFails: false, place };
+    this.#views.set(label, view);
     this.#hop.opened(label);
     window.on("closed", () => this.#closed(label));
     // Windows signs out or shuts down. It may end the process once this has returned, so nothing here is put off.
     window.on("session-end", () => this.#userEnds());
-    this.#connect(window, label, id);
-    // Last, because it loads the first page.
-    const comeUp = () => {
-      // This shows a hidden window, so it cannot be done before.
-      if (place?.maximized) window.maximize();
-      show(window);
+    this.#connect(view, label, id);
+    const isMain = spec.number === MAIN.number;
+    const page: Loads = {
+      loaded: () => {
+        view.loadsSince = null;
+        if (isMain) guardian.setStanding(false);
+      },
+      notLoaded: (why) => {
+        // Without the first page of the main window nobody could use the program.
+        if (isMain && start.open !== null) return refuse(windowRefusal(`page: ${why}`));
+        log("page.notLoaded", { view: label, error: why });
+        this.#goOn(label, losses.add(performance.now()));
+      },
+      show: () => {
+        // This shows a hidden window, so it cannot be done before.
+        if (place?.maximized) window.maximize();
+        show(window);
+      },
     };
-    setUpContents(window.webContents, windowAddress(spec), comeUp, log);
+    // Last, because it loads the first page.
+    setUpContents(window.webContents, windowAddress(spec), page, log);
     const muted = window.webContents.isAudioMuted();
     logStep("window.opened", { window: id, kind: spec.kind, engine: 1, muted }, "page");
     return window;
   }
 
-  #connect(window: BrowserWindow, label: string, id: string): void {
+  #connect(view: View, label: string, id: string): void {
+    const { window, losses } = view;
     const contents = window.webContents;
     // The windows are found by this title.
     window.on("page-title-updated", (event) => event.preventDefault());
@@ -230,26 +289,27 @@ export class Windows {
       const error = errorObject("UI_AUDIO_EMITTED", {}, "a page of the UI plays audio");
       if (audible) log(SHELL_UI_AUDIO_EMITTED, { windowId: id, error });
     });
-    contents.on("preload-error", (_event, _path, error) => refuse(windowRefusal(`preload: ${english(error)}`)));
-    const losses = new RendererLosses(id);
+    contents.on("preload-error", (_event, _path, error) => {
+      const why = `preload: ${english(error)}`;
+      if (view.spec.number === MAIN.number) refuse(windowRefusal(why));
+      else this.#closeWithoutPage(view, why);
+    });
     contents.on("render-process-gone", (_event, { reason, exitCode }) => {
       this.#act(this.#hop.rendererGone(label));
-      const gone = losses.add(reason, exitCode, performance.now());
-      reportGone(gone);
-      switch (afterLoss(gone)) {
-        case "load":
-          later(() => this.load(label));
-          break;
-        case "close":
-          // Its page can say nothing against it any more.
-          later(() => window.destroy());
-          break;
-        case "end":
-          refuse(windowRefusal("the renderer of the main window ended again and again"));
-          break;
-      }
+      const after = losses.add(performance.now());
+      reportGone(rendererGone(id, reason, exitCode, after));
+      this.#goOn(label, after);
     });
     window.on("unresponsive", () => reportGone(rendererUnresponsive(id)));
+  }
+
+  /** A window has lost its page. */
+  #goOn(label: string, after: AfterLoss): void {
+    const again = "it has lost its page again and again";
+    const view = this.#views.get(label);
+    if (after === "load") later(() => this.load(label));
+    else if (after === "end") refuse(windowRefusal(`the main window: ${again}`));
+    else if (view !== undefined) this.#closeWithoutPage(view, again);
   }
 
   /** The other windows end with the main one. */

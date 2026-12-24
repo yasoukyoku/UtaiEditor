@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { line } from "../src/plain/log.ts";
 import type { Head } from "../src/plain/log.ts";
-import { afterLoss, RendererLosses, exitCodeText, helperGone, rendererUnresponsive } from "../src/plain/losses.ts";
+import { exitCodeText, helperGone, PageLosses, rendererGone, rendererUnresponsive } from "../src/plain/losses.ts";
 import type { Reason } from "../src/plain/losses.ts";
 import { SHELL_RENDERER_GONE } from "../../../ui/src/generated/protocol/methods.ts";
 import { project } from "../../../ui/src/generated/protocol/runtime.ts";
@@ -16,35 +16,29 @@ function logged(report: object | null): Record<string, unknown> {
   return JSON.parse(line(HEAD, SHELL_RENDERER_GONE, report)).f;
 }
 
-test("a budget allows three failures within five minutes", () => {
-  const losses = new RendererLosses("main");
-  for (const [seconds, action] of [
-    [0, "reload"],
-    [1, "reload"],
-    [2, "reload"],
-    [3, "none"],
-    [299.999, "none"],
-    // The first failure is five minutes old, which makes room for one more.
-    [300, "reload"],
-    [300, "none"],
-    [301, "reload"],
-  ] as const) {
-    assert.equal(losses.add("crashed", 1, 5000 + seconds * 1000).action, action, `${seconds} s`);
+test("a budget allows three losses within five minutes, and no window stays without a page once it is spent", () => {
+  for (const [windowId, last] of [["main", "end"], ["w2", "close"]] as const) {
+    const losses = new PageLosses(windowId);
+    for (const [seconds, after] of [
+      [0, "load"],
+      [1, "load"],
+      [2, "load"],
+      [3, last],
+      [299.999, last],
+      // The first loss is five minutes old, which makes room for one more.
+      [300, "load"],
+      [300, last],
+      [301, "load"],
+    ] as const) {
+      assert.equal(losses.add(5000 + seconds * 1000), after, `${windowId} ${seconds} s`);
+    }
   }
 });
 
 test("every window has a budget of its own", () => {
-  const [main, second] = [new RendererLosses("main"), new RendererLosses("w2")];
-  for (let lost = 0; lost < 4; lost++) main.add("crashed", 1, 0);
-  assert.equal(second.add("crashed", 1, 0).action, "reload");
-});
-
-test("no window stays without a page once its budget is spent", () => {
-  for (const [windowId, last] of [["main", "end"], ["w2", "close"]] as const) {
-    const losses = new RendererLosses(windowId);
-    const after = [0, 1, 2, 3].map((now) => afterLoss(losses.add("crashed", 1, now)));
-    assert.deepEqual(after, ["load", "load", "load", last], windowId);
-  }
+  const [main, second] = [new PageLosses("main"), new PageLosses("w2")];
+  for (let lost = 0; lost < 4; lost++) main.add(0);
+  assert.equal(second.add(0), "load");
 });
 
 test("every failure has the name of its constant", () => {
@@ -59,7 +53,7 @@ test("every failure has the name of its constant", () => {
     ["memory-eviction", "memoryEviction"],
   ];
   for (const [reason, name] of reasons) {
-    assert.equal(new RendererLosses("main").add(reason, 1, 0).reason, name);
+    assert.equal(rendererGone("main", reason, 1, "load").reason, name);
   }
   for (const [type, kind] of [
     ["GPU", "gpuProcessExited"],
@@ -73,9 +67,10 @@ test("every failure has the name of its constant", () => {
 });
 
 test("a report has the fields of shell.rendererGone", () => {
-  const renderer = new RendererLosses("w2").add("killed", 1, 0);
+  const renderer = rendererGone("w2", "killed", 1, "load");
   const expected = { kind: "renderProcessExited", reason: "terminated", exitCode: "0x00000001", action: "reload" };
   assert.deepEqual(renderer, { windowId: "w2", ...expected });
+  for (const last of ["close", "end"] as const) assert.equal(rendererGone("w2", "killed", 1, last).action, "none");
   // Electron does not say which window used the helper, and the engine starts it again itself.
   const helper = helperGone("GPU", "crashed", -1073741819);
   assert.deepEqual(helper, {

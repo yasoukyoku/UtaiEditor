@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createShellBridge } from "../../src/bridge/shellBridge.ts";
 import type { ClockReader } from "../../src/generated/protocol/bridge.ts";
+import { READINESS_TIMEOUT_MS } from "../../src/generated/protocol/constants.ts";
 import type { NotificationMethod } from "../../src/generated/protocol/methods.ts";
 
-/** A bridge, and what the shell tells it. */
-function start() {
+/** A bridge, and what the shell tells it. By default the question about the clock ends at once. */
+function start(send = (): Promise<void> => Promise.reject(new Error("no shell"))) {
   let deliver: (message: string) => void = () => assert.fail("no receiver");
   const bridge = createShellBridge({
     windowId: "main",
-    // The question about the clock ends at once.
-    port: { send: () => Promise.reject(new Error("no shell")), receive: (cb) => (deliver = cb) },
+    port: { send, receive: (cb) => (deliver = cb) },
     clock: {} as ClockReader,
     report: () => {},
   });
@@ -39,6 +39,37 @@ test("a part of the page that listens later hears at once how the link to core i
   // Another one is not repeated: it would say again what may be over.
   tell("doc.changed", { revision: 1, refetch: true });
   bridge.onNotification("doc.changed", () => assert.fail("an old message"));
+});
+
+test("a window that the shell lost is told once, whenever the page begins to listen", () => {
+  const { bridge, tell } = start();
+  const listen = () => {
+    const heard: string[] = [];
+    bridge.onNotification("shell.windowLost", ({ windowId }) => heard.push(windowId));
+    return heard;
+  };
+  const lose = (windowId: string) =>
+    tell("shell.windowLost", { windowId, error: { code: "SHELL_WINDOW_FAILED", params: {}, englishDetail: "why" } });
+  lose("w2");
+  lose("w3");
+  const [first, second] = [listen(), listen()];
+  assert.deepEqual([first, second], [["w2", "w3"], []]);
+  lose("w4");
+  assert.deepEqual([first, second, listen()], [["w2", "w3", "w4"], ["w4"], []]);
+});
+
+test("the page waits for a window longer than the shell does", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { bridge } = start(() => Promise.resolve());
+  let failure: unknown = null;
+  void bridge.windows.open({ kind: "slice", params: {} }).catch((error: unknown) => (failure = error));
+  const after = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+    return failure;
+  };
+  assert.equal(await after(READINESS_TIMEOUT_MS + 10_000), null);
+  assert.notEqual(await after(READINESS_TIMEOUT_MS), null);
 });
 
 test("a part of the page that listens later hears how audio is, and nothing old", () => {

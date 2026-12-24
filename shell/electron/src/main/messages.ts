@@ -2,18 +2,13 @@
 // Takes the messages of the pages and the events of the link to core, and carries out what src/plain makes of them.
 import { ipcMain } from "electron";
 import { randomUUID } from "node:crypto";
-import { APPLICATION_ERROR } from "../../../../ui/src/generated/protocol/constants.ts";
 import type { ShellWindows } from "../../../../ui/src/generated/protocol/types.ts";
 import type { QpcClock } from "../plain/clock.ts";
 import { ClockRelay } from "../plain/clockRelay.ts";
 import { CoreRelay } from "../plain/coreRelay.ts";
-import type { Reply } from "../plain/endpoint.ts";
-import { rpcError } from "../plain/envelope.ts";
 import { Hop } from "../plain/hop.ts";
 import type { Effect } from "../plain/hop.ts";
 import { Link } from "../plain/link.ts";
-import { english } from "../plain/log.ts";
-import { windowRefusal } from "../plain/pins.ts";
 import type { Pipe, PipeOpen } from "../plain/pipeOpen.ts";
 import { config } from "../plain/settings.ts";
 import type { Own } from "../plain/settings.ts";
@@ -79,19 +74,17 @@ export function connect(
           break;
         case "openWindow":
           // Making a window runs its handlers, which must not come between the effects of this event.
-          later(() => act(hop.answer(effect.label, effect.page, open(effect))));
+          later(() => open(effect));
           break;
       }
     }
   }
 
-  function open({ id, window }: Effect & { kind: "openWindow" }): Reply {
-    try {
-      return { kind: "response", id, result: { windowId: windows.openNew(window), ownerToken: randomUUID() } };
-    } catch (error) {
-      const { error: failed } = windowRefusal(`window: ${english(error)}`);
-      return { kind: "error", id, error: rpcError(APPLICATION_ERROR, failed) };
-    }
+  function open(asked: Effect & { kind: "openWindow" }): void {
+    const { label, page, id, window } = asked;
+    const { windowId, error } = windows.openNew(window);
+    if (error) act(hop.windowNotOpened(asked, { windowId, error }));
+    else act(hop.answer(label, page, { kind: "response", id, result: { windowId, ownerToken: randomUUID() } }));
   }
 
   // Returning takes the message: the page's next one may come (src/plain/outbox.ts). Electron would hand a fault of the

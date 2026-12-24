@@ -457,6 +457,11 @@ export interface CoreLink {
   state: CoreLinkState;
   error?: ErrorObject;
 }
+// Candidate: Settled by supervision and recovery experiments.
+export interface WindowLost {
+  windowId: string;
+  error: ErrorObject;
+}
 // Candidate: In pixels of the whole desktop. Settled by process supervision and restart measurements.
 export interface WindowPlace {
   x: number;

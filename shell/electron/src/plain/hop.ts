@@ -41,13 +41,19 @@ import {
   SHELL_CORE_LINK,
   SHELL_OPEN_WINDOW,
   SHELL_QPC_SYNC,
+  SHELL_WINDOW_LOST,
   TASK_CANCEL,
   TASK_LIST,
   TASK_UPDATED,
   TRANSPORT_COMMAND,
   TRANSPORT_STATE_CHANGED,
 } from "../../../../ui/src/generated/protocol/methods.ts";
-import type { ErrorObject, SessionStatsResult, WindowOpen } from "../../../../ui/src/generated/protocol/types.ts";
+import type {
+  ErrorObject,
+  SessionStatsResult,
+  WindowLost,
+  WindowOpen,
+} from "../../../../ui/src/generated/protocol/types.ts";
 import type { QpcClock } from "./clock.ts";
 import type { Action, CoreRelay } from "./coreRelay.ts";
 import { Endpoint } from "./endpoint.ts";
@@ -152,6 +158,8 @@ export interface SenderFrame {
   readonly url: string;
 }
 
+type Notification = Extract<Envelope, { kind: "notification" }>;
+
 /** One page load: its messages are counted and its requests answered on their own. */
 interface Page {
   readonly id: string;
@@ -170,6 +178,8 @@ export class Hop {
   readonly #clock: QpcClock;
   /** By the label of the window, which is what the log calls it. */
   readonly #windows = new Map<string, Pages>();
+  /** What no page of the main window has heard yet: the windows that are gone although the user did not close them. */
+  readonly #lost: Notification[] = [];
 
   constructor(relay: CoreRelay, clock: QpcClock) {
     this.#relay = relay;
@@ -213,6 +223,7 @@ export class Hop {
       if (pages.missed > 0) effects.push(log("page.notificationsMissed", { view: label, count: pages.missed }));
       pages.missed = 0;
       effects.push(...this.#relay.atStart().flatMap((message) => this.answer(label, page, message)));
+      effects.push(...this.#tellLost());
     }
     const events = pages.current.endpoint.receive(text);
     return [...effects, ...events.flatMap((event) => this.#take(now, label, page, event))];
@@ -254,6 +265,30 @@ export class Hop {
       log("window.navigationBlocked", { url }),
       { kind: "load", label },
     ];
+  }
+
+  /** A window that a page has asked for did not open. If that page is gone, the page of the main window hears it. */
+  windowNotOpened({ label, page, id }: Extract<Effect, { kind: "openWindow" }>, lost: WindowLost): Effect[] {
+    const isHeard = this.#windows.get(label)?.current?.id === page;
+    const { windowId: window, error } = lost;
+    const answered = this.answer(label, page, { kind: "error", id, error: rpcError(APPLICATION_ERROR, error) });
+    return [...answered, ...(isHeard ? [log("window.lost", { window, error })] : this.windowLost(lost))];
+  }
+
+  /**
+   * The user has lost a window, which is not the main one, and hears it from the page of the main window. Without a page
+   * now, the next one hears it.
+   */
+  windowLost(lost: WindowLost): Effect[] {
+    const { windowId: window, error } = lost;
+    this.#lost.push({ kind: "notification", method: SHELL_WINDOW_LOST, params: { ...lost } });
+    return [log("window.lost", { window, error }), ...this.#tellLost()];
+  }
+  #tellLost(): Effect[] {
+    const main = [...this.#windows].find(([label, { current }]) => label.startsWith("main:") && current !== null);
+    if (main === undefined) return [];
+    const [label, pages] = main;
+    return this.#lost.splice(0).flatMap((message) => this.#deliver(label, pages, message));
   }
 
   /** The window has lost its renderer, and with it its page. */
@@ -323,7 +358,7 @@ export class Hop {
   }
 
   /** Gives a notification to the current page of a window; without one, it is counted as missed. */
-  #deliver(label: string, pages: Pages, message: Envelope & { kind: "notification" }): Effect[] {
+  #deliver(label: string, pages: Pages, message: Notification): Effect[] {
     if (pages.current === null) {
       if (!AT_START.has(message.method)) pages.missed += 1;
       return [];

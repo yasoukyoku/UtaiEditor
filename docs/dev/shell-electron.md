@@ -92,7 +92,7 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
 | `0` | The main window was closed, or the user logged off | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed`; no `window.closed` when the user logged off |
-| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a second shell, a preload that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
+| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a second shell, a preload of the main window that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
 | `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
 | `9` | Node refused a variable before our script ran | stderr only |
@@ -134,12 +134,12 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.engineMade`, `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Twenty of shell A's events do
+- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Nineteen of shell A's events do
   not occur here: `clock.buffer`, `clock.posted`, `clock.bufferFailed`, `clock.copied`, `shell.logNotOpened`,
   `shell.reentered`, `shell.notPosted`, `shell.engineSlow`, `shell.engineBusy`, `shell.engineNotEnded`,
   `page.batchesLost`, `relay.missing`, `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, `crash.capture`,
-  `crash.channelFailed`, `crash.panicDump`, `page.notLoaded` and `page.fileNotRead`. The first four belong to the buffer
-  that shell A shares with its pages. Electron itself closes a window whose page calls `window.close()`. It also sets no
+  `crash.channelFailed`, `crash.panicDump` and `page.fileNotRead`. The first four belong to the buffer that shell A
+  shares with its pages. Electron itself closes a window whose page calls `window.close()`. It also sets no
   limit to the start of its engine, so there is nothing to try again. The three `crash.*` events belong to the crash
   client of our Rust programs, which this shell does not have; Electron has a crash reporter of its own.
 - The steps of the start are those of shell A. `shell.engineMade` comes when Electron says that it is ready, which is
@@ -214,8 +214,18 @@ The same as in shell A, by Electron's means: navigations other than to our pages
 window open, and every window is muted (`UI_AUDIO_EMITTED` if a page plays sound anyway). The engine has no network:
 `host-resolver-rules` maps every name to `^NOTFOUND`, no proxy is used, and every window's WebRTC policy is
 `disable_non_proxied_udp`, because the two switches do not cover UDP. `app.enableSandbox()` sandboxes a window even if
-it forgets to ask. A renderer that ends is reloaded within the limits of shell A, with the same end after them; when the
-GPU process ends, the page goes on.
+it forgets to ask. When the GPU process ends, the page goes on.
+
+## A window without its page
+
+The section of the same name in `docs/dev/shell.md` holds, with these differences:
+
+- Electron makes a window at once, so only the load of a page has a limit. A window can be closed while another one opens.
+- The engine calls an empty answer with an HTTP status a loaded page, so the shell reads the status of each load. The
+  `error` of `page.notLoaded` is that status, or the name and the number of the network error.
+- A preload that throws is no page either. In the main window it ends the shell with `1`; another window is lost at once,
+  because the next load would meet the same script.
+- The browser process is the shell itself. When it ends, the guardian starts the shell again.
 
 ## The windows that were open
 

@@ -15,6 +15,7 @@ document state. It is a client of core's pipe (see "Core" below) and of the guar
 | `pages.rs` | Serves the UI's files under `http://utai-ui.localhost`; decides which addresses a window may show |
 | `hop.rs` | Takes the numbered batches of a page, answers malformed messages, holds the lists of methods that go to core and come from it, and sends a page's message to core as its generated type |
 | `views.rs` | Opens, closes and remakes the windows, and holds the shell's state |
+| `steps.rs` | Does the work of the main thread that waits for the engine, one piece after the other, and gives up what the engine does not finish |
 | `place.rs` | Reads where a window is and puts it there again; cuts the list of the windows to what fits into a message |
 | `retry.rs` | Tries the first start of the web engine again when WebView2 gave it up or another engine holds the data folder |
 | `wire.rs` | Sets up the engine for one window and handles its events: navigation, sound, failed processes |
@@ -124,8 +125,8 @@ came up during the next try took that one's engine down, and WebView2 then repor
 
 If the first page of the main window does not load, the shell exits with `1`, and the `error` has the HTTP status and the
 error status of WebView2. A file of the UI that is there but cannot be read is 404 for the page, and `page.fileNotRead`
-has the reason. A page of any other window, or a later one of the main window, that does not load is `page.notLoaded`;
-its window is shown all the same, so that the user can close it.
+has the reason. A page of any other window, or a later one of the main window, that does not load is `page.notLoaded`,
+and the window has [lost its page](#a-window-without-its-page).
 
 | Exit code | Meaning |
 | --- | --- |
@@ -142,13 +143,34 @@ and the exit code is `1`: another start may work.
 
 | Process | Answer of the shell |
 | --- | --- |
-| Renderer of a window | The window loads its page again, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`. After that no window stays without a page: another window is closed, and for the main window the shell exits with `1` |
-| Browser process | The shell makes a new engine, checks it, and opens every window again at its old place; within the same limits, after that it exits with `1` |
-| Any of them while a window is being opened | In the first start WebView2 starts another browser process itself. Later the engine never reports the window, so the shell exits with `1`: at once if it was the browser process, otherwise when the step is over its time limit (`READINESS_TIMEOUT_MS` for the windows on a new engine, `HEARTBEAT_TIMEOUT_MS` for another window). If the browser process ends after the engine has reported the window and before the check has read the process, the check cannot read it, and the shell exits with `1` too |
+| Renderer of a window | The window has [lost its page](#a-window-without-its-page) |
+| Browser process | The shell makes a new engine, checks it, and opens every window again at its old place, at most `RESTART_MAX` times within `RESTART_WINDOW_SEC`; after that it exits with `1`. If the browser process ends after the engine has reported a window and before the check has read the process, the check cannot read it, and the shell exits with `1` too |
+| Any of them while a window is being opened | In the first start WebView2 starts another browser process itself. Later the engine never reports the window. If the browser process has ended, the shell gives this window up at once and makes the others again; otherwise its time runs out (see below) |
 | Another helper process | Nothing; the engine restarts it |
 
-Each case is logged as `shell.rendererGone`. A page that is loaded again keeps the id, the kind and the parameters of its
-window and nothing else.
+Each case is logged as `shell.rendererGone`.
+
+## A window without its page
+
+- A window that has lost its page, because its renderer ended or the page did not load, loads it again, at most
+  `RESTART_MAX` times within `RESTART_WINDOW_SEC`. After that no window stays without a page: another window is closed,
+  and for the main window the shell exits with `1`. A page that is loaded again keeps the id, the kind and the parameters
+  of its window and nothing else.
+- A window besides the main one has `READINESS_TIMEOUT_MS` to come from the engine, and then the same time for each load
+  of its page. After that the shell gives up this window, and the others stay. WebView2 has its own limit for the step
+  that makes a window, 65 or 130 s.
+- The main window has no such limit, because the shell cannot do without it. While it has no page, or no engine, the
+  shell sends no heartbeat ([below](#guardian)), so the user hears that the window does not respond, and a page that never
+  comes back ends the shell as one that hangs.
+- The page of the main window hears of each other window that is lost, because it did not come or lost its page for good,
+  with one `shell.windowLost`: the id of the window and the error. If the main window has no page then, its next one hears
+  it. A page that has asked for a window with `shell.openWindow` gets the error as the answer; only if that page is gone
+  is it a `shell.windowLost`. The log has `window.lost` for each of them.
+
+One window is opened after the other, in the order in which they were asked for, and the windows that are there go on
+meanwhile. A window that the user closes while the engine makes another one disappears at once, but it goes only after
+that: Tauri uses the same lock of the main thread to make a window and to let one go. With the main window the shell gives
+up the one that the engine makes, and ends.
 
 ## The windows that were open
 
@@ -163,8 +185,7 @@ The guardian remembers for the next start of the shell which windows are open ([
   answer. The main window comes up at its old place. Once it is on the screen the others follow, one after the other,
   each with its number, its kind and its parameters. A new window gets a number that no window of this run has had.
 - A window whose place is on no screen any more comes up where a new one does.
-- A window that cannot be opened is `window.notOpened`, with its id and the error, and is lost. The others come all the
-  same.
+- A window that does not come is lost, and the others come all the same.
 - A list that is too large for one message goes without the parameters of the last windows, as many as it takes, and
   `window.paramsLeftOut` has their `count`. Such a window comes back without its parameters.
 - If the guardian answers with an error, `guardian.notAnswered` has it, and only the main window opens.
@@ -178,6 +199,10 @@ thread beside the two of its connection: a timer of the main thread, which owns 
   while the user moves a window. Windows gives a thread its timer only when no other message waits, so while messages of
   core or of a page pour in, each turn of the main thread that handles them sends the heartbeat if the last one is a
   second old. If the main thread hangs, no heartbeat comes.
+- When the main window loses its page or its engine, one heartbeat with `busy` (`mainPageLost`) asks for
+  `READINESS_TIMEOUT_MS`, and then none comes until the window has a page again. After 10 s the user hears that the window
+  does not respond ([report-window.md](report-window.md)). The guardian ends the shell when both that time and its limit
+  for a silence are over ([guardian.md](guardian.md)).
 - `shell.ready` says once in the life of the process that the main window is on the screen, at `window.shown`.
 - `shell.pinCheck` and `shell.rendererGone` tell what the lines of the same names say. `shell.refused` comes right before
   an exit with one of the two codes of a refusal.
@@ -201,10 +226,9 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
   100 ms for room; once it is over, a message of that turn goes only if there is room at once. The link thread only
   takes what core sends and hands it to the main thread, one batch of at most 64 messages at a time, and hands over the
   next batch only when the last one has been handled, 1 ms later after a full one, so that the windows get their input.
-- So when the main thread is away for long (a window is being opened or remade, which may take up to 30 s), core's
-  messages wait in the connection's queue, then in the pipe, and core's own write limit (10 s) may end the connection.
-  The connection's `link.stats` then shows `inboundWaits` above zero, which tells such a loss apart from a core that
-  ended.
+- So when the main thread is away for long, core's messages wait in the connection's queue, then in the pipe, and core's
+  own write limit (10 s) may end the connection. The connection's `link.stats` then shows `inboundWaits` above zero, which
+  tells such a loss apart from a core that ended. Opening a window does not hold them up.
 - After a loss the shell connects again, with pauses of 100, 250, 500 and then 1000 ms, or 5000 ms when the last attempt
   met a cause that the next one would meet too (another protocol version, a missing capability, a peer that is not core
   or is of another run, a pipe of another owner). The pauses start over after a connection that stayed up for 5 s.
@@ -315,7 +339,7 @@ Its reading `core` is what `shell.coreLink` says: the state, and the code and th
 same for `engine.status`. `engine-heard` keeps every state of audio that the page has heard with its time, because
 `restarting` can be over before anybody has read it, and `engine-drawn` has each state with the time of the first frame
 that showed it. While the sound stays off until the user asks for it, the page has the button "Start the sound again"
-(docs/dev/core.md, "While audio is away"). After each new
+(docs/dev/core.md, "While audio is away"). `lost-windows` has the id and the error of each `shell.windowLost`. After each new
 link the page asks for the tasks, so that an export that ended while core was away is shown with its end. Only
 the choice of the language and what the page says about the settings and the document are translated; the rest of the
 page is English. `WORK/log-page` gives the log test page

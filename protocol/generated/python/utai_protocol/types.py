@@ -385,6 +385,10 @@ CoreLinkState = Literal['starting', 'up', 'away']
 class CoreLink(TypedDict):
     state: CoreLinkState
     error: NotRequired[ErrorObject]
+# Candidate: Settled by supervision and recovery experiments.
+class WindowLost(TypedDict):
+    windowId: str
+    error: ErrorObject
 # Candidate: In pixels of the whole desktop. Settled by process supervision and restart measurements.
 class WindowPlace(TypedDict):
     x: int

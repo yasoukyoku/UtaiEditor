@@ -27,7 +27,7 @@ const EVENTS = {
   "window.opened": ["info", "A window was opened."],
   "window.shown": ["info", "The main window is on the screen for the first time."],
   "window.closed": ["info", "A window was closed."],
-  "window.notOpened": ["warn", "A window that was open before the shell started again could not be opened."],
+  "window.lost": ["warn", "A window did not come up, or it is gone although the user did not close it."],
   "window.paramsLeftOut": [
     "warn",
     "The guardian does not know the parameters of every window, because they are too large for one message.",
@@ -37,6 +37,7 @@ const EVENTS = {
   "window.popupBlocked": ["warn", "A page tried to open a window of its own."],
   "window.permissionDenied": ["warn", "A page asked for a permission and did not get it."],
   "page.loaded": ["info", "The first page of the main window has loaded."],
+  "page.notLoaded": ["warn", "The page of a window did not load."],
   "page.replaced": ["info", "A page ended because its window shows another document."],
   "page.notificationsMissed": ["info", "Notifications passed while the window had no page."],
   "page.messageDropped": ["warn", "A message from or for a page was dropped."],

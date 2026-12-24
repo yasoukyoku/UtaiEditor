@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { MAX_MESSAGE_BYTES } from "../../../ui/src/generated/protocol/constants.ts";
-import type { ErrorObject, SessionStatsResult } from "../../../ui/src/generated/protocol/types.ts";
+import type { ErrorObject, SessionStatsResult, WindowLost } from "../../../ui/src/generated/protocol/types.ts";
 import { QpcClock } from "../src/plain/clock.ts";
 import type { CoreSender } from "../src/plain/connection.ts";
 import { CoreRelay } from "../src/plain/coreRelay.ts";
@@ -580,6 +580,30 @@ test("a page ends with its renderer", () => {
   // A late message of that page does not bring it back, so the load of the page that follows ends nothing more.
   assert.deepEqual(say(hop, "p", LIST), []);
   assert.deepEqual(hop.navigationStarted("main:1", navigation), []);
+});
+
+test("the page of the main window hears once of each window that is lost, or the next page of it", () => {
+  const [hop] = linked();
+  const lost = (windowId: string) => ({ windowId, error: { code: "SHELL_WINDOW_FAILED", params: {}, englishDetail: "why" } });
+  const names = (effects: Effect[]) =>
+    posts(effects).flatMap(({ method, params }) => (method === "shell.windowLost" ? [(params as WindowLost).windowId] : []));
+  hop.receive(0, "w2:1", FRAME, "other", LIST);
+  // The main window has no page yet.
+  const early = hop.windowLost(lost("w3"));
+  assert.deepEqual([told(early), names(early)], [["window.lost: why"], []]);
+  hop.windowLost(lost("w4"));
+  assert.deepEqual(names(say(hop, "p", LIST)), ["w3", "w4"]);
+  assert.deepEqual(names(hop.windowLost(lost("w5"))), ["w5"]);
+  hop.rendererGone("main:1");
+  assert.deepEqual(names(say(hop, "q", LIST)), []);
+
+  // The page that asked for a window gets the answer. If it is gone, the main window hears that the window did not open.
+  const [asked] = hop.receive(0, "w2:1", FRAME, "other", request(7, "shell.openWindow", { kind: "mixer", params: {} }));
+  assert.ok(asked?.kind === "openWindow");
+  const answered = hop.windowNotOpened(asked, lost("w6"));
+  assert.deepEqual([post(answered).error?.data, fields(answered, "window.lost").window], [lost("w6").error, "w6"]);
+  hop.rendererGone("w2:1");
+  assert.deepEqual(names(hop.windowNotOpened(asked, lost("w7"))), ["w7"]);
 });
 
 test("a window that closes tells its counts and gets nothing more", () => {

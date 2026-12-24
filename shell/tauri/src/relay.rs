@@ -8,6 +8,7 @@ use crate::guardian;
 use crate::hop::{self, Target, target};
 use crate::link::{self, Handle, PipeToCore, Post, Release, Timing};
 use crate::log;
+use crate::steps;
 use crate::views::{self, with_view};
 use crate::{PAGE, SHELL};
 use serde_json::json;
@@ -318,6 +319,7 @@ pub fn receive(label: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode 
         for message in with_relay(|relay| relay.at_start()) {
             answer(label, page, &message);
         }
+        views::tell_lost();
         if let Some(webview) = with_view(label, |view| view.webview.clone()) {
             clock::post(label, &webview);
         }
@@ -405,10 +407,13 @@ fn serve(label: &str, page: &str, id: Id, message: &Envelope) {
     }
     if let Ok(params) = envelope::typed_params::<ShellOpenWindowMethod>(message, PAGE) {
         let (label, page) = (label.to_string(), page.to_string());
-        views::later(move || {
-            let result = views::open_new(params.kind, params.params)
-                .and_then(|o| envelope::response::<ShellOpenWindowMethod>(id.clone(), &o, SHELL));
-            answer(&label, &page, &result.unwrap_or_else(|e| failure(id, e)));
+        steps::later(move || {
+            views::open_new(params.kind, params.params, |opened| {
+                let result = opened.and_then(|o| {
+                    envelope::response::<ShellOpenWindowMethod>(id.clone(), &o, SHELL)
+                });
+                is_answered(&label, &page, &result.unwrap_or_else(|e| failure(id, e)))
+            });
         });
         return;
     }
@@ -418,6 +423,10 @@ fn serve(label: &str, page: &str, id: Id, message: &Envelope) {
 
 /// Sends a message to a page, unless another page has taken its place; then it is dropped, with a line in the log.
 fn answer(label: &str, page: &str, message: &Envelope) {
+    is_answered(label, page, message);
+}
+/// As `answer`. Returns whether that page is still there.
+fn is_answered(label: &str, page: &str, message: &Envelope) -> bool {
     let encoded = with_view(label, |view| {
         let current = view.pages.page(page)?;
         Some((view.webview.clone(), current.encode_reply(message)))
@@ -432,7 +441,7 @@ fn answer(label: &str, page: &str, message: &Envelope) {
             "page.answerDropped",
             json!({"view": label, "page": page, "id": id}),
         );
-        return;
+        return false;
     };
     if let Some(error) = error {
         dropped(label, &error);
@@ -440,6 +449,7 @@ fn answer(label: &str, page: &str, message: &Envelope) {
     if let Some(text) = text {
         post(label, &webview, text);
     }
+    true
 }
 
 /// Queues a message for a page.

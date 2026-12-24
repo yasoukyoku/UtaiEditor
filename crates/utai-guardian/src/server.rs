@@ -23,9 +23,9 @@ use utai_ipc::{
 };
 use utai_log::Level;
 use utai_protocol::{constants::*, methods::*, types::*};
-use utai_supervise::Job;
 #[cfg(feature = "diag")]
 use utai_supervise::TargetError;
+use utai_supervise::{Beat, Job};
 use windows_sys::Win32::{
     Foundation::FILETIME,
     System::{
@@ -577,7 +577,8 @@ impl Told {
                 Ok(_) if is_shell && !state.ready => {}
                 Ok(heartbeat) => {
                     state.beat = Some(beat(&heartbeat, self.frequency));
-                    state.report_beat = state.beat;
+                    // A step that it announces gives the process time and the user nothing.
+                    state.report_beat = Some(Beat::default());
                     if let Some(beats) = &mut self.beats {
                         let gap = match beats.last.replace(heartbeat.sent_qpc) {
                             Some(last) => between(last, heartbeat.sent_qpc, self.frequency),
@@ -853,7 +854,7 @@ mod tests {
         plan::Entry,
     };
     use serde_json::Value;
-    use utai_supervise::{Beat, Child};
+    use utai_supervise::Child;
 
     /// A child that does nothing. What it would tell comes from the test.
     struct Bench {
@@ -1052,6 +1053,20 @@ mod tests {
         let ignored = shell.lines("session.windowsIgnored");
         assert_eq!(ignored.len(), 1, "{ignored:?}");
         assert!(ignored[0]["f"]["error"].is_object(), "{ignored:?}");
+    }
+
+    #[test]
+    fn a_step_that_a_shell_announces_gives_it_time_and_hides_no_silence_from_the_user() {
+        let mut shell = Bench::new("shell");
+        shell.tell(SHELL_READY, json!({}));
+        let until = 30 * shell.told.frequency;
+        let busy = json!({"reason": "mainPageLost", "untilQpc": until});
+        let beat = json!({"seq": 1, "sentQpc": 0, "busy": busy});
+        shell.tell(SESSION_HEARTBEAT, beat);
+        let state = shell.record.state.lock().unwrap();
+        let busy = Some(Duration::from_secs(30));
+        assert_eq!(state.beat, Some(Beat { busy }));
+        assert_eq!(state.report_beat, Some(Beat::default()));
     }
 
     #[test]

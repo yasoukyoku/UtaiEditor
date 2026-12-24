@@ -385,6 +385,15 @@ impl Method for ShellCoreLinkMethod {
     const NAME: &'static str = SHELL_CORE_LINK;
     const NOTIFICATION: bool = true;
 }
+/// Candidate: The page of the main window gets it once for each other window that the shell closed or could not open again. Settled by supervision and recovery experiments.
+pub const SHELL_WINDOW_LOST: &str = "shell.windowLost";
+pub struct ShellWindowLostMethod;
+impl Method for ShellWindowLostMethod {
+    type Params = WindowLost;
+    type Result = ();
+    const NAME: &'static str = SHELL_WINDOW_LOST;
+    const NOTIFICATION: bool = true;
+}
 /// Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 pub const SHELL_READY: &str = "shell.ready";
 pub struct ShellReadyMethod;
@@ -798,6 +807,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (SHELL_QPC_SYNC, "Empty", Some("QpcSync")),
     (SHELL_OPEN_WINDOW, "WindowOpen", Some("WindowOpened")),
     (SHELL_CORE_LINK, "CoreLink", None),
+    (SHELL_WINDOW_LOST, "WindowLost", None),
     (SHELL_READY, "Empty", None),
     (SHELL_WINDOWS, "ShellWindows", None),
     (SHELL_WINDOWS_BEFORE, "Empty", Some("ShellWindows")),

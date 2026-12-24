@@ -2,7 +2,8 @@
 //! The link to the guardian. Over it the shell says that the thread that serves its windows runs, that the main window is
 //! on the screen, which windows are open, and why it ends. At its start it asks which windows were open before. A timer
 //! of that thread serves the link, so its heartbeats stop when the windows stop, and they go on while others serve its
-//! messages: the engine during a start, or Windows while the user moves a window.
+//! messages: the engine while it makes a window, or Windows while the user moves one. They also stop while the main window
+//! has lost its page: the thread runs then, but the user can do nothing.
 use crate::pins::Refusal;
 use crate::{log, relay, views};
 use serde_json::json;
@@ -17,7 +18,7 @@ use utai_protocol::constants::*;
 use utai_protocol::methods::{
     Method, SessionDoneMethod, SessionHeartbeatMethod, ShellWindowsBeforeMethod,
 };
-use utai_protocol::types::{Empty, ErrorObject, Heartbeat, Hello, ShellWindows};
+use utai_protocol::types::{Busy, Empty, ErrorObject, Heartbeat, Hello, QpcSync, ShellWindows};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 
@@ -28,12 +29,16 @@ const CONNECT_RETRY: Duration = Duration::from_millis(20);
 /// How long the end of the shell waits until what it said last is on the wire.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_millis(HEARTBEAT_INTERVAL_MS);
+/// How long the main window may need for a new page before its silence counts. The guardian grants no more.
+const PATIENCE_SEC: i64 = READINESS_TIMEOUT_MS as i64 / 1000;
 
 struct Link {
     connection: Arc<Connection>,
     /// When the last heartbeat was sent, and how many there were.
     beat: Instant,
     beats: u64,
+    /// The main window has no page, so no heartbeat is sent.
+    is_standing: bool,
     /// The shell itself closes the connection.
     closing: bool,
 }
@@ -41,33 +46,61 @@ struct Link {
 #[derive(Debug, PartialEq, Eq)]
 enum Served {
     Nothing,
+    /// It was time for a heartbeat, and it was sent.
     Beat,
     /// The guardian is gone.
     Gone,
 }
 impl Link {
+    fn new(connection: Connection) -> Self {
+        Self {
+            connection: Arc::new(connection),
+            beat: Instant::now(),
+            beats: 0,
+            is_standing: false,
+            closing: false,
+        }
+    }
     /// Sends a heartbeat if the last one is this old.
     fn serve(&mut self, age: Duration) -> Served {
         if self.closing || self.beat.elapsed() < age {
             return Served::Nothing;
         }
         self.beat = Instant::now();
-        self.beats += 1;
-        let beat = Heartbeat {
-            seq: self.beats,
-            sent_qpc: relay::qpc().qpc,
-            busy: None,
-        };
-        let sender = self.connection.sender();
-        // Without room for it the guardian takes nothing, and then a later one says as much.
-        let _ = sender.send_notification::<SessionHeartbeatMethod>(&beat, SendWait::NoWait);
+        if !self.is_standing {
+            self.send_beat(None);
+        }
         // The guardian asks nothing of a shell, so only the end of the link matters.
         while let Some(event) = self.connection.next_event(Some(Instant::now())) {
             if matches!(event, ConnectionEvent::Ended(_)) {
                 return Served::Gone;
             }
         }
-        Served::Beat
+        match self.is_standing {
+            true => Served::Nothing,
+            false => Served::Beat,
+        }
+    }
+    fn send_beat(&mut self, busy: Option<Busy>) {
+        self.beats += 1;
+        let beat = Heartbeat {
+            seq: self.beats,
+            sent_qpc: relay::qpc().qpc,
+            busy,
+        };
+        let sender = self.connection.sender();
+        // Without room for it the guardian takes nothing, and then a later one says as much.
+        let _ = sender.send_notification::<SessionHeartbeatMethod>(&beat, SendWait::NoWait);
+    }
+    fn set_standing(&mut self, is_standing: bool) {
+        if is_standing && !self.is_standing {
+            let QpcSync { qpc, qpc_frequency } = relay::qpc();
+            self.send_beat(Some(Busy {
+                reason: "mainPageLost".into(),
+                until_qpc: qpc + qpc_frequency * PATIENCE_SEC,
+            }));
+        }
+        self.is_standing = is_standing;
     }
 }
 
@@ -79,12 +112,7 @@ fn link() -> MutexGuard<'static, Option<Link>> {
     LINK.lock().unwrap_or_else(|e| e.into_inner())
 }
 fn hold(connection: Connection) {
-    *link() = Some(Link {
-        connection: Arc::new(connection),
-        beat: Instant::now(),
-        beats: 0,
-        closing: false,
-    });
+    *link() = Some(Link::new(connection));
 }
 
 /// Connects to the guardian that started this process, and beats from then on. It must run on the main thread. `var` gives
@@ -157,8 +185,16 @@ fn serve(age: Duration) {
     match served {
         Some(Served::Gone) => gone(),
         // With the heartbeats, and so at most once a second.
-        Some(Served::Beat) => views::tell_windows(),
+        Some(Served::Beat) => views::each_second(),
         Some(Served::Nothing) | None => {}
+    }
+}
+/// The main window has lost its page, or has one again. The shell sets no limit for the page to come back. It asks the
+/// guardian for patience once and is silent until the page is there: so the user hears that the window does not respond,
+/// and a page that never comes back ends this shell like any other one that hangs.
+pub fn set_standing(is_standing: bool) {
+    if let Some(link) = link().as_mut() {
+        link.set_standing(is_standing);
     }
 }
 fn gone() -> ! {
@@ -297,12 +333,16 @@ mod tests {
     }
     /// The next notification that the guardian gets, or `None` at the end of the link.
     fn heard(guardian: &Connection) -> Option<String> {
+        match message(guardian)? {
+            Envelope::Notification { method, .. } => Some(method),
+            other => panic!("{other:?}"),
+        }
+    }
+    fn message(guardian: &Connection) -> Option<Envelope> {
         let until = Instant::now() + LONG;
         loop {
             match guardian.next_event(Some(until)).expect("an event") {
-                ConnectionEvent::Event(Event::Message(Envelope::Notification {
-                    method, ..
-                })) => return Some(method),
+                ConnectionEvent::Event(Event::Message(message)) => return Some(message),
                 ConnectionEvent::Ended(_) => return None,
                 _ => {}
             }
@@ -350,6 +390,28 @@ mod tests {
         }
         end_link();
         drop(counting.join().unwrap());
+    }
+
+    #[test]
+    fn a_main_window_without_its_page_asks_for_patience_once_and_is_silent() {
+        let (shell, guardian) = linked(65536, 1024);
+        let mut link = Link::new(shell);
+        for _ in 0..2 {
+            link.set_standing(true);
+            assert_eq!(link.serve(Duration::ZERO), Served::Nothing);
+        }
+        link.set_standing(false);
+        assert_eq!(link.serve(Duration::ZERO), Served::Beat);
+        assert_eq!(link.beats, 2);
+        let beats = [(); 2].map(|()| {
+            let beat = message(&guardian).unwrap();
+            envelope::typed_params::<SessionHeartbeatMethod>(&beat, "test").unwrap()
+        });
+        assert_eq!(beats.each_ref().map(|beat| beat.seq), [1, 2]);
+        let patience = beats[0].busy.as_ref().unwrap().until_qpc - beats[0].sent_qpc;
+        let seconds = patience as f64 / relay::qpc().qpc_frequency as f64;
+        assert_eq!(seconds.round(), 30.0);
+        assert_eq!(beats[1].busy, None);
     }
 
     #[test]
@@ -457,12 +519,7 @@ mod tests {
     #[test]
     fn a_link_that_the_guardian_ended_is_noticed() {
         let (shell, guardian) = linked(65536, 1024);
-        let mut link = Link {
-            connection: Arc::new(shell),
-            beat: Instant::now(),
-            beats: 0,
-            closing: false,
-        };
+        let mut link = Link::new(shell);
         assert_eq!(link.serve(Duration::ZERO), Served::Beat);
         assert_eq!(link.serve(LONG), Served::Nothing);
         assert_eq!(heard(&guardian).as_deref(), Some(SESSION_HEARTBEAT));

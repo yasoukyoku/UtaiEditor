@@ -1468,6 +1468,19 @@
       "candidate": true,
       "note": "The error is the last cause for which there is no connection. Settled by supervision and recovery experiments."
     },
+    "WindowLost": {
+      "kind": "object",
+      "fields": {
+        "windowId": {
+          "type": "string"
+        },
+        "error": {
+          "type": "ErrorObject"
+        }
+      },
+      "candidate": true,
+      "note": "Settled by supervision and recovery experiments."
+    },
     "WindowPlace": {
       "kind": "object",
       "fields": {
@@ -3642,6 +3655,16 @@
       "diagnostic": false,
       "candidate": true,
       "note": "Each page gets it at its start and at every change. Settled by supervision and recovery experiments."
+    },
+    {
+      "name": "shell.windowLost",
+      "params": "WindowLost",
+      "result": null,
+      "notification": true,
+      "route": "shell->ui",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "The page of the main window gets it once for each other window that the shell closed or could not open again. Settled by supervision and recovery experiments."
     },
     {
       "name": "shell.ready",

@@ -135,9 +135,9 @@ fn describe(name: &str) -> (Level, &'static str) {
         "window.opened" => (Info, "A window was opened."),
         "window.shown" => (Info, "The main window is on the screen for the first time."),
         "window.closed" => (Info, "A window was closed."),
-        "window.notOpened" => (
+        "window.lost" => (
             Warn,
-            "A window that was open before the shell started again could not be opened.",
+            "A window did not come up, or it is gone although the user did not close it.",
         ),
         "window.paramsLeftOut" => (
             Warn,
