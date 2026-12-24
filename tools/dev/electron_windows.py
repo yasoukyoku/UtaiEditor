@@ -662,12 +662,14 @@ const ticking = setInterval(async () => {
         with Run(self, self.shell, 'say("there");\n') as first:
             first.saw('there')
             with Run(self, self.shell, 'say("there");\n') as second:
-                code, events = second.ended()
-                self.case('a second shell in the same data folder ends', second,
-                          code == 1 and events[-1] == 'shell.failed'
-                          and second.failure() == 'another shell uses this data folder')
-            first.close_window()
-            self.case('the first one goes on until it is closed', first, first.ended()[0] == 0)
+                tried = second.wait('shell.engineBusy', count=4)
+                self.case('a second shell waits for the data folder of the first', second,
+                          tried and not second.count('shell.engineMade') and second.process.poll() is None)
+                first.close_window()
+                self.case('the first one goes on until it is closed', first, first.ended()[0] == 0)
+                self.case('then the second one opens its window', second, second.saw('there') and second.shown())
+                second.close_window()
+                self.case('and it is closed as any other', second, second.ended()[0] == 0)
 
     def signed_out(self):
         """What Windows sends each window when the user signs out."""

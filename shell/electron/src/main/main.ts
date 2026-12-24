@@ -8,8 +8,9 @@ import packageFile from "../../package.json";
 import { SHELL_PIN_CHECK } from "../../../../ui/src/generated/protocol/methods.ts";
 import { START_MODE } from "../plain/accessibility.ts";
 import { QpcClock } from "../plain/clock.ts";
+import { takeDataFolder } from "../plain/dataFolder.ts";
 import { open } from "../plain/opening.ts";
-import { checkAppRoot, checkArguments, checkEnvironment, judge, windowRefusal } from "../plain/pins.ts";
+import { checkAppRoot, checkArguments, checkEnvironment, judge } from "../plain/pins.ts";
 import { pipeOpen } from "../plain/pipeOpen.ts";
 import type { Pipe, PipeModule } from "../plain/pipeOpen.ts";
 import { guardianConfig } from "../plain/settings.ts";
@@ -32,7 +33,14 @@ function begin(): void {
   guardian.tell(SHELL_PIN_CHECK, report);
   if (refusal) return refuse(refusal);
   engine.prepare();
-  if (!app.requestSingleInstanceLock()) return refuse(windowRefusal("another shell uses this data folder"));
+  const held = takeDataFolder({
+    take: () => app.requestSingleInstanceLock(),
+    log: (fields) => log("shell.engineBusy", fields),
+    // The thread stands still, because the engine starts in the folder as soon as this script lets it. Nothing else
+    // waits for this thread yet: there is no window and no link.
+    wait: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+  });
+  if (held) return refuse(held);
   watchHelpers();
   start.enter("engine");
   void app.whenReady().then(async () => {

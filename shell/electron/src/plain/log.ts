@@ -20,6 +20,10 @@ const EVENTS = {
   [SHELL_REFUSED]: ["error", "The shell refused to start."],
   [SHELL_PIN_CHECK]: ["info", "The web engine was compared with the bundled one."],
   "shell.engineFeatures": ["info", "The web engine starts with these features turned off."],
+  "shell.engineBusy": [
+    "warn",
+    "Another shell, mostly that of the last run, holds the data folder. The shell tries again.",
+  ],
   "shell.engineMade": ["info", "The web engine is ready for its windows."],
   "shell.accessibility": ["info", "The web engine has these accessibility features turned on."],
   [SHELL_RENDERER_GONE]: ["warn", "A process of the web engine ended or stopped."],

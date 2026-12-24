@@ -57,9 +57,18 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
   sandbox for every renderer, the scheme of the pages and no application menu. The engine's native occlusion tracking
   takes a window that another one covers completely for a hidden one; with it, of two windows stacked exactly, the one
   whose renderer was lost first, close to the other's loss, reloaded a page that worked and talked to main, but UI
-  Automation found only empty panes in it, the covered window and the one above alike. A second shell on the same data
-  folder ends with code 1. The main window opens once `index.html` could be read; the link to core and the one to audio's
-  clock start after its `window.opened`. The shell sets no limit of its own to its start, whatever it takes.
+  Automation found only empty panes in it, the covered window and the one above alike. The main window opens once
+  `index.html` could be read; the link to core and the one to audio's clock start after its `window.opened`. Except for
+  its waits for the guardian and for the data folder, the shell sets no limit of its own to its start, whatever it takes.
+- **The data folder** belongs to one main process at a time, and Electron's lock (`app.requestSingleInstanceLock`) says
+  whose it is. The main process of the last run can hold it for seconds after its window has gone, longer on a busy
+  machine, and the user can start the program again meanwhile. So before the engine starts the shell tries again
+  (`src/plain/dataFolder.ts`), with a `shell.engineBusy` and its `attempt` for each try and the pauses of shell A: 200 ms,
+  then twice as long each time, up to 1 s. After the 61st try, about a minute, it ends with code 1: a shell that ends has
+  let the folder go long before, so this one runs on. A single try can take longer, because Chromium waits for the
+  answer of a process that is there and does not get on. The guardian tries the start of the program four times, so while
+  another one runs its report says for about four minutes that the window is still opening, and then that it could not be
+  opened. It does not say that the program runs already.
 - **The pipe module**: once the engine is ready, on every start, also one without a link, and before the pages are looked
   for, the shell reads `native.json` from the archive and `resources/utai-pipe.node` with `net.fetch`, as the engine
   reads the pages, and loads the module with `process.dlopen` only when its SHA-256 is the one in `native.json`; it must
@@ -93,7 +102,7 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
 | `0` | The main window was closed, or the user logged off | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed`; no `window.closed` when the user logged off |
-| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a second shell, a preload of the main window that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
+| `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a data folder that another shell keeps, a preload of the main window that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
 | `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
 | `9` | Node refused a variable before our script ran | stderr only |
@@ -135,9 +144,9 @@ end arrives; the price is that main waits when the guardian does not read.
   Electron's names: `nativeAPIs` and `webContents`, and more if the platform has already asked for them. The first lines
   of a start without a link to core are therefore `shell.policies`, `shell.pinCheck`, `shell.engineFeatures`,
   `shell.engineMade`, `shell.accessibility`, `core.disabled` and `window.opened`.
-- `shell.policies`, `shell.panic` and `core.linkFailed` have sentences of their own. Nineteen of shell A's events do
-  not occur here: `clock.buffer`, `clock.posted`, `clock.bufferFailed`, `clock.copied`, `shell.logNotOpened`,
-  `shell.reentered`, `shell.notPosted`, `shell.engineSlow`, `shell.engineBusy`, `shell.engineNotEnded`,
+- `shell.policies`, `shell.panic`, `shell.engineBusy` and `core.linkFailed` have sentences of their own. Eighteen of
+  shell A's events do not occur here: `clock.buffer`, `clock.posted`, `clock.bufferFailed`, `clock.copied`,
+  `shell.logNotOpened`, `shell.reentered`, `shell.notPosted`, `shell.engineSlow`, `shell.engineNotEnded`,
   `page.batchesLost`, `relay.missing`, `relay.reentered`, `core.linkNotStarted`, `window.notClosed`, `crash.capture`,
   `crash.channelFailed`, `crash.panicDump` and `page.fileNotRead`. The first four belong to the buffer that shell A
   shares with its pages. Electron itself closes a window whose page calls `window.close()`. It also sets no
