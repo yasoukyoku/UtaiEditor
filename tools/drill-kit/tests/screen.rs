@@ -160,7 +160,10 @@ fn the_script_refuses_a_machine_that_is_not_the_named_one() {
         let (code, text) = run(&powershell, &arguments);
         assert_eq!(
             (code, text.trim()),
-            (3, "could not begin: this is not the named machine")
+            (
+                3,
+                "could not begin: this is not the named machine (VirtualMachineName)"
+            )
         );
         assert!(!folder.join("out").exists());
     }
