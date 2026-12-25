@@ -2,17 +2,18 @@
 // Play, pause, stop and export through the whole chain of processes. The automated tests find the controls and the
 // readings by their ids, which UI Automation shows as automation ids. Not part of the product, so its text is not
 // translated and says that it is English, whatever the language of the window; only the choice of the language
-// (LanguageSetting.tsx) and the notices about the settings and the document (DocumentPanel.tsx) are.
-import { useEffect, useRef, useState } from "react";
+// (LanguageSetting.tsx) and the notices about the settings, the document (DocumentPanel.tsx) and the playback are.
+import { useEffect, useMemo, useState } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import type { EngineStatus, ErrorObject, TransportOp } from "../../src/generated/protocol/types.ts";
-import { canStartAgain, describeState, followCore, UNKNOWN } from "./core.ts";
+import { canStartAgain, commandTransport, describeState, followCore, UNKNOWN } from "./core.ts";
 import type { Heard } from "./core.ts";
 import { DocumentPanel } from "./DocumentPanel";
 import { LanguageSetting } from "./LanguageSetting";
 import { Reading } from "./Reading";
+import type { Texts } from "./texts.ts";
 
 const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetail}`;
 const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
@@ -34,6 +35,16 @@ export function StartAgain({ audio, bridge, run }: StartAgainProps) {
   );
 }
 
+/** Says that the last Play was not taken. */
+export function PlaybackNotice({ refused, text }: { refused: boolean; text: Texts }) {
+  return (
+    // Always there, like the notices of the settings.
+    <div id="playback-notice" className="notice" role="status">
+      {refused && ["playback-refused", "playback-refused.action"].map((id) => <p key={id}>{text(id)}</p>)}
+    </div>
+  );
+}
+
 export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   const [{ link, engine, heard, transport, stops, task }, setCore] = useState(UNKNOWN);
   /** What was drawn of `heard`, with the time of its first frame. */
@@ -43,8 +54,9 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   const [lost, setLost] = useState<readonly string[]>([]);
   const [exportPath, setExportPath] = useState("");
   const [inFlight, setInFlight] = useState(0);
-  const seq = useRef(0);
+  const [refused, setRefused] = useState(false);
   const bridge = shell?.bridge;
+  const send = useMemo(() => (bridge === undefined ? null : commandTransport(bridge, setRefused)), [bridge]);
 
   useEffect(() => {
     if (bridge === undefined) return;
@@ -71,7 +83,8 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
     return () => cancelAnimationFrame(frame);
   }, [engine]);
 
-  if (shell === null || bridge === undefined) return <main className="slice">This page runs in the shell only.</main>;
+  if (shell === null || bridge === undefined || send === null)
+    return <main className="slice">This page runs in the shell only.</main>;
 
   // The number of requests of the controls below that have no answer yet: the drill waits for it before it ends a page
   // that holds a request. The language setting, the document and the tasks do not count, so that the drill sees its own
@@ -83,7 +96,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
       .catch((error: unknown) => setFailure(describe(error)))
       .finally(() => setInFlight((count) => count - 1));
   };
-  const command = (op: TransportOp) => run(bridge.request("transport.command", { seq: ++seq.current, op, stops }));
+  const command = (op: TransportOp) => run(send(op, stops));
   const startExport = () =>
     run(
       bridge.request("export.start", {
@@ -97,7 +110,14 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
 
   return (
     <main className="slice">
-      <LanguageSetting bridge={bridge}>{(text) => <DocumentPanel bridge={bridge} text={text} />}</LanguageSetting>
+      <LanguageSetting bridge={bridge}>
+        {(text) => (
+          <>
+            <DocumentPanel bridge={bridge} text={text} />
+            <PlaybackNotice refused={refused} text={text} />
+          </>
+        )}
+      </LanguageSetting>
       <div className="actions" lang="en">
         <button id="play" onClick={() => command("play")}>
           Play

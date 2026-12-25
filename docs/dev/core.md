@@ -131,7 +131,9 @@ What a page can show of this today: the product page (`ui/src/App.tsx`) shows
 nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
 English detail of a refused play, pause, stop or export as its last failure, and so the
 error of an end after which audio stays off, and the same of an export that core
-accepted and that then failed. It shows what the shell says of its link to core
+accepted and that then failed. A Play that was not taken (`accepted: false`) has a notice in the
+language of the window, from `locales/<language>/playback.ftl`, until the next command. The
+page shows what the shell says of its link to core
 ([protocol.md](protocol.md), "Relays"), the last `engine.status` and the last transport, and neither
 of them while core is away. Its button "Start the sound again" is there only while the status has
 `PROC_RESTART_BUDGET_SPENT`, `PROC_NEVER_READY`, `PROC_STAYS_OFF` or `AUDIO_LOAD_ENDED`, whose texts
@@ -897,7 +899,9 @@ and counts no Stop itself: it knows the highest count that audio or the guardian
 answers a Play with a lower one `accepted: false`, because audio may not have heard of that Stop.
 If the one of a Play is missing, core sets that, and it does so when the command comes and not
 when it is sent: a Stop that comes while the command waits is newer than it. A core that has
-heard of none yet sets it from the answer to its first `engine.describe`.
+heard of none yet sets it from the answer to its first `engine.describe`. An interface has to
+show the user that a Play was answered `accepted: false`, because that is no error and nothing
+else says why it stays silent.
 
 Audio requests time out after 10000 ms. Late answers are dropped, except that to
 `export.run` ("Exports" below) and that to `engine.loadProject`: audio decodes whole

@@ -11,7 +11,7 @@ import { readTexts } from "../../test-pages/slice/texts.ts";
 import type { Texts } from "../../test-pages/slice/texts.ts";
 
 const catalogue = (language: Language) =>
-  ["document", "errors", "settings"]
+  ["document", "errors", "playback", "settings"]
     .map((name) => readFileSync(new URL(`../../../locales/${language}/${name}.ftl`, import.meta.url), "utf8"))
     .join("\n");
 export const TEXTS = Object.fromEntries(LANGUAGES.map((each) => [each, readTexts(catalogue(each))])) as Record<

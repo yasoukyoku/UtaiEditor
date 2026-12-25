@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What LanguageSetting.tsx draws before the first answer, DocumentPanel.tsx for each state of the document, and the button
-// of SlicePage.tsx that starts the sound again. Vite reads the page's sources as in the build, and React draws them once,
-// without a browser. So no effect runs, and the lang of the document is not seen here.
+// of SlicePage.tsx that starts the sound again and its notice for a Play that was not taken. Vite reads the page's sources
+// as in the build, and React draws them once, without a browser. So no effect runs, and the lang of the document is not
+// seen here.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -83,13 +84,43 @@ test("the button that starts the sound again is there only while it can help, an
   assert.deepEqual(await Promise.all(asked), [{}]);
 });
 
+test("a Play that was not taken has a notice in the language of the window", async (t) => {
+  const load = (name: string) => server.ssrLoadModule(path.join(page, `${name}.tsx`));
+  const { PlaybackNotice } = (await load("SlicePage")) as {
+    PlaybackNotice(props: { refused: boolean; text: Texts }): ReactNode;
+  };
+  const { LanguageSetting } = (await load("LanguageSetting")) as {
+    LanguageSetting: ComponentType<{ bridge: object; children(text: Texts): ReactNode }>;
+  };
+  const region = (inner: string) => `<div id="playback-notice" class="notice" role="status">${inner}</div>`;
+  // With the texts that the page itself has.
+  const drawn = (refused: boolean) => {
+    const children = (text: Texts) => PlaybackNotice({ refused, text });
+    return renderToStaticMarkup(createElement(LanguageSetting, { bridge: {}, children }));
+  };
+  for (const [system, language, says] of [
+    ["en-GB", "en", "The playback did not start"],
+    ["ja-JP", "ja", "再生は始まりませんでした"],
+    ["zh-CN", "zh", "播放没有开始"],
+  ] as const) {
+    t.mock.getter(navigator, "language", () => system);
+    const text = TEXTS[language];
+    const said = text("playback-refused");
+    assert.ok(said.includes(says), said);
+    const notice = region(`<p>${said}</p><p>${text("playback-refused.action")}</p>`);
+    assert.ok(drawn(true).endsWith(notice), drawn(true));
+    assert.ok(drawn(false).endsWith(region("")), drawn(false));
+    t.mock.restoreAll();
+  }
+});
+
 test("the page has the region for notices from the start, and the buttons only while there is no document", async () => {
   const load = (name: string) => server.ssrLoadModule(path.join(page, `${name}.tsx`));
   const { SlicePage } = (await load("SlicePage")) as { SlicePage: ComponentType<{ shell: object }> };
   const shell = { bridge: { windowId: "main:1" }, kind: "main", params: {} };
   assert.match(
     renderToStaticMarkup(createElement(SlicePage, { shell })),
-    /<div id="document-notice" class="notice" role="status"><\/div>.*<output id="document" [^>]*>not known yet</,
+    /<div id="document-notice" class="notice" role="status"><\/div>.*<output id="document" [^>]*>not known yet<.*<div id="playback-notice" /,
   );
 
   type View = (props: { state: DocumentState; text: Texts; press(button: Button): void }) => ReactNode;

@@ -4,7 +4,14 @@
 import type { errorCodes } from "../../src/generated/error-codes.ts";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import { IPC_PEER_GONE } from "../../src/generated/protocol/constants.ts";
-import type { CoreLink, EngineStatus, ErrorObject, Task, TransportChanged } from "../../src/generated/protocol/types.ts";
+import type {
+  CoreLink,
+  EngineStatus,
+  ErrorObject,
+  Task,
+  TransportChanged,
+  TransportOp,
+} from "../../src/generated/protocol/types.ts";
 
 /** What core says of audio, and when this window heard it. */
 export interface Heard {
@@ -90,6 +97,24 @@ export function followCore(
       stopped = true;
       for (const stop of stops) stop();
     },
+  };
+}
+
+/**
+ * Sends the commands of this window, each with the count of the Stops that the window knows. `refused` hears whether the
+ * user has to be told that a Play was not taken: that is an answer like any other and no error, so nothing else says it.
+ * With the next command it is over, and nobody has to hear it of a Play that has one after it.
+ */
+export function commandTransport(
+  bridge: Pick<ShellBridge, "request">,
+  refused: (refused: boolean) => void,
+): (op: TransportOp, stops: number | undefined) => Promise<void> {
+  let last = 0;
+  return async (op, stops) => {
+    const seq = ++last;
+    refused(false);
+    const { accepted } = await bridge.request("transport.command", { seq, op, stops });
+    if (op === "play" && !accepted && seq === last) refused(true);
   };
 }
 

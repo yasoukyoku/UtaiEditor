@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ErrorObject, Task, TaskState } from "../../src/generated/protocol/types.ts";
-import { canStartAgain, describeState, followCore, UNKNOWN } from "../../test-pages/slice/core.ts";
+import { canStartAgain, commandTransport, describeState, followCore, UNKNOWN } from "../../test-pages/slice/core.ts";
 import { coded, fakeBridge } from "./bridge.ts";
 
 const gone = coded("IPC_PEER_GONE", { component: "core" });
@@ -127,6 +127,45 @@ test("the window offers to start the sound again only while it stays off until t
   assert.ok(!offers("restarting", "AUDIO_RESTARTING"));
   assert.ok(!offers("running"));
   assert.ok(!canStartAgain(undefined));
+});
+
+test("the user hears that a Play was not taken, until the next command and only of the last one", async () => {
+  const { bridge, answer, fail } = fakeBridge();
+  let refused = false;
+  const send = commandTransport(bridge, (now) => (refused = now));
+  const play = (seq: number, stops?: number) => ({ seq, op: "play", stops });
+  const answers = (accepted: boolean) => ({ seq: 9, accepted, state: accepted ? "playing" : "stopped" });
+
+  // The window had not heard of the last Stop. The next Play has its count.
+  const first = send("play", 1);
+  assert.equal(refused, false);
+  await answer("transport.command", play(1, 1), answers(false));
+  await first;
+  assert.equal(refused, true);
+  const second = send("play", 2);
+  assert.equal(refused, false);
+  await answer("transport.command", play(2, 2), answers(true));
+  await second;
+  assert.equal(refused, false);
+
+  // A Stop of this window takes back a Play that waits, and the user knows that.
+  const waits = send("play", 2);
+  const stop = send("stop", 2);
+  await answer("transport.command", play(3, 2), answers(false));
+  await answer("transport.command", { seq: 4, op: "stop", stops: 2 }, answers(true));
+  await Promise.all([waits, stop]);
+  assert.equal(refused, false);
+
+  // Another document can take back a seek. The notice speaks of the playback alone.
+  const seek = send("seek", 2);
+  await answer("transport.command", { seq: 5, op: "seek", stops: 2 }, answers(false));
+  await seek;
+  assert.equal(refused, false);
+
+  // An error has its own words.
+  const failed = send("play", undefined);
+  await Promise.all([assert.rejects(failed), fail("transport.command", play(6), gone)]);
+  assert.equal(refused, false);
 });
 
 test("the window asks for the tasks at each new link and when core knows the exports of the core before it", async () => {

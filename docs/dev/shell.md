@@ -377,10 +377,11 @@ Its reading `core` is what `shell.coreLink` says: the state, and the code and th
 same for `engine.status`. `engine-heard` keeps every state of audio that the page has heard with its time, because
 `restarting` can be over before anybody has read it, and `engine-drawn` has each state with the time of the first frame
 that showed it. While the sound stays off until the user asks for it, the page has the button "Start the sound again"
-(docs/dev/core.md, "While audio is away"). `lost-windows` has the id and the error of each `shell.windowLost`. After each new
+(docs/dev/core.md, "While audio is away"). When a Play was answered `accepted: false`, the page says so until the next
+command. `lost-windows` has the id and the error of each `shell.windowLost`. After each new
 link the page asks for the tasks, so that an export that ended while core was away is shown with its end. Only
-the choice of the language and what the page says about the settings and the document are translated; the rest of the
-page is English. `WORK/log-page` gives the log test page
+the choice of the language and what the page says about the settings, the document and the playback are translated; the
+rest of the page is English. `WORK/log-page` gives the log test page
 (`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start
 ([logs.md](logs.md#reading)); it is English. `WORK/clock-page` gives the [clock test page](#the-clock-test-page).
 `WORK/lyric-page` gives the lyric test page (`ui/test-pages/lyric`), one field for lyrics typed with an input method. It
