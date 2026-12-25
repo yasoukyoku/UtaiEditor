@@ -178,7 +178,22 @@ pub(crate) fn timeout(milliseconds: u64) -> ErrorObject {
         },
     )
 }
-/// What a change or an export gets that core does not begin any more.
+fn down(error: ErrorObject) -> EngineStatus {
+    EngineStatus {
+        state: EngineState::Down,
+        epoch: None,
+        error: Some(error),
+    }
+}
+fn restarting() -> EngineStatus {
+    let detail = "The audio process ended or its link broke, and it has not come back yet.";
+    EngineStatus {
+        state: EngineState::Restarting,
+        epoch: None,
+        error: Some(app_error(ErrorCode::AudioRestarting, json!({}), detail)),
+    }
+}
+/// What a change, an export or a start of audio gets that core does not begin any more.
 fn ending() -> ErrorObject {
     utai_ipc::timeout("core", 0, "The request was not taken: core is ending.")
 }
@@ -239,8 +254,12 @@ struct Core {
     log_requests: BTreeSet<u64>,
     transport_seq: u64,
     engine: EngineStatus,
-    /// Why audio stays off until UtaiEditor starts again, as the guardian said in an end. It stays for the rest of the run.
+    /// Why audio stays off until the user asks for another start, as the guardian said in an end.
     audio_off: Option<ErrorObject>,
+    /// The name of audio in the launch plan, once one of its processes has ended.
+    audio_instance: String,
+    /// Who waits for what the guardian answers to such a start, by the ids of the requests, and since when.
+    start_askers: BTreeMap<Id, (Asker, Duration)>,
     /// What audio told of the transport last, or what a `stop` or a `pause` has made of that since audio is gone.
     last_transport: Option<TransportChanged>,
     /// Where the sound was when audio told of it last: the frame of its last state, or the position that came after it.
@@ -435,6 +454,8 @@ fn serve(
             error: None,
         },
         audio_off: None,
+        audio_instance: String::new(),
+        start_askers: BTreeMap::new(),
         last_transport: None,
         last_frame: 0,
         stops: None,
@@ -726,8 +747,69 @@ impl Core {
     fn unavailable(&self) -> ErrorObject {
         self.audio_off.clone().unwrap_or_else(gone)
     }
+    /// The user wants the sound back, which stays off as `engine.status` says. If something else happens to audio, or it
+    /// runs, there is nothing to do.
+    fn start_again(&mut self, asker: Asker) {
+        let Asker { session, id } = asker.clone();
+        if self.ending.is_some() {
+            return self.error(session, id, ending());
+        }
+        if self.audio_off.is_some() {
+            if let Err(error) = self.ask_guardian(asker) {
+                self.forward_failed(PROC_START_AGAIN, &error);
+                self.error(session, id, error);
+            }
+            return;
+        }
+        if self.load_ends.too_often().is_some() {
+            self.load_ends.try_once_more();
+            if self.described {
+                // As with a new audio process, a Play waits until this one has the project.
+                self.engine_status(restarting());
+                self.refresh(None);
+            }
+        }
+        self.reply::<EngineStartAgainMethod>(session, id, &Empty {});
+    }
+    /// Only the guardian starts processes, and it knows whether the last one has ended.
+    fn ask_guardian(&mut self, asker: Asker) -> Result<(), ErrorObject> {
+        let sender = self.guardian.sender();
+        let request = sender.allocate_request_id()?;
+        let instance = self.audio_instance.clone();
+        let params = ProcStartAgain { instance };
+        let sent =
+            sender.send_request::<ProcStartAgainMethod>(request.clone(), &params, SendWait::NoWait);
+        sent.map_err(|error| match error {
+            SendError::Error(error) => error,
+            SendError::NoRoom | SendError::Closed => {
+                let detail = "The request was not sent to the guardian.";
+                utai_ipc::timeout("guardian", 0, detail)
+            }
+        })?;
+        self.start_askers.insert(request, (asker, self.now()));
+        Ok(())
+    }
+    /// The guardian starts audio once more, or says why it does not. What becomes of the start comes behind this.
+    fn start_answered(&mut self, request: &Id, refused: Option<RpcError>) {
+        let Some((Asker { session, id }, _)) = self.start_askers.remove(request) else {
+            return;
+        };
+        if let Some(error) = refused {
+            return self.rpc_error(session, id, error);
+        }
+        self.audio_comes();
+        self.reply::<EngineStartAgainMethod>(session, id, &Empty {});
+    }
+    /// The guardian starts audio, so it does not stay off any more.
+    fn audio_comes(&mut self) {
+        self.away_since = self.now();
+        if self.audio_off.take().is_some() {
+            self.audio_control.rests.store(false, Ordering::Release);
+            self.engine_status(restarting());
+        }
+    }
     /// The guardian tells what became of another process: `proc.started`, `proc.ended` or `proc.restarting`. The connection
-    /// has checked the fields. An end with an error is one after which the process stays off until UtaiEditor starts again.
+    /// has checked the fields. An end with an error is one after which the process stays off until the user asks for it.
     fn heard(&mut self, message: &Envelope) {
         let Envelope::Notification { method, params } = message else {
             return;
@@ -745,14 +827,20 @@ impl Core {
             return;
         }
         if method == PROC_STARTED {
-            self.away_since = self.now();
+            // Core can hear this without having asked: its request came too late for it, or was one of the core before.
+            self.audio_comes();
         }
         let Some(ended) = ended else {
             return;
         };
-        // Nobody starts audio again after a clean exit either, and the guardian has no error for that.
+        // Nobody starts audio again by itself after a clean exit either, and the guardian has no error for that.
         let is_clean = ended.end_class == Some(EndClass::CleanExit);
-        let off = error.or_else(|| is_clean.then(gone));
+        let off = error.or_else(|| {
+            let detail = "Audio ended cleanly, and it is not started again by itself.";
+            let params = json!({"component": Role::AUDIO});
+            is_clean.then(|| app_error(ErrorCode::ProcStaysOff, params, detail))
+        });
+        self.audio_instance.clone_from(&ended.instance);
         if ended.pid.is_some() && ended.pid == self.audio_pid {
             self.audio_ended = true;
             self.audio_end = Some(Box::new(ended));
@@ -839,6 +927,12 @@ impl Core {
                 {
                     self.heard(&message)
                 }
+                // Core asks the guardian for nothing but another start of audio.
+                Envelope::Response { id, .. } => self.start_answered(id, None),
+                Envelope::Error {
+                    id: Some(id),
+                    error,
+                } => self.start_answered(id, Some(error.clone())),
                 Envelope::Request { id, method, .. } => {
                     if let Envelope::Error { error, .. } =
                         envelope::unknown_request(id.clone(), method, "core")
@@ -879,6 +973,7 @@ impl Core {
             DOC_NEW_TEST_PROJECT if self.diag => {
                 self.document_request(Request::new(session, id, method, params))
             }
+            ENGINE_START_AGAIN => self.start_again(Asker { session, id }),
             TRANSPORT_COMMAND => {
                 let mut command: TransportCommand = decode(params);
                 // Now and not when it is sent: a Stop of the report window that comes meanwhile is newer than it.
@@ -1357,18 +1452,9 @@ impl Core {
             return;
         }
         self.away_since = self.now();
-        let restarting = || {
-            let detail = "The audio process ended or its link broke, and it has not come back yet.";
-            app_error(ErrorCode::AudioRestarting, json!({}), detail)
-        };
-        let (state, error) = match &self.audio_off {
-            Some(error) => (EngineState::Down, error.clone()),
-            None => (EngineState::Restarting, restarting()),
-        };
-        self.engine_status(EngineStatus {
-            state,
-            epoch: None,
-            error: Some(error),
+        self.engine_status(match &self.audio_off {
+            Some(error) => down(error.clone()),
+            None => restarting(),
         });
         self.tell_transport();
     }
@@ -2172,16 +2258,12 @@ impl Core {
     /// There is no link to audio, and perhaps there will be none any more, or nobody who still knows the exports.
     fn audio_gone(&mut self) {
         if let Some(error) = self.audio_off.clone() {
-            // No audio comes any more in this run, so core no longer looks for one.
-            self.audio_control.stop.store(true, Ordering::Release);
+            // No audio comes until the user asks for one, so core does not look for it.
+            self.audio_control.rests.store(true, Ordering::Release);
             for (_, request) in self.line.take() {
                 self.turn_down(request, error.clone());
             }
-            self.engine_status(EngineStatus {
-                state: EngineState::Down,
-                epoch: None,
-                error: Some(error),
-            });
+            self.engine_status(down(error));
         }
         if self.audio_ended {
             for (task, _) in self.exports_since() {
@@ -2228,17 +2310,22 @@ impl Core {
                 self.pending_error(pending, error);
             }
         }
+        let now = self.now();
+        let limit = Duration::from_millis(AUDIO_REQUEST_TIMEOUT_MS);
+        let is_late = |_: &Id, (_, since): &mut (Asker, Duration)| now - *since >= limit;
+        let late: Vec<_> = self.start_askers.extract_if(.., is_late).collect();
+        for (_, (Asker { session, id }, _)) in late {
+            let detail = "The guardian did not say in time whether it starts audio again.";
+            let error = utai_ipc::timeout("guardian", AUDIO_REQUEST_TIMEOUT_MS, detail);
+            self.error(session, id, error);
+        }
         self.give_up_waiting();
         if !self.described
             && self.audio_off.is_none()
             && takeover::is_overdue(self.now(), self.away_since)
         {
             // The link thread goes on looking for audio, and with a new link it runs again.
-            self.engine_status(EngineStatus {
-                state: EngineState::Down,
-                epoch: None,
-                error: Some(gone()),
-            });
+            self.engine_status(down(gone()));
         }
         let now = Instant::now();
         match self.document.due(now) {

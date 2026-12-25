@@ -120,6 +120,8 @@ fn begun(
             error: None,
         },
         audio_off: None,
+        audio_instance: String::new(),
+        start_askers: BTreeMap::new(),
         last_transport: None,
         last_frame: 0,
         stops: None,
@@ -364,12 +366,44 @@ impl Alone {
         self.ops.push(op);
         self.event(Source::Session(WINDOW), event(request));
     }
+    /// The window asks for the sound that stays off. The answer has an id that is no number, and `StartAgain` names it.
+    pub fn asks_to_start_again(&mut self) {
+        let id = Id::String(platform::uuid());
+        let sender = self.window.peer.sender();
+        sender
+            .send_request::<EngineStartAgainMethod>(id, &Empty {}, SendWait::NoWait)
+            .unwrap();
+        let until = Some(Instant::now() + DEADLINE);
+        let request = self.window.core.next_event(until).unwrap();
+        self.event(Source::Session(WINDOW), request);
+    }
+    /// The guardian answers the first request of core for another start of audio, and has got no other since.
+    pub fn guardian_starts_audio(&mut self, answer: Result<(), ErrorObject>) {
+        let sent = self.guardian.sent();
+        let [Envelope::Request { id, method, params }] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let start = json!({"instance":"audio"});
+        assert_eq!((method.as_str(), params), (PROC_START_AGAIN, &start));
+        let id = id.clone();
+        let answer = match answer {
+            Ok(()) => Envelope::Response {
+                id,
+                result: json!({}),
+            },
+            Err(error) => Envelope::Error {
+                id: Some(id),
+                error: RpcError::application(error),
+            },
+        };
+        self.event(Source::Guardian, event(answer));
+    }
     /// What the window has heard since the last call, without news of the document.
     pub fn told(&mut self) -> Vec<String> {
         let code = |error: Option<ErrorObject>| error.map_or(String::new(), |error| error.code);
         let op = |id: &Id| match id {
-            Id::Number(id) => &self.ops[*id as usize],
-            Id::String(id) => panic!("{id}"),
+            Id::Number(id) => format!("{:?}", self.ops[*id as usize]),
+            Id::String(_) => "StartAgain".into(),
         };
         let word = |message| match message {
             Envelope::Notification { method, params } => match method.as_str() {
@@ -386,6 +420,10 @@ impl Alone {
                 DOC_CHANGED => String::new(),
                 other => panic!("{other}"),
             },
+            Envelope::Response {
+                id: id @ Id::String(_),
+                ..
+            } => format!("{}: accepted", op(&id)),
             Envelope::Response { id, result } => {
                 let result: TransportResult = decode(result);
                 let answer = if result.accepted {
@@ -393,12 +431,12 @@ impl Alone {
                 } else {
                     "refused"
                 };
-                format!("{:?}: {answer} {:?}", op(&id), result.state)
+                format!("{}: {answer} {:?}", op(&id), result.state)
             }
             Envelope::Error {
                 id: Some(id),
                 error,
-            } => format!("{:?}: {}", op(&id), error.data.code),
+            } => format!("{}: {}", op(&id), error.data.code),
             other => panic!("{other:?}"),
         };
         let words = self.window.sent().into_iter().map(word);
@@ -489,6 +527,9 @@ impl Alone {
     pub fn guardian_says<M: Method>(&mut self, params: Value) {
         let params: M::Params = decode(params);
         self.event(Source::Guardian, notification::<M>(&params));
+        self.guardian_has_heard_nothing();
+    }
+    pub fn guardian_has_heard_nothing(&mut self) {
         assert!(self.guardian.sent().is_empty());
     }
     /// The guardian tells the end of the process that had the link.

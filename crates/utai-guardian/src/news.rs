@@ -66,8 +66,8 @@ impl Message {
 pub enum Next {
     /// The instance is started again.
     Again(ProcRestarting),
-    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell. The error tells the
-    /// user why; after a clean exit there is none.
+    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell or of audio. The error
+    /// tells the user why; after a clean exit there is none.
     Stay(Option<ErrorObject>),
 }
 

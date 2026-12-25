@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What LanguageSetting.tsx draws before the first answer, and DocumentPanel.tsx for each state of the document. Vite reads
-// the page's sources as in the build, and React draws them once, without a browser. So no effect runs, and the lang of
-// the document is not seen here.
+// What LanguageSetting.tsx draws before the first answer, DocumentPanel.tsx for each state of the document, and the button
+// of SlicePage.tsx that starts the sound again. Vite reads the page's sources as in the build, and React draws them once,
+// without a browser. So no effect runs, and the lang of the document is not seen here.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -11,10 +11,12 @@ import type { ComponentType, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { ViteDevServer } from "vite";
+import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
+import type { EngineStatus } from "../../src/generated/protocol/types.ts";
 import { OPENING } from "../../test-pages/slice/document.ts";
 import type { Button, DocumentState } from "../../test-pages/slice/document.ts";
 import type { Texts } from "../../test-pages/slice/texts.ts";
-import { coded, TEXTS } from "./bridge.ts";
+import { coded, fakeBridge, TEXTS } from "./bridge.ts";
 
 const page = fileURLToPath(new URL("../../test-pages/slice", import.meta.url));
 let server: ViteDevServer;
@@ -64,6 +66,22 @@ function buttons(node: ReactNode): Map<string, { disabled?: boolean; onClick(): 
   }
   return found;
 }
+
+test("the button that starts the sound again is there only while it can help, and asks core for it", async () => {
+  type Props = { audio: EngineStatus | undefined; bridge: ShellBridge; run(request: Promise<unknown>): void };
+  const { StartAgain } = (await server.ssrLoadModule(path.join(page, "SlicePage.tsx"))) as {
+    StartAgain(props: Props): ReactNode;
+  };
+  const { bridge, answer, waiting } = fakeBridge();
+  const asked: Promise<unknown>[] = [];
+  const drawn = (audio?: EngineStatus) => buttons(StartAgain({ audio, bridge, run: (request) => asked.push(request) }));
+  for (const audio of [undefined, { state: "running" }, { state: "restarting" }] as const) assert.equal(drawn(audio).size, 0);
+  const button = drawn({ state: "down", error: coded("PROC_STAYS_OFF", { component: "audio" }) }).get("start-again");
+  assert.equal(waiting(), 0);
+  button?.onClick();
+  await answer("engine.startAgain", {}, {});
+  assert.deepEqual(await Promise.all(asked), [{}]);
+});
 
 test("the page has the region for notices from the start, and the buttons only while there is no document", async () => {
   const load = (name: string) => server.ssrLoadModule(path.join(page, `${name}.tsx`));

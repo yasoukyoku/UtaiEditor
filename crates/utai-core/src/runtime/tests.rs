@@ -22,6 +22,7 @@ mod export_records;
 mod orders;
 #[path = "../../tests/support/peers.rs"]
 mod peers;
+mod start_again;
 use peers::{Client, Guardian, is_done, send_shutdown};
 
 const CLIP: &str = "00000000-0000-4000-8000-0000000000c1";

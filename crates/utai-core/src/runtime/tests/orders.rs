@@ -17,6 +17,10 @@ enum Happens {
     /// Audio lives on.
     LinkBreaks,
     AudioEnds,
+    /// Audio ends, and the guardian starts it no more by itself.
+    StaysOff,
+    /// The user asks for the sound, where the window says that it stays off.
+    StartsAgain,
     /// Audio is there again, with a new process if the last one has ended.
     Links,
     /// A new process that ends again when it has taken so many requests of core.
@@ -31,7 +35,7 @@ enum Happens {
     /// Longer than each limit of core but the thirty seconds after which it no longer says that audio comes back.
     TimePasses,
 }
-const ALL: [Happens; 17] = [
+const ALL: [Happens; 19] = [
     Play,
     Pause,
     Stop,
@@ -39,6 +43,8 @@ const ALL: [Happens; 17] = [
     StopInReport,
     LinkBreaks,
     AudioEnds,
+    StaysOff,
+    StartsAgain,
     Links,
     LinksAndEnds(1),
     LinksAndEnds(2),
@@ -135,15 +141,27 @@ struct Scene<'a> {
     ended_in_a_load: bool,
     /// How many processes have ended so in a row.
     load_ends: u32,
+    /// Whether the user wants the project to be tried again after that.
+    once_more: bool,
+    /// Whether the guardian starts audio no more.
+    is_off: bool,
+    /// How often the user has asked for the sound that stays off.
+    starts: usize,
 }
 impl Scene<'_> {
     fn can(&self, happens: Happens) -> bool {
         match happens {
             LinkBreaks => self.is_linked,
             TalksLate => self.is_linked && !self.is_late,
-            AudioEnds => self.audio.is_some(),
-            Links => !self.is_linked,
-            LinksAndEnds(_) => !self.is_linked && self.audio.is_none(),
+            AudioEnds | StaysOff => self.audio.is_some(),
+            StartsAgain => {
+                let error = self.alone.core.engine.error.as_ref();
+                error.is_some_and(|error| {
+                    ["PROC_STAYS_OFF", "AUDIO_LOAD_ENDED"].contains(&error.code.as_str())
+                })
+            }
+            Links => !self.is_linked && !self.is_off,
+            LinksAndEnds(_) => !self.is_linked && !self.is_off && self.audio.is_none(),
             Loads | RefusesToLoad => self
                 .audio
                 .as_ref()
@@ -182,6 +200,24 @@ impl Scene<'_> {
             }
             LinkBreaks => self.link_ends(),
             AudioEnds => self.audio_ends(),
+            StaysOff => {
+                self.is_off = true;
+                self.audio_ends();
+            }
+            StartsAgain => {
+                self.starts += 1;
+                self.alone.asks_to_start_again();
+                if std::mem::take(&mut self.is_off) {
+                    self.alone.guardian_starts_audio(Ok(()));
+                } else {
+                    self.alone.guardian_has_heard_nothing();
+                    self.once_more = true;
+                    if let Some(audio) = &mut self.audio {
+                        // It has been there without the project, and the user can have moved it since.
+                        audio.place = None;
+                    }
+                }
+            }
             Links => self.links(None),
             LinksAndEnds(after) => self.links(Some(after)),
             TalksLate => {}
@@ -215,6 +251,7 @@ impl Scene<'_> {
                 self.loading.clear();
                 self.ended_in_a_load = false;
                 self.load_ends = 0;
+                self.once_more = false;
                 if let Some(audio) = &mut self.audio {
                     audio.place = None;
                 }
@@ -317,7 +354,7 @@ impl Scene<'_> {
                 && params["revision"] != 0
             {
                 assert!(
-                    self.load_ends < 2,
+                    self.load_ends < 2 || self.once_more,
                     "core sends a project again that has ended audio twice"
                 );
                 self.loading.push(id.clone());
@@ -334,12 +371,20 @@ impl Scene<'_> {
         if link_first {
             self.link_ends();
         }
-        self.alone.audio_ended(json!({}));
+        let more = if self.is_off {
+            away::stays_off()
+        } else {
+            json!({})
+        };
+        self.alone.audio_ended(more);
         if self.is_linked {
             self.core_hears();
             self.link_ends();
         }
-        self.load_ends += u32::from(std::mem::take(&mut self.ended_in_a_load));
+        if std::mem::take(&mut self.ended_in_a_load) {
+            self.load_ends += 1;
+            self.once_more = false;
+        }
     }
     fn says<M: Method>(&mut self, params: &M::Params) {
         self.said.push(Envelope::Notification {
@@ -362,6 +407,7 @@ impl Scene<'_> {
                 self.loading.retain(|loading| loading != id);
                 self.ended_in_a_load = false;
                 self.load_ends = 0;
+                self.once_more = false;
             }
             self.alone.hears_audio(message);
         }
@@ -481,6 +527,10 @@ impl Scene<'_> {
     /// Audio comes back and does what it is asked for. Then all is well: a Play is heard, or the window hears why not.
     fn ends_well(mut self) -> Alone {
         let works = |scene: &mut Self| {
+            if scene.is_off {
+                assert!(scene.can(StartsAgain), "nothing says that audio stays off");
+                scene.goes_on(StartsAgain);
+            }
             while let Some(next) = [Links, Loads].into_iter().find(|next| scene.can(*next)) {
                 scene.goes_on(next);
             }
@@ -527,7 +577,8 @@ impl Scene<'_> {
             assert!(before.is_none(), "two answers");
         }
         assert_eq!(told, (Some(status), transport));
-        assert_eq!(answers.len(), self.asked.len());
+        // Those for the starts come last, because their ids are no numbers.
+        assert_eq!(answers.len(), self.asked.len() + self.starts);
         for (asked, (error, at)) in self.asked.iter().zip(answers.into_values()) {
             let too_late = asked
                 .carried_out
@@ -582,6 +633,9 @@ fn try_all(document: Arc<Document>, first: &[Happens], length: usize) {
             loading: vec![],
             ended_in_a_load: false,
             load_ends: 0,
+            once_more: false,
+            is_off: false,
+            starts: 0,
         };
         for happens in &events {
             scene.goes_on(*happens);
@@ -604,12 +658,17 @@ fn no_order_of_events_gives_a_sound_that_the_user_did_not_ask_for() {
     // One end of audio in a load, and two of them.
     try_all(sounds(5), &[Links, AudioEnds, Links], 3);
     try_all(sounds(5), &[Links, AudioEnds, Links, AudioEnds, Links], 2);
+    // The user tries it once more.
+    let kept_back = [Links, AudioEnds, Links, AudioEnds, Links, StartsAgain];
+    try_all(sounds(5), &kept_back, 2);
 }
 #[test]
 fn no_order_of_events_after_a_play_gives_a_sound_that_the_user_did_not_ask_for() {
     try_all(sounds(5), &[Links, Loads, Play], 3);
     // The Play waits.
     try_all(sounds(5), &[Links, Loads, Play, AudioEnds, Play], 3);
+    // Audio stays off until the user asks for it.
+    try_all(sounds(5), &[Links, Loads, Play, StaysOff, StartsAgain], 2);
     // Nothing sounds in a document without a format.
     try_all(Arc::new(made_by(&[])), &[Links, Play], 3);
 }

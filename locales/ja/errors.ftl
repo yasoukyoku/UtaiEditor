@@ -62,17 +62,35 @@ error-proc-start-failed = UtaiEditor の構成要素「{ $role }」を起動で�
 error-proc-call-failed = UtaiEditor が構成要素を管理できませんでした（{ $call } がシステムエラー { $os_error } で失敗しました）。
     .action = 作業を保存して UtaiEditor を再起動してください。繰り返し起こる場合は、ログファイルを添えて問題を報告してください。
 
-error-proc-restart-budget-spent = UtaiEditor の構成要素「{ $component }」は { $minutes } 分以内に { $restarts } 回再起動されましたが、そのたびに停止しました。現在は停止したままです。
-    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
+error-proc-restart-budget-spent = { $component ->
+        [audio] 音が何度も止まったため、現在は音が出ません。編集は続けられます。
+       *[other] UtaiEditor の構成要素「{ $component }」は { $minutes } 分以内に { $restarts } 回再起動されましたが、そのたびに停止しました。現在は停止したままです。
+    }
+    .action = { $component ->
+        [audio] 「音をもう一度開始」を選んでください。再生のたびに止まる場合は、先に Windows で別の出力デバイスを選んでください。
+       *[other] 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。詳しい情報はログファイルにあります。
+    }
 
-error-proc-never-ready = UtaiEditor の構成要素「{ $component }」は { $starts } 回続けて起動に失敗しました。現在は停止したままです。
-    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
+error-proc-never-ready = { $component ->
+        [audio] 音を { $starts } 回続けて開始できなかったため、現在は音が出ません。編集は続けられます。
+       *[other] UtaiEditor の構成要素「{ $component }」は { $starts } 回続けて起動に失敗しました。現在は停止したままです。
+    }
+    .action = { $component ->
+        [audio] 「音をもう一度開始」を選んでください。それでも直らない場合は、作業を保存して UtaiEditor を再起動してください。繰り返し起こる場合は、セキュリティソフトが UtaiEditor をブロックしていないか確認し、ログファイルを添えて問題を報告してください。
+       *[other] 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
+    }
 
 error-proc-not-ending = UtaiEditor の構成要素「{ $component }」が応答しなくなり、Windows でも終了できませんでした。現在は停止したままです。
     .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。再び起こる場合は、Windows を再起動してください。
 
-error-proc-stays-off = UtaiEditor の構成要素「{ $component }」が停止しました。自動的に再起動されることはありません。
-    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
+error-proc-stays-off = { $component ->
+        [audio] 音が止まり、現在は音が出ません。編集は続けられます。
+       *[other] UtaiEditor の構成要素「{ $component }」が停止しました。自動的に再起動されることはありません。
+    }
+    .action = { $component ->
+        [audio] 「音をもう一度開始」を選んでください。再生のたびに止まる場合は、先に Windows で別の出力デバイスを選んでください。
+       *[other] 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
+    }
 
 error-crash-channel-path-too-long = データフォルダーのパスが長すぎるため、UtaiEditor の構成要素がクラッシュしても、その詳細を保存できません。{ $path } は { $bytes } バイトですが、上限は { $limit } バイトです。
     .action = 作業は続けられます。報告用にクラッシュの詳細を残すには、UtaiEditor を終了し、データフォルダーをより短いパスに移してから、もう一度起動してください。データフォルダーが UtaiEditor のフォルダーの中にある場合は、UtaiEditor のフォルダー全体を移してください。
@@ -171,4 +189,4 @@ error-audio-restarting = 音が突然止まりました。UtaiEditor が元に�
     .action = 少しお待ちください。
 
 error-audio-load-ended = このプロジェクトの再生を準備しているときに音が { $times } 回止まったため、準備を見合わせています。編集は続けられます。
-    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
+    .action = 最後に追加したオーディオファイルを削除するか差し替えてから、「音をもう一度開始」を選んでください。

@@ -236,7 +236,8 @@ and the space in front of each ([logs.md](logs.md#captured-lines)) and 29 for
 its prefix, both marks, quotes and comma, and the allowance of two paths for
 `dumpPath` and `stdioLogPath`. Those two are absolute paths under the app root,
 not under the media folder of the allowance, and a line that is no UTF-8 or that
-JSON escapes can be longer, so an ordinary run should measure them.
+JSON escapes can be longer, so an ordinary run should measure them. `proc.startAgain`
+has no row: core asks for another start of audio only when the user does.
 
 The harness requires no report of the guardian on its link to a shell; the
 [drill kit](drill-kit.md) does. If there is one, it may carry the hello, the heartbeats

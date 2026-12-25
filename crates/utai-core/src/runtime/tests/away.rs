@@ -21,7 +21,7 @@ pub(super) fn playing_at(frame: i64) -> Alone {
     core.asked();
     core
 }
-fn stays_off() -> Value {
+pub(super) fn stays_off() -> Value {
     let error = json!({"code":"PROC_STAYS_OFF","params":{"component":"audio"},"englishDetail":""});
     json!({ "error": error })
 }
@@ -139,12 +139,13 @@ fn an_audio_that_lived_on_is_heard_again_as_it_is() {
 
 #[test]
 fn audio_that_nobody_starts_again_is_down_and_nothing_waits_for_it() {
+    // The guardian says no error of a clean exit.
     let clean = json!({"endClass":"cleanExit"});
-    for (says, code) in [(clean, IPC_PEER_GONE), (stays_off(), "PROC_STAYS_OFF")] {
+    for says in [clean, stays_off()] {
         for link_first in [true, false] {
             let mut core = playing_at(1400);
-            let down = format!("down {code}");
-            let refused = format!("Play: {code}");
+            let down = "down PROC_STAYS_OFF".to_owned();
+            let refused = "Play: PROC_STAYS_OFF".to_owned();
             if link_first {
                 core.link_ends();
                 assert_eq!(core.told(), [RESTARTING, "paused at 1400"]);
@@ -157,7 +158,7 @@ fn audio_that_nobody_starts_again_is_down_and_nothing_waits_for_it() {
                 core.link_ends();
                 assert_eq!(core.told(), NOTHING);
             }
-            assert!(core.core.audio_control.stop.load(Ordering::Acquire));
+            assert!(core.core.audio_control.rests.load(Ordering::Acquire));
             core.asks(Play);
             assert_eq!(core.told(), [refused]);
             // Nothing sounds, so this is true.

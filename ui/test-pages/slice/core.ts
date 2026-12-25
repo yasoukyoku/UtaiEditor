@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What this window knows of core: whether the shell has a link to it, and what plays and exports as far as core has said
 // (docs/dev/shell.md, "Core"). SlicePage.tsx only draws this state.
+import type { errorCodes } from "../../src/generated/error-codes.ts";
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import { IPC_PEER_GONE } from "../../src/generated/protocol/constants.ts";
 import type { CoreLink, EngineStatus, ErrorObject, Task, TransportChanged } from "../../src/generated/protocol/types.ts";
@@ -89,6 +90,21 @@ export function followCore(
       for (const stop of stops) stop();
     },
   };
+}
+
+/**
+ * Why nothing sounds until the user starts the sound again (docs/dev/core.md, "While audio is away"): audio stays off, or,
+ * with the last one, runs without the project.
+ */
+const UNTIL_ASKED: readonly (keyof typeof errorCodes)[] = [
+  "PROC_RESTART_BUDGET_SPENT",
+  "PROC_NEVER_READY",
+  "PROC_STAYS_OFF",
+  "AUDIO_LOAD_ENDED",
+];
+/** Whether the page offers to start the sound again. */
+export function canStartAgain(audio: EngineStatus | undefined): boolean {
+  return UNTIL_ASKED.some((code) => code === audio?.error?.code);
 }
 
 /** The link, or audio, in a few words. */

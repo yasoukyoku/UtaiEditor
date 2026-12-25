@@ -24,6 +24,8 @@ pub(crate) struct LoadEnds {
     count: u32,
     /// Whether that is so of the last link, and nobody knows yet whether audio ended with it.
     is_open: bool,
+    /// Whether the user wants to try it once more, whatever was before.
+    once_more: bool,
 }
 impl LoadEnds {
     /// The link has ended before the answer to a load.
@@ -32,11 +34,19 @@ impl LoadEnds {
     }
     /// Audio is there again. If it is a new process, the one before has ended.
     pub fn audio_came(&mut self, is_new: bool) {
-        self.count += u32::from(std::mem::take(&mut self.is_open) && is_new);
+        if std::mem::take(&mut self.is_open) && is_new {
+            self.count += 1;
+            self.once_more = false;
+        }
+    }
+    /// The user wants the project to be sent again. The next end in a load of it is one too many again, so this costs one
+    /// restart of audio at most.
+    pub fn try_once_more(&mut self) {
+        self.once_more = true;
     }
     /// How often, if that was too often.
     pub fn too_often(&self) -> Option<u32> {
-        (self.count >= LOAD_ENDS).then_some(self.count)
+        (self.count >= LOAD_ENDS && !self.once_more).then_some(self.count)
     }
 }
 /// Where an audio process that is new begins: where the sound of the one before ended, and silent.
@@ -187,6 +197,13 @@ mod tests {
             ends.audio_came(is_new);
             assert_eq!(ends.too_often(), expected);
         }
+        // The user can try it once more, until audio ends in a load again.
+        ends.try_once_more();
+        ends.audio_came(true);
+        assert_eq!(ends.too_often(), None);
+        ends.link_ended();
+        ends.audio_came(true);
+        assert_eq!(ends.too_often(), Some(3));
     }
 
     #[test]

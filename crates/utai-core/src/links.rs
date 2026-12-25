@@ -43,6 +43,8 @@ pub struct Admission {
 #[derive(Default)]
 pub struct Control {
     pub stop: AtomicBool,
+    /// Whether nobody starts audio for now, so that there is nothing to look for. Only the link to audio reads it.
+    pub rests: AtomicBool,
     pub current: Mutex<Option<Arc<Connection>>>,
     pub registry: Arc<Registry>,
 }
@@ -386,6 +388,11 @@ pub fn audio(
         let mut failures = 0usize;
         let mut failing = None;
         while !control.stop.load(Ordering::Acquire) {
+            if control.rests.load(Ordering::Acquire) {
+                failures = 0;
+                sleep(&control, AUDIO_RETRY_STEPS[0]);
+                continue;
+            }
             let mut is_permanent = false;
             let mut up_at = None;
             let outcome = (|| -> Result<(), ErrorObject> {

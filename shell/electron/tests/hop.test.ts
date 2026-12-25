@@ -111,7 +111,7 @@ test("every method of the ui has a target and no other is passed on", () => {
     assert.equal(target(method.name), expected(method), `${method.name} (${method.route})`);
     counts[target(method.name)] += 1;
   }
-  assert.deepEqual([counts.shell, counts.core], [2, 21]);
+  assert.deepEqual([counts.shell, counts.core], [2, 22]);
   for (const name of ["shell.unknown", "constructor", "doc.newTestProject"]) assert.equal(target(name), "refused");
 });
 

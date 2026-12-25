@@ -67,7 +67,7 @@ pub enum Decision {
         remaining: u32,
         wait: Duration,
     },
-    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell.
+    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell or of audio.
     Stay(Why),
 }
 
@@ -223,6 +223,11 @@ impl Instances {
             Slot::Stopped(off) => Some(off),
             _ => None,
         }
+    }
+
+    /// How many of its last starts in a row failed or ended before it was ready.
+    pub fn never_ready(&self, place: usize) -> u64 {
+        self.never_ready[place]
     }
 
     /// Makes one more start of an instance that stays off due now, and says whether that is so. It is not where there could

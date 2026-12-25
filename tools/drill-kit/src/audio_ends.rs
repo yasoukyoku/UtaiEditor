@@ -519,7 +519,7 @@ pub fn judge_ended(doing: Doing, seen: &Seen, lines: &[Line]) -> Vec<Check> {
     checks
 }
 
-/// Audio goes on ending until the guardian starts it no more.
+/// Audio goes on ending until the guardian starts it no more, and ends again after the start that the user asked for.
 #[derive(Default)]
 struct Off {
     seen: SeenOff,
@@ -532,6 +532,10 @@ pub struct SeenOff {
     pub play: Option<String>,
     /// Whether core took a change of the document.
     pub edited: Option<bool>,
+    /// How many projects audio had loaded before the user asked for the sound.
+    pub loaded: Option<usize>,
+    /// What the page showed when the sound was back.
+    pub again: Option<String>,
     pub same_page: Option<bool>,
 }
 impl SeenOff {
@@ -583,6 +587,15 @@ impl Case for Off {
         }
         self.seen.look(&mut stage, SPENT)?;
         stage.rest(NO_MORE_STARTS)?;
+        stage.press(START_AGAIN)?;
+        // The page said `down` until now.
+        stage.shows("engine", |text| text == "running")?;
+        stage.press("play")?;
+        self.seen.again = Some(stage.shows("transport", |text| text.starts_with("playing"))?);
+        let audio = stage.audio(STARTS + 1)?;
+        stage.end_audio(audio)?;
+        stage.shows("engine", |text| text.contains(SPENT))?;
+        stage.rest(NO_MORE_STARTS)?;
         self.seen.same_page = Some(stage.page()? == page);
         Ok(())
     }
@@ -594,17 +607,41 @@ impl Case for Off {
     }
     fn record(&self, result: &mut Value) {
         result["engine"] = json!(self.seen.engine);
+        result["again"] = json!(self.seen.again);
     }
 }
+/// The button with which the user asks for the sound.
+const START_AGAIN: &str = "start-again";
 const SPENT: &str = "PROC_RESTART_BUDGET_SPENT";
 
 pub fn judge_off(seen: &SeenOff, lines: &[Line]) -> Vec<Check> {
-    let mut checks = judge_all(STARTS, seen.same_page, lines);
+    let mut checks = judge_all(STARTS + 1, seen.same_page, lines);
     checks.extend(seen.judge("down", SPENT));
+    // All starts but the last came by themselves, and the last one for the press.
+    let audio = |line: &&Line| {
+        let line = &line.value;
+        line["role"] == "guardian" && line["f"]["instance"] == "audio"
+    };
+    let events = lines.iter().filter(audio).map(|line| &line.value["evt"]);
+    let starts = events.filter(|event| {
+        ["proc.started", "proc.startAgain"].contains(&event.as_str().unwrap_or(""))
+    });
+    let pressed: Vec<_> = starts.map(|event| event == "proc.startAgain").collect();
+    let mut expected = [false; STARTS + 2];
+    expected[STARTS] = true;
+    checks.push(check_seen(
+        "AUDIO_STARTS_AGAIN",
+        seen.again.as_ref().map(|_| pressed == expected),
+        format!(
+            "the page after the press: {:?}, and the guardian was asked once, after {STARTS} starts",
+            seen.again
+        ),
+    ));
     checks
 }
 
 /// Audio ends twice in a row while it loads the project, whose sound another program holds: audio waits a second for it.
+/// Then the user can have the sound of the file.
 #[derive(Default)]
 struct Loads {
     seen: SeenOff,
@@ -622,7 +659,7 @@ impl Case for Loads {
         let source = app.folder.media.join("held.wav");
         wav::fixture(&source, SOME_SOUND as usize, wait)?;
         let hold = fs::File::options().read(true).share_mode(0).open(&source);
-        let _held = hold.map_err(|error| wait.os("CreateFileW held source", error))?;
+        let held = hold.map_err(|error| wait.os("CreateFileW held source", error))?;
         smoke::new_project(&mut stage.core()?, &source, SOME_SOUND, wait)?;
         for number in 1..=2 {
             let audio = stage.audio(number)?;
@@ -639,6 +676,10 @@ impl Case for Loads {
         }
         self.seen.look(&mut stage, LOAD_ENDED)?;
         stage.rest(QUIET)?;
+        self.seen.loaded = Some(loads(&stage.running.app.logs("audio", wait)?));
+        drop(held);
+        stage.press(START_AGAIN)?;
+        self.seen.again = Some(stage.shows("engine", |text| text == "running")?);
         self.seen.same_page = Some(stage.page()? == page);
         Ok(())
     }
@@ -666,11 +707,27 @@ pub fn judge_loads(seen: &SeenOff, lines: &[Line]) -> Vec<Check> {
     }
     let mut checks = judge_all(3, seen.same_page, lines);
     checks.extend(seen.judge("running", LOAD_ENDED));
-    let loaded = count(lines, "audio", "audio.loaded");
-    checks.push(check(
+    checks.push(check_seen(
         "AUDIO_KEPT_BACK",
-        loaded == 1,
-        format!("{loaded} projects were loaded, expected only the one before"),
+        seen.loaded.map(|loaded| loaded == 1),
+        format!(
+            "{:?} projects were loaded before the press, expected only the one before",
+            seen.loaded
+        ),
+    ));
+    // Audio was there, so the guardian was not asked for another one.
+    let (loaded, asked) = (loads(lines), about_audio(lines, "proc.startAgain").len());
+    checks.push(check_seen(
+        "AUDIO_STARTS_AGAIN",
+        seen.again.as_ref().map(|_| (loaded, asked) == (2, 0)),
+        format!(
+            "the page after the press: {:?}, with {loaded} loads and {asked} requests to the guardian",
+            seen.again
+        ),
     ));
     checks
+}
+/// How many projects audio has loaded.
+fn loads(lines: &[Line]) -> usize {
+    count(lines, "audio", "audio.loaded")
 }

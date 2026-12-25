@@ -292,7 +292,8 @@ is a document, and has the buttons with which the user goes on without one (docs
 Its reading `core` is what `shell.coreLink` says: the state, and the code and the detail of the error. `engine` is the
 same for `engine.status`. `engine-heard` keeps every state of audio that the page has heard with its time, because
 `restarting` can be over before anybody has read it, and `engine-drawn` has each state with the time of the first frame
-that showed it. After each new
+that showed it. While the sound stays off until the user asks for it, the page has the button "Start the sound again"
+(docs/dev/core.md, "While audio is away"). After each new
 link the page asks for the tasks, so that an export that ended while core was away is shown with its end. Only
 the choice of the language and what the page says about the settings and the document are translated; the rest of the
 page is English. `WORK/log-page` gives the log test page

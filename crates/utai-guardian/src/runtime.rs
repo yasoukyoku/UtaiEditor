@@ -124,6 +124,8 @@ pub enum Event {
     Pressed(ReportPressed),
     /// Audio has answered the request with this id, which told it how many Stops there were. Whether it has stopped for it.
     StopAnswered(Arc<Record>, utai_ipc::Id, bool),
+    /// Core asks for one more start of the audio instance with this name. The function takes the answer.
+    StartAgain(String, Box<dyn FnOnce(Result<(), ErrorObject>) + Send>),
     /// The process has ended. What it left can still be on its way.
     Exited(Arc<Record>),
     /// Everything that belongs to its end is here.
@@ -1132,17 +1134,42 @@ impl Supervision<'_> {
             pressed.button == ReportButton::TryAgain && view.is_some() && self.ending.is_none();
         if is_offered && (self.instances).start_again(place, true, self.begun.elapsed()) {
             reporting.interface.start_again();
-            let entry = &self.plan[place].0;
-            let msg = "The user has asked for another start of the interface.";
-            let fields = json!({"role": entry.role, "instance": entry.instance});
-            self.shared
-                .log(Level::Info, "proc.startAgain", msg, fields, None);
-            return;
+            return self.log_start_again(place);
         }
         let msg = "A press in the report window was for something that is no longer there.";
         let fields = json!({"button": pressed.button, "number": pressed.number});
         self.shared
             .log(Level::Info, "report.pressIgnored", msg, fields, None);
+    }
+
+    fn log_start_again(&self, place: usize) {
+        let entry = &self.plan[place].0;
+        let msg = "The user has asked for another start of a process that stays off.";
+        let fields = json!({"role": entry.role, "instance": entry.instance});
+        self.shared
+            .log(Level::Info, "proc.startAgain", msg, fields, None);
+    }
+
+    /// Starts an audio instance that stays off once more. What happened before still counts, so each request gives one
+    /// start as long as its restarts are used up. One that runs, or is about to start, needs nothing.
+    fn start_audio_again(&mut self, instance: &str) -> Result<(), ErrorObject> {
+        if self.ending.is_some() {
+            let detail = "The start was not taken: the program is ending.";
+            return Err(utai_ipc::timeout("guardian", 0, detail));
+        }
+        let is_it = |entry: &Entry| entry.role.0 == Role::AUDIO && entry.instance == instance;
+        let Some(place) = self.plan.iter().position(|(entry, _)| is_it(entry)) else {
+            let detail = "The launch plan has no such instance of audio.";
+            return Err(utai_ipc::malformed("core", detail));
+        };
+        if (self.instances).start_again(place, false, self.begun.elapsed()) {
+            self.log_start_again(place);
+        } else if self.instances.off(place).is_some() {
+            let params = json!({"component": Role::AUDIO});
+            let detail = "Nobody knows whether the last process has ended, so there could be two.";
+            return Err(error(ErrorCode::ProcNotEnding, params, detail));
+        }
+        Ok(())
     }
 
     /// Tells audio to be silent, and goes on without its answer.
@@ -1327,6 +1354,7 @@ impl Supervision<'_> {
                 }
             }
             Event::Pressed(pressed) => self.pressed(pressed),
+            Event::StartAgain(instance, answer) => answer(self.start_audio_again(&instance)),
             Event::StopAnswered(record, id, stopped) => {
                 // The next process counts its ids anew, so one whose end is finished answers nothing any more.
                 if self.child_of(&record).is_some() && self.last_stop.answered(&id, stopped) {
@@ -1832,7 +1860,10 @@ impl Supervision<'_> {
                     // Under `never` no line says that it stays off. Core hears it, unless it exited cleanly.
                     Why::Policy => return Next::Stay((!end.is_clean()).then(off)),
                     Why::Spent => (Level::Error, Some(spent_error(entry))),
-                    Why::NeverReady => (Level::Error, Some(never_ready_error(entry))),
+                    Why::NeverReady => {
+                        let starts = self.instances.never_ready(place);
+                        (Level::Error, Some(never_ready_error(entry, starts)))
+                    }
                     Why::Refused | Why::Unknown => (Level::Error, Some(off())),
                     Why::Clean => (Level::Info, None),
                 };
@@ -1976,8 +2007,8 @@ impl Supervision<'_> {
         }
         shared.forget(&record);
         let end = restart::End::of(&record.entry.role, exit_code, done);
-        // One that did not go stays off for that reason, whatever its plan entry says.
-        let own = given_up.then(|| not_ending_error(&record));
+        // One that nobody saw end stays off for that reason, whatever its plan entry says. No start can help then.
+        let own = exit_code.is_none().then(|| not_ending_error(&record));
         let next = self.decide(place, &record.entry, &end, ready, own);
         let mut state = record.state.lock().unwrap_or_else(PoisonError::into_inner);
         let (shown, refusal) = (state.shown, state.refusal.take());
@@ -1992,12 +2023,13 @@ impl Supervision<'_> {
     }
 }
 
-/// What a process that hung and did not end when the guardian tried to end it is to the user.
+/// What a process is to the user that nobody saw end: it did not go in time after the guardian tried to end it, or its
+/// waiter failed.
 fn not_ending_error(record: &Record) -> ErrorObject {
     error(
         ErrorCode::ProcNotEnding,
         json!({"component": record.entry.role}),
-        "The process did not end in time after the guardian tried to end it.",
+        "The guardian has not seen the end of the process, which may still run.",
     )
 }
 
@@ -2022,9 +2054,9 @@ fn spent_error(entry: &Entry) -> ErrorObject {
     error(ErrorCode::ProcRestartBudgetSpent, params, detail)
 }
 
-/// What an instance that never became ready is to the user.
-fn never_ready_error(entry: &Entry) -> ErrorObject {
-    let params = json!({"component": entry.role, "starts": NEVER_READY_STARTS});
+/// What an instance that never became ready in this many starts is to the user.
+fn never_ready_error(entry: &Entry, starts: u64) -> ErrorObject {
+    let params = json!({"component": entry.role, "starts": starts});
     let detail = "Every one of its last starts failed or ended before the child was ready.";
     error(ErrorCode::ProcNeverReady, params, detail)
 }
@@ -2461,7 +2493,7 @@ mod tests {
             about("proc.notRestarted", "broken")
         });
         assert_eq!(stays["lvl"], "error");
-        assert_eq!(stays["code"], "PROC_STAYS_OFF");
+        assert_eq!(stays["code"], "PROC_NOT_ENDING");
         assert_eq!(stays["f"]["reason"], "unknown");
         assert_eq!(stays["f"]["error"]["params"], json!({"component": "test"}));
         let started = std::mem::take(&mut *STARTED.lock().unwrap());
@@ -4329,6 +4361,122 @@ mod tests {
         child.end();
     }
 
+    impl Supervised {
+        /// What the loop answers to core that asks for one more start of this instance: `ok` or a code.
+        fn answers_a_start_of(&self, instance: &str) -> String {
+            let (send, answer) = mpsc::channel();
+            let answered = move |answer: Result<(), ErrorObject>| {
+                send.send(answer.map_or_else(|error| error.code, |()| "ok".into()))
+                    .unwrap();
+            };
+            self.shared
+                .tell(Event::StartAgain(instance.into(), Box::new(answered)));
+            answer.recv_timeout(LONG).unwrap()
+        }
+        fn starts_of(&self, instance: &str) -> usize {
+            let started = self.started().into_iter();
+            started.filter(|started| started == instance).count()
+        }
+    }
+
+    #[test]
+    fn core_gets_one_start_for_each_time_that_it_asks_for_an_audio_that_stays_off() {
+        let hooks = Hooks {
+            // No restart counts against the budget, as if every start had taken long.
+            restart_window: Duration::ZERO,
+            ..Hooks::default()
+        };
+        // No process of audio is ever ready.
+        let args = |commands| json!(["connect", "--commands", commands]);
+        let others = [
+            json!({"role": "core", "instance": "core", "exe": test_child(), "args": args("core.commands"),
+                "connects": true}),
+            json!({"role": "audio", "instance": "sound", "exe": test_child(), "args": ["exitCode", "1"],
+                "connects": true, "restart": "onFailure"}),
+        ];
+        let child = Supervised::plan(hooks, "startAgain sound\n", json!({}), others);
+        child.waits_for("proc.notRestarted", 1);
+        assert_eq!(child.starts_of("sound"), 4);
+        for more in 1..=2 {
+            child.tells("core.commands", "startAgain sound");
+            assert_eq!(child.waits_for("proc.startAgain", more).len(), more);
+            let stays = child.waits_for("proc.notRestarted", 1 + more);
+            // What was before still counts.
+            assert_eq!(stays[more]["f"]["reason"], "neverReady");
+            let params = json!({"component": "audio", "starts": 4 + more});
+            assert_eq!(stays[more]["f"]["error"]["params"], params);
+            assert_eq!(child.starts_of("sound"), 4 + more);
+        }
+        assert_eq!(
+            child.all("proc.startAgain")[0]["f"],
+            json!({"role": "audio", "instance": "sound"})
+        );
+        // Core hears of each of these starts, and of the end that says why audio stays off again.
+        let heard = child.said("heard proc.started", 4).into_iter();
+        assert!(heard.filter(|heard| heard.contains("sound")).count() >= 2);
+        // Core has no other instance to ask for, and nobody but core can ask.
+        child.tells("core.commands", "startAgain child");
+        child.tells("core.commands", "startAgain audio");
+        let said = child.said("start-again", 5);
+        let unknown = "error 1 IPC_FRAME_MALFORMED";
+        let (others, own): (Vec<_>, _) = (said.iter()).partition(|said| said.contains("-32601"));
+        assert_eq!(own, ["ok", "ok", unknown, unknown], "{said:?}");
+        assert_eq!(others.len(), 1, "{said:?}");
+        child.shared.tell(Event::Quit("test"));
+        child.end();
+    }
+
+    #[test]
+    fn an_audio_that_runs_or_is_about_to_start_gets_no_second_process_and_the_policy_allows_one_more()
+     {
+        let child = Supervised::product(Hooks::default(), "ready\n");
+        let first = child.record_of("audio");
+        assert_eq!(child.answers_a_start_of("audio"), "ok");
+        assert_eq!(child.all("proc.startAgain"), [json!(null); 0]);
+        first.process.terminate(7).unwrap();
+        child.said("heard proc.ended", 1);
+        // Two windows ask at the same time.
+        let answers = [(); 2].map(|()| child.answers_a_start_of("audio"));
+        assert_eq!(answers, ["ok", "ok"]);
+        let ready = child.waits_for("proc.ready", 4);
+        assert_eq!(ready[3]["f"]["instance"], "audio", "{ready:?}");
+        assert_eq!(child.answers_a_start_of("audio"), "ok");
+        assert_eq!(child.starts_of("audio"), 2);
+        assert_eq!(child.all("proc.startAgain").len(), 1);
+        // Once the program ends nothing starts any more.
+        child.shared.tell(Event::Quit("test"));
+        assert_eq!(child.answers_a_start_of("audio"), "IPC_TIMEOUT");
+        child.end();
+    }
+
+    #[test]
+    fn an_audio_whose_end_nobody_knows_is_not_started_beside_it() {
+        static STARTED: Mutex<Vec<Arc<Record>>> = Mutex::new(Vec::new());
+        let hooks = Hooks {
+            write_dump: whole_dumps(),
+            // As if a debugger held it, which never answers.
+            end_hung: |_| Ok(()),
+            not_ending: Duration::from_secs(1),
+            wait: |child, record, shared| {
+                STARTED.lock().unwrap().push(record.clone());
+                wait_for_end(child, record, shared)
+            },
+            ..Hooks::default()
+        };
+        let more = json!({"role": "audio", "restart": "onFailure"});
+        // The other one keeps the loop going.
+        let child = Supervised::before(hooks, "silent\n", more, &["other"]);
+        assert_eq!(child.until("proc.notRestarted")["reason"], "unknown");
+        assert_eq!(child.answers_a_start_of("child"), "PROC_NOT_ENDING");
+        assert_eq!(child.starts_of("child"), 1);
+        assert_eq!(child.all("proc.startAgain"), [json!(null); 0]);
+        let started = STARTED.lock().unwrap().remove(0);
+        child.record_of("other").process.terminate(0).unwrap();
+        assert!(started.process.wait_until(Instant::now() + LONG).unwrap());
+        drop(started);
+        child.end();
+    }
+
     /// Core, and an audio process that does what the test writes into `audio.commands` and starts again after a failure.
     fn with_an_audio_that_obeys() -> [Value; 2] {
         let args = json!(["connect", "--commands", "audio.commands"]);
@@ -5208,7 +5356,7 @@ mod tests {
             assert_eq!(end.get("exitCode"), None, "{end}");
             end["error"]["code"].clone()
         });
-        assert_eq!(codes, ["PROC_NOT_ENDING", "PROC_STAYS_OFF"]);
+        assert_eq!(codes, ["PROC_NOT_ENDING"; 2]);
         let mut file = fs::OpenOptions::new().append(true).open(&commands).unwrap();
         io::Write::write_all(&mut file, b"done\n").unwrap();
         until("the loop goes on", || {

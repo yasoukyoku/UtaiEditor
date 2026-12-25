@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { errorCodes } from "../../src/generated/error-codes.ts";
 import type { ErrorObject } from "../../src/generated/protocol/types.ts";
+import { canStartAgain } from "../../test-pages/slice/core.ts";
 import { DEFAULTS, followLanguage, LANGUAGES, languageOf, notice } from "../../test-pages/slice/language.ts";
 import type { LanguageState } from "../../test-pages/slice/language.ts";
 import { readTexts } from "../../test-pages/slice/texts.ts";
@@ -38,14 +39,34 @@ test("every text of the three catalogues can be read, with nothing left of its s
     const text = TEXTS[language];
     for (const { fluentId, params } of Object.values(errorCodes)) {
       const values = Object.fromEntries(params.map((name) => [name, `<${name}>`]));
-      for (const id of [fluentId, `${fluentId}.action`]) assert.doesNotMatch(text(id, values), /[{}]/, `${language} ${id}`);
+      for (const id of [fluentId, `${fluentId}.action`]) {
+        for (const each of [values, { ...values, component: "audio" }]) {
+          assert.doesNotMatch(text(id, each), /[{}]/, `${language} ${id}`);
+        }
+      }
     }
+  }
+  const choice = "a = { $c ->\n        [x] of x\n       *[other] of { $c }\n    }\n    .action = { $c ->\n       *[other] do\n    }\nb = c";
+  const text = readTexts(choice);
+  assert.deepEqual([text("a", { c: "x" }), text("a", { c: "y" }), text("a"), text("a.action"), text("b")], ["of x", "of y", "of {$c}", "do", "c"]);
+  for (const other of ["a = { $c ->\n    }", "a = { $c ->\n        [x] of x\n    }", "a = { $c ->\n       *[other] { -term }\n    }", "a = { $c ->\nb = c"]) {
+    assert.throws(() => readTexts(other), /cannot read/, other);
   }
   assert.equal(new Set(LANGUAGES.map((each) => TEXTS[each]("settings-language-name"))).size, 3);
   assert.equal(readTexts("a = b { $c }")("a"), "b {$c}");
   assert.throws(() => TEXTS.en("no-such-text"), /no-such-text/);
   for (const other of ["a = { -term }", "a = { $n ->", "a =", "    more of the line before", "    .action = of nothing"]) {
     assert.throws(() => readTexts(other), /cannot read/, other);
+  }
+});
+
+test("a text names the button that starts the sound again exactly when the page has it, and always by the same name", () => {
+  for (const [language, button] of [["en", '"Start the sound again"'], ["ja", "「音をもう一度開始」"], ["zh", "“重新启动声音”"]] as const) {
+    for (const [code, { fluentId }] of Object.entries(errorCodes)) {
+      const action = TEXTS[language](`${fluentId}.action`, { component: "audio" });
+      const isThere = canStartAgain({ state: "down", error: coded(code) });
+      assert.equal(action.includes(button), isThere, `${language} ${code}: ${action}`);
+    }
   }
 });
 

@@ -251,35 +251,59 @@ fn off(state: &str, reason: &str) -> SeenOff {
         engine: Some(format!("{state}: {reason}: x")),
         play: Some(format!("{reason}: x")),
         edited: Some(true),
+        loaded: Some(1),
+        again: Some("running".into()),
         same_page: Some(true),
     }
+}
+/// The lines of a run in which audio stayed off after four starts and the user asked for the sound after so many.
+fn asked_after(starts_before: usize, starts_of_audio: u32) -> Vec<Line> {
+    let mut lines = starts(starts_of_audio);
+    let started = |line: &&Line| {
+        line.value["evt"] == "proc.started" && line.value["f"]["instance"] == "audio"
+    };
+    let last = lines.iter().filter(started).nth(starts_before - 1);
+    let pid = last.unwrap().value["f"]["pid"].clone();
+    let at = lines
+        .iter()
+        .position(|line| line.value["evt"] == "proc.ended" && line.value["f"]["pid"] == pid);
+    lines.insert(at.unwrap() + 1, guardian("proc.startAgain", "audio", 0));
+    lines
 }
 
 #[test]
 fn audio_that_stays_off_has_a_control_for_each_rule() {
     let good = || off("down", "PROC_RESTART_BUDGET_SPENT");
     let judged = |seen: &SeenOff, lines: &[Line]| not_passed(&judge_off(seen, lines));
-    assert_eq!(judged(&good(), &starts(4)), []);
-    assert_eq!(judged(&good(), &starts(5)), [("AUDIO_STARTS", Finding)]);
-    assert_eq!(judged(&good(), &starts(3)), [("AUDIO_STARTS", Finding)]);
+    let lines = || asked_after(4, 5);
+    let again = ("AUDIO_STARTS_AGAIN", Finding);
+    assert_eq!(judged(&good(), &lines()), []);
+    // Audio came back once more by itself, before the press or after it.
+    let one_more = [("AUDIO_STARTS", Finding), again];
+    assert_eq!(judged(&good(), &asked_after(5, 6)), one_more);
+    assert_eq!(judged(&good(), &asked_after(4, 6)), one_more);
+    // The guardian gave it up too early, or started it without having been asked.
+    assert_eq!(judged(&good(), &asked_after(3, 5)), [again]);
+    assert_eq!(judged(&good(), &starts(5)), [again]);
     let gone = off("down", "IPC_PEER_GONE");
     let both = [("AUDIO_REASON", Finding), ("AUDIO_REFUSED", Finding)];
-    assert_eq!(judged(&gone, &starts(4)), both);
+    assert_eq!(judged(&gone, &lines()), both);
     // It names the reason, but says that audio runs.
     let runs = off("running", "PROC_RESTART_BUDGET_SPENT");
-    assert_eq!(judged(&runs, &starts(4)), [("AUDIO_REASON", Finding)]);
+    assert_eq!(judged(&runs, &lines()), [("AUDIO_REASON", Finding)]);
     let mut seen = good();
     seen.edited = Some(false);
-    assert_eq!(judged(&seen, &starts(4)), [("AUDIO_EDITS", Finding)]);
+    assert_eq!(judged(&seen, &lines()), [("AUDIO_EDITS", Finding)]);
     let nothing = SeenOff::default();
     let open = [
         "AUDIO_SAME_PAGE",
         "AUDIO_REASON",
         "AUDIO_REFUSED",
         "AUDIO_EDITS",
+        "AUDIO_STARTS_AGAIN",
     ];
     let open = open.map(|code| (code, CouldNotJudge));
-    assert_eq!(judged(&nothing, &starts(4)), open);
+    assert_eq!(judged(&nothing, &lines()), open);
 }
 
 #[test]
@@ -288,17 +312,28 @@ fn a_project_that_ends_audio_has_a_control_for_each_rule() {
     let judged = |seen: &SeenOff, starts_of_audio: u32, more: &[&str]| {
         let mut lines = starts(starts_of_audio);
         lines.push(line("audio", "audio.loaded", json!({})));
-        lines.extend(more.iter().map(|event| line("audio", event, json!({}))));
+        lines.extend(more.iter().map(|event| {
+            let role = event.split('.').next().unwrap();
+            let role = if role == "proc" { "guardian" } else { role };
+            line(role, event, json!({"instance": "audio"}))
+        }));
         not_passed(&judge_loads(seen, &lines))
     };
-    assert_eq!(judged(&good, 3, &[]), []);
-    // Core sent the project again, and so audio ended again.
-    assert_eq!(judged(&good, 4, &[]), [("AUDIO_STARTS", Finding)]);
-    let sent = [("AUDIO_KEPT_BACK", Finding)];
-    assert_eq!(judged(&good, 3, &["audio.loaded"]), sent);
+    let loaded = "audio.loaded";
+    let again = [("AUDIO_STARTS_AGAIN", Finding)];
+    assert_eq!(judged(&good, 3, &[loaded]), []);
+    // Core sent the project again by itself, and so audio ended again.
+    assert_eq!(judged(&good, 4, &[loaded]), [("AUDIO_STARTS", Finding)]);
+    let mut sent = good.clone();
+    sent.loaded = Some(2);
+    let kept_back = [("AUDIO_KEPT_BACK", Finding)];
+    assert_eq!(judged(&sent, 3, &[loaded]), kept_back);
+    // The press brought no project, or asked for another audio.
+    assert_eq!(judged(&good, 3, &[]), again);
+    assert_eq!(judged(&good, 3, &[loaded, "proc.startAgain"]), again);
     let off = off("down", "PROC_RESTART_BUDGET_SPENT");
     let both = [("AUDIO_REASON", Finding), ("AUDIO_REFUSED", Finding)];
-    assert_eq!(judged(&off, 3, &[]), both);
+    assert_eq!(judged(&off, 3, &[loaded]), both);
     // Audio was not ended within its load, so this run shows nothing.
     let unknown = [("AUDIO_REASON", CouldNotJudge)];
     assert_eq!(judged(&good, 3, &["audio.loadRefused"]), unknown);

@@ -21,6 +21,8 @@ interface Definitions {
 "proc.started": {params:T.ProcStarted; result:void; notification:true};
 "proc.ended": {params:T.ProcEnded; result:void; notification:true};
 "proc.restarting": {params:T.ProcRestarting; result:void; notification:true};
+  // Candidate: One more start of an instance that stays off. Settled by process supervision and restart measurements.
+"proc.startAgain": {params:T.ProcStartAgain; result:T.Empty; notification:false};
   // Candidate: Settled by process supervision and restart measurements.
 "worker.spawn": {params:T.WorkerSpawn; result:T.WorkerSpawnResult; notification:false};
   // Candidate: Settled by process supervision and restart measurements.
@@ -64,6 +66,8 @@ interface Definitions {
   // Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells.
 "log.read": {params:T.LogRead; result:T.LogReadResult; notification:false};
 "engine.status": {params:T.EngineStatus; result:void; notification:true};
+  // Candidate: The user wants the sound back after engine.status said why it stays off. Settled by the first page of the product that shows it.
+"engine.startAgain": {params:T.Empty; result:T.Empty; notification:false};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 "render.phraseState": {params:T.PhraseState; result:void; notification:true};
   // Candidate: The draft omits this shape; this minimal definition is settled by service integration.
@@ -157,6 +161,7 @@ export const SESSION_EXPECT_BUSY = "session.expectBusy" as const;
 export const PROC_STARTED = "proc.started" as const;
 export const PROC_ENDED = "proc.ended" as const;
 export const PROC_RESTARTING = "proc.restarting" as const;
+export const PROC_START_AGAIN = "proc.startAgain" as const;
 export const WORKER_SPAWN = "worker.spawn" as const;
 export const WORKER_KILL = "worker.kill" as const;
 export const APP_PREPARE_QUIT = "app.prepareQuit" as const;
@@ -180,6 +185,7 @@ export const SETTINGS_CHANGED = "settings.changed" as const;
 export const LOG_SOURCES = "log.sources" as const;
 export const LOG_READ = "log.read" as const;
 export const ENGINE_STATUS = "engine.status" as const;
+export const ENGINE_START_AGAIN = "engine.startAgain" as const;
 export const RENDER_PHRASE_STATE = "render.phraseState" as const;
 export const PRODUCT_READY = "product.ready" as const;
 export const SHELL_QPC_SYNC = "shell.qpcSync" as const;
@@ -241,6 +247,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "proc.started": ["ProcStarted", null],
 "proc.ended": ["ProcEnded", null],
 "proc.restarting": ["ProcRestarting", null],
+"proc.startAgain": ["ProcStartAgain", "Empty"],
 "worker.spawn": ["WorkerSpawn", "WorkerSpawnResult"],
 "worker.kill": ["WorkerKill", "Killed"],
 "app.prepareQuit": ["PrepareQuit", "PrepareQuitResult"],
@@ -264,6 +271,7 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "log.sources": ["Empty", "LogSources"],
 "log.read": ["LogRead", "LogReadResult"],
 "engine.status": ["EngineStatus", null],
+"engine.startAgain": ["Empty", "Empty"],
 "render.phraseState": ["PhraseState", null],
 "product.ready": ["ProductReady", null],
 "shell.qpcSync": ["Empty", "QpcSync"],

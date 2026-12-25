@@ -129,6 +129,9 @@ class ProcRestarting(TypedDict):
     budgetRemaining: int
     backoffMs: int
 # Candidate: Settled by process supervision and restart measurements.
+class ProcStartAgain(TypedDict):
+    instance: str
+# Candidate: Settled by process supervision and restart measurements.
 class WorkerSpawn(TypedDict):
     kind: Role
     lane: NotRequired[Lane]

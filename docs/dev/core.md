@@ -114,16 +114,18 @@ about each other instance ([guardian.md](guardian.md), "What core hears"). Core
 logs each under its method name with its parameters as fields: at info, and an
 end with an `error` at warn with the code of that error. Such an end means that
 the instance stays off until UtaiEditor starts again, or until the user asks for
-another start of the shell in the report window: `PROC_STAYS_OFF`,
-`PROC_START_FAILED`, `PROC_NOT_ENDING`, `PROC_RESTART_BUDGET_SPENT` or
-`PROC_NEVER_READY`. It has no `pid` if no start of the instance succeeded.
-For audio core keeps that error for the rest of its run and no longer looks for an
-audio link; a link that it still has, for example to a process that the guardian
-gave up because it did not end, it closes. A clean exit of audio is the same with
-`IPC_PEER_GONE`, because nobody starts audio again after one. What the windows hear
-then is in "While audio is away" below. An end of the audio process that had the last
-link, or any end after which audio stays off, is also the end of the exports in it
-("Exports" below).
+another start, of the shell in the report window and of audio in a window
+(`engine.startAgain` below): `PROC_STAYS_OFF`, `PROC_START_FAILED`, `PROC_NOT_ENDING`,
+`PROC_RESTART_BUDGET_SPENT` or `PROC_NEVER_READY`. It has no `pid` if no start of the
+instance succeeded.
+For audio core keeps that error until the guardian has agreed to such a start, and
+looks for no audio link meanwhile; a link that it still has, for example to a process
+that the guardian gave up because it did not end, it closes. A clean exit of audio, for
+which the guardian has no error, is the same with `PROC_STAYS_OFF`, because the guardian
+starts nothing by itself after one.
+What the windows hear then is in "While audio is away" below. An end of the audio process
+that had the last link, or any end after which audio stays off, is also the end of the
+exports in it ("Exports" below).
 
 What a page can show of this today: the product page (`ui/src/App.tsx`) shows
 nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and the
@@ -131,7 +133,9 @@ English detail of a refused play, pause, stop or export as its last failure, and
 error of an end after which audio stays off, and the same of an export that core
 accepted and that then failed. It shows what the shell says of its link to core
 ([protocol.md](protocol.md), "Relays"), the last `engine.status` and the last transport, and neither
-of them while core is away. The shells pass core's answers and notifications to the pages unchanged.
+of them while core is away. Its button "Start the sound again" is there only while the status has
+`PROC_RESTART_BUDGET_SPENT`, `PROC_NEVER_READY`, `PROC_STAYS_OFF` or `AUDIO_LOAD_ENDED`, whose texts
+for the user name it. The shells pass core's answers and notifications to the pages unchanged.
 
 ## Admission and methods
 
@@ -165,6 +169,7 @@ with a repeat count.
 | `doc.recover` | What the user chose while there is no document: `again` opens the journal once more, `before` begins with the document without its last changes, `new` with an empty one; both keep the old file. Answers the revision. While there is a document it gets -32602 and changes nothing. |
 | `doc.newTestProject` | Diagnostics only; starts the journal anew with other content, then answers revision, broadcasts `refetch: true` and refreshes audio. |
 | `transport.command` | Replaces the client's sequence with core's sequence and forwards to audio. Without audio a `stop` and a `pause` are accepted at once, and the rest waits for up to 5 s ("While audio is away" below). Beyond the forwarding cap or on `NoRoom`: `IPC_TIMEOUT` (component audio, timeout_ms 0). After 10 s: timeout_ms 10000. A Play gets an error if there is no document, if audio could not load it or can still have another one ("Taking audio over" below). |
+| `engine.startAgain` | The user wants the sound back that stays off ("While audio is away" below). |
 | `export.start` | Waits for the record of the changes before it, and for up to 5 s for audio, then validates audio, path and range, in that order. Gets the id of the export task once the export has its own record and audio has taken it, or an error ("Exports" below). |
 | `task.cancel` | Cancels a running export. While audio is away, and for any other task, it answers `accepted: false`. |
 | `task.list` | All running tasks and retained terminal tasks. |
@@ -762,7 +767,8 @@ comes from the guardian or the shells. What is decided without a clock and a lin
    never lets the transport play. No later status says anything of the transport: a window goes on
    showing the last one until core tells another.
 2. **Audio stays off** if its end has an `error`, or was a clean exit. The status is `down` with
-   that error, or with `IPC_PEER_GONE`, until core ends.
+   that error, or with `PROC_STAYS_OFF`, until the guardian tells of a start of audio, which it
+   makes when the user asks for one (below), or core ends.
 3. **After 30 s**, counted from the time when audio went or when the guardian started it last,
    the status is `down` with `IPC_PEER_GONE` if no audio has been described. Core goes on
    looking for one, and `running` can follow. The same goes for a core that has never had audio,
@@ -801,6 +807,25 @@ error, and editing goes on. An end counts when the next audio names another epoc
 link alone does not, and it counts also if the load was open for more than its 10 s. Every answer to
 a load of the document, also a refusal, sets the count to 0. So does another document, whose project
 core sends at once. Core has the count in its memory only.
+
+**The user starts the sound again** with `engine.startAgain {}`. What core does depends on why
+nothing sounds:
+
+- **Audio stays off.** Core asks the guardian with `proc.startAgain`
+  ([guardian.md](guardian.md), "What core asks for") and answers when the guardian has. If there
+  will be a new process, core looks for its link again, and the windows hear `restarting` before
+  the answer. From there on all is as after any other end: the 30 s count from now, and the new
+  process gets the place and the project. If the guardian refuses, the window gets its error and
+  the status stays, and if it has not answered after 10 s, `IPC_TIMEOUT` (component guardian,
+  timeout_ms 10000). It is asked for one start only, so if this process ends too while the restarts
+  still count, audio stays off again at once.
+- **Core keeps the project back.** Core sends it once more, and says `restarting` until audio has
+  answered, so that a Play waits for it. If audio ends in this load too, core keeps the project
+  back again at once, and `times` is one more.
+- **Neither.** The answer is empty, and nothing happens: two windows can ask at once.
+
+If both are the case, the first request starts audio, and the second one sends the project. Once the
+end of the program has begun, the request gets `IPC_TIMEOUT` (component core, timeout_ms 0).
 
 What had been sent to audio gets `IPC_PEER_GONE`, whose detail says that audio may have carried it
 out. Core never sends it again. What comes while audio is away:

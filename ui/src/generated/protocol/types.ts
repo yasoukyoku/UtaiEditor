@@ -148,6 +148,10 @@ export interface ProcRestarting {
   backoffMs: number;
 }
 // Candidate: Settled by process supervision and restart measurements.
+export interface ProcStartAgain {
+  instance: string;
+}
+// Candidate: Settled by process supervision and restart measurements.
 export interface WorkerSpawn {
   kind: Role;
   lane?: Lane;

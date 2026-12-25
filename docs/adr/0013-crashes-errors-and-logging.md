@@ -107,6 +107,8 @@ Audio process faults
 
 25d. A project whose loading ended the audio process twice in a row is not loaded again by itself. The user is told and can ask for it. (settled on 2026-12-24)
 
+25e. The user can start an audio process that stays off once more. This clears neither count, and is refused if the end of the old process is not known. (settled on 2026-12-25)
+
 Liveness of core, the audio process and the shell
 
 26. The guardian receives the heartbeats of core, the audio process and the shell's main process. Each beat comes from the thread that does the work of the process: the dispatch loop of core, the dispatcher of the audio process, the event loop of the shell. A process announces a long step with a busy note in a heartbeat, which counts for at most 30 s. The guardian counts only time in which its own loop ran on schedule, so sleep, a changed clock and a stopped guardian cause no verdict. A process under a native debugger or suspended is not judged. A silent process that still uses processor time, but less than the limit, gets up to three times the limit. Third-party programs send no heartbeat and are not judged by one. (settled on 2026-12-22) (superseded by ADR-0028)

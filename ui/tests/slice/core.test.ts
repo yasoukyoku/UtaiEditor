@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ErrorObject, Task, TaskState } from "../../src/generated/protocol/types.ts";
-import { describeState, followCore, UNKNOWN } from "../../test-pages/slice/core.ts";
+import { canStartAgain, describeState, followCore, UNKNOWN } from "../../test-pages/slice/core.ts";
 import { coded, fakeBridge } from "./bridge.ts";
 
 const gone = coded("IPC_PEER_GONE", { component: "core" });
@@ -113,6 +113,19 @@ test("the window says how audio is and where the transport stands, and keeps all
   // Nobody can say it without core, and what was heard stays.
   window.link("away", gone);
   assert.deepEqual([window.state().engine, window.state().heard], [null, heard]);
+});
+
+test("the window offers to start the sound again only while it stays off until the user asks", () => {
+  const offers = (state: "down" | "restarting" | "running", code?: string) =>
+    canStartAgain({ state, ...(code !== undefined && { error: coded(code) }) });
+  for (const code of ["PROC_RESTART_BUDGET_SPENT", "PROC_NEVER_READY", "PROC_STAYS_OFF"]) assert.ok(offers("down", code), code);
+  // Audio runs, but core keeps the project back.
+  assert.ok(offers("running", "AUDIO_LOAD_ENDED"));
+  // Nothing helps after these, or audio is on its way.
+  for (const code of ["PROC_NOT_ENDING", "IPC_PEER_GONE", undefined]) assert.ok(!offers("down", code), code);
+  assert.ok(!offers("restarting", "AUDIO_RESTARTING"));
+  assert.ok(!offers("running"));
+  assert.ok(!canStartAgain(undefined));
 });
 
 test("the window asks for the tasks at each new link and when core knows the exports of the core before it", async () => {

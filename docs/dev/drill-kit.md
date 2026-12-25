@@ -285,7 +285,9 @@ job owns the visible terminal UI. Denied desktop calls remain failures.
    `shell/tauri/src/hop.rs`, `relay.rs` and the slice page. Page senders are
    `shell.qpcSync`, `shell.openWindow`, `transport.command`, `export.start`,
    `settings.get`, `doc.getSnapshot` and `task.list`. The page sends `doc.recover`
-   only for a button that no drill presses, so it has no entry. Core sends
+   only for a button that no drill presses, so it has no entry, and neither has
+   `engine.startAgain`, which it sends only where audio stays off: the bytes of those
+   runs are not judged. Core sends
    `transport.stateChanged`, `task.updated`, `engine.status` and `doc.changed`, and
    the shell itself `shell.coreLink`.
    Pages send no `session.hello`. Ceilings are
@@ -755,20 +757,24 @@ which it only watches:
 | `AUDIO_EXPORT_LEFT` | exporting: neither a file of the export nor a partial one was left |
 | `AUDIO_EXPORTS_AGAIN` | exporting: the next export, to the same path, is the whole project |
 
-`audio-off` ends each audio process as soon as the page says that it is back, until the guardian starts it no more.
+`audio-off` ends each audio process as soon as the page says that it is back, until the guardian starts it no more. Then
+it presses "Start the sound again" and Play, and ends that audio process too.
 `audio-loads` replaces the project by one whose sound the kit holds open without sharing it. Audio waits a second for
 such a file ([audio.md](audio.md)), and the kit ends it in that time, twice in a row, so core keeps the project back
-([core.md](core.md#while-audio-is-away)). If audio answered to such a load before its end, the case could not judge.
+([core.md](core.md#while-audio-is-away)). Then the kit lets the file go and presses "Start the sound again". If audio
+answered to such a load before its end, the case could not judge.
 
 | Code | What it says |
 | --- | --- |
 | `AUDIO_REASON` | the page shows `down` with `PROC_RESTART_BUDGET_SPENT`, or `running` with `AUDIO_LOAD_ENDED` |
 | `AUDIO_REFUSED` | a Play fails with the same error |
 | `AUDIO_EDITS` | core records a change of the document |
-| `AUDIO_KEPT_BACK` | loads: no process of audio loaded that project |
+| `AUDIO_KEPT_BACK` | loads: no process of audio loaded that project before the button |
+| `AUDIO_STARTS_AGAIN` | off: the guardian was asked once, after four starts, and started audio once for it, and the page then showed that it plays. loads: audio loaded the project, the page shows `running` without an error, and the guardian was not asked |
 
-`AUDIO_STARTS` expects four starts in `audio-off`, also 8 s after the page has said that audio stays off, and three in
-`audio-loads`.
+`AUDIO_STARTS` expects five starts in `audio-off`, the last one for the button, and three in `audio-loads`. In
+`audio-off` the kit waits 8 s each time after the page has said that audio stays off, longer than any wait before a start
+that comes by itself.
 
 Every case also has the checks of the engine's versions, the unexpected events and the containment by the job. The lines
 of the guardian that say that audio ended are left out before the unexpected events are judged, because the kit ended

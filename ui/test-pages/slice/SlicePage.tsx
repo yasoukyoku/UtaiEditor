@@ -6,8 +6,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
-import type { ErrorObject, TransportOp } from "../../src/generated/protocol/types.ts";
-import { describeState, followCore, UNKNOWN } from "./core.ts";
+import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
+import type { EngineStatus, ErrorObject, TransportOp } from "../../src/generated/protocol/types.ts";
+import { canStartAgain, describeState, followCore, UNKNOWN } from "./core.ts";
 import type { Heard } from "./core.ts";
 import { DocumentPanel } from "./DocumentPanel";
 import { LanguageSetting } from "./LanguageSetting";
@@ -16,6 +17,22 @@ import { Reading } from "./Reading";
 const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetail}`;
 const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
 const states = (heard: readonly Heard[]) => heard.map(({ status, at }) => `${at} ${status.state}`).join(", ");
+
+interface StartAgainProps {
+  audio: EngineStatus | undefined;
+  bridge: Pick<ShellBridge, "request">;
+  run(request: Promise<unknown>): void;
+}
+
+/** The button that the texts for the user name, for as long as it can help. */
+export function StartAgain({ audio, bridge, run }: StartAgainProps) {
+  if (!canStartAgain(audio)) return null;
+  return (
+    <button id="start-again" onClick={() => run(bridge.request("engine.startAgain", {}))}>
+      Start the sound again
+    </button>
+  );
+}
 
 export function SlicePage({ shell }: { shell: ShellWindow | null }) {
   const [{ link, engine, heard, transport, stops, task }, setCore] = useState(UNKNOWN);
@@ -84,6 +101,7 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
         <button id="stop" onClick={() => command("stop")}>
           Stop
         </button>
+        <StartAgain audio={engine?.status} bridge={bridge} run={run} />
         <button id="open-window" onClick={() => run(bridge.windows.open({ kind: "slice", params: { from: bridge.windowId } }))}>
           Open a window
         </button>

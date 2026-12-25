@@ -368,6 +368,10 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
                     return send_failure(&connection, &sender, error);
                 }
             }
+            Some(Command::StartAgain(instance)) => {
+                let start = ProcStartAgain { instance };
+                ask::<ProcStartAgainMethod>(&connection, &sender, "start-again", &start)?;
+            }
             Some(Command::Goodbye) => {
                 if let Err(error) =
                     sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait)

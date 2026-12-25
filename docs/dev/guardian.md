@@ -376,8 +376,8 @@ wrong or missing, and its next start would read the same (ADR-0015 item 8). A sh
 that could not read what it checks exits with 1, which is no refusal.
 At most `restartMax` (3) times in any `restartWindowSec` (300 s): a restart
 counts while less than the window has passed since it was decided, as in the
-budget of the Tauri shell, and only time resets the count, or the user (`proc.startAgain`
-below). The first restart in a
+budget of the Tauri shell, and only time resets the count, or, for the shell, the user
+(`proc.startAgain` below). The first restart in a
 window comes at once, the second after 1 s and the third after 5 s. An end without
 a code (a waiter that failed, or a process that was given up) is not started again.
 An instance also stays off after `neverReadyStarts` (4) starts in a row that failed
@@ -396,15 +396,17 @@ a process of its own, with its own pid, start time and stdio file. Under `never`
 - `proc.notRestarted`: `role`, `instance` and `reason`, only under `onFailure`.
   `clean` is info; the others are error, with a code and an `error`: `refused` has
   `PROC_STAYS_OFF` with the parameter `component` (the role); `unknown` has
-  `PROC_NOT_ENDING` if the process was given up and otherwise `PROC_STAYS_OFF`, both
-  with `component`; `neverReady` has `PROC_NEVER_READY` with `component` and `starts`;
-  `spent` has `PROC_RESTART_BUDGET_SPENT` with `component`, `restarts` and `minutes`.
+  `PROC_NOT_ENDING` with `component`; `neverReady` has `PROC_NEVER_READY` with
+  `component` and `starts`, all of its last starts that were not ready; `spent` has `PROC_RESTART_BUDGET_SPENT` with `component`, `restarts` and `minutes`.
   The first reason that fits counts, in this order, so four starts that were never ready
   are `neverReady` also if they failed so quickly that they used up the restarts.
-- `proc.startAgain` (info): `role` and `instance` of the shell, of which the user has
-  asked for one more start in the report window. That is due at once, under either
+- `proc.startAgain` (info): `role` and `instance` of the shell or of audio, of which the
+  user has asked for one more start: of the shell in the report window, and of audio in a
+  window of the shell ("What core asks for" below). That is due at once, under either
   value and after every end but one without a code, after which there could be two of
-  it. Its restarts and its starts that were never ready count no more.
+  it. The restarts of the shell and its starts that were never ready count no more then.
+  Those of audio still count, so as long as they do, one press gives one start (ADR-0013
+  item 25e).
 
 The loop ends when no child of the plan runs, none waits for its restart, none is
 left to start and no report waits for an answer of the user, or when the end of the
@@ -471,10 +473,10 @@ shell does anything with it so far. Children of other roles hear nothing of all 
 
 `proc.ended` has the fields of its line except `processStartTime` and
 `longestSilenceMs`, and an `error` of its own, which is there whenever the instance
-stays off, except after a clean exit: until UtaiEditor starts again, or, for the shell,
-until the user asks for another start in the report window. Under
+stays off, except after a clean exit: until UtaiEditor starts again, or, for the shell and
+audio, until the user asks for another start. Under
 `onFailure` it is that of `proc.notRestarted`. Under `never` it is `PROC_NOT_ENDING`
-if the guardian gave the process up, `PROC_START_FAILED` (`role`, `call`,
+after an end without a code, `PROC_START_FAILED` (`role`, `call`,
 `os_error`) if the start failed, and `PROC_STAYS_OFF` after any other end. A child
 without a link cannot say goodbye, so its exit with code 0 is a silent exit
 and has `PROC_STAYS_OFF` too. A goodbye counts whatever the plan says of
@@ -493,6 +495,20 @@ child that was to hear it, `method`, `about` (the role and instance that it is
 about), and `reason` (`noRoom` or `closed`), or `error` and its code. Such a message
 is not sent again: a core that missed the `proc.ended` with an `error` of audio
 hears it only when it becomes ready once more.
+
+What core asks for. When the user wants the sound back, core asks with
+`proc.startAgain {instance}` for one more start of an audio that stays off
+([core.md](core.md#while-audio-is-away)). The answer is empty and comes once the start is
+due; core hears of the process itself from `proc.started`. An audio that runs or is about
+to start gets the same answer and no second process, because two windows can ask at once.
+The errors:
+
+- `PROC_NOT_ENDING` (`component`) after an end without a code;
+- `IPC_TIMEOUT` (component guardian, timeout_ms 0) once the end of the program has begun;
+- `IPC_FRAME_MALFORMED` for an instance that the plan does not have in the role `audio`.
+  The user starts the shell again in the report window, which knows its state.
+
+Every other role gets -32601.
 
 What audio hears. The first request on every link to a child in the role `audio` is
 `transport.stopAll`, with the count of the Stops that the user has asked for in the report
@@ -704,8 +720,8 @@ with -32602. The guardian sets the error mode that forbids error reports
 (ADR-0027) before anything else, but Windows takes it away for some milliseconds
 of each dump ([crash-capture.md](crash-capture.md#limits)). So a test asks for a
 fault only while the guardian writes no dump.
-With diagnostics off, requests receive -32601 and outside test
-clients are refused. RPC application errors include the English detail and an
+With diagnostics off, every request but the `proc.startAgain` of core receives -32601, and
+outside test clients are refused. RPC application errors include the English detail and an
 `ErrorObject` in their data.
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
@@ -849,6 +865,7 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `start <mode> [<argument>]` | Start `test-third-party` in this mode and print `started <pid>`. It goes on when `test-child` ends. The rest of the line is one argument. |
 | `press <JSON>` | Send `report.pressed` with these parameters, as the report process does when the user presses a button. |
 | `answer <JSON>` | Answer the last request that came with this result of `transport.stopAll`, as the audio process does. Without a request it ends as `runtime-failed`. |
+| `startAgain <instance>` | Send `proc.startAgain` for this instance, as core does, and print `start-again ok` or `start-again error <code> <name>`. |
 | `goodbye` | Send done and go on, like a shell whose end hangs. |
 | `done` | Send done and exit zero, like `--done-after-ms`. |
 

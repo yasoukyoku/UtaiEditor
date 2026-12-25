@@ -118,6 +118,15 @@ impl Method for ProcRestartingMethod {
     const NAME: &'static str = PROC_RESTARTING;
     const NOTIFICATION: bool = true;
 }
+/// Candidate: One more start of an instance that stays off. Settled by process supervision and restart measurements.
+pub const PROC_START_AGAIN: &str = "proc.startAgain";
+pub struct ProcStartAgainMethod;
+impl Method for ProcStartAgainMethod {
+    type Params = ProcStartAgain;
+    type Result = Empty;
+    const NAME: &'static str = PROC_START_AGAIN;
+    const NOTIFICATION: bool = false;
+}
 /// Candidate: Settled by process supervision and restart measurements.
 pub const WORKER_SPAWN: &str = "worker.spawn";
 pub struct WorkerSpawnMethod;
@@ -321,6 +330,15 @@ impl Method for EngineStatusMethod {
     type Result = ();
     const NAME: &'static str = ENGINE_STATUS;
     const NOTIFICATION: bool = true;
+}
+/// Candidate: The user wants the sound back after engine.status said why it stays off. Settled by the first page of the product that shows it.
+pub const ENGINE_START_AGAIN: &str = "engine.startAgain";
+pub struct EngineStartAgainMethod;
+impl Method for EngineStartAgainMethod {
+    type Params = Empty;
+    type Result = Empty;
+    const NAME: &'static str = ENGINE_START_AGAIN;
+    const NOTIFICATION: bool = false;
 }
 /// Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 pub const RENDER_PHRASE_STATE: &str = "render.phraseState";
@@ -732,6 +750,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (PROC_STARTED, "ProcStarted", None),
     (PROC_ENDED, "ProcEnded", None),
     (PROC_RESTARTING, "ProcRestarting", None),
+    (PROC_START_AGAIN, "ProcStartAgain", Some("Empty")),
     (WORKER_SPAWN, "WorkerSpawn", Some("WorkerSpawnResult")),
     (WORKER_KILL, "WorkerKill", Some("Killed")),
     (APP_PREPARE_QUIT, "PrepareQuit", Some("PrepareQuitResult")),
@@ -755,6 +774,7 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (LOG_SOURCES, "Empty", Some("LogSources")),
     (LOG_READ, "LogRead", Some("LogReadResult")),
     (ENGINE_STATUS, "EngineStatus", None),
+    (ENGINE_START_AGAIN, "Empty", Some("Empty")),
     (RENDER_PHRASE_STATE, "PhraseState", None),
     (PRODUCT_READY, "ProductReady", None),
     (SHELL_QPC_SYNC, "Empty", Some("QpcSync")),

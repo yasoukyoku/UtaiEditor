@@ -434,7 +434,7 @@
         "error": {
           "type": "ErrorObject",
           "optional": true,
-          "note": "Why the process stays off until UtaiEditor starts again, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when it stopped responding and could not be ended, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart, its end is not known or a shell has refused its start. A shell can be started again all the same, when the user asks for it. Absent after a clean exit, and when the process is started again, which proc.restarting says."
+          "note": "Why the process stays off, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when nobody saw it end, so that it may still run, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart or a shell has refused its start. It stays off until UtaiEditor starts again or, for a shell and audio, until the user asks for another start, which helps after every one of these but PROC_NOT_ENDING. Absent after a clean exit, and when the process is started again, which proc.restarting says."
         }
       },
       "candidate": true,
@@ -483,6 +483,17 @@
         },
         "backoffMs": {
           "type": "u32"
+        }
+      },
+      "candidate": true,
+      "note": "Settled by process supervision and restart measurements."
+    },
+    "ProcStartAgain": {
+      "kind": "object",
+      "fields": {
+        "instance": {
+          "type": "string",
+          "note": "That of an audio process. The interface is started again in the report window."
         }
       },
       "candidate": true,
@@ -3273,6 +3284,16 @@
       "diagnostic": false
     },
     {
+      "name": "proc.startAgain",
+      "params": "ProcStartAgain",
+      "result": "Empty",
+      "notification": false,
+      "route": "core->guardian",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "One more start of an instance that stays off. Settled by process supervision and restart measurements."
+    },
+    {
       "name": "worker.spawn",
       "params": "WorkerSpawn",
       "result": "WorkerSpawnResult",
@@ -3495,6 +3516,16 @@
       "notification": true,
       "route": "core->ui",
       "diagnostic": false
+    },
+    {
+      "name": "engine.startAgain",
+      "params": "Empty",
+      "result": "Empty",
+      "notification": false,
+      "route": "ui->core",
+      "diagnostic": false,
+      "candidate": true,
+      "note": "The user wants the sound back after engine.status said why it stays off. Settled by the first page of the product that shows it."
     },
     {
       "name": "render.phraseState",

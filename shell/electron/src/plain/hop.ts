@@ -20,6 +20,7 @@ import {
   ENGINE_COUNTERS,
   ENGINE_GLITCHES,
   ENGINE_GLITCH_EVENTS,
+  ENGINE_START_AGAIN,
   ENGINE_STATUS,
   EXPORT_START,
   GPU_FALLBACK,
@@ -84,6 +85,7 @@ const TO_CORE: ReadonlySet<string> = new Set([
   LOG_SOURCES,
   LOG_READ,
   EXPORT_START,
+  ENGINE_START_AGAIN,
   HW_SUBSCRIBE,
   HW_UNSUBSCRIBE,
   // Routed to audio; the shell sends them to core until a direct connection is decided (ADR-0003, open questions). Core

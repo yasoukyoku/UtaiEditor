@@ -408,7 +408,10 @@ fn serve(
                 }
             }
             Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
-                answer(&sender, message, &shared, &job)
+                let admitted = admitted.lock().unwrap_or_else(PoisonError::into_inner);
+                let is_core = (admitted.as_ref()).is_some_and(|it| it.entry.role.0 == Role::CORE);
+                drop(admitted);
+                answer(&sender, message, is_core, &shared, &job)
             }
             // The guardian asks nobody but audio, and nothing but this.
             Some(ConnectionEvent::Event(Event::Message(
@@ -598,11 +601,35 @@ impl Told {
         );
     }
 }
-fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
+fn answer(sender: &Sender, message: Envelope, is_core: bool, shared: &Arc<Shared>, job: &Job) {
     let Envelope::Request { id, method, .. } = &message else {
         return;
     };
     let result = (|| {
+        if is_core && method == PROC_START_AGAIN {
+            let ProcStartAgain { instance } =
+                envelope::typed_params::<ProcStartAgainMethod>(&message, "core")
+                    .map_err(utai_ipc::SendError::Error)?;
+            // Only the loop knows whether there can be another process.
+            let (sender, id, answering) = (sender.clone(), id.clone(), shared.clone());
+            let answer = move |answer| {
+                let sent = match answer {
+                    Ok(()) => sender.send_response::<ProcStartAgainMethod>(
+                        id.clone(),
+                        &Empty {},
+                        SendWait::NoWait,
+                    ),
+                    Err(error) => sender.send_error(
+                        id.clone(),
+                        utai_ipc::RpcError::application(error),
+                        SendWait::NoWait,
+                    ),
+                };
+                answered(&answering, PROC_START_AGAIN, &id, sent);
+            };
+            shared.tell(runtime::Event::StartAgain(instance, Box::new(answer)));
+            return Ok(());
+        }
         #[cfg(feature = "diag")]
         if shared.diag {
             if method == DIAG_JOB_MEMBERS {
@@ -670,7 +697,16 @@ fn answer(sender: &Sender, message: Envelope, shared: &Shared, job: &Job) {
         }
         Ok(())
     })();
-    if let Err(error) = result {
+    answered(shared, method, id, result);
+}
+/// Logs an answer that could not be sent.
+fn answered(
+    shared: &Shared,
+    method: &str,
+    id: &utai_ipc::Id,
+    sent: Result<(), utai_ipc::SendError>,
+) {
+    if let Err(error) = sent {
         let code = match &error {
             utai_ipc::SendError::Error(error) => Some(error.code.as_str()),
             _ => None,

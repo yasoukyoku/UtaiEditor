@@ -20,6 +20,8 @@ SESSION_EXPECT_BUSY = "session.expectBusy"
 PROC_STARTED = "proc.started"
 PROC_ENDED = "proc.ended"
 PROC_RESTARTING = "proc.restarting"
+# Candidate: One more start of an instance that stays off. Settled by process supervision and restart measurements.
+PROC_START_AGAIN = "proc.startAgain"
 # Candidate: Settled by process supervision and restart measurements.
 WORKER_SPAWN = "worker.spawn"
 # Candidate: Settled by process supervision and restart measurements.
@@ -63,6 +65,8 @@ LOG_SOURCES = "log.sources"
 # Candidate: One log request of a session is open at a time; all windows of a shell share its session. Another one gets IPC_TIMEOUT with timeout_ms 0 and may ask again. A page that follows a file asks again; no notification tells it. Settled by a run of the log test page in both shells.
 LOG_READ = "log.read"
 ENGINE_STATUS = "engine.status"
+# Candidate: The user wants the sound back after engine.status said why it stays off. Settled by the first page of the product that shows it.
+ENGINE_START_AGAIN = "engine.startAgain"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
 RENDER_PHRASE_STATE = "render.phraseState"
 # Candidate: The draft omits this shape; this minimal definition is settled by service integration.
@@ -151,6 +155,7 @@ SESSION_EXPECT_BUSY: (T.ExpectBusy, None),
 PROC_STARTED: (T.ProcStarted, None),
 PROC_ENDED: (T.ProcEnded, None),
 PROC_RESTARTING: (T.ProcRestarting, None),
+PROC_START_AGAIN: (T.ProcStartAgain, T.Empty),
 WORKER_SPAWN: (T.WorkerSpawn, T.WorkerSpawnResult),
 WORKER_KILL: (T.WorkerKill, T.Killed),
 APP_PREPARE_QUIT: (T.PrepareQuit, T.PrepareQuitResult),
@@ -174,6 +179,7 @@ SETTINGS_CHANGED: (T.SettingsChanged, None),
 LOG_SOURCES: (T.Empty, T.LogSources),
 LOG_READ: (T.LogRead, T.LogReadResult),
 ENGINE_STATUS: (T.EngineStatus, None),
+ENGINE_START_AGAIN: (T.Empty, T.Empty),
 RENDER_PHRASE_STATE: (T.PhraseState, None),
 PRODUCT_READY: (T.ProductReady, None),
 SHELL_QPC_SYNC: (T.Empty, T.QpcSync),

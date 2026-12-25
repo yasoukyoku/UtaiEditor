@@ -723,13 +723,15 @@ not read the exit code, and `stdioLogPath` when it does not know the file that
 holds the output of the process. `pid` is absent when no start of the instance
 succeeded, so that there is no process to name; then only `role`, `instance`, empty
 `lastLogLines` and `error` are there. `error` says why an instance stays off until
-UtaiEditor starts again, in a text for the user: `PROC_RESTART_BUDGET_SPENT`
+UtaiEditor starts again or, for the shell and audio, the user asks for another start, in a
+text for the user: `PROC_RESTART_BUDGET_SPENT`
 (`component`, `restarts`, `minutes`) when its restarts within the window are
 used up, `PROC_NEVER_READY` (`component`, `starts`) when none of its last starts
-became ready, `PROC_NOT_ENDING` (`component`) when it stopped responding and did not
-end after the guardian tried to end it, `PROC_START_FAILED` (`role`, `call`,
+became ready, `PROC_NOT_ENDING` (`component`) when nobody saw it end, so that it may
+still run, `PROC_START_FAILED` (`role`, `call`,
 `os_error`) when its only start failed, and `PROC_STAYS_OFF` (`component`) when its
-launch plan entry allows no restart or nobody knows how it ended. `component` names
+launch plan entry allows no restart or a shell has refused its start. After
+`PROC_NOT_ENDING` nobody gets another start. `component` names
 the part as the IPC codes do, for example `audio`. An end without `error` was a
 clean exit, or the instance is started again, which `proc.restarting` says.
 
@@ -894,7 +896,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   notifications of audio, `device.changed` and the glitch notifications among
   them. Once a format is set, it sends the whole `engine.loadProject` after
   each recorded group of edits and whenever audio connects, unless audio ended
-  twice in a row while it loaded that project, and does not use
+  twice in a row while it loaded that project and the user has not asked for it since, and
+  does not use
   `engine.applyEdits`. Of the answer to `engine.describe` it does not use the counters.
 - Clock: the audio process publishes no clock record yet, so nobody but the test
   child serves the clock pipe (docs/dev/guardian.md, `clockWriter`).
@@ -907,9 +910,11 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   application, so the guardian starts it again until its restarts are used up
   (docs/dev/guardian.md, "Starting again").
   After a `proc.ended` of audio with an `error`, which says that it stays off, and after a
-  clean exit, core
-  lets go of a link to audio that it still has and looks for none any more, reports the engine
-  down and answers a Play and `export.start` with the error of that status.
+  clean exit, core lets go of a link to audio that it still has and looks for none, reports
+  the engine down and answers a Play and `export.start` with the error of that status. That
+  is so until the user starts the sound again with `engine.startAgain` and the guardian
+  agrees to the `proc.startAgain` of core. The same request of a page gives audio a project
+  that core keeps back.
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure`, as that of audio does, or it is stuck in its own crash
@@ -928,8 +933,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   stays off (docs/dev/guardian.md, "What core hears"). Neither shell passes that on
   in `shell.coreLink`.
 - Elsewhere: the guardian starts a process again only under `restart:
-  onFailure`, which the plans of the application set for audio alone, or a shell
-  when the user asks for it in the report window, answers
+  onFailure`, which the plans of the application set for audio alone, or when the user
+  asks for it, a shell in the report window and audio through core, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
   does not infer the Python-error end class. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)
   has a WASAPI output that opens at the first Play and a null output for

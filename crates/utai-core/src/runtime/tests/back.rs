@@ -8,6 +8,8 @@ use super::{
 use TransportOp::{Pause, Play, Seek, Stop};
 use TransportState::{Held, Paused, Playing, Stopped};
 
+pub(super) const KEPT_BACK: &str = "running AUDIO_LOAD_ENDED";
+
 /// What a new process says of itself. It has done nothing yet.
 fn begins(epoch: u32) -> EngineDescription {
     let mut said = audio::told(0, Stopped, json!([])).unwrap();
@@ -22,7 +24,7 @@ fn begins(epoch: u32) -> EngineDescription {
     };
     said
 }
-fn comes_back(core: &mut Alone, epoch: u32) {
+pub(super) fn comes_back(core: &mut Alone, epoch: u32) {
     core.links_and_says(begins(epoch));
 }
 fn says(core: &mut Alone, state: TransportState, frame: i64, epoch: u32) {
@@ -32,7 +34,7 @@ fn says(core: &mut Alone, state: TransportState, frame: i64, epoch: u32) {
     core.audio_says::<TransportStateChangedMethod>(&changed);
 }
 /// Takes the id of the load, which must be the last request.
-fn load(asked: Vec<super::alone::Asked>) -> (Vec<String>, Id) {
+pub(super) fn load(asked: Vec<super::alone::Asked>) -> (Vec<String>, Id) {
     let (id, word) = asked.last().unwrap().clone();
     assert!(word.starts_with("load"), "{word}");
     (asked.into_iter().map(|(_, word)| word).collect(), id)
@@ -371,7 +373,6 @@ fn a_document_does_not_go_on_with_the_transport_of_the_one_before() {
 
 #[test]
 fn a_project_that_ends_audio_twice_is_not_loaded_again_by_itself() {
-    const KEPT_BACK: &str = "running AUDIO_LOAD_ENDED";
     let mut core = playing_at(1400);
     core.link_ends();
     comes_back(&mut core, 2);

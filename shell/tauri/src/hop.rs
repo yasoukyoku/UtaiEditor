@@ -58,6 +58,7 @@ to_core! {
     LogSourcesMethod,
     LogReadMethod,
     ExportStartMethod,
+    EngineStartAgainMethod,
     HwSubscribeMethod,
     HwUnsubscribeMethod,
     // Routed to audio; the shell sends them to core until a direct connection is decided (ADR-0003, open

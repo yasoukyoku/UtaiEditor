@@ -355,6 +355,12 @@ pub struct ProcRestarting {
 }
 /// Candidate: Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcStartAgain {
+    #[serde(rename = "instance")]
+    pub instance: String,
+}
+/// Candidate: Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerSpawn {
     #[serde(rename = "kind")]
     pub kind: Role,
