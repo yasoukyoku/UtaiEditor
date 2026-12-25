@@ -6,7 +6,10 @@ use std::{collections::BTreeMap, time::Duration};
 use utai_drill_kit::{
     Check, Status,
     app_case::Doing,
-    interface::{Exported, Place, Seen, SeenClosed, SeenOff, judge_closed, judge_ended, judge_off},
+    interface::{
+        Exported, Place, Seen, SeenClosed, SeenCoreOff, SeenOff, judge_closed, judge_core_off,
+        judge_ended, judge_off,
+    },
 };
 use utai_harness::logs::Line;
 
@@ -261,6 +264,46 @@ fn a_shell_that_goes_on_ending_has_a_control_for_each_rule() {
     assert_eq!(
         judged(|seen| seen.exit = None),
         [("OFF_EXIT", CouldNotJudge)]
+    );
+}
+
+#[test]
+fn a_core_that_stays_off_has_a_control_for_each_rule() {
+    use Status::{CouldNotJudge, Finding};
+    let away = "away: PROC_STAYS_OFF: The child ended other than cleanly and is not started again.";
+    let good = || SeenCoreOff {
+        link: Some(away.into()),
+        play: Some(away.replace("away: ", "")),
+        next_link: Some(away.into()),
+    };
+    let lines = ["core", "audio", "shell", "shell"].map(|name| guardian("proc.started", name));
+    let judged = |change: fn(&mut SeenCoreOff)| {
+        let mut seen = good();
+        change(&mut seen);
+        not_passed(&judge_core_off(&seen, &lines))
+    };
+    assert_eq!(judged(|_| {}), []);
+    // What the shell sees without the guardian: a link that has broken, and one that has not come yet.
+    assert_eq!(
+        judged(|seen| seen.link = Some("away: IPC_PEER_GONE: peer closed".into())),
+        [("CORE_OFF_TOLD", Finding)]
+    );
+    assert_eq!(
+        judged(|seen| seen.play = Some("IPC_PEER_GONE: core is away".into())),
+        [("CORE_OFF_REFUSED", Finding)]
+    );
+    assert_eq!(
+        judged(|seen| seen.next_link = Some("starting: IPC_CONNECTION_FAILED: no pipe".into())),
+        [("CORE_OFF_NEXT", Finding)]
+    );
+    assert_eq!(
+        judged(|seen| seen.next_link = None),
+        [("CORE_OFF_NEXT", CouldNotJudge)]
+    );
+    let twice = [&lines[..], &lines[..1]].concat();
+    assert_eq!(
+        not_passed(&judge_core_off(&good(), &twice)),
+        [("CORE_OFF_STARTS", Finding)]
     );
 }
 

@@ -13,8 +13,8 @@ use utai_drill_kit::{
 };
 
 const RUN_USAGE: &str = "arguments: run --app-root ROOT --leak-audio FILE [--shell tauri|electron] [--only plain|tapped|control] [--output default|null]";
-const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence|audio-playing|audio-exporting|audio-off|audio-loads|shell-playing|shell-exporting|shell-off|close-playing|close-exporting|clock-stress|clock --app-root ROOT [--shell tauri|electron]; silence also takes --unmuted --i-was-told-to YYYY-MM-DD; clock also takes --minutes 2..60 and, for shell tauri, --channel or --no-diag";
-const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close, stacked-reload, silence, audio-playing, audio-exporting, audio-off, audio-loads, shell-playing, shell-exporting, shell-off, close-playing, close-exporting, clock-stress or clock";
+const ENGINE_USAGE: &str = "arguments: engine --case browser|renderer|renderer-crash|held-reload|held-close|stacked-reload|silence|audio-playing|audio-exporting|audio-off|audio-loads|shell-playing|shell-exporting|shell-off|core-off|close-playing|close-exporting|clock-stress|clock --app-root ROOT [--shell tauri|electron]; silence also takes --unmuted --i-was-told-to YYYY-MM-DD; clock also takes --minutes 2..60 and, for shell tauri, --channel or --no-diag";
+const ENGINE_CASES: &str = "arguments: engine requires --case browser, renderer, renderer-crash, held-reload, held-close, stacked-reload, silence, audio-playing, audio-exporting, audio-off, audio-loads, shell-playing, shell-exporting, shell-off, core-off, close-playing, close-exporting, clock-stress or clock";
 
 fn run_application(arguments: &[String]) -> Result<u8, String> {
     use std::{collections::BTreeMap, fs, io::Write};
@@ -209,7 +209,8 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
             case @ ("browser" | "renderer" | "renderer-crash" | "held-reload" | "held-close"
             | "stacked-reload" | "silence" | "audio-playing" | "audio-exporting"
             | "audio-off" | "audio-loads" | "shell-playing" | "shell-exporting"
-            | "shell-off" | "close-playing" | "close-exporting" | "clock-stress" | "clock"),
+            | "shell-off" | "core-off" | "close-playing" | "close-exporting"
+            | "clock-stress" | "clock"),
         ) => case,
         _ => return Err(ENGINE_CASES.into()),
     };
@@ -255,9 +256,8 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
         "audio-playing" | "audio-exporting" | "audio-off" | "audio-loads" => {
             utai_drill_kit::audio_ends::run(case, &root, &layout)
         }
-        "shell-playing" | "shell-exporting" | "shell-off" | "close-playing" | "close-exporting" => {
-            utai_drill_kit::interface::run(case, &root, &writer()?, &layout)
-        }
+        "shell-playing" | "shell-exporting" | "shell-off" | "core-off" | "close-playing"
+        | "close-exporting" => utai_drill_kit::interface::run(case, &root, &writer()?, &layout),
         "clock-stress" => clock::run_stress(&root, &writer()?, &layout),
         "clock" => {
             let options = clock::Options {

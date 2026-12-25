@@ -788,6 +788,7 @@ machine that permits the hidden desktop and real shell windows and do not run in
 slice-e2e engine --case shell-playing --app-root ROOT [--shell tauri|electron]
 slice-e2e engine --case shell-exporting --app-root ROOT [--shell tauri|electron]
 slice-e2e engine --case shell-off --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case core-off --app-root ROOT [--shell tauri|electron]
 slice-e2e engine --case close-playing --app-root ROOT [--shell tauri|electron]
 slice-e2e engine --case close-exporting --app-root ROOT [--shell tauri|electron]
 ```
@@ -796,9 +797,9 @@ ROOT is that of [an ordinary run](#application-runs), with the slice page. In th
 `connects: false` in the kit's plan and never starts again. Here it has `connects`, `readyTimeoutMs` and `restart` of the
 plan in ROOT, audio has its `restart` too, and the guardian starts without standard streams, as from a shortcut, because
 only then does it show [the report window](report-window.md). All windows are on the hidden desktop, and audio has null
-output. The project is three minutes of noise.
+output. The project is three minutes of noise, but short in `shell-off` and `core-off`.
 
-The kit ends the shell through `diag.kill` with the code 1, as "End task" of the Task Manager does.
+The kit ends the shell, and core in `core-off`, through `diag.kill` with the code 1, as "End task" of the Task Manager does.
 
 `shell-playing` and `shell-exporting` open a second window, move both, wait until the shell must have told the guardian
 of their places, and start the sound or an export. Then the shell ends once. When the windows are back, the kit ends a
@@ -829,6 +830,16 @@ finds no action, so the kit posts the click to them (`desktop::click`).
 | `OFF_PRESSED`, `OFF_AGAIN` | it logged both presses, and after "Try again" the window came and the report went |
 | `OFF_EXIT` | the guardian ended with 0 within 40 s of "Exit" |
 
+`core-off` ends core, which the guardian never starts again, presses Play, and then ends the shell. Only the guardian
+knows that core stays off, and each shell has to pass it on to its pages ([protocol.md](protocol.md), "Relays").
+
+| Code | What it says |
+| --- | --- |
+| `CORE_OFF_STARTS` | core and audio started once and the shell twice |
+| `CORE_OFF_TOLD` | the page showed the link to core as `away` with `PROC_STAYS_OFF` within 60 s |
+| `CORE_OFF_REFUSED` | Play failed with the same error |
+| `CORE_OFF_NEXT` | the page of the next shell, which never had that link, showed the same |
+
 `close-playing` and `close-exporting` close the main window as its X does.
 
 | Code | What it says |
@@ -838,8 +849,9 @@ finds no action, so the kit posts the click to them (`desktop::click`).
 | `CLOSE_FILE` | exporting: no file has the name of the export. If the whole project is there, the export was faster than the press and the case could not judge |
 
 Every case also has the checks of the engine's versions, the unexpected events, the logs and the containment by the job.
-The lines that say that the shell or the renderer ended are left out before the unexpected events are judged, because the
-kit ended them. The cases need a machine that permits the hidden desktop and real shell windows and do not run in CI.
+The lines that say that the shell or the renderer ended, or in `core-off` that the link to core broke, are left out before
+the unexpected events are judged, because the kit caused them. The cases need a machine that permits the hidden desktop
+and real shell windows and do not run in CI.
 
 ## Tone in a muted window
 

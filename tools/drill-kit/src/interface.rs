@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The shell of the whole application ends, goes on ending, or is closed, while the application plays or exports. The plan
-//! of the shell is that of the product and the guardian has no standard streams, so everything is as for a user, but on a
-//! desktop that nobody sees and without a sound.
+//! The shell of the whole application ends, goes on ending, or is closed, while the application plays or exports, or has to
+//! say that core stays off. The plan of the shell is that of the product and the guardian has no standard streams, so
+//! everything is as for a user, but on a desktop that nobody sees and without a sound.
 use crate::{
     Check, Status,
     app_case::{
         Case, Doing, FRAMES, NO_MORE_STARTS, Running, about, audio_arguments, check_seen, export,
         identity, on_desktop, recorded, tap,
     },
-    application::{Outcome, Page as _, check},
+    application::{self, Outcome, Page as _, check},
     clock::writer::{Kind, Writer},
     crash, desktop,
     matrix::cells::{END_TASK, STARTS},
@@ -55,6 +55,7 @@ pub fn run(name: &str, root: &Path, writer: &Path, layout: &Layout) -> Result<Ou
         "shell-playing" => on_desktop(&mut Ended::new(Doing::Playing, writer), root, layout),
         "shell-exporting" => on_desktop(&mut Ended::new(Doing::Exporting, writer), root, layout),
         "shell-off" => on_desktop(&mut Off::default(), root, layout),
+        "core-off" => on_desktop(&mut CoreOff::default(), root, layout),
         "close-playing" => on_desktop(&mut Closed::new(Doing::Playing), root, layout),
         _ => on_desktop(&mut Closed::new(Doing::Exporting), root, layout),
     }
@@ -99,18 +100,30 @@ impl Stage<'_, '_> {
             Ok(found.and_then(|line| identity(&line["f"])))
         })
     }
-    fn end_shell(&mut self, shell: Identity) -> Result<()> {
+    fn end_process(&mut self, process: Identity) -> Result<()> {
         let running = &self.running;
         let run = &running.app.folder.run;
         let mut guardian = Client::connect(run, PipeSuffix::Guardian, "guardian", running.wait)?;
-        let start = shell.start.to_string();
+        let start = process.start.to_string();
         end::by_guardian(
             &mut guardian,
-            shell.pid,
+            process.pid,
             &start,
             Some(END_TASK),
             running.wait,
         )
+    }
+    /// What a window shows as soon as it is right, or what it shows instead when its time is over. On a busy machine a
+    /// process can take many seconds to go after its end.
+    fn shows(&mut self, window: &str, id: &str, right: fn(&str) -> bool) -> Result<String> {
+        let wait = self.running.wait;
+        let limit = wait.capped("interface", id, Duration::from_secs(60));
+        loop {
+            let text = self.running.page.read(window, id, wait)?;
+            if right(&text) || limit.pause().is_err() {
+                return Ok(text);
+            }
+        }
     }
     fn shown(&self) -> Result<Vec<(desktop::Shown, [i32; 4])>> {
         let shown = desktop::shown_on(self.running.desktop.unwrap_or_default());
@@ -317,7 +330,7 @@ impl Case for Ended {
             Doing::Playing => played(media, wait)?,
             Doing::Exporting => 0,
         };
-        stage.end_shell(first)?;
+        stage.end_process(first)?;
         // The next shell can be there before the report is, which then stays for its three seconds all the same.
         seen.report = Some(stage.report_is(true)?);
         let next = stage.shell(2)?;
@@ -398,7 +411,7 @@ impl Stage<'_, '_> {
             Ok(events(&lines, "shell", "shell.rendererGone").len())
         };
         let before = gone(self)?;
-        self.end_shell(renderer)?;
+        self.end_process(renderer)?;
         let mut report = false;
         self.until("shell.rendererGone", Duration::from_secs(15), |stage| {
             report |= !stage.reports()?.is_empty();
@@ -579,7 +592,7 @@ impl Case for Off {
                 if number == STARTS + 1 {
                     self.seen.report_went = Some(stage.report_is(false)?);
                 }
-                stage.end_shell(shell)?;
+                stage.end_process(shell)?;
             }
             let last = Instant::now();
             while last.elapsed() < NO_MORE_STARTS {
@@ -650,6 +663,81 @@ pub fn judge_off(seen: &SeenOff, lines: &[Line]) -> Vec<Check> {
             seen.exit.map(|(code, _)| code == 0),
             format!("the guardian after Exit: {:?}", seen.exit),
         ),
+    ]
+}
+
+/// Core ends, and then the shell. The guardian starts only the shell again, and each shell has to say why there is no core.
+#[derive(Default)]
+struct CoreOff {
+    seen: SeenCoreOff,
+}
+#[derive(Clone, Debug, Default)]
+pub struct SeenCoreOff {
+    /// What the page showed of the link to core, and the failure of a Play there.
+    pub link: Option<String>,
+    pub play: Option<String>,
+    /// What the page of the next shell showed of the link.
+    pub next_link: Option<String>,
+}
+impl Case for CoreOff {
+    const NAME: &'static str = "core-off";
+    const FOR_A_USER: bool = true;
+    fn limit(&self) -> Duration {
+        Duration::from_secs(240)
+    }
+    fn steps(&mut self, running: &mut Running) -> Result<()> {
+        let (seen, wait, first) = (&mut self.seen, running.wait, running.shell);
+        let main = running.main.to_owned();
+        let core = application::identity(running.app, "core", wait)?;
+        let mut stage = Stage { running };
+        stage.end_process(core)?;
+        seen.link = Some(stage.shows(&main, "core", is_away_for_good)?);
+        stage.running.page.press_button(&main, "play", wait)?;
+        seen.play = Some(stage.shows(&main, "failure", |text| text != "none")?);
+        stage.end_process(first)?;
+        let next = stage.shell(2)?;
+        let main = stage.places(next, 1)?.remove("main");
+        let main = main.ok_or_else(|| wait.fail("the main window of the next shell"))?;
+        seen.next_link = Some(stage.shows(&main.handle, "core", is_away_for_good)?);
+        Ok(())
+    }
+    fn judge(&self, lines: &[Line]) -> Vec<Check> {
+        judge_core_off(&self.seen, lines)
+    }
+    fn caused(&self, line: &Line) -> bool {
+        is_caused(line) || line.value["evt"] == "core.lost"
+    }
+    fn record(&self, result: &mut Value) {
+        let seen = &self.seen;
+        result["shown"] = json!([seen.link, seen.play, seen.next_link]);
+    }
+}
+/// The page shows a link as its state and the error that says why it is not up.
+fn is_away_for_good(text: &str) -> bool {
+    text.starts_with("away: PROC_STAYS_OFF: ")
+}
+
+pub fn judge_core_off(seen: &SeenCoreOff, lines: &[Line]) -> Vec<Check> {
+    let starts = |instance| about(lines, "proc.started", instance).len();
+    let starts = ["core", "audio", "shell"].map(starts);
+    let link = |code, shown: &Option<String>| {
+        let right = shown.as_deref().map(is_away_for_good);
+        check_seen(code, right, format!("the page showed the link {shown:?}"))
+    };
+    let refused = |text: &str| text.starts_with("PROC_STAYS_OFF: ");
+    vec![
+        check(
+            "CORE_OFF_STARTS",
+            starts == [1, 1, 2],
+            format!("starts of core, audio and shell {starts:?}, expected [1, 1, 2]"),
+        ),
+        link("CORE_OFF_TOLD", &seen.link),
+        check_seen(
+            "CORE_OFF_REFUSED",
+            seen.play.as_deref().map(refused),
+            format!("the failure of a Play {:?}", seen.play),
+        ),
+        link("CORE_OFF_NEXT", &seen.next_link),
     ]
 }
 

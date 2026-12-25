@@ -212,6 +212,7 @@ fn the_options_of_the_clock_case_are_refused_where_they_mean_nothing() {
         "--case shell-playing",
         "--case shell-exporting --shell electron",
         "--case shell-off",
+        "--case core-off --shell electron",
         "--case close-playing --shell electron",
         "--case close-exporting",
     ] {
