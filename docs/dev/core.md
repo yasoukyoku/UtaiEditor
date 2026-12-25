@@ -115,11 +115,12 @@ logs each under its method name with its parameters as fields: at info, and an
 end with an `error` at warn with the code of that error. Such an end means that
 the instance stays off until UtaiEditor starts again, or until the user asks for
 another start, of the shell in the report window and of audio in a window
-(`engine.startAgain` below): `PROC_STAYS_OFF`, `PROC_START_FAILED`, `PROC_NOT_ENDING`,
-`PROC_RESTART_BUDGET_SPENT` or `PROC_NEVER_READY`. It has no `pid` if no start of the
+(`engine.startAgain` below): `PROC_STAYS_OFF`, `PROC_START_FAILED`,
+`PROC_RESTART_BUDGET_SPENT` or `PROC_NEVER_READY`. With `PROC_NOT_ENDING` it stays off
+until its old process has gone, and then core hears what comes next. It has no `pid` if no start of the
 instance succeeded.
-For audio core keeps that error until the guardian has agreed to such a start, and
-looks for no audio link meanwhile; a link that it still has, for example to a process
+For audio core keeps that error until the guardian has agreed to such a start or tells of
+one, and looks for no audio link meanwhile; a link that it still has, for example to a process
 that the guardian gave up because it did not end, it closes. A clean exit of audio, for
 which the guardian has no error, is the same with `PROC_STAYS_OFF`, because the guardian
 starts nothing by itself after one.
@@ -769,12 +770,13 @@ comes from the guardian or the shells. What is decided without a clock and a lin
    never lets the transport play. No later status says anything of the transport: a window goes on
    showing the last one until core tells another.
 2. **Audio stays off** if its end has an `error`, or was a clean exit. The status is `down` with
-   that error, or with `PROC_STAYS_OFF`, until the guardian tells of a start of audio, which it
-   makes when the user asks for one (below), or core ends.
-3. **After 30 s**, counted from the time when audio went or when the guardian started it last,
-   the status is `down` with `IPC_PEER_GONE` if no audio has been described. Core goes on
-   looking for one, and `running` can follow. The same goes for a core that has never had audio,
-   whose status is `down` without an error before that.
+   that error, or with `PROC_STAYS_OFF`, until the guardian tells that audio starts or is started
+   again, or core ends. The guardian does that when the user asks for it (below), and after
+   `PROC_NOT_ENDING` by itself, once the old process has gone.
+3. **After 30 s**, counted from the time when audio went, or when the guardian last said that it
+   starts it (again), the status is `down` with `IPC_PEER_GONE` if no audio has been described.
+   Core goes on looking for one, and `running` can follow. The same goes for a core that has never
+   had audio, whose status is `down` without an error before that.
 4. **With the next link** audio is described, and its epoch says which audio it is:
    - **The same epoch:** only the link was gone. The windows hear `running` and what audio says of
      itself, also that it plays.

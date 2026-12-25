@@ -178,7 +178,7 @@ pub fn table() -> Table {
         if peer == "core" {
             methods.extend([
                 ("proc.started", 0, 0), // guardian: runtime.rs::created, and the state when core is ready.
-                ("proc.ended", 2, 0),   // guardian: runtime.rs::end; dumpPath and stdioLogPath.
+                ("proc.ended", 2, 0), // guardian: runtime.rs::end and ::look_for_late_ends; dumpPath and stdioLogPath.
                 ("proc.restarting", 0, 0), // guardian: runtime.rs::decide.
             ]);
         }
@@ -202,7 +202,7 @@ pub fn table() -> Table {
                 ("shell.pinCheck", 6, 0), // shell: views.rs::check_engine; two modules, the browser process, three folders.
                 ("shell.refused", 1, 0),  // shell: main.rs, Refusal::last_words.
                 ("shell.rendererGone", 0, 0), // shell: wire.rs::process_failed.
-                ("proc.ended", 2, 0), // guardian: runtime.rs::end, only of a core that stays off.
+                ("proc.ended", 2, 0), // guardian: as to core, but only of a core that stays off.
                 ("shell.windowsBefore", 0, 0), // shell: guardian.rs::windows_before.
                 ("shell.windows", 0, 0), // shell: views.rs::tell_windows; about 170 bytes for a window of the slice page.
             ],

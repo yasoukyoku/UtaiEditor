@@ -168,9 +168,10 @@ pub struct Words {
 pub fn words(view: &View, language: Language) -> Words {
     let id = format!("report-{}", view.state.id());
     let detail = match view.state {
+        // Its last process has not gone yet, so UtaiEditor has not stopped trying.
+        State::Closed | State::Off { .. } if !view.try_again => "report-not-gone".into(),
         // The windows of the starts before had opened, so the number of the failed ones does not say what happened.
         State::Off { starts: 1 } => "report-off.once".into(),
-        State::Closed if !view.try_again => "report-closed.exit".into(),
         State::NotStarted { incomplete: true } => "report-refused.detail".into(),
         _ => format!("{id}.detail"),
     };
@@ -198,9 +199,9 @@ pub fn words(view: &View, language: Language) -> Words {
     let sound: &[&str] = match view.stop {
         Stop::Stopped if view.audio_runs => &["report-stopped.detail", "report-goes-on.exports"],
         Stop::Stopped => &["report-stopped.detail"],
-        // Nothing sounds without the audio process, whatever became of a Stop.
-        _ if !view.audio_runs => &[],
+        // Also of an audio process that was given up and may still sound.
         Stop::Failed => &["report-stop-failed"],
+        _ if !view.audio_runs => &[],
         _ if view.goes_on => &["report-goes-on"],
         _ => &["report-goes-on.exports"],
     };
@@ -291,6 +292,23 @@ pub mod tests {
         assert!(body(&all[6]).contains(r"missing or incomplete: UtaiEditor\webview2"));
         // "It tried 1 times" would hide that the windows before had opened.
         assert!(body(&all[8]).starts_with("UtaiEditor has stopped trying.\n"));
+        // As long as the last process has not gone, UtaiEditor waits for it, whatever came before.
+        let waits = "The part of UtaiEditor that shows the window has not ended completely yet. Once it has, UtaiEditor \
+             tries to open the window again. If this takes too long, exit UtaiEditor and start it again.\n";
+        assert!(body(&all[12]).starts_with(waits));
+        for starts in [1, 2] {
+            let off = Shell::Off {
+                starts,
+                spent: false,
+                can_start: false,
+            };
+            let facts = Facts {
+                shell: off,
+                error: None,
+                ..all[4].clone()
+            };
+            assert!(body(&facts).starts_with(waits), "{starts}");
+        }
         let denied = error(
             "STORAGE_CANNOT_WRITE",
             json!({"path": r"{x}\logs", "os_error": 5}),
@@ -373,7 +391,7 @@ pub mod tests {
             (Stop::Offered, all, exports, ""),
             (Stop::Asked, all, exports, ""),
             (Stop::Stopped, stopped, stopped, "Playback stopped."),
-            (Stop::Failed, failed, failed, ""),
+            (Stop::Failed, failed, failed, failed),
         ] {
             for (can_play, audio_runs, expected) in [
                 (true, true, with_core),

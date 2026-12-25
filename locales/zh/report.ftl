@@ -12,10 +12,8 @@ report-hung = UtaiEditor 的窗口没有响应
 report-slow = UtaiEditor 还在打开窗口
     .detail = 第一次启动时，或者从 U 盘等较慢的磁盘启动时，可能需要几分钟。
 
-# "exit" stands in place of the detail if the window cannot be opened again in this run.
 report-closed = UtaiEditor 的窗口意外关闭了
     .detail = 选择“再试一次”可重新打开窗口。
-    .exit = 请退出 UtaiEditor，然后重新启动。
 
 report-keeps-closing = UtaiEditor 的窗口反复意外关闭
     .detail = { $minutes } 分钟内重新打开了 { $restarts } 次，但每次都再次关闭。UtaiEditor 不再自动打开窗口。
@@ -24,6 +22,9 @@ report-keeps-closing = UtaiEditor 的窗口反复意外关闭
 report-off = UtaiEditor 无法打开窗口
     .detail = 已经试了 { $starts } 次，不再自动重试。
     .once = UtaiEditor 不再自动打开窗口。
+
+# In place of the detail of the last one or of "report-closed", as long as Windows has not ended the last process of the window.
+report-not-gone = UtaiEditor 中负责显示窗口的部分还没有完全结束。结束后，UtaiEditor 会再次尝试打开窗口。如果等待太久，请退出 UtaiEditor，然后重新启动。
 
 # The detail is for a refused start without an error message of its own, and for a launcher that lacks a file of its own.
 report-refused = UtaiEditor 无法打开窗口

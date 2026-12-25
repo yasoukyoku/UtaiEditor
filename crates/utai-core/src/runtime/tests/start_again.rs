@@ -79,6 +79,33 @@ fn an_audio_that_starts_without_a_request_of_this_core_does_not_stay_off() {
 }
 
 #[test]
+fn an_audio_that_the_guardian_could_not_end_comes_back_once_it_has_gone() {
+    let mut core = playing_at(1400);
+    let mut end = stays_off();
+    end["error"]["code"] = json!("PROC_NOT_ENDING");
+    core.audio_ended(end);
+    core.link_ends();
+    assert_eq!(core.told(), ["down PROC_NOT_ENDING", "paused at 1400"]);
+    core.asks(Play);
+    assert_eq!(core.told(), ["Play: PROC_NOT_ENDING"]);
+    core.pass(60 * SECOND);
+    // It has gone, and the next one starts in five seconds. From now on a Play waits as for any other start.
+    let restarting =
+        json!({"role":"audio","instance":"audio","attempt":3,"budgetRemaining":0,"backoffMs":5000});
+    core.guardian_says::<ProcRestartingMethod>(restarting);
+    assert_eq!(core.told(), [RESTARTING]);
+    assert!(!core.core.audio_control.rests.load(Ordering::Acquire));
+    core.asks(Play);
+    core.pass(4 * SECOND);
+    assert_eq!(core.told(), NOTHING);
+    started(&mut core);
+    comes_back(&mut core, 2);
+    let (_, id) = load(core.asked());
+    core.answers::<EngineLoadProjectMethod>(id, &Epoch { epoch: 2 });
+    assert_eq!(core.asked_for(), ["Play"]);
+}
+
+#[test]
 fn a_start_that_fails_or_ends_is_down_again_and_the_user_can_ask_once_more() {
     let mut core = off();
     for more in [json!({"pid":null}), json!({"pid":AUDIO_PID + 1})] {

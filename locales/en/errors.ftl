@@ -80,8 +80,14 @@ error-proc-never-ready = { $component ->
        *[other] If you can still save your work, save it. Then restart UtaiEditor.
     }
 
-error-proc-not-ending = The { $component } part of UtaiEditor stopped responding, and Windows could not end it. It stays off now.
-    .action = If you can still save your work, save it. Then restart UtaiEditor. If it happens again, restart Windows.
+error-proc-not-ending = { $component ->
+        [audio] The sound stopped responding, and Windows has not ended it completely yet. After that, UtaiEditor tries to start it again. You can go on editing.
+       *[other] The { $component } part of UtaiEditor stopped responding, and Windows has not ended it completely yet.
+    }
+    .action = { $component ->
+        [audio] If the sound does not come back, save your work and restart UtaiEditor. If it happens again, restart Windows.
+       *[other] If you can still save your work, save it. Then restart UtaiEditor. If it happens again, restart Windows.
+    }
 
 error-proc-stays-off = { $component ->
         [audio] The sound stopped and is off now. You can go on editing.

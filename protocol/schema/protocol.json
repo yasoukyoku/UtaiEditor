@@ -434,7 +434,7 @@
         "error": {
           "type": "ErrorObject",
           "optional": true,
-          "note": "Why the process stays off, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when nobody saw it end, so that it may still run, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart or a shell has refused its start. It stays off until UtaiEditor starts again or, for a shell and audio, until the user asks for another start, which helps after every one of these but PROC_NOT_ENDING. Absent after a clean exit, and when the process is started again, which proc.restarting says."
+          "note": "Why the process stays off, for the user to see: PROC_RESTART_BUDGET_SPENT when its restarts are used up, PROC_NEVER_READY when none of its last starts became ready, PROC_NOT_ENDING when nobody saw it end, so that it may still run, PROC_START_FAILED when its only start failed, PROC_STAYS_OFF when its launch plan entry allows no restart or a shell has refused its start. It stays off until UtaiEditor starts again or, for a shell and audio, until the user asks for another start, which helps after every one of these but PROC_NOT_ENDING. That one lasts only until the process has gone: then proc.restarting, or this message once more, says what comes next. Absent after a clean exit, and when the process is started again, which proc.restarting says."
         }
       },
       "candidate": true,
@@ -4372,7 +4372,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 27,
+      "value": 28,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

@@ -25,7 +25,7 @@ pub enum Shell {
     Open { silent: bool },
     /// It has ended, and its next start is due.
     Waiting,
-    /// It is not started again by itself.
+    /// No next start is due.
     Off {
         /// Its last starts in a row that failed or showed no window. The windows of earlier ones may have opened.
         starts: u32,
@@ -119,7 +119,8 @@ impl State {
         }
     }
 
-    /// It stays until the user does something. Every other one goes by itself.
+    /// It stays until the user does something, or until the last process of the interface, which may still run, has gone.
+    /// Every other one goes by itself.
     pub fn lasts(self) -> bool {
         matches!(
             self,

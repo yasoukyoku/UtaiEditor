@@ -114,12 +114,15 @@ impl Interface {
         }
     }
 
-    /// Its process has ended, or could not start. `shown`: its window was open before. `off`: it is not started again.
+    /// Its process has ended, or could not start. `shown`: its window was open before. `off`: it is not started again. If
+    /// nobody knew its end at first, this comes once more when the process has gone, and then says only what comes next.
     pub fn ended(&mut self, end: &End, shown: bool, off: Option<Off>, error: Option<ErrorObject>) {
-        self.was_open |= shown;
-        self.start_failed = !shown;
-        self.failed_starts = if shown { 0 } else { self.failed_starts + 1 };
-        self.error = error;
+        if !matches!(&self.stage, Stage::Off(off) if !off.can_start) {
+            self.was_open |= shown;
+            self.start_failed = !shown;
+            self.failed_starts = if shown { 0 } else { self.failed_starts + 1 };
+            self.error = error;
+        }
         self.stage = match off {
             None => Stage::Waiting,
             Some(_) if *end == End::Refused => Stage::Refused,
@@ -294,6 +297,39 @@ mod tests {
             assert_eq!(told(&interface), (State::Refused, true));
             assert_eq!(view(&interface, ms(0)).unwrap().error, None);
         }
+    }
+
+    #[test]
+    fn a_process_that_goes_late_is_one_end_and_then_the_interface_is_on_its_way_back() {
+        let told = |interface: &Interface| {
+            let view = view(interface, ms(0)).unwrap();
+            (view.state, view.try_again)
+        };
+        // Its window was open.
+        let mut interface = open();
+        interface.ended(&End::Unknown, true, off(Why::Unknown), None);
+        assert_eq!(told(&interface), (State::Closed, false));
+        interface.ended(&FAILED, true, None, None);
+        assert_eq!(told(&interface), (State::Away, false));
+        // It never was, and its fourth start was the last one.
+        let mut interface = Interface::new(2, PATIENCE);
+        for start in 1..=4 {
+            interface.starting(ms(0));
+            interface.ended(&End::Unknown, false, off(Why::Unknown), None);
+            assert_eq!(told(&interface), (State::Off { starts: start }, false));
+            let next = off(Why::NeverReady).filter(|_| start == 4);
+            interface.ended(&FAILED, false, next, None);
+            let expected = match start {
+                4 => (State::Off { starts: 4 }, true),
+                _ => (State::Slow, false),
+            };
+            assert_eq!(told(&interface), expected);
+        }
+        // It ended because it refused its start.
+        let mut interface = open();
+        interface.ended(&End::Unknown, true, off(Why::Unknown), None);
+        interface.ended(&End::Refused, true, off(Why::Refused), None);
+        assert_eq!(told(&interface), (State::Refused, true));
     }
 
     #[test]

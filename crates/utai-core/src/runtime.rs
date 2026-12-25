@@ -254,7 +254,7 @@ struct Core {
     log_requests: BTreeSet<u64>,
     transport_seq: u64,
     engine: EngineStatus,
-    /// Why audio stays off until the user asks for another start, as the guardian said in an end.
+    /// Why audio stays off until the guardian starts it again, as it said in an end.
     audio_off: Option<ErrorObject>,
     /// The name of audio in the launch plan, once one of its processes has ended.
     audio_instance: String,
@@ -817,7 +817,8 @@ impl Core {
         }
     }
     /// The guardian tells what became of another process: `proc.started`, `proc.ended` or `proc.restarting`. The connection
-    /// has checked the fields. An end with an error is one after which the process stays off until the user asks for it.
+    /// has checked the fields. An end with an error is one after which the process stays off until the user asks for it, or, if
+    /// the guardian could not end it, until it has gone.
     fn heard(&mut self, message: &Envelope) {
         let Envelope::Notification { method, params } = message else {
             return;
@@ -834,8 +835,9 @@ impl Core {
         if params["role"] != Role::AUDIO {
             return;
         }
-        if method == PROC_STARTED {
-            // Core can hear this without having asked: its request came too late for it, or was one of the core before.
+        if method == PROC_STARTED || method == PROC_RESTARTING {
+            // Core can hear this without having asked: its request came too late for it, or was one of the core before, or a
+            // process that the guardian could not end has gone.
             self.audio_comes();
         }
         let Some(ended) = ended else {

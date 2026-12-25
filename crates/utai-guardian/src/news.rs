@@ -66,8 +66,8 @@ impl Message {
 pub enum Next {
     /// The instance is started again.
     Again(ProcRestarting),
-    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell or of audio. The error
-    /// tells the user why; after a clean exit there is none.
+    /// It stays off until UtaiEditor starts again, until the user asks for one more start of a shell or of audio, or, if
+    /// nobody saw its end, until its process has gone. The error tells the user why; after a clean exit there is none.
     Stay(Option<ErrorObject>),
 }
 
@@ -113,10 +113,10 @@ impl News {
         vec![message]
     }
 
-    /// A process of the instance has ended (`ended`), or a start of it failed (`None`); `next` is what comes of it. The
-    /// end carries the error of `next` and no other. A failed start has no end of its own: if the instance stays off after
-    /// it, the last end of the instance is said again with the error, or, if none of its starts succeeded, an end that names
-    /// no process.
+    /// A process of the instance has ended (`ended`), or a start of it failed or a process has gone whose end was said before
+    /// (`None`); `next` is what comes of it. The end carries the error of `next` and no other. Without an end of its own, if
+    /// the instance stays off, the last end of the instance is said again with the error, or, if none of its starts succeeded,
+    /// an end that names no process.
     pub fn ended(&mut self, place: usize, ended: Option<ProcEnded>, next: Next) -> Vec<Message> {
         if place >= self.last.len() {
             return Vec::new();

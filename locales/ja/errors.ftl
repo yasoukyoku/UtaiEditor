@@ -80,8 +80,14 @@ error-proc-never-ready = { $component ->
        *[other] 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。
     }
 
-error-proc-not-ending = UtaiEditor の構成要素「{ $component }」が応答しなくなり、Windows でも終了できませんでした。現在は停止したままです。
-    .action = 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。再び起こる場合は、Windows を再起動してください。
+error-proc-not-ending = { $component ->
+        [audio] 音の処理が応答しなくなり、Windows による終了がまだ完了していません。完了すると、UtaiEditor は音をもう一度開始しようとします。編集は続けられます。
+       *[other] UtaiEditor の構成要素「{ $component }」が応答しなくなり、Windows による終了がまだ完了していません。
+    }
+    .action = { $component ->
+        [audio] 音が戻らない場合は、作業を保存して UtaiEditor を再起動してください。再び起こる場合は、Windows を再起動してください。
+       *[other] 作業をまだ保存できる場合は保存してから、UtaiEditor を再起動してください。再び起こる場合は、Windows を再起動してください。
+    }
 
 error-proc-stays-off = { $component ->
         [audio] 音が止まり、現在は音が出ません。編集は続けられます。

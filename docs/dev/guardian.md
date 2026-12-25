@@ -372,14 +372,23 @@ the race with a crash of the same process.
 
 If the process has not gone 10 s after the guardian tried to end it, counted in
 looks, `proc.notEnding` (error, `PROC_NOT_ENDING`) has its fields and the `error`.
-A call that hangs in a driver, or a debugger that does not answer, can cause this,
-and so can an end that failed. The
-guardian then stops waiting for it: its waiter reports an end without a code, and
+A disk that does not answer, a call that hangs in a driver, or a debugger that does not
+answer can cause this, and so can an end that failed. The
+guardian then gives the process up: its waiter reports an end without a code, and
 `proc.ended` (error, `PROC_NOT_ENDING`) has no `exitCode` and no `endClass`. If the
-earlier end failed, the guardian tries it once more before that line. Such a
-child is never started again in this run, because the old process may still run.
-The guardian does not wait for it at its exit; the end of the job is the last thing
-that can end it. This sets no failure of the guardian.
+earlier end failed, the guardian tries it once more before that line. Nothing is started
+in its place as long as the old process may still run, because there would be two of it.
+This sets no failure of the guardian.
+
+It can still go (ADR-0039 item 3). The guardian keeps its handle and asks it in each look
+for the exit code. It does so without a limit of time: a look costs one question, and the
+wait for a disk can take minutes. When the process has gone, `proc.gone` (info) has the
+fields of the child with `exitCode` and `exitCodeName`, and no second `proc.ended` comes for
+it. Then the plan decides as after every other end with that code: a child under
+`onFailure` starts again within the same restarts, and a start that was never ready counts
+once. The same holds for a child whose waiter failed. The end of the program does not
+wait for such a process, and one that goes after that has begun starts nothing. Nor does
+the loop go on for it alone: the end of the job is the last thing that can end it.
 
 Starting again (ADR-0030 item 1). An entry with `restart: onFailure` is started
 again after a failed start and after every end except a clean exit (code 0 with
@@ -392,8 +401,9 @@ At most `restartMax` (3) times in any `restartWindowSec` (300 s): a restart
 counts while less than the window has passed since it was decided, as in the
 budget of the Tauri shell, and only time resets the count, or, for the shell, the user
 (`proc.startAgain` below). The first restart in a
-window comes at once, the second after 1 s and the third after 5 s. An end without
-a code (a waiter that failed, or a process that was given up) is not started again.
+window comes at once, the second after 1 s and the third after 5 s. After an end without
+a code (a waiter that failed, or a process that was given up) nothing is started before
+the process has gone (above).
 An instance also stays off after `neverReadyStarts` (4) starts in a row that failed
 or ended before it was ready. How long they took does not matter: failures about
 100 s apart never use up the restarts of a window. Only readiness (`proc.ready`)
@@ -410,15 +420,15 @@ a process of its own, with its own pid, start time and stdio file. Under `never`
 - `proc.notRestarted`: `role`, `instance` and `reason`, only under `onFailure`.
   `clean` is info; the others are error, with a code and an `error`: `refused` has
   `PROC_STAYS_OFF` with the parameter `component` (the role); `unknown` has
-  `PROC_NOT_ENDING` with `component`; `neverReady` has `PROC_NEVER_READY` with
+  `PROC_NOT_ENDING` with `component`, and holds until the process has gone; `neverReady` has `PROC_NEVER_READY` with
   `component` and `starts`, all of its last starts that were not ready; `spent` has `PROC_RESTART_BUDGET_SPENT` with `component`, `restarts` and `minutes`.
   The first reason that fits counts, in this order, so four starts that were never ready
   are `neverReady` also if they failed so quickly that they used up the restarts.
 - `proc.startAgain` (info): `role` and `instance` of the shell or of audio, of which the
   user has asked for one more start: of the shell in the report window, and of audio in a
   window of the shell ("What core asks for" below). That is due at once, under either
-  value and after every end but one without a code, after which there could be two of
-  it. The restarts of the shell and its starts that were never ready count no more then.
+  value and after every end but one without a code whose process has not gone: there could
+  be two of it. The restarts of the shell and its starts that were never ready count no more then.
   Those of audio still count, so as long as they do, one press gives one start (ADR-0013
   item 25e).
 
@@ -474,7 +484,8 @@ that has closed its files, so the guardian holds a handle of each process and wa
 for its end. With WebView2 on a machine whose processors were all busy, the lock file
 of the data folder stayed up to 0.8 s after the job was empty, and a few times a
 process of the engine took more than 5 s to end. If some have not ended in that time,
-`job.notEmpty` (warn) names them, and the shell starts all the same.
+`job.notEmpty` (warn) names them, and the shell starts all the same. If the shell itself
+was given up, the 5 s begin when it has gone.
 
 Before the guardian ends the job, `job.leftRunning` (info) names the processes that
 still run in it. So after a start that hangs the log says whether its web engine was
@@ -513,7 +524,8 @@ other roles hear nothing of all this.
 `proc.ended` has the fields of its line except `processStartTime` and
 `longestSilenceMs`, and an `error` of its own, which is there whenever the instance
 stays off, except after a clean exit: until UtaiEditor starts again, or, for the shell and
-audio, until the user asks for another start. Under
+audio, until the user asks for another start, or, with `PROC_NOT_ENDING`, until the process
+has gone. Under
 `onFailure` it is that of `proc.notRestarted`. Under `never` it is `PROC_NOT_ENDING`
 after an end without a code, `PROC_START_FAILED` (`role`, `call`,
 `os_error`) if the start failed, and `PROC_STAYS_OFF` after any other end. A child
@@ -522,11 +534,13 @@ and has `PROC_STAYS_OFF` too. A goodbye counts whatever the plan says of
 `connects`. The error that the line itself has, such as the `PROC_CALL_FAILED` of a
 waiter that failed, does not go to core.
 
-A start that failed has no `proc.ended` of its own. Under `onFailure` core hears the
+A start that failed has no `proc.ended` of its own, and a process that goes after it was
+given up gets no second one. Under `onFailure` core hears the
 `proc.restarting` that follows it. If the instance stays off after it, core hears
 the last end of the instance again with the error, or, if no start of it succeeded,
 a `proc.ended` with `role`, `instance`, empty `lastLogLines` and the `error`, but no
-`pid`.
+`pid`. So under `never` a shell hears of a core that was given up once with
+`PROC_NOT_ENDING`, and with `PROC_STAYS_OFF` when it has gone.
 
 Each message is sent without waiting. One that cannot be sent is one warning
 `session.notifyFailed`, with the role, instance, pid and `processStartTime` of the
@@ -542,7 +556,8 @@ due; core hears of the process itself from `proc.started`. An audio that runs or
 to start gets the same answer and no second process, because two windows can ask at once.
 The errors:
 
-- `PROC_NOT_ENDING` (`component`) after an end without a code;
+- `PROC_NOT_ENDING` (`component`) after an end without a code, until the process has gone;
+  under `onFailure` audio then starts again by itself;
 - `IPC_TIMEOUT` (component guardian, timeout_ms 0) once the end of the program has begun;
 - `IPC_FRAME_MALFORMED` for an instance that the plan does not have in the role `audio`.
   The user starts the shell again in the report window, which knows its state.
@@ -578,18 +593,27 @@ nothing of it, and the loop does not go on for it alone. It is started when ther
 something to say for the first time, stays for the rest of the run, and is watched and
 started again as a child with `onFailure`; the next one shows what the last one did. It has
 10 s to become ready once it is loaded. If it stays off, each new state starts it once more,
-but nothing sets its counts back. A state that cannot be sent to it is sent again with each turn of the loop,
-and `session.notifyFailed` says so once for each.
+but nothing sets its counts back. One that was given up may still have its window on the
+screen, and no lock keeps a second window out. So no state starts another process beside
+it, and the user never sees two reports. When it has gone, the next one starts and shows
+what there is to say then, or nothing if the interface is back. A state that cannot be
+sent to it is sent again with each turn of the loop, and `session.notifyFailed` says so
+once for each.
 
 A report that stays until the user answers holds the loop, also when nothing of the plan
-runs any more. If nobody shows such a report, the interface does not come back and nobody
-can say so, and core and audio would go on without any window. So the guardian begins the
-end of the program once the report process stays off, or once it has not been told of the
-state for 30 s (`REPORT_WAIT`), counted in looks: Windows may not have created it, or it
-never answers. The time in which Windows loads it does not count, because that has a limit
-of its own. A report of an interface that may still come back ends nothing. A guardian
-that somebody started with standard streams has no report process, `report.notShown` (info)
-says so once, and it goes on without one.
+runs any more. If nobody shows such a report, nobody can say that the interface does not
+come back, and core and audio would go on without any window. So the guardian begins the
+end of the program once the report process stays off for good, or once it has not been told
+of the state for 30 s (`REPORT_WAIT`), counted in looks: Windows may not have created it,
+or it never answers, or it was given up and has not gone. The time in which Windows loads
+it does not count, because that has a limit of its own.
+
+If the last process of the interface was given up and has not gone, the interface can still
+come back by itself. So the guardian then waits four times as long, also if the report
+process stays off. Once the old process has gone, the time begins anew. A report that goes
+by itself, because the interface is being started, ends nothing. A guardian that somebody
+started with standard streams has no report process, `report.notShown` (info) says so once,
+and it goes on without one.
 
 The end of the program (ADR-0002 item 3a) begins with the goodbye of a shell, its
 `session.done`, whatever the shell does after it. An end of a shell without a goodbye is
@@ -772,7 +796,7 @@ application errors include the English detail and an `ErrorObject` in their data
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `shutdown.level`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
 `proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.loading`, `proc.unwatched`, `proc.hang`,
-`proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
+`proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.gone`, `proc.restarting`,
 `proc.notRestarted`, `proc.startAgain`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,

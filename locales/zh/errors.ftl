@@ -80,8 +80,14 @@ error-proc-never-ready = { $component ->
        *[other] 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。
     }
 
-error-proc-not-ending = UtaiEditor 的组成部分“{ $component }”已停止响应，Windows 也无法结束它。现在它已停用。
-    .action = 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。如果再次出现，请重新启动 Windows。
+error-proc-not-ending = { $component ->
+        [audio] 声音部分已停止响应，Windows 还没有完全结束它。结束后，UtaiEditor 会尝试重新启动声音。您可以继续编辑。
+       *[other] UtaiEditor 的组成部分“{ $component }”已停止响应，Windows 还没有完全结束它。
+    }
+    .action = { $component ->
+        [audio] 如果声音没有恢复，请保存工作并重新启动 UtaiEditor。如果再次出现，请重新启动 Windows。
+       *[other] 如果还能保存工作，请先保存，然后重新启动 UtaiEditor。如果再次出现，请重新启动 Windows。
+    }
 
 error-proc-stays-off = { $component ->
         [audio] 声音中断，现已关闭。您可以继续编辑。

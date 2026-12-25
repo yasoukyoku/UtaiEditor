@@ -12,10 +12,8 @@ report-hung = The UtaiEditor window is not responding
 report-slow = UtaiEditor is still opening its window
     .detail = This can take a few minutes the first time, or on a slow drive such as a USB stick.
 
-# "exit" stands in place of the detail if the window cannot be opened again in this run.
 report-closed = The UtaiEditor window closed unexpectedly
     .detail = Choose "Try again" to open it again.
-    .exit = Exit UtaiEditor and start it again.
 
 report-keeps-closing = The UtaiEditor window keeps closing unexpectedly
     .detail = It was opened again { $restarts } times within { $minutes } minutes and closed each time. UtaiEditor has stopped trying.
@@ -24,6 +22,9 @@ report-keeps-closing = The UtaiEditor window keeps closing unexpectedly
 report-off = UtaiEditor could not open its window
     .detail = It tried { $starts } times and has stopped trying.
     .once = UtaiEditor has stopped trying.
+
+# In place of the detail of the last one or of "report-closed", as long as Windows has not ended the last process of the window.
+report-not-gone = The part of UtaiEditor that shows the window has not ended completely yet. Once it has, UtaiEditor tries to open the window again. If this takes too long, exit UtaiEditor and start it again.
 
 # The detail is for a refused start without an error message of its own, and for a launcher that lacks a file of its own.
 report-refused = UtaiEditor could not open its window

@@ -20,7 +20,7 @@ pub enum Restart {
     #[default]
     Never,
     /// It is started again after a failed start and after every end but a clean exit, as often as the budget allows and until
-    /// too many starts in a row were never ready, and not after an end without a code.
+    /// too many starts in a row were never ready. After an end without a code that waits until the process has gone.
     OnFailure,
 }
 
@@ -33,8 +33,7 @@ pub enum End {
     Refused,
     /// The process could not be started.
     StartFailed,
-    /// Nobody knows how it ended: its waiter failed, or the guardian no longer waits for a process that does not end. It may
-    /// still run.
+    /// Nobody knows how it ended: its waiter failed, or the guardian gave up a process that does not end. It may still run.
     Unknown,
 }
 
@@ -67,7 +66,8 @@ pub enum Decision {
         remaining: u32,
         wait: Duration,
     },
-    /// It stays off until UtaiEditor starts again, or until the user asks for one more start of a shell or of audio.
+    /// It stays off until UtaiEditor starts again, until the user asks for one more start of a shell or of audio, or, if its
+    /// end is not known, until its process has gone.
     Stay(Why),
 }
 
@@ -288,7 +288,7 @@ impl Instances {
     }
 
     /// Nothing more comes of this start, or the instance could not start at all. `ready`: whether it was ready before that.
-    /// This decides whether it starts again.
+    /// This decides whether it starts again. After an end that is not known it is asked once more when the process has gone.
     pub fn ended(
         &mut self,
         place: usize,
@@ -298,12 +298,14 @@ impl Instances {
         now: Duration,
     ) -> Decision {
         self.released(place);
-        let never_ready = if ready {
-            0
-        } else {
-            self.never_ready[place] + 1
-        };
-        self.never_ready[place] = never_ready;
+        // The start of a process that goes only now was counted when nobody knew its end.
+        if self.off(place).is_none_or(|off| off.can_start) {
+            self.never_ready[place] = match ready {
+                true => 0,
+                false => self.never_ready[place] + 1,
+            };
+        }
+        let never_ready = self.never_ready[place];
         // Only the restarts within the window count, so only those are kept: never more than the budget.
         self.restarts[place].retain(|at| now.saturating_sub(*at) < self.window);
         let decision = decide(restart, end, &self.restarts[place], never_ready, now);
@@ -565,6 +567,46 @@ mod tests {
         assert!(!instances.start_again(0, true, at(1)));
         assert_eq!(instances.due(at(1)), None);
         assert_eq!(instances.due(at(2)), Some(0));
+    }
+
+    #[test]
+    fn an_instance_whose_process_goes_late_starts_again_within_the_same_counts() {
+        let on = Restart::OnFailure;
+        // Its end is not known at first, and then the process has gone after all.
+        let goes_late = |instances: &mut Instances, restart, ready, end: &End, now| {
+            begin(instances, 0, at(now + 30));
+            let decision = instances.ended(0, restart, &End::Unknown, ready, at(now));
+            assert!(matches!(decision, Decision::Stay(_)), "{decision:?}");
+            assert_eq!(instances.due(at(now + 9)), None);
+            instances.ended(0, restart, end, ready, at(now + 9))
+        };
+        // The budget: an end that comes late is one end.
+        let mut instances = Instances::new(1);
+        let decisions =
+            [0, 10, 20, 30].map(|now| goes_late(&mut instances, on, true, &FAILED, now));
+        let spent = Decision::Stay(Why::Spent);
+        let expected = [again(1, 2, 0), again(2, 1, 1), again(3, 0, 5), spent];
+        assert_eq!(decisions, expected);
+        assert!(instances.off(0).unwrap().can_start);
+        // The starts that were never ready: each one counts once.
+        let mut instances = Instances::new(1);
+        let decisions =
+            [0, 1000, 2000, 3000].map(|now| goes_late(&mut instances, on, false, &FAILED, now));
+        let off = Decision::Stay(Why::NeverReady);
+        assert_eq!(
+            decisions,
+            [again(1, 2, 0), again(1, 2, 0), again(1, 2, 0), off]
+        );
+        // What keeps every other one off keeps this one off too.
+        let mut instances = Instances::new(1);
+        for (restart, end, why) in [
+            (Restart::Never, FAILED, Why::Policy),
+            (on, End::Refused, Why::Refused),
+        ] {
+            let decision = goes_late(&mut instances, restart, true, &end, 0);
+            assert_eq!(decision, Decision::Stay(why));
+            assert!(instances.off(0).unwrap().can_start);
+        }
     }
 
     #[test]

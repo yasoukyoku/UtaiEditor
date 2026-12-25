@@ -12,10 +12,8 @@ report-hung = UtaiEditor のウィンドウが応答していません
 report-slow = UtaiEditor はまだウィンドウを開いているところです
     .detail = 初回の起動時や、USB メモリーなどの低速なドライブから起動した場合は、数分かかることがあります。
 
-# "exit" stands in place of the detail if the window cannot be opened again in this run.
 report-closed = UtaiEditor のウィンドウが予期せず閉じました
     .detail = 「もう一度試す」を選ぶと、ウィンドウを開き直します。
-    .exit = UtaiEditor を終了して、もう一度起動してください。
 
 report-keeps-closing = UtaiEditor のウィンドウが繰り返し閉じてしまいます
     .detail = { $minutes } 分以内に { $restarts } 回開き直しましたが、そのたびに閉じたため、自動で開くのをやめました。
@@ -24,6 +22,9 @@ report-keeps-closing = UtaiEditor のウィンドウが繰り返し閉じてし�
 report-off = UtaiEditor のウィンドウを開けませんでした
     .detail = { $starts } 回試しましたが開けなかったため、自動で開くのをやめました。
     .once = ウィンドウを自動で開くのをやめました。
+
+# In place of the detail of the last one or of "report-closed", as long as Windows has not ended the last process of the window.
+report-not-gone = ウィンドウを表示する処理がまだ完全には終了していません。この処理が終わると、UtaiEditor はもう一度ウィンドウを開こうとします。時間がかかりすぎる場合は、UtaiEditor を終了して、もう一度起動してください。
 
 # The detail is for a refused start without an error message of its own, and for a launcher that lacks a file of its own.
 report-refused = UtaiEditor のウィンドウを開けませんでした

@@ -81,7 +81,8 @@ code 1. A panic leaves a dump and exits with 101 (`RUST_PANIC_EXIT`). It answers
 Once Windows has loaded it, it has 10 s to become ready, or the guardian ends it and starts it again; the loading itself
 may take 120 s ([guardian.md](guardian.md)). A state that lasts and that no report process has been told of for 30 s ends
 the program all the same, because the interface is gone and nobody can say so. The time in which Windows loads that
-process does not count. For so long the user can be without any window and any word.
+process does not count. The limit is 120 s as long as the old process of the interface has not gone, because the interface
+can then still come back by itself. For so long the user can be without any window and any word.
 
 ## States
 
@@ -93,20 +94,24 @@ run, whether core and audio run, whether the end of the program has begun, how f
 | Away | The interface ended after its window was open, and its next start is due or runs | yes | | | yes |
 | Hung | Its window is open and it is silent for 10 s, whatever step its last heartbeat announced | yes | | | yes |
 | Slow | A start takes 10 s, or one failed and the next one follows | if a window was open | | | yes |
-| Closed | It ended after its window was open, and it is not started again by itself: nobody knows how it ended, or its process does not end, or the launch plan allows no restart | yes | yes | yes | yes |
+| Closed | Its window was open, and no next start is due: nobody has seen its process end, or the launch plan allows no restart | yes | yes | yes | yes |
 | Keeps closing | It was started again as often as the budget allows, and its windows had opened | yes | yes | yes | yes |
-| Off | It is not started again, and the last start showed no window | if a window was open | yes | yes | yes |
+| Off | The last start showed no window, and no next start is due | if a window was open | yes | yes | yes |
 | Refused | It has refused its start | if a window was open | yes | yes | yes |
 | Not started | The guardian could not start | | | if it exists | yes |
 | Ending | The end of the program has begun while a report was on the screen | | | | |
 
-*Try again* is missing in Closed, Keeps closing and Off if the last process of the interface may still run; the text of
-Closed then says to exit and to start UtaiEditor again.
+*Try again* is missing in Closed and Off as long as the last process of the interface may still run. The text then says that
+the part of UtaiEditor that shows the window has not ended completely yet, that UtaiEditor tries to open the window again
+once it has, and that the user can exit and start UtaiEditor again if it takes too long. Once the process has gone, the
+interface starts again by itself as after every other end, so the state goes over to Away or Slow, or to one that lasts if
+no start follows ([guardian.md](guardian.md)).
 
 A window of the interface is open once a shell has said `shell.ready`, whatever the launch plan says of its link.
 
-Closed, Keeps closing, Off, Refused and Not started last until the user does something; the others go by themselves. A
-window that goes stays until it was there for 3 s, so that it can be read.
+Closed, Keeps closing, Off, Refused and Not started last until the user does something, or, without *Try again*, until the
+old process of the interface has gone; the others go by themselves. A window that goes stays until it was there for 3 s, so
+that it can be read.
 
 If a window was open before, the text says what goes on: playback and exports while core and audio both run (`goesOn`),
 and only exports while audio runs without core, because audio then holds the playback after 5 s and works on at its
@@ -131,10 +136,10 @@ process directly (ADR-0038): the interface is gone, and core can be away as well
 3. The first request to each new audio process is `transport.stopAll` with the count so far, also if it is 0, and audio
    lets core in only after it. So a Stop also counts for an audio process that was not there when the user pressed.
 4. Core and the windows hear of a Stop from audio. If no audio process has taken it, the guardian sends the same request
-   to core: at once if none is linked or the request cannot be sent, and when the process ends if it has not answered.
-   So a window that has come back shows the playback stopped also while audio is away, and the first Play there counts
-   ([core.md](core.md#while-audio-is-away)). If core is away too, the next one hears the count from the next audio
-   process.
+   to core: at once if none is linked or the request cannot be sent, and when the process ends if it has not answered,
+   also if that is only after the guardian gave it up. So a window that has come back shows the playback stopped also while
+   audio is away, and the first Play there counts ([core.md](core.md#while-audio-is-away)). If core is away too, the next
+   one hears the count from the next audio process.
 
 The guardian goes on without waiting for the answer. `stop` in `report.show` has the stage, and with it the window
 changes and the number does not:
@@ -144,8 +149,8 @@ changes and the number does not:
 | `none` | No window of the interface was open in this run, or the program ends | Not there |
 | `offered` | No Stop since the interface was well for the last time | *Stop playback* |
 | `asked` | Audio has not answered yet | Grey |
-| `stopped` | Audio has answered, its process has ended, or none was linked when the user pressed | Grey, *Playback stopped*, and a line that says so, and while audio runs another one that exports go on |
-| `failed` | No answer for 3 s (`ANSWER_WAIT` in `stop.rs`), an error, or no room for the request | *Stop playback* again, and while audio runs a line says that the playback did not stop |
+| `stopped` | Audio has answered, its process has ended, or none ran when the user pressed | Grey, *Playback stopped*, and a line that says so, and while audio runs another one that exports go on |
+| `failed` | No answer for 3 s (`ANSWER_WAIT` in `stop.rs`), an error, no room for the request, or the process was given up and has not gone, so it may still sound | *Stop playback* again, and a line that the playback did not stop |
 
 After `failed` an answer that comes late or the end of the audio process still makes it `stopped`. *Exit* ends every
 sound in any case.

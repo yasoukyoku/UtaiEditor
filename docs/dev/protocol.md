@@ -1,6 +1,6 @@
-# Protocol contract 0.27
+# Protocol contract 0.28
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 27.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 28.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -749,8 +749,10 @@ used up, `PROC_NEVER_READY` (`component`, `starts`) when none of its last starts
 became ready, `PROC_NOT_ENDING` (`component`) when nobody saw it end, so that it may
 still run, `PROC_START_FAILED` (`role`, `call`,
 `os_error`) when its only start failed, and `PROC_STAYS_OFF` (`component`) when its
-launch plan entry allows no restart or a shell has refused its start. After
-`PROC_NOT_ENDING` nobody gets another start. `component` names
+launch plan entry allows no restart or a shell has refused its start.
+`PROC_NOT_ENDING` lasts only until the process has gone, and nobody gets another start before
+that. Then `proc.restarting` says that the instance starts again, or the same
+`proc.ended` comes once more with the error that holds from then on. `component` names
 the part as the IPC codes do, for example `audio`. An end without `error` was a
 clean exit, or the instance is started again, which `proc.restarting` says.
 
@@ -931,8 +933,9 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   clean exit, core lets go of a link to audio that it still has and looks for none, reports
   the engine down and answers a Play and `export.start` with the error of that status. That
   is so until the user starts the sound again with `engine.startAgain` and the guardian
-  agrees to the `proc.startAgain` of core. The same request of a page gives audio a project
-  that core keeps back.
+  agrees to the `proc.startAgain` of core, or, after `PROC_NOT_ENDING`, until the old
+  process has gone and `proc.restarting` says that the next one follows. The same request of
+  a page gives audio a project that core keeps back.
 - Heartbeats: core, audio and the shell send them to the guardian, which reports a
   silent process in its log and dumps it. It ends one only if its plan entry says
   `restart: onFailure`, as those of audio and the shell do, or it is stuck in its own

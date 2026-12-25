@@ -23,7 +23,7 @@ pub enum Asked {
     /// No such process runs that is linked. If it is audio, nothing sounds, and the next one hears the count before it lets
     /// core in.
     Nobody,
-    /// It takes no more messages.
+    /// It takes no more messages, or it is an audio process that was given up and may still sound.
     InVain,
     /// The id of the request.
     Sent(Id),

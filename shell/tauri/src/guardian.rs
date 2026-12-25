@@ -491,7 +491,7 @@ mod tests {
                 };
                 assert_eq!(method, ShellWindowsBeforeMethod::NAME);
                 let sender = guardian.sender();
-                // What the shell did not ask for does not count, but why core stays off it hears only once.
+                // What the shell did not ask for does not count, but nobody says again why core stays off.
                 let _ = sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait);
                 says(&guardian, "core", Some("the reason"));
                 says(&guardian, "audio", Some("another reason"));
