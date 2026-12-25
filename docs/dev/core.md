@@ -778,13 +778,14 @@ comes from the guardian or the shells. What is decided without a clock and a lin
      itself, also that it plays.
    - **Another epoch:** the process is new and stands at the beginning. Core sends it `seek` to the
      frame that the windows see, `pause` if the transport is paused there, and then the project. The
-     place comes first, so that a load that is slow or refused does not hold it up. The status stays
-     what it was until audio has answered to the load. Then it is `running`, with the error of a
-     load that was refused. A Play and an export wait for that, in the line and with its limit; other
-     requests go to audio behind the place. If the load has no answer after 10 s, the status is
-     `running` with `IPC_TIMEOUT`, and only the wait is over: when the answer comes, the status
-     loses the error and a Play is heard. If there is no project to send, or core keeps it back, the
-     status is `running` at once.
+     place comes first, so that a load that is slow or refused does not hold it up. Between the two
+     requests the transport is `stopped` at that frame, and the windows can hear that too. The
+     status stays what it was until audio has answered to the load. Then it is `running`, with the
+     error of a load that was refused. A Play and an export wait for that, in the line and with its
+     limit; other requests go to audio behind the place. If the load has no answer after 10 s, the
+     status is `running` with `IPC_TIMEOUT`, and only the wait is over: when the answer comes, the
+     status loses the error and a Play is heard. If there is no project to send, or core keeps it
+     back, the status is `running` at once.
 
    A new audio process never plays by itself: it plays only for a Play that it gets.
 
@@ -797,6 +798,13 @@ count of Stops of the report window than core knows (`stops`), the user has pres
 the transport stays `stopped` at 0 too. Lost with the process are its loop and the place to which a
 `stop` returns, so a `stop` returns to 0 before the next Play. Core keeps the place in its memory
 only: if core ends too, the transport is stopped at 0.
+
+**A Stop of the report window while audio is away** is unknown here until the next audio process has
+been described, because the guardian tells only audio of it
+([report-window.md](report-window.md#stop)). Until then the windows show the old place, for as long
+as audio stays off, and a Play that the user presses there has the old count. Audio takes it for one
+from before the Stop, and it is answered `accepted: false`. With the next audio the windows hear the
+new count, so the Play after that is taken.
 
 **A project that ends audio.** If audio ends before it has answered to a load of the recorded
 document, the load may be the reason. After two such ends in a row core keeps the project back: it

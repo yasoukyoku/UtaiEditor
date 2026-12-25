@@ -629,8 +629,8 @@ Edits take effect at block boundaries and become audible within two blocks.
 Transport commands use a serial sequence queue; an earlier play cannot follow
 a later stop. The Stop of the report window has no place in that queue, because it comes
 from the guardian (`transport.stopAll`). So `stops` counts it: `transport.stateChanged`
-tells the windows the count, a play brings it back, and audio refuses one that is older
-than the last such Stop. Preview is latest-owner-wins. Audition uses an immediate bus,
+tells the windows the count, a play brings it back, and audio refuses one with a lower
+count than its own. Preview is latest-owner-wins. Audition uses an immediate bus,
 with keep-alive and release timing still candidates. Offline exports use the
 same renderer, write a temporary sibling file, and rename only after success.
 Formats, bit depth, range and metronome inclusion are explicit. Progress is in

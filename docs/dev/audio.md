@@ -370,9 +370,10 @@ than audio knew, audio does what Stop does, also to a held playback, and sends
 `transport.stateChanged` even if it had stopped already. The answer `stopped` says whether the
 count was new. An export goes on. Every `transport.stateChanged`, also the one in
 `engine.describe`, has the count, and a Play brings back the one that its window knew when the
-user pressed. If that is less than the count of audio, the user has asked for silence since, and
-audio answers `accepted: false` before it opens an output. A Play without a count is taken, and
-no command changes the count.
+user pressed. If that is less than the count of audio, the user has asked for silence since, or
+that window had not heard of the Stop yet ([core.md](core.md#while-audio-is-away)), and audio
+answers `accepted: false` before it opens an output. A Play without a count is taken, and no
+command changes the count.
 
 Invalid Seek or SetLoop answers `accepted: false`. Pause, Stop, Seek, playing
 SetLoop, output reopen, and a project rate change change generation. So does

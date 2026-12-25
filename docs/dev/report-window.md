@@ -129,6 +129,8 @@ process directly (ADR-0002 item 3b): the interface is gone, and core can be away
    hangs.
 3. The first request to each new audio process is `transport.stopAll` with the count so far, also if it is 0, and audio
    lets core in only after it. So a Stop also counts for an audio process that was not there when the user pressed.
+   Core and the windows hear of such a Stop only from that process. Until then a window that has come back shows the old
+   place, and the first Play there is refused ([core.md](core.md#while-audio-is-away)).
 
 The guardian goes on without waiting for the answer. `stop` in `report.show` has the stage, and with it the window
 changes and the number does not:
