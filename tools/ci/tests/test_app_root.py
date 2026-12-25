@@ -65,6 +65,7 @@ class AppRootTests(CheckTest):
         children = json.loads((folder / 'plan.json').read_text(encoding='utf-8'))['children']
         self.assertEqual([child['role'] for child in children], ['core', 'audio', 'shell'])
         self.assertEqual([child['connects'] for child in children], [True, True, False])
+        self.assertEqual([child.get('restart') for child in children], [None, 'onFailure', None])
         copied = [(base / 'root' / child['exe']).read_text(encoding='utf-8') for child in children]
         self.assertEqual(copied, [f'build/{program}' for program in PROGRAMS[1:]])
 

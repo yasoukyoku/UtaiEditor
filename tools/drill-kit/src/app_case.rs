@@ -45,12 +45,26 @@ pub struct Running<'a> {
 pub trait Case {
     /// Names the case in its result and in its errors.
     const NAME: &'static str;
+    /// Whether audio starts again as the plan of the product says. How often it starts is then for the case to judge.
+    const AUDIO_COMES_BACK: bool = false;
     /// For the whole application, from its start to the request that ends it.
     fn limit(&self) -> Duration;
+    /// The length of the project, whose source is noise of the same length.
+    fn frames(&self) -> u64 {
+        smoke::DEFAULT_FRAMES
+    }
+    /// The arguments of audio. `media` is the folder of the run.
+    fn audio(&self, _media: &Path) -> Vec<String> {
+        vec!["--output".into(), "null".into()]
+    }
     /// Runs while the application does. An error is a finding, so a case that could not be judged says so in `judge`.
     fn steps(&mut self, running: &mut Running) -> Result<()>;
     /// Judges what `steps` saw, with every log line of the run, after the application has ended.
     fn judge(&self, lines: &[Line]) -> Vec<Check>;
+    /// Whether the case itself made a process write this line, so that the rule on unexpected events must not see it.
+    fn caused(&self, _line: &Line) -> bool {
+        false
+    }
     /// Adds what the case saw to its result.
     fn record(&self, result: &mut Value);
 }
@@ -104,10 +118,15 @@ fn inner<C: Case>(
     let media = folder.media.clone();
     *media_out = Some(media.clone());
     let run = folder.run.as_str().to_string();
+    let mut programs = programs(&root, layout, case.audio(&media));
+    if C::AUDIO_COMES_BACK {
+        let audio = programs.iter_mut().find(|program| program.role == "audio");
+        audio.expect("audio is in the plan").restart = Some(planned_restart(&root, &overall)?);
+    }
     let prepared = PreparedRun::new(
         folder,
         &root.join("UtaiEditor.exe"),
-        programs(&root, layout),
+        programs,
         true,
         overall.clone(),
     )?;
@@ -127,8 +146,8 @@ fn inner<C: Case>(
         )?);
         // The page may change the document. The next start removes the journal only if a test project is in it.
         let source = media.join("source.wav");
-        wav::fixture(&source, smoke::DEFAULT_FRAMES as usize, &overall)?;
-        smoke::new_project(core, &source, smoke::DEFAULT_FRAMES, &overall)?;
+        wav::fixture(&source, case.frames() as usize, &overall)?;
+        smoke::new_project(core, &source, case.frames(), &overall)?;
         let shell = application::identity(&app, "shell", &overall)?;
         let main = page
             .attach(&media, shell.pid, desktop, &overall)?
@@ -176,10 +195,14 @@ fn inner<C: Case>(
     );
     let mut checks = Vec::new();
     let mut versions = Vec::new();
-    if let Some(lines) = retain(app.all_logs(&cleanup), "FINAL_LOGS", &mut findings) {
+    if let Some(mut lines) = retain(app.all_logs(&cleanup), "FINAL_LOGS", &mut findings) {
         checks.extend(case.judge(&lines));
+        lines.retain(|line| !case.caused(line));
         checks.push(app_judge::ordinary_audio(&lines));
-        checks.push(app_judge::startup(&lines, &["core", "audio", "shell"]));
+        // The rule wants one start of each.
+        let mut once = vec!["core", "audio", "shell"];
+        once.retain(|instance| !(C::AUDIO_COMES_BACK && *instance == "audio"));
+        checks.push(app_judge::startup(&lines, &once));
         let (pinned, found) =
             app_judge::engine_checks(&lines, root_text, env!("CARGO_PKG_VERSION"), pins);
         checks.extend(pinned);
@@ -242,13 +265,28 @@ fn inner<C: Case>(
     })
 }
 
-fn programs(root: &Path, layout: &Layout) -> Vec<Program> {
+/// How audio starts again, as the plan of the app root says.
+fn planned_restart(root: &Path, wait: &Deadline) -> Result<String> {
+    let folder = root.join("app").join(env!("CARGO_PKG_VERSION"));
+    let text = fs::read(folder.join("plan.json"));
+    let text = text.map_err(|error| wait.os("ReadFile plan.json", error))?;
+    let plan = serde_json::from_slice::<Value>(&text);
+    let plan = plan.map_err(|_| wait.fail("plan.json is no JSON"))?;
+    let mut entries = plan["children"].as_array().into_iter().flatten();
+    let entry = entries.find(|entry| entry["role"] == "audio");
+    let restart = entry.and_then(|entry| entry["restart"].as_str());
+    restart
+        .map(str::to_owned)
+        .ok_or_else(|| wait.fail("plan.json does not say how audio starts again"))
+}
+
+fn programs(root: &Path, layout: &Layout, audio_arguments: Vec<String>) -> Vec<Program> {
     let folder = root.join("app").join(env!("CARGO_PKG_VERSION"));
     let mut core = Program::new(folder.join("utai-core.exe"), "core", "core");
     core.ready_event = Some("core.started".into());
     let mut audio = Program::new(folder.join("audio.exe"), "audio", "audio");
     audio.ready_event = Some("audio.started".into());
-    audio.args = vec!["--output".into(), "null".into()];
+    audio.args = audio_arguments;
     let mut shell = Program::new(layout.exe_path(root), "shell", "shell");
     shell.args = layout.args.clone();
     shell.stdout = layout.stdout;

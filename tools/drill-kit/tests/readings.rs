@@ -145,6 +145,27 @@ fn task_reading_preserves_progress_and_unknown_total() {
     }
 }
 #[test]
+fn audio_reading_has_a_time_on_the_scale_of_the_logs_for_each_state() {
+    assert_eq!(readings::heard("").unwrap(), []);
+    let first = "2026-01-02T03:04:05.006Z running";
+    let heard = readings::heard(&format!("{first}, 2026-01-02T03:04:06.007Z restarting")).unwrap();
+    // The same time in a log, on a machine that is nine hours ahead.
+    let log = utai_harness::verdict::timestamp_ms("2026-01-02T12:04:05.006+09:00");
+    assert_eq!(Some(heard[0].ms), log);
+    assert_eq!(heard[1].ms - heard[0].ms, 1001);
+    let states: Vec<_> = heard.iter().map(|heard| heard.state.as_str()).collect();
+    assert_eq!(states, ["running", "restarting"]);
+    for text in [
+        "running",
+        "2026-01-02T03:04:05.006Z",
+        "2026-01-02T03:04:05.006Z paused",
+        "2026-01-02T03:04:05.006 running",
+        "2026-01-02T03:04:05Z running",
+    ] {
+        assert!(readings::heard(text).is_err(), "{text}");
+    }
+}
+#[test]
 fn failure_reading_requires_a_code_and_text() {
     assert_eq!(readings::failure("none").unwrap(), None);
     let failure = readings::failure("EXPORT_FAILED: export failed")

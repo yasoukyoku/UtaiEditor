@@ -115,8 +115,8 @@ pub const WINDOW: Duration = Duration::from_secs(RESTART_WINDOW_SEC);
 
 /// Whether an instance that ended is started again. `earlier`: when it was decided before to start it again. `never_ready`:
 /// how many starts in a row, this one included, failed or ended before it was ready. `now`: when it ended.
-/// The first answer that fits counts: the policy, a clean exit, a refusal, an unknown end, the budget, the starts that were
-/// never ready.
+/// The first answer that fits counts: the policy, a clean exit, a refusal, an unknown end, the starts that were never ready,
+/// the budget.
 pub fn decide(
     restart: Restart,
     end: &End,
@@ -133,6 +133,11 @@ pub fn decide(
         End::Unknown => return Decision::Stay(Why::Unknown),
         End::Exited { .. } | End::StartFailed => {}
     }
+    // Starts that are slow to fail never use up the budget, and would go on without end. Quick ones use it up with the same
+    // start, and the user has to read that it never ran, not that it kept ending.
+    if never_ready >= NEVER_READY_STARTS {
+        return Decision::Stay(Why::NeverReady);
+    }
     // As in the budget of the Tauri shell: a restart counts while less than the window has passed since.
     let within = earlier
         .iter()
@@ -141,10 +146,6 @@ pub fn decide(
     let budget = RESTART_MAX as usize;
     if within >= budget {
         return Decision::Stay(Why::Spent);
-    }
-    // Starts that are slow to fail never use up the budget, and would go on without end.
-    if never_ready >= NEVER_READY_STARTS {
-        return Decision::Stay(Why::NeverReady);
     }
     Decision::Again {
         attempt: within as u32 + 1,
@@ -460,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn four_starts_in_a_row_that_were_never_ready_are_the_last_reason_to_stay_off() {
+    fn four_starts_in_a_row_that_were_never_ready_are_the_reason_also_when_the_budget_is_spent() {
         let (never, on) = (Restart::Never, Restart::OnFailure);
         let clean = End::Exited {
             code: 0,
@@ -472,7 +473,8 @@ mod tests {
             (never, FAILED, one, 4, Decision::Stay(Why::Policy)),
             (on, clean, one, 4, Decision::Stay(Why::Clean)),
             (on, End::Unknown, one, 4, Decision::Stay(Why::Unknown)),
-            (on, FAILED, three, 4, Decision::Stay(Why::Spent)),
+            (on, FAILED, three, 4, Decision::Stay(Why::NeverReady)),
+            (on, FAILED, three, 3, Decision::Stay(Why::Spent)),
             (on, FAILED, one, 4, Decision::Stay(Why::NeverReady)),
             // A start that failed was not ready either.
             (
@@ -628,17 +630,16 @@ mod tests {
 
     #[test]
     fn starts_that_are_never_ready_end_after_the_fourth_however_long_they_take() {
-        let off = |starts, seconds, why| Some((starts, at(seconds), why));
-        // Too slow to use up the budget: four starts, and waits of 0 s, 1 s and at most 5 s between them.
-        for (seconds, over) in [(98, 398), (101, 410), (280, 1122)] {
+        // Four starts, and waits of 0 s, 1 s and at most 5 s between them.
+        let quick = [(0, 6), (1, 10), (90, 366)];
+        let too_slow_to_use_up_the_budget = [(98, 398), (101, 410), (280, 1122)];
+        for (seconds, over) in quick.into_iter().chain(too_slow_to_use_up_the_budget) {
             let became = starts_of(seconds, |_| false);
-            assert_eq!(became, off(4, over, Why::NeverReady), "{seconds} s");
+            let off = Some((4, at(over), Why::NeverReady));
+            assert_eq!(became, off, "{seconds} s");
         }
-        // Quick ones use up the budget with the same start, and that is the reason.
-        for (seconds, over) in [(0, 6), (1, 10), (90, 366)] {
-            let became = starts_of(seconds, |_| false);
-            assert_eq!(became, off(4, over, Why::Spent), "{seconds} s");
-        }
+        // One that was ready before each end has used up its budget.
+        assert_eq!(starts_of(0, |_| true), Some((4, at(6), Why::Spent)));
     }
 
     #[test]
@@ -672,7 +673,7 @@ mod tests {
         for now in [0, 0, 1, 6] {
             let place = instances.due(at(now)).expect("nothing is due");
             begin(&mut instances, place, at(now + 30));
-            decisions.push(instances.ended(place, Restart::OnFailure, &FAILED, false, at(now)));
+            decisions.push(instances.ended(place, Restart::OnFailure, &FAILED, true, at(now)));
             if let Some(Decision::Again { wait, .. }) = decisions.last() {
                 let due = at(now) + *wait;
                 if !wait.is_zero() {

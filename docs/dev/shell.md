@@ -289,8 +289,11 @@ python tools/dev/app_root.py --out ROOT --programs TARGET/release --runtime RUNT
 `WORK/slice-page` in place of `WORK/dist` gives the slice test page (`ui/test-pages/slice`), which plays, pauses, stops,
 exports, opens windows and sets the language of the interface (docs/dev/core.md, "Settings"). It also shows whether there
 is a document, and has the buttons with which the user goes on without one (docs/dev/core.md, "The document at work").
-Its reading `core` is what `shell.coreLink` says: the state, and the code and the detail of the error. After each new
-link it asks for the tasks, so that an export that ended while core was away is shown with its end. Only
+Its reading `core` is what `shell.coreLink` says: the state, and the code and the detail of the error. `engine` is the
+same for `engine.status`. `engine-heard` keeps every state of audio that the page has heard with its time, because
+`restarting` can be over before anybody has read it, and `engine-drawn` has each state with the time of the first frame
+that showed it. After each new
+link the page asks for the tasks, so that an export that ended while core was away is shown with its end. Only
 the choice of the language and what the page says about the settings and the document are translated; the rest of the
 page is English. `WORK/log-page` gives the log test page
 (`ui/test-pages/log`), which lists the log files and shows one chain of them, follows it or goes back to its start

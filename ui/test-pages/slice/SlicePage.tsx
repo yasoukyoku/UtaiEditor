@@ -7,16 +7,20 @@ import { useEffect, useRef, useState } from "react";
 import type { ShellWindow } from "../../src/bridge/connectShell";
 import { ShellError } from "../../src/bridge/rpcClient.ts";
 import type { ErrorObject, TransportOp } from "../../src/generated/protocol/types.ts";
-import { describeLink, followCore, UNKNOWN } from "./core.ts";
+import { describeState, followCore, UNKNOWN } from "./core.ts";
+import type { Heard } from "./core.ts";
 import { DocumentPanel } from "./DocumentPanel";
 import { LanguageSetting } from "./LanguageSetting";
 import { Reading } from "./Reading";
 
 const coded = ({ code, englishDetail }: ErrorObject) => `${code}: ${englishDetail}`;
 const describe = (error: unknown) => (error instanceof ShellError ? coded(error.error) : String(error));
+const states = (heard: readonly Heard[]) => heard.map(({ status, at }) => `${at} ${status.state}`).join(", ");
 
 export function SlicePage({ shell }: { shell: ShellWindow | null }) {
-  const [{ link, transport, stops, task }, setCore] = useState(UNKNOWN);
+  const [{ link, engine, heard, transport, stops, task }, setCore] = useState(UNKNOWN);
+  /** What was drawn of `heard`, with the time of its first frame. */
+  const [drawn, setDrawn] = useState<readonly Heard[]>([]);
   const [sync, setSync] = useState("not measured");
   const [failure, setFailure] = useState("none");
   const [exportPath, setExportPath] = useState("");
@@ -34,6 +38,14 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
     );
     return () => followed.stop();
   }, [bridge]);
+
+  useEffect(() => {
+    if (engine === null) return;
+    const { status } = engine;
+    // The page has the state by now, and the next frame shows it.
+    const frame = requestAnimationFrame(() => setDrawn((before) => [...before, { status, at: new Date().toISOString() }]));
+    return () => cancelAnimationFrame(frame);
+  }, [engine]);
 
   if (shell === null || bridge === undefined) return <main className="slice">This page runs in the shell only.</main>;
 
@@ -90,7 +102,16 @@ export function SlicePage({ shell }: { shell: ShellWindow | null }) {
         {sync}
       </Reading>
       <Reading id="core" label="Link to core">
-        {describeLink(link)}
+        {describeState(link)}
+      </Reading>
+      <Reading id="engine" label="Audio">
+        {describeState(engine?.status)}
+      </Reading>
+      <Reading id="engine-heard" label="Heard of audio">
+        {states(heard)}
+      </Reading>
+      <Reading id="engine-drawn" label="Drawn of audio">
+        {states(drawn)}
       </Reading>
       <Reading id="transport" label="Transport">
         {transport === null ? "unknown" : `${transport.state} at frame ${transport.frame}`}

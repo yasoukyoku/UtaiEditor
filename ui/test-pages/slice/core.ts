@@ -3,12 +3,21 @@
 // (docs/dev/shell.md, "Core"). SlicePage.tsx only draws this state.
 import type { ShellBridge } from "../../src/generated/protocol/bridge.ts";
 import { IPC_PEER_GONE } from "../../src/generated/protocol/constants.ts";
-import type { CoreLink, ErrorObject, Task, TransportChanged } from "../../src/generated/protocol/types.ts";
+import type { CoreLink, EngineStatus, ErrorObject, Task, TransportChanged } from "../../src/generated/protocol/types.ts";
 
+/** What core says of audio, and when this window heard it. */
+export interface Heard {
+  readonly status: EngineStatus;
+  readonly at: string;
+}
 export interface CoreState {
   /** Null until the shell has said it, which it does at the start of each page. */
   readonly link: CoreLink | null;
   /** Null while nobody can say it: until core has told it, and while core is away. */
+  readonly engine: Heard | null;
+  /** All that this window has heard of audio, because `restarting` can be over before anybody has read it. */
+  readonly heard: readonly Heard[];
+  /** Null as above. When audio ends, core says where it stands, and nothing more of it as long as it stands there. */
   readonly transport: TransportChanged | null;
   /**
    * How many Stops of the report window this window has heard of. A Play says it, so that audio refuses one that is older
@@ -18,7 +27,7 @@ export interface CoreState {
   /** The task that changed last. It is lost if core does not know it any more and it had not ended. */
   readonly task: Task | null;
 }
-export const UNKNOWN: CoreState = { link: null, transport: null, task: null };
+export const UNKNOWN: CoreState = { link: null, engine: null, heard: [], transport: null, task: null };
 
 /**
  * Keeps `show` told about core until `stop`, and `failed` about each task that failed while this window showed it as
@@ -60,13 +69,16 @@ export function followCore(
   };
   const stops = [
     bridge.onNotification("shell.coreLink", (link) => {
-      update(link.state === "up" ? { link } : { link, transport: null });
+      update(link.state === "up" ? { link } : { link, engine: null, transport: null });
       if (link.state === "up") readTasks(false);
     }),
     // Core sends it to every shell that connects. It knows the exports of the core before it once audio has told them.
-    bridge.onNotification("engine.status", ({ state: engine, error }) => {
-      const off = engine === "down" && error !== undefined && error.code !== IPC_PEER_GONE;
-      if (engine === "running" || off) readTasks(true);
+    bridge.onNotification("engine.status", (status) => {
+      const { state: audio, error } = status;
+      const engine = { status, at: new Date().toISOString() };
+      update({ engine, heard: [...state.heard, engine] });
+      const off = audio === "down" && error !== undefined && error.code !== IPC_PEER_GONE;
+      if (audio === "running" || off) readTasks(true);
     }),
     bridge.onNotification("transport.stateChanged", (transport) => update({ transport, stops: transport.stops })),
     bridge.onNotification("task.updated", ({ task }) => follow(task)),
@@ -79,8 +91,8 @@ export function followCore(
   };
 }
 
-/** The link in a few words. */
-export function describeLink(link: CoreLink | null): string {
-  if (link === null) return "unknown";
-  return link.error === undefined ? link.state : `${link.state}: ${link.error.code}: ${link.error.englishDetail}`;
+/** The link, or audio, in a few words. */
+export function describeState(told: CoreLink | EngineStatus | null | undefined): string {
+  if (told === null || told === undefined) return "unknown";
+  return told.error === undefined ? told.state : `${told.state}: ${told.error.code}: ${told.error.englishDetail}`;
 }

@@ -494,15 +494,15 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
     let logs = folder.0.join("logs");
     let log = logs.join(format!("guardian.{}.0.jsonl", &run.as_str()[..8]));
     let core_log = logs.join(format!("core.{}.0.jsonl", &run.as_str()[..8]));
-    let spent =
-        |line: &Value| line["evt"] == "proc.ended" && line["code"] == "PROC_RESTART_BUDGET_SPENT";
+    let stays_off =
+        |line: &Value| line["evt"] == "proc.ended" && line["code"] == "PROC_NEVER_READY";
     wait_until(
         || {
             assert!(
                 guardian.0.lock().unwrap().try_wait().unwrap().is_none(),
-                "guardian exited before audio was spent"
+                "guardian exited before audio stayed off"
             );
-            lines(&core_log).iter().any(spent)
+            lines(&core_log).iter().any(stays_off)
         },
         30,
     );
@@ -525,7 +525,7 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
     assert_eq!(events, expected);
     let last = heard.last().unwrap();
     assert_eq!(last["lvl"], "warn");
-    let parameters = json!({"component": "audio", "restarts": 3, "minutes": 5});
+    let parameters = json!({"component": "audio", "starts": 4});
     assert_eq!(last["f"]["error"]["params"], parameters);
     assert!(
         heard[..heard.len() - 1]
@@ -537,7 +537,7 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
         .unwrap_or_else(|error| panic!("core connect failed: {error:?}"));
     let status = client.notice::<EngineStatusMethod>(5);
     assert_eq!(status.state, EngineState::Down);
-    assert_eq!(status.error.unwrap().code, "PROC_RESTART_BUDGET_SPENT");
+    assert_eq!(status.error.unwrap().code, "PROC_NEVER_READY");
     let play = TransportCommand {
         seq: 0,
         op: TransportOp::Play,
@@ -546,7 +546,7 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
         stops: None,
     };
     let refused = client.call::<TransportCommandMethod>(&play).unwrap_err();
-    assert_eq!(refused.data.code, "PROC_RESTART_BUDGET_SPENT");
+    assert_eq!(refused.data.code, "PROC_NEVER_READY");
     assert_eq!(refused.data.params["component"], "audio");
     let export = ExportStart {
         output_path: folder.0.join("output.wav").to_string_lossy().into_owned(),
@@ -557,7 +557,7 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
         include_metronome: false,
     };
     let refused = client.call::<ExportStartMethod>(&export).unwrap_err();
-    assert_eq!(refused.data.code, "PROC_RESTART_BUDGET_SPENT");
+    assert_eq!(refused.data.code, "PROC_NEVER_READY");
     let started: Vec<_> = lines(&log)
         .into_iter()
         .filter(|line| line["evt"] == "proc.started")

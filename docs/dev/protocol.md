@@ -903,18 +903,18 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   for up to 5 s, reconnects, and sets the position of a new audio process, but not its loop
   (docs/dev/core.md, "While audio is away"). An export whose
   end audio did not tell ends as failed or lost once the guardian says that the process ended
-  (docs/dev/core.md, "Exports"). The guardian starts
-  audio again only if its plan entry says `restart: onFailure`, which the plans
-  of the application do not.
-  After a `proc.ended` of audio with an `error`, which under the plans of the
-  application comes with every end of audio but a clean exit, and after a clean exit, core
+  (docs/dev/core.md, "Exports"). Audio has `restart: onFailure` in the plans of the
+  application, so the guardian starts it again until its restarts are used up
+  (docs/dev/guardian.md, "Starting again").
+  After a `proc.ended` of audio with an `error`, which says that it stays off, and after a
+  clean exit, core
   lets go of a link to audio that it still has and looks for none any more, reports the engine
   down and answers a Play and `export.start` with the error of that status.
 - Heartbeats: core and audio send them to the guardian, which reports a silent
   process in its log and dumps it. It ends one only if its plan entry says
-  `restart: onFailure` or it is stuck in its own crash (docs/dev/guardian.md,
-  "A child that hangs"). Both shells send them too, but the plans of the
-  application say that the shell does not connect, so nobody watches it.
+  `restart: onFailure`, as that of audio does, or it is stuck in its own crash
+  (docs/dev/guardian.md, "A child that hangs"). Both shells send them too, but the plans of
+  the application say that the shell does not connect, so nobody watches it.
   Core checks no heartbeat deadline of its sessions. The guardian
   sends core, audio and its report process `session.shutdown`, always with the reason
   `userQuit`, when the end of the program begins (docs/dev/guardian.md, "The end of the program"),
@@ -928,7 +928,7 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   stays off (docs/dev/guardian.md, "What core hears"). Neither shell passes that on
   in `shell.coreLink`.
 - Elsewhere: the guardian starts a process again only under `restart:
-  onFailure`, which no plan of the application sets, the shell included, or a shell
+  onFailure`, which the plans of the application set for audio alone, or a shell
   when the user asks for it in the report window, answers
   `worker.spawn` and `worker.kill` with -32601, has no ShuttingDown state and
   does not infer the Python-error end class. The audio process (`crates/utai-audio-engine`, docs/dev/audio.md)

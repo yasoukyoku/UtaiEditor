@@ -717,6 +717,63 @@ hidden desktop and real shell windows and does not run in CI. It may run on a
 development machine: a renderer of either engine that was crashed in this way
 left no report and no event of Windows.
 
+## Audio that ends
+
+```sh
+slice-e2e engine --case audio-playing --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case audio-exporting --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case audio-off --app-root ROOT [--shell tauri|electron]
+slice-e2e engine --case audio-loads --app-root ROOT [--shell tauri|electron]
+```
+
+ROOT is that of [an ordinary run](#application-runs), with the slice page. In the other cases audio never starts again;
+here it has the `restart` of the plan in ROOT. The windows are on the hidden desktop and audio has null output, so
+nobody sees or hears anything. The kit ends audio through `diag.kill` with the code 1, as "End task" of the Task Manager
+does, and uses only what a user has: the buttons and the readings of the page. What it asks core itself is the list of
+the tasks, and a new track to see whether the document can still be changed.
+
+`audio-playing` and `audio-exporting` have a project of three minutes and end audio once, after a second of sound or
+when the export has begun. In all four cases:
+
+| Code | What it says |
+| --- | --- |
+| `AUDIO_STARTS` | core and the shell started once, and audio as often as the case expects |
+| `AUDIO_ONE_AT_A_TIME` | the guardian logged the end of each audio process before the start of the next one, so no two can sound at the same time |
+| `AUDIO_SAME_PAGE` | the page is the one from before the first end: it still shows the clock mapping that it measured at its start, and the shell logged neither `page.replaced` nor `shell.rendererGone` |
+
+`audio-playing` and `audio-exporting` go on when the page says that audio is back, the first one after two seconds in
+which it only watches:
+
+| Code | What it says |
+| --- | --- |
+| `AUDIO_TOLD` | the page heard `restarting` and then `running`, and nothing else after the end. `heardMs` and `drawnMs` in `result.json` are the milliseconds from `proc.ended` in the log of the guardian until the page heard and drew each state; they are recorded and not judged. The page hears of the end from core, which can be some milliseconds faster than the guardian |
+| `AUDIO_PLACE` | playing: the transport is `paused` at a frame above 0, and at most one block (512 frames) above the last one that the ended process had recorded (`--tap`), so nothing is skipped. The header of that file is not finished, so its length counts |
+| `AUDIO_QUIET` | playing: the next process recorded nothing, and the transport stayed where it was, until the kit pressed Play |
+| `AUDIO_PLAYS_ON` | playing: after that Play the recording is the project from that frame on, at least a second of it, until Stop |
+| `AUDIO_EXPORT_TOLD` | exporting: the task of the export has failed with `EXPORT_INTERRUPTED`, and its diagnosis names the process that ended |
+| `AUDIO_EXPORT_SHOWN` | exporting: the page shows that error as its last failure |
+| `AUDIO_EXPORT_LEFT` | exporting: neither a file of the export nor a partial one was left |
+| `AUDIO_EXPORTS_AGAIN` | exporting: the next export, to the same path, is the whole project |
+
+`audio-off` ends each audio process as soon as the page says that it is back, until the guardian starts it no more.
+`audio-loads` replaces the project by one whose sound the kit holds open without sharing it. Audio waits a second for
+such a file ([audio.md](audio.md)), and the kit ends it in that time, twice in a row, so core keeps the project back
+([core.md](core.md#while-audio-is-away)). If audio answered to such a load before its end, the case could not judge.
+
+| Code | What it says |
+| --- | --- |
+| `AUDIO_REASON` | the page shows `down` with `PROC_RESTART_BUDGET_SPENT`, or `running` with `AUDIO_LOAD_ENDED` |
+| `AUDIO_REFUSED` | a Play fails with the same error |
+| `AUDIO_EDITS` | core records a change of the document |
+| `AUDIO_KEPT_BACK` | loads: no process of audio loaded that project |
+
+`AUDIO_STARTS` expects four starts in `audio-off`, also 8 s after the page has said that audio stays off, and three in
+`audio-loads`.
+
+Every case also has the checks of the engine's versions, the unexpected events and the containment by the job. The lines
+of the guardian that say that audio ended are left out before the unexpected events are judged, because the kit ended
+it. Each run has a guardian of its own, so one can follow the other at once and still has all restarts. The cases need a machine that permits the hidden desktop and real shell windows and do not run in CI.
+
 ## Tone in a muted window
 
 ```sh
@@ -1102,8 +1159,9 @@ leaves each crash to Windows (ADR-0027).
 | `guardianAccessViolation`, `guardianFastFail`, `guardianEnded` | the guardian crashes (`diag.inject`) after it has written a dump, or is ended through its handle while it writes dumps; its job ends a second child that does not notice this by itself; another start in the same root puts the crash folder in order, says so in its log and works |
 | `longRoot` | in a root that is too long for the socket the app still runs, and the record of a crash says `noChannel` |
 | `product` | core and the audio engine with null output start, are ready and are ended by the guardian with the default code of `diag.kill` (`errorExit`); each logs how it is prepared for a crash |
-| `audioEnded`, `coreEnded` | as in `product`, once core has its link to audio, the guardian ends one of the two with code 1, as "End task" does (`errorExit`). It is not started again (`restart: never`, the plan of the product). The other one lives on until it is ended: core hears of the end of audio and that it stays off (`PROC_STAYS_OFF`), and audio notices that its link to core has ended |
-| `audioRestarted` | the same for audio under `restart: onFailure`, after core has made a project: core hears the end, the restart and the next start, and the next process of audio loads the project from core. Then the kit ends the guardian through its handle, because audio would be started again after each end |
+| `coreEnded` | as in `product`, once core has its link to audio, the guardian ends core with code 1, as "End task" does (`errorExit`). It is not started again (`restart: never`, the plan of the product). Audio lives on until it is ended, and notices that its link to core has ended |
+| `audioEnded` | the same for audio under `restart: onFailure`, the plan of the product, and the guardian ends each process of it as soon as it is ready. It starts it again three times and not a fourth time. Core lives on until it is ended, and hears each end, each restart and that audio stays off (`PROC_RESTART_BUDGET_SPENT`) |
+| `audioRestarted` | the same for one process of audio, after core has made a project: core hears the end, the restart and the next start, and the next process of audio loads the project from core. Then the kit ends the guardian through its handle, because audio would be started again after each end |
 | `hang` | a test-child connects and stops its heartbeats under `restart: onFailure` with the shortest limit, 3 seconds. The guardian writes a dump of it from outside (`hangWatchdog`), ends it with 0x20550010 (`hang`) when the dump is over, and starts it again; the next process ends in order, since the kit adds `done` to the commands after the first end |
 
 Each start of a guardian is judged by these checks:
@@ -1164,8 +1222,9 @@ themselves, and in the cells with core and the audio engine, which do not, a thi
 child makes the guardian crash after 45 seconds. In `hang` every process of
 test-child ends after 45 seconds, and the guardian starts it again at most three
 times. On one development machine nothing was left 46 seconds later in the cells
-that were tried, `product` and two about the guardian among them. A round of all
-28 cells took 13 seconds there with debug builds, 4 of them in `hang`.
+that were tried, `product` and two about the guardian among them. With debug builds
+`audioEnded` took 7 seconds there, because the guardian waits 1 and 5 seconds
+before two of its restarts, `hang` took 4 and the other 26 cells together about 8.
 
 The kit does not ask a guardian to crash unless its log says that it forbids
 error reports; only the third child of the cells with core and the audio engine does not look. test-child refuses

@@ -119,9 +119,9 @@ fn core_hears_what_becomes_of_the_others_and_their_state_when_it_is_ready_again(
         on_failure(entry("fails", &["exitCode", "1"], true)),
     ];
     let app = App::start(&test, children, false);
-    // `fails` starts after core is ready, and is started again until its restarts are used up.
-    let spent = |lines: &[Value]| !about(lines, "proc.notRestarted", "fails").is_empty();
-    app.until_within(&test, Duration::from_secs(60), spent);
+    // `fails` starts after core is ready, and is started again until it stays off.
+    let stays_off = |lines: &[Value]| !about(lines, "proc.notRestarted", "fails").is_empty();
+    app.until_within(&test, Duration::from_secs(60), stays_off);
     let last_end = |output: &str| {
         heard(output)
             .iter()
@@ -177,9 +177,8 @@ fn core_hears_what_becomes_of_the_others_and_their_state_when_it_is_ready_again(
     }
     // The last end says why it stays off.
     let error = &ends[3]["error"];
-    assert_eq!(error["code"], "PROC_RESTART_BUDGET_SPENT");
-    let parameters = json!({"component": "test", "restarts": 3, "minutes": 5});
-    assert_eq!(error["params"], parameters);
+    assert_eq!(error["code"], "PROC_NEVER_READY");
+    assert_eq!(error["params"], json!({"component": "test", "starts": 4}));
     assert_eq!(*error, lines_of("proc.notRestarted")[0]["error"]);
 
     // A new core hears the state of the others when it is ready: the one that runs, and the last end of the one that stays

@@ -5,7 +5,7 @@
 use super::{
     cells::{
         AUDIO, Act, CHILD, CORE, CRASHES, Cell, DEAF, END_TASK, GUARDIAN, HANG_ENDS_WITHIN,
-        HEARTBEAT_LIMIT_MS, LEFT, TIMER,
+        HEARTBEAT_LIMIT_MS, LEFT, STARTS, TIMER,
     },
     judge::{
         ENDS_WITHIN, Evidence, Exit, Left, NewWindow, NotRun, Process, Record, Seen, TOLD, Told,
@@ -144,6 +144,16 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         let timer = connected(&copy("test-child.exe")?, TIMER, "--ask-inject-after-ms");
         Ok(vec![timer, core, audio])
     };
+    // The same, and audio is started again as the plan of the product says.
+    let comes_back = || -> Result<Vec<Program>> {
+        let mut programs = product()?;
+        for program in &mut programs {
+            if program.instance == AUDIO {
+                program.restart = Some(ON_FAILURE.into());
+            }
+        }
+        Ok(programs)
+    };
     let guardian = place.programs.join("UtaiEditor.exe");
     match &cell.act {
         Act::Trigger(words) | Act::LongRoot(words) => {
@@ -180,29 +190,29 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             }));
         }
         Act::AudioEnded => {
-            let run = Run::new(folder, &guardian, product()?, Begin::Asked);
+            let run = Run::new(folder, &guardian, comes_back()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.captures();
                 start.linked()?;
                 start.end_children(&[AUDIO], Some(END_TASK))?;
-                // Core lives on, and hears of the end before it is ended itself.
-                start.until(CORE, "proc.ended of audio in core's log", |lines| {
-                    told(lines, "proc.ended", AUDIO) > 0
-                })?;
+                start.follow_instance(AUDIO, GIVE_UP)?;
+                for number in 2..=STARTS {
+                    start.end_restarted(AUDIO, number)?;
+                }
+                // Core lives on, and hears of the last end before it is ended itself.
+                start.until(
+                    CORE,
+                    "the last proc.ended of audio in core's log",
+                    |lines| told(lines, "proc.ended", AUDIO) >= STARTS,
+                )?;
                 start.end_children(&[CORE, TIMER], None)?;
                 start.finish()
             }));
         }
         Act::AudioRestarted => {
-            let mut programs = product()?;
-            for program in &mut programs {
-                if program.instance == AUDIO {
-                    program.restart = Some(ON_FAILURE.into());
-                }
-            }
             let source = folder.media.join("source.wav");
-            let run = Run::new(folder, &guardian, programs, Begin::Asked);
+            let run = Run::new(folder, &guardian, comes_back()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.captures();
@@ -504,6 +514,31 @@ impl Start {
             }
         }
         Ok(())
+    }
+
+    /// Ends the process of this child with this number, counted from 1, once it is ready, and waits for its end.
+    fn end_restarted(&self, instance: &str, number: usize) -> Result<()> {
+        let nth = |lines: &[Line], event: &str| {
+            let about = |line: &&Line| {
+                line.value["evt"] == event && line.value["f"]["instance"] == instance
+            };
+            let line = lines.iter().filter(about).nth(number - 1);
+            line.map(|line| line.value["f"].clone())
+        };
+        let what = format!("process {number} of {instance}");
+        self.until(GUARDIAN, &what, |lines| nth(lines, "proc.ready").is_some())?;
+        let started = nth(&self.app.logs(GUARDIAN, &self.wait)?, "proc.started");
+        let (pid, start) = started
+            .as_ref()
+            .and_then(|fields| {
+                Some((
+                    fields["pid"].as_u64()? as u32,
+                    fields["processStartTime"].as_str()?,
+                ))
+            })
+            .ok_or_else(|| self.wait.fail(format!("{what} has no pid in its line")))?;
+        end::by_guardian(&mut self.client()?, pid, start, Some(END_TASK), &self.wait)?;
+        self.until(GUARDIAN, &what, |lines| nth(lines, "proc.ended").is_some())
     }
 
     /// Waits until the children and then the guardian have ended, or gives up.

@@ -62,12 +62,14 @@ pub enum Act {
     EndGuardian,
     /// Core and the audio engine start, are ready and are ended by the guardian on request.
     Product,
-    /// The same, but the guardian ends audio first with the code of "End task". Core lives on and hears of the end.
+    /// The same with `restart: onFailure` for audio, as in the plan of the product. The guardian first ends each process of
+    /// audio with the code of "End task", until it starts none again. Core lives on and hears of all this.
     AudioEnded,
-    /// The same with `restart: onFailure` for audio, after core has made a project: core hears the end, the restart and
-    /// the start, and gives the next process of audio the project. Then the kit ends the guardian through its handle.
+    /// The same for one process of audio, after core has made a project: core hears the end, the restart and the start,
+    /// and gives the next process of audio the project. Then the kit ends the guardian through its handle.
     AudioRestarted,
-    /// The same as `AudioEnded`, but for core. Audio lives on and notices that its link has ended.
+    /// As in `Product`, but the guardian ends core first with the code of "End task", and starts it no more. Audio lives
+    /// on and notices that its link has ended.
     CoreEnded,
     /// test-child stops its heartbeats under `restart: onFailure` with the shortest limit. The guardian writes a dump of
     /// it, ends it and starts it again, and the next process ends in order.
@@ -212,6 +214,7 @@ pub const CELLS: &[Cell] = &[
 const STARTED: &str = "proc.started";
 const ENDED: &str = "proc.ended";
 const RESTARTING: &str = "proc.restarting";
+const NOT_RESTARTED: &str = "proc.notRestarted";
 /// One process that started and ended, and was not started again.
 const ONCE: [&str; 2] = [STARTED, ENDED];
 /// One process that ended, was started again, and of which the next process still runs.
@@ -224,7 +227,24 @@ const HUNG_ONCE: [&str; 7] = [
     RESTARTING,
     STARTED,
     ENDED,
-    "proc.notRestarted",
+    NOT_RESTARTED,
+];
+/// How many processes of an instance that goes on ending there are: the first one and three restarts, which are all that a
+/// window of time has (docs/dev/guardian.md).
+pub const STARTS: usize = 4;
+const UNTIL_THE_LAST: [&str; 3 * STARTS] = [
+    STARTED,
+    ENDED,
+    RESTARTING,
+    STARTED,
+    ENDED,
+    RESTARTING,
+    STARTED,
+    ENDED,
+    RESTARTING,
+    STARTED,
+    ENDED,
+    NOT_RESTARTED,
 ];
 
 impl Cell {
@@ -267,10 +287,16 @@ impl Cell {
                 ..start(vec![(AUDIO, self.end), (CORE, self.end), (TIMER, self.end)])
             }],
             Act::AudioEnded => vec![Expected {
-                captures: product,
+                captures: [product, vec![(AUDIO, true); STARTS - 1]].concat(),
                 news: Some(News {
-                    off: Some("PROC_STAYS_OFF"),
-                    ..news(AUDIO, &ONCE, Some(&ONCE), 0)
+                    off: Some("PROC_RESTART_BUDGET_SPENT"),
+                    // The last line of the guardian is no message: core hears it as the error of the last end.
+                    ..news(
+                        AUDIO,
+                        &UNTIL_THE_LAST,
+                        Some(&UNTIL_THE_LAST[..3 * STARTS - 1]),
+                        0,
+                    )
                 }),
                 ..start(vec![(AUDIO, self.end), (CORE, self.end), (TIMER, self.end)])
             }],

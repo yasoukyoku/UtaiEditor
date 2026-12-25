@@ -30,7 +30,7 @@ pub struct Entry {
     #[serde(default)]
     pub stdout: Stdout,
     /// Whether a process of it is started again after it failed (ADR-0029 item 1); a hang also ends it (ADR-0013 item 27).
-    /// Only a child that connects can have `onFailure`. The plans of the product keep `never`.
+    /// Only a child that connects can have `onFailure`. In the plans of the product audio has it.
     #[serde(default)]
     pub restart: Restart,
 }
@@ -262,10 +262,12 @@ mod tests {
             let last = plan.children.last().unwrap();
             assert_eq!(last.role.0, "shell", "{shell}");
             assert_eq!(last.stdout, stdout, "{shell}");
-            // Nothing of the product is started again yet.
-            for child in &plan.children {
-                assert_eq!(child.restart, Restart::Never, "{shell} {}", child.instance);
-            }
+            // The sound comes back by itself. Core and the shell stay off after an end.
+            let restarts = [Restart::Never, Restart::OnFailure, Restart::Never];
+            assert!(
+                plan.children.iter().map(|child| child.restart).eq(restarts),
+                "{shell}"
+            );
         }
     }
 }

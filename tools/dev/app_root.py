@@ -52,7 +52,8 @@ def electron_major():
 def launch_plan(folder, shell):
     def child(role, program, connects, **more):
         return {'role': role, 'instance': role, 'exe': f'{folder}/{program}', 'connects': connects, **more}
-    children = [child('core', CORE, True), child('audio', AUDIO, True)]
+    # The sound comes back by itself.
+    children = [child('core', CORE, True), child('audio', AUDIO, True, restart='onFailure')]
     # Of both shells the plan says that they do not connect, so the guardian does not watch them.
     if shell == 'tauri':
         children.append(child('shell', SHELL, False))

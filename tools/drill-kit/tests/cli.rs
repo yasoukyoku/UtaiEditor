@@ -192,6 +192,7 @@ fn the_options_of_the_clock_case_are_refused_where_they_mean_nothing() {
         "--case clock-stress --minutes 2",
         "--case clock-stress --channel",
         "--case silence --no-diag",
+        "--case audio-off --minutes 2",
     ] {
         let text = run(args);
         assert!(text.contains("arguments: engine --case"), "{args}: {text}");
@@ -203,6 +204,10 @@ fn the_options_of_the_clock_case_are_refused_where_they_mean_nothing() {
         "--no-diag --case clock --minutes 60",
         "--case clock --shell electron --minutes 2",
         "--case clock-stress --shell electron",
+        "--case audio-playing",
+        "--case audio-exporting --shell electron",
+        "--case audio-off",
+        "--case audio-loads --shell electron",
     ] {
         let text = run(args);
         assert!(!text.contains("arguments:"), "{args}: {text}");

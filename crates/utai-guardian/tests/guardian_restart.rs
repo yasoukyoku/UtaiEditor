@@ -29,14 +29,18 @@ fn on_failure(mut entry: Value) -> Value {
 }
 
 #[test]
-fn failures_and_failed_starts_are_started_again_until_the_budget_is_spent() {
+fn failures_and_failed_starts_are_started_again_three_times() {
     let test = Test::new(120);
     // Only a child that connects may be started again, also when it ends before it has connected.
+    let early = on_failure(entry("early", &["exitCode", "1"], true));
     let mut missing = on_failure(entry("missing", &[], true));
     missing["exe"] = "absent-program.exe".into();
+    // It is ready each time.
+    let fails = ["connect", "--exit-after-ms", "500", "--exit-code", "1"];
     let later = ["failFirst", "2", "1", "connect", "--done-after-ms", "500"];
     let children = vec![
-        on_failure(entry("fails", &["exitCode", "1"], true)),
+        on_failure(entry("fails", &fails, true)),
+        early,
         missing,
         entry("once", &["exitCode", "1"], false),
         on_failure(entry("later", &later, true)),
@@ -53,10 +57,17 @@ fn failures_and_failed_starts_are_started_again_until_the_budget_is_spent() {
     ];
     let counts = |instance| events.map(|event| count(event, instance));
     assert_eq!(counts("fails"), [4, 0, 3, 1]);
+    assert_eq!(counts("early"), [4, 0, 3, 1]);
     assert_eq!(counts("missing"), [0, 4, 3, 1]);
     assert_eq!(counts("once"), [1, 0, 0, 0]);
     assert_eq!(counts("later"), [3, 0, 2, 1]);
-    for instance in ["fails", "missing"] {
+    let never_ready = json!({"component": "test", "starts": 4});
+    let spent = json!({"component": "test", "restarts": 3, "minutes": 5});
+    for (instance, reason, code, params) in [
+        ("fails", "spent", "PROC_RESTART_BUDGET_SPENT", &spent),
+        ("early", "neverReady", "PROC_NEVER_READY", &never_ready),
+        ("missing", "neverReady", "PROC_NEVER_READY", &never_ready),
+    ] {
         let fields = ["role", "attempt", "budgetRemaining", "backoffMs"];
         let restarts = about(&lines, "proc.restarting", instance);
         let restarts: Vec<_> = restarts
@@ -66,15 +77,14 @@ fn failures_and_failed_starts_are_started_again_until_the_budget_is_spent() {
         let expected = [[1, 2, 0], [2, 1, 1000], [3, 0, 5000]]
             .map(|[attempt, left, wait]| json!(["test", attempt, left, wait]));
         assert_eq!(restarts, expected, "{instance}");
-        let spent = lines
+        let off = lines
             .iter()
             .find(|line| line["evt"] == "proc.notRestarted" && line["f"]["instance"] == instance)
             .unwrap();
-        assert_eq!(spent["lvl"], "error");
-        assert_eq!(spent["code"], "PROC_RESTART_BUDGET_SPENT");
-        assert_eq!(spent["f"]["reason"], "spent");
-        let params = json!({"component": "test", "restarts": 3, "minutes": 5});
-        assert_eq!(spent["f"]["error"]["params"], params);
+        assert_eq!(off["lvl"], "error");
+        assert_eq!(off["code"], code);
+        assert_eq!(off["f"]["reason"], reason);
+        assert_eq!(off["f"]["error"]["params"], *params);
     }
     // Two failures, then a process that becomes ready: each start is a process of its own, with its own output.
     let started = about(&lines, "proc.started", "later");

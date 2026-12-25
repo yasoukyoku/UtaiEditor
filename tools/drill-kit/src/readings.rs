@@ -109,6 +109,31 @@ pub fn transport(text: &str) -> Result<Transport, Error> {
         .map_err(|_| Error::data("transport reading", "nonnegative frame"))?;
     Ok(Transport::Known { state, frame })
 }
+/// A state of audio that the page has heard, or drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    /// On the scale of `verdict::timestamp_ms`, as the times of the logs.
+    pub ms: i64,
+    pub state: String,
+}
+/// The readings `engine-heard` and `engine-drawn`, the oldest first.
+pub fn heard(text: &str) -> Result<Vec<Heard>, Error> {
+    let one = |text: &str| {
+        let (at, state) = text.split_once(' ')?;
+        let known = matches!(state, "running" | "restarting" | "down");
+        // The page writes UTC as Z, and a log as an offset.
+        let at = format!("{}+00:00", at.strip_suffix('Z')?);
+        let ms = utai_harness::verdict::timestamp_ms(&at).filter(|_| known)?;
+        Some(Heard {
+            ms,
+            state: state.into(),
+        })
+    };
+    let all = text.split(", ").filter(|text| !text.is_empty());
+    all.map(one)
+        .collect::<Option<_>>()
+        .ok_or_else(|| Error::data("audio reading", "times and known states"))
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub state: String,

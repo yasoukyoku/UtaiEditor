@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ErrorObject, Task, TaskState } from "../../src/generated/protocol/types.ts";
-import { describeLink, followCore, UNKNOWN } from "../../test-pages/slice/core.ts";
+import { describeState, followCore, UNKNOWN } from "../../test-pages/slice/core.ts";
 import { coded, fakeBridge } from "./bridge.ts";
 
 const gone = coded("IPC_PEER_GONE", { component: "core" });
@@ -55,28 +55,64 @@ async function left(seen: Task) {
 
 test("the window says how the link is, and nothing of the sound while core is away", async () => {
   const window = start();
-  assert.equal(describeLink(window.state().link), "unknown");
+  assert.equal(describeState(window.state().link), "unknown");
   for (const [state, error, words] of [
     ["starting", undefined, "starting"],
     ["starting", gone, "starting: IPC_PEER_GONE: why"],
     ["up", undefined, "up"],
   ] as const) {
     window.link(state, error);
-    assert.equal(describeLink(window.state().link), words);
+    assert.equal(describeState(window.state().link), words);
   }
   await window.list();
   assert.equal(window.state().stops, undefined);
+  const audio = () => [describeState(window.state().engine?.status), window.state().transport];
+  assert.deepEqual(audio(), ["unknown", null]);
+  window.notify("engine.status", RUNNING);
   window.notify("transport.stateChanged", PLAYING);
-  assert.deepEqual(window.state().transport, PLAYING);
+  assert.deepEqual(audio(), ["running", PLAYING]);
   // The sound goes on without core or is held, and nobody can say which.
   window.link("away", gone);
-  assert.deepEqual([describeLink(window.state().link), window.state().transport], ["away: IPC_PEER_GONE: why", null]);
+  assert.deepEqual([describeState(window.state().link), ...audio()], ["away: IPC_PEER_GONE: why", "unknown", null]);
   window.link("up");
-  assert.equal(window.state().transport, null);
+  assert.deepEqual(audio(), ["unknown", null]);
   // A Play of now is as old as the last thing that this window heard.
   assert.equal(window.state().stops, 2);
   window.notify("transport.stateChanged", PLAYING);
   assert.deepEqual(window.state().transport, PLAYING);
+});
+
+test("the window says how audio is and where the transport stands, and keeps all that it heard of audio", async () => {
+  const window = start();
+  window.link("up");
+  await window.list();
+  window.notify("engine.status", RUNNING);
+  window.notify("transport.stateChanged", PLAYING);
+  // Audio that has ended plays nothing. Core says where it stopped, and only once: also not again when audio stays off or
+  // has come back and stands there.
+  window.notify("engine.status", { state: "restarting", error: coded("AUDIO_RESTARTING") });
+  const paused = { ...PLAYING, state: "paused" };
+  window.notify("transport.stateChanged", paused);
+  for (const [status, words] of [
+    [RUNNING, "running"],
+    [{ state: "restarting", error: coded("AUDIO_RESTARTING") }, "restarting: AUDIO_RESTARTING: why"],
+    [{ state: "down", error: coded("PROC_STAYS_OFF") }, "down: PROC_STAYS_OFF: why"],
+  ] as const) {
+    window.notify("engine.status", status);
+    assert.deepEqual([describeState(window.state().engine?.status), window.state().transport], [words, paused]);
+  }
+  const { heard, engine } = window.state();
+  assert.deepEqual(
+    heard.map(({ status }) => status.state),
+    ["running", "restarting", "running", "restarting", "down"],
+  );
+  assert.equal(heard.at(-1), engine);
+  const times = heard.map(({ at }) => Date.parse(at));
+  assert.deepEqual(times, times.toSorted());
+  assert.ok(Math.abs((times[0] ?? 0) - Date.now()) < 60_000);
+  // Nobody can say it without core, and what was heard stays.
+  window.link("away", gone);
+  assert.deepEqual([window.state().engine, window.state().heard], [null, heard]);
 });
 
 test("the window asks for the tasks at each new link and when core knows the exports of the core before it", async () => {

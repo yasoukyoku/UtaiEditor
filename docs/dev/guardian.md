@@ -71,8 +71,8 @@ looks about half a second apart, and a healthy child beats once a second.
 `restart` is `never` (the default) or `onFailure`; see "Starting again" below.
 `onFailure` needs `connects: true`: a child without a link cannot say goodbye,
 so each of its ends would count as a failure.
-The plans of the assembled application keep `never` (a test of `plan.rs` reads
-them).
+In the plans of the assembled application audio has `onFailure`, and core and the
+shell keep `never` (a test of `plan.rs` reads them).
 
 With `stdout` set to `jsonLines`, a child that has no access to files hands over
 its log: each line of its stdout that is whole, valid UTF-8 and a JSON object
@@ -397,10 +397,10 @@ a process of its own, with its own pid, start time and stdio file. Under `never`
   `clean` is info; the others are error, with a code and an `error`: `refused` has
   `PROC_STAYS_OFF` with the parameter `component` (the role); `unknown` has
   `PROC_NOT_ENDING` if the process was given up and otherwise `PROC_STAYS_OFF`, both
-  with `component`; `spent` has `PROC_RESTART_BUDGET_SPENT`
-  with `component`, `restarts` and `minutes`; `neverReady` has `PROC_NEVER_READY`
-  with `component` and `starts`. The first reason that fits counts, in this order,
-  so four quick failures are `spent`.
+  with `component`; `neverReady` has `PROC_NEVER_READY` with `component` and `starts`;
+  `spent` has `PROC_RESTART_BUDGET_SPENT` with `component`, `restarts` and `minutes`.
+  The first reason that fits counts, in this order, so four starts that were never ready
+  are `neverReady` also if they failed so quickly that they used up the restarts.
 - `proc.startAgain` (info): `role` and `instance` of the shell, of which the user has
   asked for one more start in the report window. That is due at once, under either
   value and after every end but one without a code, after which there could be two of
@@ -966,6 +966,3 @@ unterminated line is retained. The CR in a CRLF ending does not count against th
 8 KiB line limit. Successful zero-byte anonymous-pipe reads mean a zero-length
 write; drains continue until the OS reports broken pipe or handle EOF.
 Files use exclusive creation to avoid truncation.
-Starting again and the end of a child that
-hangs are there, but no plan of the assembled application asks for them (`restart: never`); only a child stuck in its own
-crash is ended there too.

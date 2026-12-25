@@ -434,10 +434,11 @@ fn what_becomes_of_the_instance_of_a_cell_is_judged_in_its_order() {
     assert_eq!((news.about, news.core.as_deref()), ("core", Some(&[][..])));
 }
 
-/// The evidence of the cells `audioEnded` and `coreEnded` when all is well: the guardian ended `about` with code 1 under
-/// the plan of the product and did not start it again, and then the other two as the kit asked. Core hears of the others,
-/// not of itself.
-fn ended_once(about: &str) -> Evidence {
+/// The evidence of the cells `audioEnded` and `coreEnded` when all is well: the guardian ended each process of `about` with
+/// code 1 until it started none again, and then the other two as the kit asked. That is after the first process of core and
+/// after three restarts of audio. Core hears of the others, not of itself.
+fn ended_for_good(about: &str) -> Evidence {
+    let restarts = if about == "audio" { 3 } else { 0 };
     let mut evidence = good();
     evidence.dumps.clear();
     evidence.records.clear();
@@ -450,8 +451,9 @@ fn ended_once(about: &str) -> Evidence {
     };
     evidence.children = instances.iter().enumerate().map(child).collect();
     let leaves = json!({"errorMode": "0x8003", "leavesDumps": true});
-    for log in ["core", "audio"] {
-        evidence.captures.push((log.into(), leaves.clone()));
+    evidence.captures.push(("core".into(), leaves.clone()));
+    for _ in 0..=restarts {
+        evidence.captures.push(("audio".into(), leaves.clone()));
     }
     for instance in instances {
         evidence
@@ -461,10 +463,17 @@ fn ended_once(about: &str) -> Evidence {
             evidence.told.push(told("core", "proc.started", instance));
         }
     }
+    for event in ["proc.ended", "proc.restarting", "proc.started"].repeat(restarts) {
+        evidence.told.push(told("guardian", event, about));
+        evidence.told.push(told("core", event, about));
+    }
     evidence.told.push(told("guardian", "proc.ended", about));
-    if about != "core" {
+    if about == "audio" {
+        evidence
+            .told
+            .push(told("guardian", "proc.notRestarted", about));
         evidence.told.push(Told {
-            code: Some("PROC_STAYS_OFF".into()),
+            code: Some("PROC_RESTART_BUDGET_SPENT".into()),
             ..told("core", "proc.ended", about)
         });
     }
@@ -477,19 +486,30 @@ fn ended_once(about: &str) -> Evidence {
 #[test]
 fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
     type Change = fn(&mut Evidence);
-    let cells: [(&str, [Change; 3]); 2] = [
+    fn first(evidence: &Evidence, log: &str, event: &str) -> usize {
+        let is = |told: &Told| told.log == log && told.event == event;
+        evidence.told.iter().position(is).unwrap()
+    }
+    let cells: [(&str, &[Change]); 2] = [
         (
             "audio",
-            [
-                // The guardian started it again.
+            &[
+                // The guardian started it a fourth time.
                 |e| {
-                    let again = [told("guardian", "proc.restarting", "audio")];
-                    e.told.splice(7..7, again);
+                    let last = first(e, "guardian", "proc.notRestarted");
+                    let again = ["proc.restarting", "proc.started", "proc.ended"];
+                    let again = again.map(|event| told("guardian", event, "audio"));
+                    e.told.splice(last..last, again);
                 },
-                // Core missed its end.
+                // It started it only twice. Each event has a line of core behind it.
                 |e| {
-                    e.told
-                        .retain(|told| told.log != "core" || told.event != "proc.ended")
+                    let first = first(e, "guardian", "proc.restarting");
+                    e.told.drain(first..first + 6);
+                },
+                // Core missed one of its ends.
+                |e| {
+                    let first = first(e, "core", "proc.ended");
+                    e.told.remove(first);
                 },
                 // A process of audio loaded the project, which nobody made.
                 |e| e.loads.push("audio.01234567.1.jsonl".into()),
@@ -497,7 +517,7 @@ fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
         ),
         (
             "core",
-            [
+            &[
                 |e| {
                     let again = [told("guardian", "proc.restarting", "core")];
                     e.told.splice(6..6, again);
@@ -510,9 +530,9 @@ fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
     ];
     for (about, changes) in cells {
         let expected = &cell(&format!("{about}Ended")).expected()[0];
-        assert_eq!(failed(expected, &ended_once(about)), [], "{about}");
-        for (index, change) in changes.into_iter().enumerate() {
-            let mut evidence = ended_once(about);
+        assert_eq!(failed(expected, &ended_for_good(about)), [], "{about}");
+        for (index, change) in changes.iter().enumerate() {
+            let mut evidence = ended_for_good(about);
             change(&mut evidence);
             assert_eq!(
                 failed(expected, &evidence),
@@ -522,10 +542,10 @@ fn an_end_that_is_not_started_again_is_judged_by_what_was_said_and_heard() {
         }
     }
     // Core heard no reason why audio stays off, or another one.
-    for code in [None, Some("PROC_NOT_ENDING")] {
-        let mut evidence = ended_once("audio");
+    for code in [None, Some("PROC_STAYS_OFF")] {
+        let mut evidence = ended_for_good("audio");
         let heard = |told: &&mut Told| told.log == "core" && told.event == "proc.ended";
-        evidence.told.iter_mut().find(heard).unwrap().code = code.map(Into::into);
+        evidence.told.iter_mut().rfind(heard).unwrap().code = code.map(Into::into);
         let expected = &cell("audioEnded").expected()[0];
         let finding = [("CELL_NEWS", Status::Finding)];
         assert_eq!(failed(expected, &evidence), finding, "{code:?}");

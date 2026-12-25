@@ -130,9 +130,8 @@ nothing. The test page `ui/test-pages/slice/SlicePage.tsx` shows the code and th
 English detail of a refused play, pause, stop or export as its last failure, and so the
 error of an end after which audio stays off, and the same of an export that core
 accepted and that then failed. It shows what the shell says of its link to core
-([protocol.md](protocol.md), "Relays"), and no transport while core is away. No page
-shows `engine.status`; the pages read it only to ask for their language and for the tasks
-again. The shells pass core's answers and notifications to the pages unchanged.
+([protocol.md](protocol.md), "Relays"), the last `engine.status` and the last transport, and neither
+of them while core is away. The shells pass core's answers and notifications to the pages unchanged.
 
 ## Admission and methods
 
@@ -760,7 +759,8 @@ comes from the guardian or the shells. What is decided without a clock and a lin
    and transport" below): `playing`, `paused` and `held` are `paused` there, and `stopped`
    stays. The epoch is that of the audio that is gone. A window that opens later hears the same
    two. What audio sent before its end and core reads after that can still change the frame, and
-   never lets the transport play.
+   never lets the transport play. No later status says anything of the transport: a window goes on
+   showing the last one until core tells another.
 2. **Audio stays off** if its end has an `error`, or was a clean exit. The status is `down` with
    that error, or with `IPC_PEER_GONE`, until core ends.
 3. **After 30 s**, counted from the time when audio went or when the guardian started it last,

@@ -162,21 +162,15 @@ These are all the ways in which playback or the process ends without a command o
 | The link to the guardian ends | the same | exits 1 |
 | The process of the guardian ends | end with audio | ended at once by the job object of the guardian |
 | Audio panics or crashes | end with audio | exits 101 after a panic, otherwise with the code of the crash |
-| Audio hangs | end with audio, if it is ended | ended by the guardian only under `restart: onFailure` or in its own crash ([guardian.md](guardian.md), "A child that hangs") |
+| Audio hangs | go on until the guardian ends audio | ended by the guardian after its dump, as `restart: onFailure` in the plans of the application asks ([guardian.md](guardian.md), "A child that hangs") |
 | Audio cannot start | there are none | exits 1 |
 
-In these cases nothing ends the sound:
+A hang is one of the dispatcher, which sends the heartbeats. The threads that render and play need
+nothing of it for what is loaded, and the guardian does not notice when one of them hangs.
 
-- Core hangs. It still has its session, so the 5 s do not begin, and no command of a window
-  arrives. That lasts until the guardian ends core, which it does under the same conditions as
-  for audio.
-- The dispatcher of audio hangs. The threads that render and play need nothing of it for what is
-  loaded, and nobody looks at the 5 s.
-- The last window is closed. Core and audio live on without one.
-
-When the application quits, the end of core ends the sound and the exports, but not the process
-of audio. For that audio needs a `session.shutdown` of its own. The guardian sends none to audio
-or core yet, so only the end of the guardian itself ends audio at once.
+Nothing ends the sound if core hangs. It still has its session, so the 5 s do not begin, and no
+command of a window arrives. The guardian ends core only if it is stuck in its own crash, because
+the plans of the application do not start core again.
 
 Guardian's `session.shutdown {reason, deadlineMs}` stops transport, finishes an
 active tap (waiting at most 500 ms; control's own shutdown finishes it

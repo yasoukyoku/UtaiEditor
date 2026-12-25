@@ -8,6 +8,8 @@ pub mod app_judge;
 #[cfg(windows)]
 pub mod application;
 #[cfg(windows)]
+pub mod audio_ends;
+#[cfg(windows)]
 pub mod clock;
 #[cfg(windows)]
 pub mod crash;
