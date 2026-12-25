@@ -227,10 +227,10 @@ fn a_child_that_hangs_under_on_failure_is_dumped_ended_and_started_again() {
     ];
     let children = modes.map(|(instance, mode)| {
         let mut entry = on_failure(entry(instance, &[mode], true));
-        entry["heartbeatTimeoutMs"] = 3000.into();
         if instance == "shell" {
             entry["role"] = "shell".into();
-            entry["readyTimeoutMs"] = 3000.into();
+            // As long as the others may be silent. On a busy machine a process can need seconds until it runs.
+            entry["readyTimeoutMs"] = 10_000.into();
         }
         entry
     });

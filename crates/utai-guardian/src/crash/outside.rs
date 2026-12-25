@@ -32,7 +32,7 @@ use windows_sys::Win32::{
 };
 
 /// A dump that was stopped at its limit has this long to end.
-const GRACE: Duration = Duration::from_secs(1);
+pub const GRACE: Duration = Duration::from_secs(1);
 
 /// Writes a dump of this kind into the file, until the last argument says that nobody wants it any more. A test can take
 /// another one.
@@ -47,6 +47,8 @@ pub struct Outside {
     crashes: Arc<Crashes>,
     write: WriteDump,
     limit: Duration,
+    /// `GRACE`, unless a test gives a dump longer.
+    pub grace: Duration,
     /// Each thread has a copy until its end.
     #[cfg(test)]
     working: Arc<()>,
@@ -59,6 +61,7 @@ pub struct HangDump {
     time: u64,
     begun: Instant,
     limit: Duration,
+    grace: Duration,
     /// The part of the limit that is over.
     spent: Duration,
     stop: Arc<Stop>,
@@ -141,6 +144,7 @@ impl Outside {
             crashes,
             write,
             limit,
+            grace: GRACE,
             #[cfg(test)]
             working: Arc::default(),
             open: Arc::default(),
@@ -197,6 +201,7 @@ impl Outside {
             time,
             begun: Instant::now(),
             limit: self.limit,
+            grace: self.grace,
             spent: Duration::ZERO,
             stop,
             result,
@@ -326,7 +331,7 @@ impl HangDump {
             self.never_began |= turns.stop_at_limit(&self.stop);
         }
         let reason = self.stop.reason()?;
-        let is_given_up = self.spent >= self.limit + GRACE;
+        let is_given_up = self.spent >= self.limit + self.grace;
         // The question whether to go on reaches only a dump that computes, and this only one that waits for its file.
         if let Some(thread) = &self.thread {
             // Each cancel has the handle until it returns. One of an earlier look that is still away waits, almost always, for

@@ -676,6 +676,8 @@ struct Hooks {
     write_dump: WriteDump,
     /// How long the dump of a process that hangs may take.
     dump_limit: Duration,
+    /// How long it may take to end after that.
+    dump_grace: Duration,
     end_hung: EndProcess,
     end_overdue: EndProcess,
     is_stopped: IsStopped,
@@ -721,6 +723,7 @@ impl Default for Hooks {
                 },
             ),
             dump_limit: Duration::from_millis(DUMP_WAIT_MS.into()),
+            dump_grace: crate::crash::GRACE,
             end_hung: |process| process.terminate(HANG_TERMINATED_EXIT as u32),
             end_overdue: |process| process.terminate(1),
             is_stopped: |process| process.stopped().ok().flatten(),
@@ -771,7 +774,8 @@ fn supervise(
     crashes.tidy(&|level, evt, msg, fields, code| shared.log(level, evt, msg, fields, code));
     // The last one to come and so the first one to go, on every way out: before the pipe server and the job.
     let channel = Channel::start(&temp, &live, &crashes, &options.run, shared, &job);
-    let outside = Outside::new(crashes.clone(), hooks.write_dump, hooks.dump_limit);
+    let mut outside = Outside::new(crashes.clone(), hooks.write_dump, hooks.dump_limit);
+    outside.grace = hooks.dump_grace;
     let mut instances = Instances::new(plan.len());
     instances.window = hooks.restart_window;
     let names = plan
@@ -2752,6 +2756,8 @@ mod tests {
                     },
                 ),
                 dump_limit: Duration::from_millis(100),
+                // On a busy machine DbgHelp can need more than a second to stop.
+                dump_grace: LONG,
                 ..Hooks::default()
             };
             let child = Supervised::start(hooks, "silent\n");
@@ -2761,10 +2767,8 @@ mod tests {
             let record = &child.first_record();
             assert_eq!(record["trigger"], "hangWatchdog");
             assert_eq!(record["noDumpReason"], "interrupted");
-            assert_eq!(
-                record["noDumpDetail"],
-                "MiniDumpWriteDump failed: the dump took more than 100 ms"
-            );
+            let expected = "MiniDumpWriteDump failed: the dump took more than 100 ms";
+            assert_eq!(record["noDumpDetail"], expected, "{kind:?}");
             // It runs on.
             assert_eq!(record.get("exitCode"), None);
             child.command("beat");

@@ -15,7 +15,7 @@ mod turns;
 mod voice;
 
 pub use limits::Uptime;
-pub use outside::{Hang, HangDump, Holding, Outside, WriteDump};
+pub use outside::{GRACE, Hang, HangDump, Holding, Outside, WriteDump};
 pub use records::{Crashes, End, Ending, Say, Who};
 #[cfg(test)]
 pub use requests::{AFTER_ITS_DUMP, Outcome};
