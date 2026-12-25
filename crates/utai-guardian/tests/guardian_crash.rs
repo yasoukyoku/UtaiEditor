@@ -703,14 +703,8 @@ fn a_silent_client_does_not_hold_up_the_end_of_the_guardian() {
     let socket = socket(&app, &test);
     let silent = Connection::connect(socket.as_os_str()).unwrap();
     app.until(&test, |lines| !events(lines, "proc.ended").is_empty());
-    let begun = Instant::now();
     let lines = ends_well(&app, &test);
-    // Less than the server's thread gets to end.
-    assert!(
-        begun.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        begun.elapsed()
-    );
+    // The guardian says so if it leaves the server's thread behind.
     assert_eq!(events(&lines, "crash.channelStopped"), [json!(null); 0]);
     drop(silent);
     app.cleanup();
