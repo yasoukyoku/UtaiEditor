@@ -249,6 +249,10 @@ class Run:
         user.EnumWindows(each, 0)
         return found
 
+    def dialogs(self):
+        """The titles of the visible dialogs of the system, in all processes of the shell."""
+        return [title for kind, title, _ in self.windows(every=True) if kind == '#32770']
+
     def shown(self, limit=LIMIT):
         """The visible windows, once there is one: a page can speak before its window is shown."""
         until = time.monotonic() + limit
@@ -394,30 +398,35 @@ class WindowChecks(Checks):
             run.close_window()
             code, events = run.ended()
             self.case('a page cannot keep its window open', run, code == 0 and events[-1] == 'window.closed')
-        # A download that is not cancelled opens a dialog of the system, a window of another class. The system also puts
-        # visible windows of its own into the process, for input, so the windows before the click are taken first; the
-        # page clicks once there is a file that says so.
+        # A download that is not cancelled opens a dialog of the system, a window of a class of its own. The system also
+        # puts other visible windows into the process, for input, and at any time, so only dialogs count. A dialog can
+        # come well after the click: the shell without the handler shows how long that takes on this machine now, and
+        # the real one is watched for longer. The page clicks once there is a file that says so, when its window is there.
         page = """(async () => {
   while ((await fetch("go.css")).status !== 200) await later(50);
   const link = document.createElement("a");
   Object.assign(link, { href: "style.css", download: "style.css" }).click();
-  await later(1000);
   say(`clock ${await clock()}`);
 })();
 """
         kept = self.variant('download', change=lambda text: text.replace(
             'defaultSession.on("will-download", (event) => event.preventDefault());', ''))
-        for root, name, opens in ((self.shell, 'a download opens no window', False),
-                                  (kept, 'without its handler it opens one', True)):
+        watched = LIMIT
+        for root, name, opens in ((kept, 'a download without its handler opens a dialog', True),
+                                  (self.shell, 'with the handler it opens none', False)):
             go = root / 'app/0.0.0/ui/go.css'
             go.unlink(missing_ok=True)
             with Run(self, root, page) as run:
-                before = {handle for _, _, handle in run.shown() and run.windows(every=True)}
+                ready = run.shown() and not run.dialogs()
                 go.write_text('\n', encoding='utf-8')
-                after = run.windows(every=True) if run.saw('clock true') else []
-                new = [(kind, title) for kind, title, handle in after if handle not in before]
-                print(f'  {len(before)} visible windows before the click; after it new ones: {new}')
-                self.case(name, run, before and after and bool(new) == opens)
+                clicked = time.monotonic()
+                goes_on = run.saw('clock true')
+                while not (found := run.dialogs()) and time.monotonic() < clicked + watched:
+                    time.sleep(0.05)
+                took = time.monotonic() - clicked
+                print(f'  dialogs after {took:.1f} s: {found}')
+                self.case(name, run, ready and goes_on and bool(found) == opens)
+                watched = max(3, 3 * took)
 
     def blank(self):
         page = """if (!sessionStorage.getItem("been")) {
@@ -493,7 +502,7 @@ say(`load ${times}`);
             gone = run.wait('shell.rendererGone', action='none')
             code, _ = run.ended()
             self.case('a fourth time the shell ends, for the guardian to start it anew', run, gone and code == 1
-                      and run.failure() == 'the renderer of the main window ended again and again')
+                      and run.failure() == 'the main window: it has lost its page again and again')
         page += 'if (me === "main") void ask("shell.openWindow", { kind: "other", params: {} });\n'
         with Run(self, self.shell, page) as run:
             gone = True
@@ -518,7 +527,7 @@ say(`load ${times}`);
             code, _ = run.ended()
             failed = run.wait('shell.failed', limit=0, step='page')
             self.case('lost as often before the first page has loaded, it ends the shell', run, code == 1 and failed
-                      and run.failure() == 'the renderer of the main window ended again and again')
+                      and run.failure() == 'the main window: it has lost its page again and again')
         # A new word on each tick, since the shell tells each name of a page once, and at most 32 of them.
         page = """say("there");
 let ticks = 0;
@@ -695,10 +704,14 @@ const ticking = setInterval(async () => {
         broken = self.variant('preload-second', 'preload.cjs', preload('location.search.includes("window=w2")'))
         with Run(self, broken, opens) as run:
             run.start_core(self)
+            lost = run.wait('window.lost', window='w2')
+            self.case('in a later window it costs that window alone, and the main window hears of it', run,
+                      lost and lost[0]['error']['englishDetail'] == 'window: preload: Error: broken at [path]'
+                      and run.wait('window.closed', window='w2') and run.saw('shell.windowLost ')
+                      and len(run.windows()) == 1 and run.process.poll() is None)
+            run.close_window()
             code, events = run.ended()
-            self.case('also in a later window', run, code == 1 and 'core.connected' in events
-                      and events[-2:] == ['shell.failed', 'link.stats']
-                      and run.failure() == 'preload: Error: broken at [path]')
+            self.case('and the shell ends as usual afterwards', run, code == 0 and 'shell.failed' not in events)
         for name, fault in (('timer', f'throw new Error("late: {FILE}")'),
                             ('promise', f'Promise.reject(new Error("late: {FILE}"))')):
             changed = self.variant(f'late-{name}', change=lambda text, fault=fault:
