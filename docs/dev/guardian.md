@@ -596,13 +596,14 @@ up. Then:
   unfinished file. If the message cannot be sent, that is a `session.notifyFailed`
   without `about`.
 - The guardian waits until core and audio have ended, for 6 s at most (`END_WAIT`), and a
-  shell that said goodbye, for 15 s at most (`SHELL_WAIT`). The main process of shell B is
-  its web engine: half of its ends took less than 2 s, but one of 28 took 7 s. On a machine
-  whose processors were all busy five ends took 6 to 16 s, and for the last 1 to 7 s of
-  that Windows was taking the process down already. What still runs after its time is ended
-  by the guardian, with the code 1 and after a `proc.overdue` (warn) with the fields of the
-  child. A process that Windows takes down already cannot be ended once more, and that is
-  no failure.
+  shell that said goodbye, for 15 s at most (`SHELL_WAIT`). It says that before its
+  window goes, so a web engine that stands still cannot keep the program alive for longer.
+  The main process of shell B is its web engine: half of its ends took less than 2 s, but
+  one of 28 took 7 s. On a machine whose processors were all busy five ends took 6 to
+  16 s, and for the last 1 to 7 s of that Windows was taking the process down already. What
+  still runs after its time is ended by the guardian, with the code 1 and after a
+  `proc.overdue` (warn) with the fields of the child. A process that Windows takes down
+  already cannot be ended once more, and that is no failure.
 - A report that is on the screen says meanwhile that the program ends. The report process
   gets the same `session.shutdown` once all the others have ended, or at once if its
   window is not there, and has 6 s from then on. If the last of the others was overdue,

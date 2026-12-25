@@ -345,7 +345,24 @@ test("the end waits until all that was told has left, and takes nothing more", a
   pipe.read1();
   await turns();
   assert.deepEqual([pipe.names(), closed], [[SHELL_RENDERER_GONE, SESSION_DONE], 1]);
-  assert.deepEqual([lines, seen.lost], [[], 0]);
+  // The shell ends the link when the user closes the main window, and once more when it ends.
+  link.end(() => (closed += 1));
+  assert.deepEqual([closed, lines, seen.lost], [2, [], 0]);
+});
+
+test("a shell that ends while the goodbye is on its way waits for it, and says no second one", async () => {
+  const { link, pipe, lines } = await up();
+  pipe.reading = false;
+  const closed: string[] = [];
+  for (const which of ["window", "shell"]) {
+    link.tell(SESSION_DONE, {});
+    link.end(() => closed.push(which));
+  }
+  await turns();
+  assert.deepEqual(closed, []);
+  pipe.read1();
+  await turns();
+  assert.deepEqual([pipe.names(), closed, lines], [[SESSION_DONE], ["window", "shell"], []]);
 });
 
 test("a shell without a guardian, or without one yet, ends at once", async () => {

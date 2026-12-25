@@ -101,7 +101,7 @@ guardian still sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, which shell B does not
 
 | Exit code | Meaning | Last lines |
 | --- | --- | --- |
-| `0` | The main window was closed, or the user logged off | `window.closed`, `link.stats`, `core.closed`; after `core.linkFailed` only `window.closed`; no `window.closed` when the user logged off |
+| `0` | The main window was closed, or the user logged off | `link.stats`, `core.closed`, `window.closed`; after `core.linkFailed` only `window.closed`; no `window.closed` when the user logged off |
 | `1` | `SHELL_WINDOW_FAILED`: the main window, the pages, a data folder that another shell keeps, a preload of the main window that throws, a pipe module that cannot be read or loaded, the link to the guardian | `shell.failed`, `link.stats` |
 | `1` | An error or rejection that nothing caught, also in the handler of the pages' messages | `shell.panic` with `message` and `location`, `link.stats` |
 | `0x20550001` | `SHELL_PIN_CHECK_FAILED`: a variable, an argument, the version, the data folder or the pipe module (check `module`) | `shell.refused` |
@@ -122,6 +122,8 @@ differences:
   or the module. Shell B therefore never sends `shell.refused`.
 - The heartbeats come from `setInterval` of main, whose thread serves the windows. Node's timers and Electron's windows
   share that thread, so a heartbeat says that both run.
+- When the user closes the main window, the goodbye goes out at its event `close`, and the process ends at `closed`. That
+  one waits for the GPU process.
 - At the end the last words are the last step, after the lines of the log and the link to core, and the process ends
   once they have left, or after 1 s. That limit does not use the code of the link, so a fault in it cannot keep the
   process alive either.

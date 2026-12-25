@@ -240,8 +240,11 @@ thread beside the two of its connection: a timer of the main thread, which owns 
 - `shell.pinCheck` and `shell.rendererGone` tell what the lines of the same names say. `shell.refused` comes right before
   an exit with one of the two codes of a refusal.
 - `shell.windows` and `shell.windowsBefore` are described above.
-- `session.done` is the goodbye, when the main window was closed or the user logs off. An exit with `1` has none, and
-  neither has a logoff before the main window is made, because Tauri's last event does not come then.
+- `session.done` is the goodbye, when the user closes the main window or logs off. The shell says it before the window
+  goes, because Windows waits there for processes of the engine, and one that stands still would keep it back. The
+  guardian ends core and audio as soon as it hears it, so the shell ends its links to them first, and it tells the
+  guardian nothing more. An exit with `1` has no goodbye, unless the user had closed the window before, and neither has a
+  logoff before the main window is made, because Tauri's last event does not come then.
 - Before the process ends, whatever the reason, the shell waits until all of this is on the wire, but at most 1 s, so
   that neither a page that hangs nor a guardian that reads nothing keeps it alive.
 - When the link breaks, the shell exits with `1`: nobody would look after it any more.
@@ -289,7 +292,7 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
 | `core.connected` | A connection is up: its generation, the attempts it took, and as `peer` the role, instance, build and protocol of its hello with, as `pid`, the process id of the pipe's server, read from the handle |
 | `core.unreachable` | An attempt failed: at the first failure, when the cause changes (its code, its parameters, or whether the next attempt would meet it too), and otherwise at most every 10 s |
 | `core.lost` | A connection ended: the reason, the requests that ended with it, whether a Stop or a Pause goes to the next core (`keptStop`), answers that found no request, and protocol errors |
-| `core.closed` | The shell closed the connection because its main window was closed: the connection's generation, or null if the shell had not yet taken the connection into use |
+| `core.closed` | The shell closed the connection because the user closed its main window: the connection's generation, or null if the shell had not yet taken the connection into use |
 | `link.stats` | Once for each connection that reached Ready, after it was closed, however it ended, with the same fields as in guardian, core and audio (docs/dev/core.md): the peer's role and process id and what `Connection::link_report` says (the pipe hop's counts); and the connection's generation. A handshake that did not finish has none; nor has a connection that is open when a panic of the main thread ends the shell (`shell.panic`), which then has its line in core's log only. The line stands before the connection's `core.lost` or `core.closed`, and may stand before its `core.connected`. Neither `core.lost` nor `core.closed` follows when the link fails (`core.linkFailed`), when the shell ends itself because of a failure, or when the main window closes just as the connection ends. A peer that says it is not core has a line too, with its own role as `peer` and the generation that the next connection gets, so select the lines by `peer` as well as by generation |
 | `core.linkFailed` | The link ended by a fault of its own code, in shell A a panic of its thread (shell B adds `location`; `docs/dev/shell-electron.md`): its `message`. The link stays down, and messages for core end at once from then on |
 | `core.protocolError`, `core.notificationDropped`, `core.requestRefused` | A message of core that is not passed on |

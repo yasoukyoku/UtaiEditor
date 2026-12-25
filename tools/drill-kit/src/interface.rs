@@ -710,14 +710,25 @@ impl Case for Closed {
 
 pub fn judge_closed(doing: Doing, seen: &SeenClosed, lines: &[Line]) -> Vec<Check> {
     let starts = about(lines, "proc.started", "shell").len();
-    let mut checks = vec![check_seen(
-        "CLOSE_ENDED",
-        seen.exit.map(|(code, _)| code == 0 && starts == 1),
-        format!(
-            "exit code of the guardian and time since the press {:?}, starts of the shell {starts}",
-            seen.exit
+    let of_shell = lines.iter().filter(|line| line.value["role"] == "shell");
+    let mut order = of_shell.filter_map(|line| line.value["evt"].as_str());
+    let first = order.find(|event| ["core.closed", "window.closed"].contains(event));
+    let mut checks = vec![
+        check_seen(
+            "CLOSE_ENDED",
+            seen.exit.map(|(code, _)| code == 0 && starts == 1),
+            format!(
+                "exit code of the guardian and time since the press {:?}, starts of the shell {starts}",
+                seen.exit
+            ),
         ),
-    )];
+        // The goodbye comes right after the end of the link to core.
+        check(
+            "CLOSE_GOODBYE",
+            first == Some("core.closed"),
+            format!("the shell logged first {first:?}, expected core.closed before window.closed"),
+        ),
+    ];
     if doing == Doing::Exporting {
         let unknown = |why: &str| Check::new("CLOSE_FILE", Status::CouldNotJudge, why);
         checks.push(match &seen.export {

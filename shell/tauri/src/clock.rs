@@ -9,7 +9,8 @@ use crate::{SHELL, hop, log, relay, views};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::{Mutex, MutexGuard, atomic::Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use utai_ipc::pipe::{self, PipeName, PipeStream, PipeSuffix};
 use utai_ipc::shared_clock::ClockWords;
@@ -28,6 +29,8 @@ const AUDIO: &str = "audio";
 
 /// Where the records go. The lock is held for one copy at most, and never across a call to the engine.
 static SLOT: Mutex<Slot> = Mutex::new(Slot::new());
+/// `stop` was called.
+static IS_OVER: AtomicBool = AtomicBool::new(false);
 fn slot() -> MutexGuard<'static, Slot> {
     SLOT.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -161,6 +164,11 @@ pub fn start(run: &RunId) {
     }
 }
 
+/// The user ends the program. Audio goes before this process does, and the log is not to call that a loss.
+pub fn stop() {
+    IS_OVER.store(true, Ordering::Relaxed);
+}
+
 /// What the link needs of the shell; a test has its own.
 trait Host {
     fn connect(&mut self) -> Result<PipeStream, ErrorObject>;
@@ -205,7 +213,9 @@ impl Host for Audio {
         diag::writer(None);
     }
     fn log(&mut self, name: &str, fields: Value) {
-        log::event(name, fields);
+        if !IS_OVER.load(Ordering::Relaxed) {
+            log::event(name, fields);
+        }
     }
 }
 

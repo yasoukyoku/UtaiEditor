@@ -83,6 +83,7 @@ export function watchHelpers(): void {
 export class Windows {
   readonly #hop: Hop;
   readonly #act: (effects: Effect[]) => void;
+  readonly #userCloses: () => void;
   readonly #userEnds: () => void;
   /** By their labels. */
   readonly #views = new Map<string, View>();
@@ -93,10 +94,20 @@ export class Windows {
   /** What the guardian heard last of the windows, as JSON text. */
   #told = "";
 
-  /** `act` carries out what the hop says; `userEnds` is called when the main window was closed or Windows signs out. */
-  constructor(hop: Hop, act: (effects: Effect[]) => void, userEnds: () => void, before: ShellWindows | null) {
+  /**
+   * `act` carries out what the hop says. `userCloses` is called when the user closes the main window, and `userEnds` when
+   * that has gone or Windows signs out.
+   */
+  constructor(
+    hop: Hop,
+    act: (effects: Effect[]) => void,
+    userCloses: () => void,
+    userEnds: () => void,
+    before: ShellWindows | null,
+  ) {
     this.#hop = hop;
     this.#act = act;
+    this.#userCloses = userCloses;
     this.#userEnds = userEnds;
     this.#before = [...(before?.windows ?? [])];
     this.#opened = Math.max((before?.next ?? 0) - 1, MAIN.number);
@@ -249,11 +260,13 @@ export class Windows {
     const view: View = { window, spec, losses, loadsSince, isLost: false, clockFails: false, place };
     this.#views.set(label, view);
     this.#hop.opened(label);
+    const isMain = spec.number === MAIN.number;
+    // The window goes only once the GPU process has answered, and that one can stand still.
+    if (isMain) window.on("close", () => this.#userCloses());
     window.on("closed", () => this.#closed(label));
     // Windows signs out or shuts down. It may end the process once this has returned, so nothing here is put off.
     window.on("session-end", () => this.#userEnds());
     this.#connect(view, label, id);
-    const isMain = spec.number === MAIN.number;
     const page: Loads = {
       loaded: () => {
         view.loadsSince = null;

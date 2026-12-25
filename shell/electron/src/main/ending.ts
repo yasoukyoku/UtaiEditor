@@ -63,6 +63,12 @@ export function end(code: number, lines: () => void): void {
   });
 }
 
+/** Says the goodbye while the shell goes on. Nothing is told after it, so the `end` that follows says no second one. */
+export function sayGoodbye(): void {
+  guardian.tell(SESSION_DONE, {});
+  guardian.end(() => {});
+}
+
 /** Whether `end` has run: what comes after an await asks this before it starts anything. */
 export function ended(): boolean {
   return ending;

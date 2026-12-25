@@ -834,6 +834,7 @@ finds no action, so the kit posts the click to them (`desktop::click`).
 | Code | What it says |
 | --- | --- |
 | `CLOSE_ENDED` | the guardian ended with 0 within 40 s, and the shell did not start again. That is time for all [limits of the end](guardian.md) one after the other; `exitMs` in `result.json` is what it took |
+| `CLOSE_GOODBYE` | the log of the shell has `core.closed` before `window.closed`. The shell ends its link to core right before it says goodbye, so the goodbye does not wait for the window, which a web engine that stands still does not let go |
 | `CLOSE_FILE` | exporting: no file has the name of the export. If the whole project is there, the export was faster than the press and the case could not judge |
 
 Every case also has the checks of the engine's versions, the unexpected events, the logs and the containment by the job.

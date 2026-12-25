@@ -267,7 +267,13 @@ fn a_shell_that_goes_on_ending_has_a_control_for_each_rule() {
 #[test]
 fn a_closed_window_has_a_control_for_each_rule() {
     use Status::{CouldNotJudge, Finding};
-    let lines = [guardian("proc.started", "shell")];
+    let shell = |event: &str| line("shell", 2, event, json!({}));
+    let started = guardian("proc.started", "shell");
+    let lines = [
+        started.clone(),
+        shell("core.closed"),
+        shell("window.closed"),
+    ];
     let judged = |doing, code, export| {
         let seen = SeenClosed {
             exit: Some((code, Duration::from_secs(1))),
@@ -294,4 +300,16 @@ fn a_closed_window_has_a_control_for_each_rule() {
         not_passed(&judge_closed(Doing::Playing, &seen, &twice)),
         [("CLOSE_ENDED", Finding)]
     );
+    let of_shell = |events: &[&str]| {
+        let mut lines = vec![started.clone()];
+        lines.extend(events.iter().map(|event| shell(event)));
+        not_passed(&judge_closed(Doing::Playing, &seen, &lines))
+    };
+    assert_eq!(
+        of_shell(&["window.closed", "core.closed"]),
+        [("CLOSE_GOODBYE", Finding)]
+    );
+    assert_eq!(of_shell(&["window.closed"]), [("CLOSE_GOODBYE", Finding)]);
+    // The guardian ended the shell before its window went.
+    assert_eq!(of_shell(&["core.closed"]), []);
 }

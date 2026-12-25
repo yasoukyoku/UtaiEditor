@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use utai_ipc::pipe::{self, PipeName, PipeSuffix};
 use utai_ipc::{
     Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, PeerHello, RunId, SendError,
-    SendWait, envelope, malformed, peer_gone,
+    SendWait, Sender, envelope, malformed, peer_gone,
 };
 use utai_protocol::constants::*;
 use utai_protocol::methods::{
@@ -60,6 +60,10 @@ impl Link {
             is_standing: false,
             closing: false,
         }
+    }
+    /// What sends on the link, until the shell closes it: nothing that is told after that is a message that got lost.
+    fn sender(&self) -> Option<Sender> {
+        (!self.closing).then(|| self.connection.sender())
     }
     /// Sends a heartbeat if the last one is this old.
     fn serve(&mut self, age: Duration) -> Served {
@@ -245,9 +249,11 @@ fn ask<M: Method>(
     }
 }
 
-/// Tells the guardian something, if there is one. It does not wait. Returns whether the message is on its way.
+/// Tells the guardian something, if there is one and the shell has not ended the link. It does not wait. Returns whether
+/// the message is on its way.
 pub fn tell<M: Method>(params: &M::Params) -> bool {
-    let Some(sender) = link().as_ref().map(|link| link.connection.sender()) else {
+    let sender = link().as_ref().and_then(Link::sender);
+    let Some(sender) = sender else {
         return false;
     };
     let sent = sender.send_notification::<M>(params, SendWait::NoWait);
@@ -271,7 +277,7 @@ pub fn end_link() {
     }
 }
 
-/// The end that the user wanted: the guardian hears a goodbye, and the link ends.
+/// The end that the user wanted: the guardian hears a goodbye, once, and the link ends.
 pub fn say_goodbye() {
     tell::<SessionDoneMethod>(&Empty {});
     end_link();
@@ -432,6 +438,9 @@ mod tests {
         say_goodbye();
         // The timer may come once more before the process ends. That is not the loss of the guardian.
         serve(Duration::ZERO);
+        // The shell says it when the user closes the main window, and once more when Tauri ends.
+        assert!(link().as_ref().unwrap().sender().is_none());
+        say_goodbye();
         assert_eq!(told(&guardian), [SHELL_RENDERER_GONE, SESSION_DONE]);
     }
 

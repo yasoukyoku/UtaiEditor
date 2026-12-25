@@ -8,7 +8,7 @@ use crate::hop::Pages;
 use crate::pins::{self, Engine, Refusal};
 use crate::retry::{self, Failure};
 use crate::steps::{self, give_up, later, step};
-use crate::{PAGE, engine, front, guardian, log, pages, place, relay, start, wire};
+use crate::{PAGE, clock, engine, front, guardian, log, pages, place, relay, start, wire};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -507,11 +507,27 @@ fn build(
         .build()?;
     let label = label.to_string();
     window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested { api, .. } if !may_go(&label) => api.prevent_close(),
+        WindowEvent::CloseRequested { api, .. } => {
+            if is_main(&label) {
+                user_ends();
+            }
+            if !may_go(&label) {
+                api.prevent_close();
+            }
+        }
         WindowEvent::Destroyed => closed(&label),
         _ => {}
     });
     Ok(window)
+}
+
+/// The user closes the main window, and that ends the program. The guardian hears it now and not when the window has gone:
+/// Windows waits for processes of the engine there, and one that stands still would keep the goodbye back. The guardian
+/// ends core and audio at once then, so their links end before it.
+fn user_ends() {
+    clock::stop();
+    relay::stop();
+    guardian::say_goodbye();
 }
 
 /// The number of the engine that shows the window with this label.
@@ -883,7 +899,6 @@ fn closed(label: &str) {
         log::event("window.closed", fields);
     }
     if let Some(app) = app {
-        relay::stop();
         app.exit(0);
     }
 }

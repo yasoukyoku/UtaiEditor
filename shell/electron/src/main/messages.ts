@@ -12,7 +12,7 @@ import { Link } from "../plain/link.ts";
 import type { Pipe, PipeOpen } from "../plain/pipeOpen.ts";
 import { config } from "../plain/settings.ts";
 import type { Own } from "../plain/settings.ts";
-import { atEnd, end, ended, later, log, panic } from "./ending.ts";
+import { atEnd, end, ended, later, log, panic, sayGoodbye } from "./ending.ts";
 import { CHANNEL, Windows } from "./windows.ts";
 
 export interface Messages {
@@ -52,13 +52,17 @@ export function connect(
     link?.stop();
   });
 
-  const userEnds = () => {
-    end(0, () => {
-      const generation = relay.stop();
-      if (link?.stop()) log("core.closed", { generation });
-    });
+  const closeCore = () => {
+    const generation = relay.stop();
+    if (link?.stop()) log("core.closed", { generation });
   };
-  const windows = new Windows(hop, act, userEnds, before);
+  // The guardian ends core and audio as soon as it hears the goodbye, so their links end before it.
+  const userCloses = () => {
+    closeCore();
+    records?.stop();
+    sayGoodbye();
+  };
+  const windows = new Windows(hop, act, userCloses, () => end(0, closeCore), before);
 
   function act(effects: Effect[]): void {
     for (const effect of effects) {

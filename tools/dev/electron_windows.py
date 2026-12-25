@@ -588,7 +588,7 @@ const ticking = setInterval(async () => {
                     handle, int(max(0.0, until - time.monotonic()) * 1000)) != 0]
                 print(f'  helpers: {len(helpers)}, of them still there 5 s after main: {len(left)}')
             self.case('the main window closes everything', run, code == 0 and events[-4:]
-                      == ['window.closed', 'window.closed', 'link.stats', 'core.closed'] and helpers and not left)
+                      == ['link.stats', 'core.closed', 'window.closed', 'window.closed'] and helpers and not left)
 
     def busy_page(self):
         """A page that sends without a pause must not stop the others. Its messages pile up in front of main."""
