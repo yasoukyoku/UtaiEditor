@@ -640,11 +640,17 @@ mod tests {
         // SAFETY: Plain query.
         let primary = unsafe { MonitorFromPoint(Default::default(), MONITOR_DEFAULTTOPRIMARY) };
         let seen = see(primary, None);
-        assert!(seen.session.is_ok() && seen.glass.is_ok(), "{seen:?}");
-        assert!(seen.remote.is_ok() && seen.protocol.is_ok(), "{seen:?}");
-        // A machine of the CI need not have a screen.
-        if cfg!(feature = "machine") {
-            assert!(!seen.outputs.as_ref().unwrap().is_empty(), "{seen:?}");
+        let session = seen.session.as_ref().unwrap();
+        assert!(seen.glass.is_ok() && seen.protocol.is_ok(), "{seen:?}");
+        if session.state == WTSDisconnected {
+            // Windows does not answer everything while nobody is connected. The session itself refuses then.
+            assert_eq!(judge(&seen, CARD)[0].good, Some(false), "{seen:?}");
+        } else {
+            assert!(seen.remote.is_ok(), "{seen:?}");
+            // A machine of the CI need not have a screen.
+            if cfg!(feature = "machine") {
+                assert!(!seen.outputs.as_ref().unwrap().is_empty(), "{seen:?}");
+            }
         }
         assert_eq!(judge(&seen, CARD).len(), 8);
 

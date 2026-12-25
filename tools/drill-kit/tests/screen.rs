@@ -176,8 +176,10 @@ fn facts_reads_every_fact_and_compares_the_named_process() {
         ];
         assert_eq!(names, expected.map(Some));
         assert_eq!(lines[5]["good"], good, "{}", lines[5]);
-        // The hidden desktop never gets the input. This fact alone would stop `compose`.
-        assert_eq!(lines[2]["good"], false, "{}", lines[2]);
+        // The hidden desktop never gets the input. This fact alone would stop `compose`. Windows does not say which
+        // desktop gets it while nobody is connected to the session, and then the session is not as it must be.
+        let unknown = lines[2]["good"].is_null() && lines[0]["good"] == false;
+        assert!(unknown || lines[2]["good"] == false, "{lines:?}");
         assert_eq!(code, 1);
     }
 }
