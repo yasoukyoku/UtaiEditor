@@ -974,6 +974,17 @@ and before the message about it, and a file that somebody has open can still be 
 of an audio process that is ending. So the task is lost: the path can have the new file, an
 old one or none.
 
+An export that ends in this way because its audio process ended says how that ended, in
+`diagnostic` of the task (ADR-0013 item 11). Core takes it from the `proc.ended` of the process
+with the last link: pid, exit code, end class, and the dump or why there is none. `lastLogLines` has
+what the process printed. Audio prints only while it has no log of its own, so mostly that is
+nothing; then it has the last 20 events of the newest log file of this process, at most 64 KiB, and
+the audio process that comes after it writes into another file. A task has no diagnosis if core was
+away when audio ended, if the new audio process describes itself before the guardian has told of the
+end of the old one, or if the export had been cancelled before that. So that the answer to
+`task.list` fits into one message, the ended tasks keep at most 256 KiB of these lines together,
+those of the newest ends. Nothing begins an export again by itself.
+
 ### Records of exports
 
 Core can end at any moment, and audio after it. So that somebody still tells the user how the
@@ -1036,7 +1047,8 @@ has this name ([storage.md](storage.md)). If that cannot be removed, the record 
 **No thread waits for these files but their own.** `core exports` reads, writes and removes
 the records, one after the other. Each look at a partial file has a thread `core partial`,
 because the folder is one of the user and can be on a drive that is slow or gone; it holds up
-only the end of its own export, for at most 10 s.
+only the end of its own export, for at most 10 s. Where the task needs lines of the log of its audio
+process, this thread reads them before it looks, so they are there also if the look never ends.
 
 A start reads the 256 newest files and takes at most 64 records of them, first the ones that
 are not `"ended"`. The log says how many it has left for later. For files that other programs
@@ -1086,7 +1098,8 @@ received process lifecycle event names.
   answer.
 - `core.exportFile {path, os_error}`: the record or the partial file of an export could not be
   read, written or removed. `os_error` is 0 for something that core does not remove. A record
-  that is not taken has `why` instead, and a look without a thread has `taskId` and `error`.
+  that is not taken and a log of audio that cannot be read have `why` instead, and a look without a
+  thread has `taskId` and `error`.
 
 Program-owned text and field names are
 ASCII English. Values in `f` remain UTF-8 (ADR-0013 item 17c). The first event is `core.started`,
@@ -1237,9 +1250,8 @@ command copies the document: with 10,000 clips the 1024 that may wait would take
 without a heartbeat. No page sends commands yet. The contract
 snapshot exposes only track ids and names, not kind, clips or mix fields.
 `clientSeq` has no effect beyond logging. Transport sequence ownership needs
-revisiting if the shell talks directly to audio. An export that failed or was lost with
-audio has no WorkerDiagnostic (exit code, log tail or dump), required by ADR-0013
-item 11 and ADR-0033 item 2. Notes, lyrics, pitch and the reserved
+revisiting if the shell talks directly to audio. No page shows the diagnosis of a task or
+opens the folder of its dump, as ADR-0013 item 11 asks for. Notes, lyrics, pitch and the reserved
 slots of ADR-0007 item 22 (velocity, per-kind polyphony, controller and automation
 lanes, chord, key and section tracks) are absent. Undo and project files remain later
 work. Failure runs

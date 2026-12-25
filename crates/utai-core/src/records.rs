@@ -39,6 +39,8 @@ const MOST: usize = 64;
 const NAMES: usize = 256;
 /// How long a record of an export stays whose end the user knows, if nobody can tell what became of its partial file.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// As many lines of the log of a dead process as the guardian keeps of what a process prints.
+const LAST_LOG_LINES: usize = 20;
 /// The pause between two tries when the disk does not take a record or does not let it go.
 const AGAIN: Duration = Duration::from_secs(1);
 
@@ -90,6 +92,8 @@ pub(crate) trait Disk: Send + Sync + 'static {
     fn remove(&self, task: &str, again: bool) -> bool;
     /// Removes the partial file of an export that nobody works on, unless somebody has it.
     fn look(&self, run: &ExportRun) -> Remains;
+    /// What this process of this run wrote into its log last.
+    fn last_events(&self, instance: &str, pid: u32) -> Vec<String>;
 }
 
 enum Job {
@@ -212,11 +216,17 @@ impl Records {
     pub fn is_idle(&self) -> bool {
         self.open == 0
     }
-    /// Looks at the partial file on a thread that nothing else waits for. The answer is `Input::Looked`.
-    pub fn look(&self, run: ExportRun) -> Result<(), ErrorObject> {
+    /// Looks at the partial file on a thread that nothing else waits for. The answer is `Input::Looked`. Before it comes
+    /// `Input::LastEvents` for the process with this instance and this pid: the log is on the disk of UtaiEditor, and the
+    /// partial file can be where nobody answers.
+    pub fn look(&self, run: ExportRun, worker: Option<(String, u32)>) -> Result<(), ErrorObject> {
         let (disk, answers) = (self.disk.clone(), self.answers.clone());
         let thread = thread::Builder::new().name("core partial".into());
         let started = thread.spawn(move || {
+            if let Some((instance, pid)) = worker {
+                let events = disk.last_events(&instance, pid);
+                let _ = answers.send(Input::LastEvents(run.task_id.clone(), events));
+            }
             let remains = disk.look(&run);
             let _ = answers.send(Input::Looked(run.task_id, remains));
         });
@@ -228,12 +238,20 @@ impl Records {
 /// this program cannot have written is left alone, and only a path that core makes itself is ever removed.
 pub(crate) struct Files {
     root: PathBuf,
+    /// Where all processes of this run write their logs.
+    log_dir: PathBuf,
+    run8: String,
     log: Arc<Logger>,
 }
 impl Files {
     /// Touches nothing yet.
-    pub fn new(root: PathBuf, log: Arc<Logger>) -> Self {
-        Self { root, log }
+    pub fn new(root: PathBuf, log_dir: PathBuf, run: &str, log: Arc<Logger>) -> Self {
+        Self {
+            root,
+            log_dir,
+            run8: run[..8].into(),
+            log,
+        }
     }
     /// The files whose names end so, with the time of the last write, the newest ones first.
     fn names(&self, end: &str) -> Vec<(SystemTime, String)> {
@@ -416,6 +434,15 @@ impl Disk for Files {
                 Remains::Unknown
             }
         }
+    }
+    fn last_events(&self, instance: &str, pid: u32) -> Vec<String> {
+        let folder = &self.log_dir;
+        let events =
+            utai_log::files::last_events(folder, instance, &self.run8, pid, LAST_LOG_LINES);
+        events.unwrap_or_else(|error| {
+            self.warn(json!({"path":folder,"why":format!("{error:?}")}));
+            vec![]
+        })
     }
 }
 

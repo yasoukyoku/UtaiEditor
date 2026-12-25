@@ -34,11 +34,12 @@ export interface Progress {
 export interface WorkerDiagnostic {
   role: Role;
   pid: number;
-  exitCode: string;
-  exitCodeName: string;
-  endClass: EndClass;
+  exitCode?: string;
+  exitCodeName?: string;
+  endClass?: EndClass;
   lastLogLines: Array<string>;
   dumpPath?: string;
+  noDumpReason?: DumpAbsence;
 }
 export interface Task {
   taskId: string;

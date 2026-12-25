@@ -585,6 +585,46 @@ fn neighbours(folder: &Path, file: &LogFile) -> io::Result<(Option<LogFile>, Opt
     Ok((previous, next))
 }
 
+/// The last events that the process `pid` wrote as `instance` in the run `run8`, in their order: at most `most`, and no
+/// more than a [`read`] gives. They are those of its newest file. A file has one writer, so each line of it says whose it
+/// is, and a process that was started later has files with higher indexes. Without a file of this process there are none.
+///
+/// Caller: the thread of core that looks at what a dead process has left of an export.
+pub fn last_events(
+    folder: &Path,
+    instance: &str,
+    run8: &str,
+    pid: u32,
+    most: usize,
+) -> Result<Vec<String>, ReadError> {
+    #[derive(serde::Deserialize)]
+    struct Writer {
+        pid: u32,
+    }
+    let is_its =
+        |line: &String| serde_json::from_str::<Writer>(line).is_ok_and(|writer| writer.pid == pid);
+    let until = Instant::now() + utai_storage::PATIENCE;
+    let mut files = patiently(folder, until, || entries(folder))?;
+    files.retain(|(file, ..)| !file.text && file.instance == instance && file.run8 == run8);
+    files.sort_by_key(|(file, ..)| std::cmp::Reverse(file.index));
+    for (_, _, path) in files {
+        let mut taken = patiently(&path, until, || {
+            let mut reader = Reader::open(&path)?;
+            let mut taken = Taken {
+                texts: Vec::new(),
+                bytes: 0,
+                budget: LOG_READ_MAX_BYTES,
+            };
+            reader.backward(reader.size, &mut taken)?;
+            Ok(taken.texts)
+        })?;
+        if taken.iter().any(is_its) {
+            return Ok(taken.split_off(taken.len().saturating_sub(most)));
+        }
+    }
+    Ok(Vec::new())
+}
+
 /// The lines of an answer and the bytes of their JSON form, each with its comma.
 struct Taken {
     texts: Vec<String>,

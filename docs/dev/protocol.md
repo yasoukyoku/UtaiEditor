@@ -1,6 +1,6 @@
-# Protocol contract 0.24
+# Protocol contract 0.25
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 24.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 25.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -514,7 +514,10 @@ named delay steps instead of forbidden numeric arrays. Exhaustion reports
 `PROC_RESTART_BUDGET_SPENT` for the restarts and `PROC_NEVER_READY` for the starts.
 
 Core owns long tasks with identity, progress, cancellation and a terminal state.
-Worker diagnostics include exit decoding, log tail and optional dump. Updates
+The `diagnostic` of a task (`WorkerDiagnostic`) says how the process ended that worked on
+it, if the task failed or was lost for that: role, pid, exit decoding, end class and dump as
+in `ProcEnded`, absent where they are absent there, and the last lines that the process
+printed or, if it printed none, those of its log ([core.md](core.md#exports)). Updates
 are limited to 10 Hz; UI changes at most once per second. Import remains a
 candidate task kind. A task is failed when it ended without a result and the
 reason is known, and lost when core cannot tell how it ended (ADR-0003 item 5b).
@@ -902,7 +905,7 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   end audio did not tell ends as failed or lost once the guardian says that the process ended
   (docs/dev/core.md, "Exports"). The guardian starts
   audio again only if its plan entry says `restart: onFailure`, which the plans
-  of the application do not, and such a task carries no worker diagnostic.
+  of the application do not.
   After a `proc.ended` of audio with an `error`, which under the plans of the
   application comes with every end of audio but a clean exit, and after a clean exit, core
   lets go of a link to audio that it still has and looks for none any more, reports the engine

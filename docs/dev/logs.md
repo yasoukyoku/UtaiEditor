@@ -147,7 +147,9 @@ A window reads the logs through core with `log.sources` and `log.read` ([protoco
 [core.md](core.md#reading-the-logs)), which call `utai_log::files::sources` and `utai_log::files::read`. Both take only
 what the listing calls a regular file in `logs` itself whose whole name `LogFile` accepts, as the sweep does: a folder or a
 link with such a name counts as no file, and `logs/crash` is not listed. `read` takes a name, never a path, and opens the
-file shared for reading, writing and deletion, so it never blocks a log or a sweep.
+file shared for reading, writing and deletion, so it never blocks a log or a sweep. `last_events` reads in the same way
+the last lines of one process for the diagnosis of a task ([core.md](core.md#exports)): it goes through the files of the
+instance from the highest index down and takes the first one whose lines have the `pid`.
 
 Reading a log file has the outcomes and the retries of every read of a file (ADR-0014 items 10 and 16): the lines; a file
 that is not there, which core answers with `STORAGE_CANNOT_READ` and OS error 2; or a file or folder that cannot be read.

@@ -9,7 +9,7 @@ use std::{
 };
 use utai_log::{
     LOG_LINE_MAX_BYTES, Level, Logger,
-    files::{Limits, LogFile, ReadError, Swept, read, sources, sweep},
+    files::{Limits, LogFile, ReadError, Swept, last_events, read, sources, sweep},
 };
 use utai_protocol::{
     constants::{LOG_READ_MAX_BYTES, MAX_MESSAGE_BYTES},
@@ -1018,4 +1018,47 @@ fn a_file_names_its_neighbours_in_the_chain() {
     assert_eq!(answer.next.as_deref(), Some("core.fedcba98.stdio.1.log"));
     drop((log, text));
     fs::remove_dir_all(path).unwrap();
+}
+
+/// The folder of a run in which audio was started three times. The third process is there already when somebody asks for
+/// what the second one wrote.
+#[test]
+fn the_last_events_of_a_process_are_not_those_of_the_ones_before_and_after_it() {
+    let path = folder("last");
+    let line = |pid: u32, n: usize| format!(r#"{{"evt":"test.line","pid":{pid},"f":{{"n":{n}}}}}"#);
+    let write = |name: &str, lines: &[String], unfinished: &str| {
+        fs::write(path.join(name), lines.join("\n") + "\n" + unfinished).unwrap();
+    };
+    let lines = |pid, numbers: std::ops::Range<usize>| numbers.map(|n| line(pid, n)).collect();
+    let [first, second, more, third]: [Vec<_>; 4] = [
+        lines(10, 0..3),
+        lines(20, 0..5),
+        lines(20, 5..30),
+        lines(30, 0..2),
+    ];
+    write("audio.01234567.0.jsonl", &first, "");
+    write("audio.01234567.1.jsonl", &second, "");
+    // It ended in the middle of a line.
+    write("audio.01234567.2.jsonl", &more, "{\"evt\":");
+    write("audio.01234567.10.jsonl", &third, "");
+    write("core.01234567.11.jsonl", &lines(20, 90..95), "");
+    write("audio.89abcdef.12.jsonl", &lines(20, 90..95), "");
+    write("audio.01234567.stdio.13.log", &lines(20, 90..95), "");
+    let last = |pid, most| last_events(&path, "audio", "01234567", pid, most).unwrap();
+    assert_eq!(last(20, 20), more[5..]);
+    assert_eq!(last(10, 20), first);
+    assert_eq!(last(30, 1), third[1..]);
+    assert_eq!(last(40, 20), [""; 0]);
+    assert_eq!(
+        last_events(&path, "probe", "01234567", 20, 20).unwrap(),
+        [""; 0]
+    );
+
+    // No more than a read gives.
+    let long = |n| format!(r#"{{"pid":50,"text":"{}{n}"}}"#, "x".repeat(20_000));
+    write("audio.01234567.14.jsonl", &[1, 2, 3, 4].map(long), "");
+    assert_eq!(last(50, 20), [2, 3, 4].map(long));
+    fs::remove_dir_all(&path).unwrap();
+    let error = last_events(&path, "audio", "01234567", 20, 20).unwrap_err();
+    assert!(matches!(error, ReadError::Unreadable(_)), "{error:?}");
 }

@@ -32,11 +32,12 @@ class Progress(TypedDict):
 class WorkerDiagnostic(TypedDict):
     role: Role
     pid: int
-    exitCode: str
-    exitCodeName: str
-    endClass: EndClass
+    exitCode: NotRequired[str]
+    exitCodeName: NotRequired[str]
+    endClass: NotRequired[EndClass]
     lastLogLines: list[str]
     dumpPath: NotRequired[str]
+    noDumpReason: NotRequired[DumpAbsence]
 class Task(TypedDict):
     taskId: str
     kind: TaskKind

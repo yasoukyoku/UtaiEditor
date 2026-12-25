@@ -89,6 +89,7 @@ fn begun(
         audio: None,
         audio_pid: None,
         audio_ended: false,
+        audio_end: None,
         described: false,
         audio_epoch: None,
         away_since: Duration::ZERO,
@@ -154,11 +155,12 @@ impl Alone {
     pub fn new(commands: &[DocCommand]) -> Self {
         let run = RunId::generate().unwrap();
         let root = Root::new();
-        let log = Logger::new(&root.0.join("logs"), "core", "core", run.as_str());
+        let log_dir = root.0.join("logs");
+        let log = Logger::new(&log_dir, "core", "core", run.as_str());
         let log = Arc::new(log.unwrap());
         let (send, inputs) = mpsc::sync_channel(256);
         let (journal, jobs) = mpsc::channel();
-        let files = records::Files::new(root.0.clone(), log.clone());
+        let files = records::Files::new(root.0.clone(), log_dir, run.as_str(), log.clone());
         let listener = PipeListener::new(PipeName::new(&run, PipeSuffix::Core), "core", None);
         let wire = |role| Wire::new(&run, role);
         let (guardian, audio, window) = (wire("guardian"), wire("audio"), wire("shell"));
@@ -296,9 +298,13 @@ impl Alone {
         };
         self.core.ask_audio(Waiting::Export(export, document));
     }
+    /// What a thread of core says next. The test hands it to core.
+    pub fn next_input(&self) -> Input {
+        self.inputs.recv_timeout(DEADLINE).unwrap()
+    }
     /// The record of the export is on the disk.
     pub fn export_is_recorded(&mut self) {
-        let Input::Record(answer) = self.inputs.recv_timeout(DEADLINE).unwrap() else {
+        let Input::Record(answer) = self.next_input() else {
             panic!("not of the records");
         };
         assert!(matches!(*answer, records::Answer::Begun(_, Ok(()))));

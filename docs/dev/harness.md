@@ -209,7 +209,9 @@ measured. Its `settings.get` and `doc.getSnapshot`, which no test client sends, 
 room for a coded error: the page asks at its start, and core may not be there yet. The
 snapshot also has room for a few tracks and for the two names of a file that core has
 kept, which lie below the data root and not in the media folder of the allowance. The page
-asks with `task.list` after each new link; the answer has room for a few exports.
+asks with `task.list` after each new link; the answer has room for a few exports. In both
+messages about tasks an export whose audio process ended has the last lines of that process
+and is longer than their rows. No run whose bytes are judged has one.
 
 On the links of the clients of core (test, shell and a page), `transport.command` and
 `export.start` have a base of 704 bytes: room for the coded error with which core

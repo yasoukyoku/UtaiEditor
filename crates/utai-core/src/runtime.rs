@@ -67,6 +67,8 @@ pub(crate) enum Input {
     Journal(Box<journal::Answer>),
     /// What the thread of the records has read or done.
     Record(Box<records::Answer>),
+    /// What the log of the process that worked on the export with this task id has last.
+    LastEvents(String, Vec<String>),
     /// What a look at the partial file of the export with this task id has found.
     Looked(String, Remains),
 }
@@ -118,6 +120,8 @@ struct Exporting {
     document: Option<Arc<Document>>,
     /// Who waits for the answer to a cancel.
     cancels: Vec<Asker>,
+    /// How the audio process ended that worked on it, if the export ends for that.
+    ended: Option<Box<ProcEnded>>,
 }
 impl Exporting {
     fn new(run: ExportRun, state: exports::State) -> Self {
@@ -128,6 +132,7 @@ impl Exporting {
             starter: None,
             document: None,
             cancels: vec![],
+            ended: None,
         }
     }
 }
@@ -192,6 +197,9 @@ struct Core {
     audio_pid: Option<u32>,
     /// Whether the guardian has said that this process ended.
     audio_ended: bool,
+    /// How it ended, if the guardian has named it. With `audio_ended` alone audio stays off, and nobody knows whether it
+    /// was this process.
+    audio_end: Option<Box<ProcEnded>>,
     /// Whether audio has told over this link what it has and does. Before that core asks nothing else of it, and nothing
     /// more once audio is gone.
     described: bool,
@@ -276,7 +284,12 @@ pub fn run(config: Config, capture: &StartReport, shutdown: ShutdownLevel) -> i3
     let level = shutdown.os_error.map_or(Level::Info, |_| Level::Warn);
     write_log(&log, level, "shutdown.level", shutdown.fields(), None);
     let store = journal::Files::new(config.data_root.clone());
-    let files = records::Files::new(config.data_root.clone(), log.clone());
+    let files = records::Files::new(
+        config.data_root.clone(),
+        config.log_dir.clone(),
+        config.run.as_str(),
+        log.clone(),
+    );
     serve(config, log, store, files)
 }
 
@@ -391,6 +404,7 @@ fn serve(
         audio: None,
         audio_pid: None,
         audio_ended: false,
+        audio_end: None,
         described: false,
         audio_epoch: None,
         away_since: Duration::ZERO,
@@ -487,6 +501,7 @@ fn serve(
             Ok(Input::Log(session, id, answer)) => core.log_answer(session, id, *answer),
             Ok(Input::Journal(answer)) => core.journal_answer(*answer),
             Ok(Input::Record(answer)) => core.record_answer(*answer),
+            Ok(Input::LastEvents(task, events)) => core.last_events(&task, events),
             Ok(Input::Looked(task, remains)) => core.looked(&task, remains),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break 1,
@@ -541,7 +556,7 @@ pub(crate) fn write_log(
             "Core ends before the journal is in order. It can have a refused change or lack a recorded one."
         }
         "core.exportFile" => {
-            "The record or the partial file of an export could not be read, written or removed."
+            "A record or the partial file of an export, or the log of its audio process, could not be read, written or removed."
         }
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
@@ -738,8 +753,12 @@ impl Core {
         // Nobody starts audio again after a clean exit either, and the guardian has no error for that.
         let is_clean = ended.end_class == Some(EndClass::CleanExit);
         let off = error.or_else(|| is_clean.then(gone));
-        self.audio_ended |= off.is_some() || ended.pid.is_some() && ended.pid == self.audio_pid;
+        if ended.pid.is_some() && ended.pid == self.audio_pid {
+            self.audio_ended = true;
+            self.audio_end = Some(Box::new(ended));
+        }
         if off.is_some() {
+            self.audio_ended = true;
             self.audio_off = off;
         }
         match &self.audio {
@@ -1314,6 +1333,7 @@ impl Core {
         self.audio = Some(connection);
         self.audio_pid = pid;
         self.audio_ended = false;
+        self.audio_end = None;
         self.demand::<EngineDescribeMethod>(&Empty {}, PendingKind::Describe);
     }
     /// Sends what core cannot work with audio without.
@@ -1472,7 +1492,7 @@ impl Core {
             return;
         }
         if stage == Stage::Ended {
-            return self.look(run);
+            return self.look(run, None);
         }
         if let Some(known) = self.jobs.get(&task) {
             // This core has told its end meanwhile, and has done with the record what follows from that.
@@ -1500,12 +1520,18 @@ impl Core {
             }
         }
     }
-    fn look(&mut self, run: ExportRun) {
+    fn look(&mut self, run: ExportRun, worker: Option<(String, u32)>) {
         let task = run.task_id.clone();
-        if let Err(error) = self.records.look(run) {
+        if let Err(error) = self.records.look(run, worker) {
             let fields = json!({"taskId":task,"error":error});
             self.log(Level::Warn, "core.exportFile", fields, Some(&error.code));
             self.looked(&task, Remains::Unknown);
+        }
+    }
+    fn last_events(&mut self, task: &str, events: Vec<String>) {
+        let export = self.exports.get_mut(task);
+        if let Some(ended) = export.and_then(|export| export.ended.as_mut()) {
+            ended.last_log_lines = events;
         }
     }
     fn looked(&mut self, task: &str, remains: Remains) {
@@ -1560,8 +1586,13 @@ impl Core {
             match act {
                 Act::Run => self.run_export(task),
                 Act::Look => {
+                    let ended = export.ended.as_ref();
+                    // Audio prints only while it has no log, so most ends come without a line.
+                    let silent = ended.filter(|ended| ended.last_log_lines.is_empty());
+                    let worker =
+                        silent.and_then(|ended| Some((ended.instance.clone(), ended.pid?)));
                     let run = export.run.clone();
-                    self.look(run);
+                    self.look(run, worker);
                 }
                 Act::Forget => self.records.remove(task),
                 Act::Mark(stage) => self.records.mark(export.run.clone(), stage),
@@ -1610,7 +1641,11 @@ impl Core {
                         }
                     }
                 }
-                Act::End(end) => self.finish_task(task, end),
+                Act::End(end) => {
+                    let ended = export.ended.take();
+                    let diagnostic = ended.and_then(|ended| exports::diagnostic(*ended));
+                    self.finish_task(task, end, diagnostic);
+                }
             }
         }
         if next.is_none() {
@@ -2150,6 +2185,16 @@ impl Core {
         }
         if self.audio_ended {
             for (task, _) in self.exports_since() {
+                // Audio has not heard of the one, and the other ends as it was cancelled.
+                if let Some(export) = self.exports.get_mut(&task)
+                    && !matches!(
+                        export.state,
+                        exports::State::Recording | exports::State::Cancelled(_)
+                    )
+                    && export.ended.is_none()
+                {
+                    export.ended = self.audio_end.clone();
+                }
                 self.export_event(&task, Happened::Forgotten);
             }
         }
@@ -2330,8 +2375,16 @@ impl Core {
         self.log(Level::Info, "task.started", fields, None);
         self.fanout::<TaskUpdatedMethod>(&update);
     }
-    fn finish_task(&mut self, task: &str, (state, error): exports::End) {
-        match self.jobs.finish(task, state, timestamp(), error) {
+    fn finish_task(
+        &mut self,
+        task: &str,
+        (state, error): exports::End,
+        diagnostic: Option<WorkerDiagnostic>,
+    ) {
+        let ended = self
+            .jobs
+            .finish(task, state, timestamp(), error, diagnostic);
+        match ended {
             Ok(update) => {
                 self.log(
                     Level::Info,

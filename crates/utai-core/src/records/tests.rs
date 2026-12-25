@@ -26,8 +26,9 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn files(root: &Root) -> Files {
     let run = "0123456789abcdef0123456789abcdef";
-    let log = Logger::new(&root.0.join("logs"), "core", "core", run).unwrap();
-    Files::new(root.0.clone(), Arc::new(log))
+    let log_dir = root.0.join("logs");
+    let log = Logger::new(&log_dir, "core", "core", run).unwrap();
+    Files::new(root.0.clone(), log_dir, run, Arc::new(log))
 }
 /// An export to a file with this name in the folder of the test.
 fn run(root: &Root, name: &str, task: &str) -> ExportRun {

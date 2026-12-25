@@ -17,6 +17,7 @@ mod alone;
 mod audio;
 mod away;
 mod back;
+mod diagnosis;
 mod export_records;
 mod orders;
 #[path = "../../tests/support/peers.rs"]
@@ -64,6 +65,9 @@ impl records::Disk for ExportDisk {
         self.pass(|calls| &mut calls.look);
         self.0.look(run)
     }
+    fn last_events(&self, instance: &str, pid: u32) -> Vec<String> {
+        self.0.last_events(instance, pid)
+    }
 }
 
 struct Running {
@@ -87,7 +91,7 @@ impl Running {
         let log_dir = root.0.join("logs");
         let log = Arc::new(Logger::new(&log_dir, "core", "core", run.as_str()).unwrap());
         let export_calls = Arc::<Mutex<ExportCalls>>::default();
-        let files = records::Files::new(root.0.clone(), log.clone());
+        let files = records::Files::new(root.0.clone(), log_dir.clone(), run.as_str(), log.clone());
         let files = ExportDisk(files, export_calls.clone());
         let config = Config {
             run: run.clone(),

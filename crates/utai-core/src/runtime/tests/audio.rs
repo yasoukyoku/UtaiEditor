@@ -218,7 +218,8 @@ fn core_with_a_long_journal() {
     fs::create_dir_all(&config.log_dir).unwrap();
     let log = Logger::new(&config.log_dir, "core", "core", config.run.as_str()).unwrap();
     let log = Arc::new(log);
-    let files = records::Files::new(config.data_root.clone(), log.clone());
+    let (root, log_dir) = (config.data_root.clone(), config.log_dir.clone());
+    let files = records::Files::new(root, log_dir, config.run.as_str(), log.clone());
     // The test that started this one removes the folder.
     let root = std::mem::ManuallyDrop::new(Root(config.data_root.clone()));
     let (disk, script) = Disk::new(&root);

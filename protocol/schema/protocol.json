@@ -135,19 +135,28 @@
           "type": "u32"
         },
         "exitCode": {
-          "type": "string"
+          "type": "string",
+          "optional": true,
+          "note": "This, exitCodeName, endClass, dumpPath and noDumpReason are those of the ProcEnded of the process, and absent as there."
         },
         "exitCodeName": {
-          "type": "string"
+          "type": "string",
+          "optional": true
         },
         "endClass": {
-          "type": "EndClass"
+          "type": "EndClass",
+          "optional": true
         },
         "lastLogLines": {
-          "type": "string[]"
+          "type": "string[]",
+          "note": "What the process printed last. If it printed nothing, the last lines of its JSON log."
         },
         "dumpPath": {
           "type": "string",
+          "optional": true
+        },
+        "noDumpReason": {
+          "type": "DumpAbsence",
           "optional": true
         }
       }
@@ -4223,7 +4232,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 24,
+      "value": 25,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

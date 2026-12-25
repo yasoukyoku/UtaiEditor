@@ -247,6 +247,20 @@ fn lost(run: &ExportRun) -> End {
     (TaskState::Lost, Some(error))
 }
 
+/// What a task tells of the process that worked on it and has ended.
+pub(crate) fn diagnostic(ended: ProcEnded) -> Option<WorkerDiagnostic> {
+    Some(WorkerDiagnostic {
+        role: ended.role,
+        pid: ended.pid?,
+        exit_code: ended.exit_code,
+        exit_code_name: ended.exit_code_name,
+        end_class: ended.end_class,
+        last_log_lines: ended.last_log_lines,
+        dump_path: ended.dump_path,
+        no_dump_reason: ended.no_dump_reason,
+    })
+}
+
 /// What Windows takes for a path, less the prefix that a long one gets on its way there.
 const MAX_PATH_UNITS: usize = 32_767 - 8;
 /// Why audio could not make a file with this path, or would make another one.

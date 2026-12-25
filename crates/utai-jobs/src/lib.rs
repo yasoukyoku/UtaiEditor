@@ -5,6 +5,9 @@ use utai_protocol::{constants::TASK_UPDATE_HZ, types::*};
 
 /// Candidate retention limit for terminal tasks.
 pub const TERMINAL_TASK_LIMIT: usize = 256;
+/// Candidate for the bytes of all log lines in the diagnoses of ended tasks. One diagnosis has at most about 160 KiB
+/// of them, and the list of all tasks has to fit into one message, also with the escapes of JSON.
+const LOG_LINES_LIMIT: usize = 256 * 1024;
 pub const TASK_UPDATE_INTERVAL_MS: u64 = 1000 / TASK_UPDATE_HZ;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,13 +111,15 @@ impl TaskTable {
             .collect()
     }
 
-    /// Terminal updates bypass the throttle and replace any withheld progress.
+    /// Terminal updates bypass the throttle and replace any withheld progress. `diagnostic` is about the process that worked
+    /// on the task, if the task ended because that process did.
     pub fn finish(
         &mut self,
         task_id: &str,
         state: TaskState,
         ended_at: String,
         error: Option<ErrorObject>,
+        diagnostic: Option<WorkerDiagnostic>,
     ) -> Result<TaskUpdated, TableError> {
         let entry = self
             .entries
@@ -129,6 +134,7 @@ impl TaskTable {
         entry.task.state = state;
         entry.task.ended_at = Some(ended_at);
         entry.task.error = error;
+        entry.task.diagnostic = diagnostic;
         entry.dirty = false;
         let update = TaskUpdated {
             task: entry.task.clone(),
@@ -136,12 +142,24 @@ impl TaskTable {
         self.retain_ended(task_id);
         Ok(update)
     }
-    /// The last task that has ended. The oldest ones go when there are too many.
+    /// The last task that has ended. The oldest ones go when there are too many, and the oldest log lines when those are
+    /// too long together.
     fn retain_ended(&mut self, task_id: &str) {
         self.terminal_order.push_back(task_id.into());
         while self.terminal_order.len() > TERMINAL_TASK_LIMIT {
             if let Some(id) = self.terminal_order.pop_front() {
                 self.entries.remove(&id);
+            }
+        }
+        let mut room = LOG_LINES_LIMIT;
+        for id in self.terminal_order.iter().rev() {
+            let entry = self.entries.get_mut(id);
+            if let Some(diagnostic) = entry.and_then(|entry| entry.task.diagnostic.as_mut()) {
+                let lines = &mut diagnostic.last_log_lines;
+                room = room.saturating_sub(lines.iter().map(String::len).sum());
+                if room == 0 {
+                    lines.clear();
+                }
             }
         }
     }
@@ -222,7 +240,7 @@ mod tests {
         assert_eq!(update.task.progress.done, 12);
         assert_eq!(update.task.progress.total, None);
         let ended = table
-            .finish("a", TaskState::Completed, "end".into(), None)
+            .finish("a", TaskState::Completed, "end".into(), None, None)
             .unwrap();
         assert_eq!(ended.task.ended_at.as_deref(), Some("end"));
         assert_eq!(table.list().tasks, vec![ended.task.clone()]);
@@ -242,7 +260,7 @@ mod tests {
             let mut table = TaskTable::default();
             create(&mut table, "a", 0);
             assert_eq!(
-                table.finish("a", TaskState::Running, "bad".into(), None),
+                table.finish("a", TaskState::Running, "bad".into(), None, None),
                 Err(TableError::ExpectedTerminalState)
             );
             table.progress("a", 1, Some(10), 1).unwrap();
@@ -251,13 +269,26 @@ mod tests {
                 params: BTreeMap::new(),
                 english_detail: "test failure".into(),
             };
-            let ended = table.finish("a", state, "end".into(), Some(error)).unwrap();
+            let died = WorkerDiagnostic {
+                role: Role("audio".into()),
+                pid: 7,
+                exit_code: Some("0xC0000005".into()),
+                exit_code_name: Some("STATUS_ACCESS_VIOLATION".into()),
+                end_class: Some(EndClass::NativeCrash),
+                last_log_lines: vec!["the last line".into()],
+                dump_path: None,
+                no_dump_reason: Some(DumpAbsence::NoChannel),
+            };
+            let ended = table
+                .finish("a", state, "end".into(), Some(error), Some(died.clone()))
+                .unwrap();
+            assert_eq!(ended.task.diagnostic, Some(died));
             assert_eq!(
                 table.progress("a", 9, None, 200),
                 Err(TableError::AlreadyTerminal)
             );
             assert_eq!(
-                table.finish("a", TaskState::Completed, "changed".into(), None),
+                table.finish("a", TaskState::Completed, "changed".into(), None, None),
                 Err(TableError::AlreadyTerminal)
             );
             assert_eq!(table.get("a"), Some(&ended.task));
@@ -269,7 +300,7 @@ mod tests {
             Err(TableError::UnknownTask)
         );
         assert_eq!(
-            table.finish("missing", TaskState::Lost, "end".into(), None),
+            table.finish("missing", TaskState::Lost, "end".into(), None, None),
             Err(TableError::UnknownTask)
         );
     }
@@ -284,7 +315,7 @@ mod tests {
             let id = format!("ended-{n:03}");
             create(&mut table, &id, 0);
             table
-                .finish(&id, TaskState::Completed, "end".into(), None)
+                .finish(&id, TaskState::Completed, "end".into(), None, None)
                 .unwrap();
         }
         let tasks = table.list().tasks;
@@ -302,13 +333,50 @@ mod tests {
     }
 
     #[test]
+    fn the_list_fits_into_one_message_with_the_lines_of_the_newest_diagnoses() {
+        let mut table = TaskTable::default();
+        let mut end = |id: &str, line: String| {
+            let died = WorkerDiagnostic {
+                role: Role("audio".into()),
+                pid: 7,
+                exit_code: None,
+                exit_code_name: None,
+                end_class: None,
+                last_log_lines: vec![line; 20],
+                dump_path: Some("D".repeat(1000)),
+                no_dump_reason: None,
+            };
+            create(&mut table, id, 0);
+            let ended = table.finish(id, TaskState::Lost, "end".into(), None, Some(died));
+            // The message about the end has all of its own.
+            let died = ended.unwrap().task.diagnostic.unwrap();
+            assert_eq!(died.last_log_lines.len(), 20);
+        };
+        for n in 0..TERMINAL_TASK_LIMIT - 2 {
+            end(&format!("long-{n:03}"), "\"".repeat(8 * 1024));
+        }
+        end("short", "a line".into());
+        end("newest", "\"".repeat(8 * 1024));
+        let list = table.list();
+        let lines = |task: &Task| task.diagnostic.as_ref().unwrap().last_log_lines.len();
+        let lines: Vec<_> = list.tasks.iter().map(lines).collect();
+        assert_eq!(lines[TERMINAL_TASK_LIMIT - 3..], [0, 20, 20]);
+        assert_eq!(lines.iter().sum::<usize>(), 40);
+        let bytes = serde_json::to_vec(&list).unwrap().len() as u64;
+        assert!(
+            bytes < utai_protocol::constants::MAX_MESSAGE_BYTES,
+            "{bytes}"
+        );
+    }
+
+    #[test]
     fn a_task_of_another_table_goes_on_here_or_stays_ended() {
         let mut other = TaskTable::default();
         create(&mut other, "a", 0);
         create(&mut other, "b", 0);
         other.progress("a", 300, Some(1000), 0).unwrap();
         other
-            .finish("b", TaskState::Lost, "end".into(), None)
+            .finish("b", TaskState::Lost, "end".into(), None, None)
             .unwrap();
         let mut table = TaskTable::default();
         for task in other.list().tasks {
@@ -325,7 +393,7 @@ mod tests {
         );
         assert_eq!(table.due_updates(5100)[0].task.progress.done, 400);
         assert_eq!(
-            table.finish("b", TaskState::Completed, "later".into(), None),
+            table.finish("b", TaskState::Completed, "later".into(), None, None),
             Err(TableError::AlreadyTerminal)
         );
         // It counts among the ended ones that are retained.
@@ -333,7 +401,7 @@ mod tests {
             let id = format!("ended-{n:03}");
             create(&mut table, &id, 0);
             table
-                .finish(&id, TaskState::Completed, "end".into(), None)
+                .finish(&id, TaskState::Completed, "end".into(), None, None)
                 .unwrap();
         }
         assert!(table.get("b").is_none());
@@ -357,7 +425,7 @@ mod tests {
         assert!(table.due_updates(2200).is_empty());
         table.progress("a", 1001, Some(1001), 2101).unwrap();
         let ended = table
-            .finish("a", TaskState::Completed, "end".into(), None)
+            .finish("a", TaskState::Completed, "end".into(), None, None)
             .unwrap();
         assert_eq!(ended.task.progress.done, 1001);
         assert_eq!(ended.task.state, TaskState::Completed);

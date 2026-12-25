@@ -106,16 +106,26 @@ pub struct WorkerDiagnostic {
     pub role: Role,
     #[serde(rename = "pid")]
     pub pid: u32,
-    #[serde(rename = "exitCode")]
-    pub exit_code: String,
-    #[serde(rename = "exitCodeName")]
-    pub exit_code_name: String,
-    #[serde(rename = "endClass")]
-    pub end_class: EndClass,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<String>,
+    #[serde(
+        rename = "exitCodeName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exit_code_name: Option<String>,
+    #[serde(rename = "endClass", default, skip_serializing_if = "Option::is_none")]
+    pub end_class: Option<EndClass>,
     #[serde(rename = "lastLogLines")]
     pub last_log_lines: Vec<String>,
     #[serde(rename = "dumpPath", default, skip_serializing_if = "Option::is_none")]
     pub dump_path: Option<String>,
+    #[serde(
+        rename = "noDumpReason",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_dump_reason: Option<DumpAbsence>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
