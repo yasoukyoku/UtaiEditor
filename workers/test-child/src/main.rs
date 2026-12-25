@@ -5,6 +5,7 @@ mod commands;
 mod connect;
 mod crash;
 mod hang;
+mod hold;
 mod request;
 use hang::Hang;
 use std::{
@@ -28,7 +29,7 @@ use windows_sys::Win32::System::{
     Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 const MISSING_MODE_EXIT: i32 = 2;
-const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence|paced|early|mixed (--section <name> | --run <run id> [--notify-ms N]) [--epoch N].\nWith --run, clockWriter serves the clock pipe of the run and reads handle values of a section from standard input, one on a line. A child of the guardian has no standard input, so the drill kit starts this mode itself.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--after <file>] [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>] [--flood <bytes>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
+const HELP: &str = "test-child <mode> [options]\nContract modes: accessViolation, stackOverflow [--thread], heapCorruption, fastFail [--code <n>], abort, purecall, cppException [--rethrow|--thread], busyLoop, holdLock, longNativeCall <ms> [options of connect], floodStdout <bytes>, spawnGrandchild, clockWriter --kind static|sequence|paced|early|mixed (--section <name> | --run <run id> [--notify-ms N]) [--epoch N].\nWith --run, clockWriter serves the clock pipe of the run and reads handle values of a section from standard input, one on a line. A child of the guardian has no standard input, so the drill kit starts this mode itself.\nTest-only modes: invalidParameter, rustAbort, panic, requestDump [--trigger crashHandler|panicHook] [--pid <n>] [--start <n>] [--count <n>] [--silent] [--exit-after-ms N] [--exit <n>], connect [--after <file>] [--ask-job-members] [--ask-inject-after-ms N] [--commands <file>] [--done-after-ms N] [--exit-after-ms N] [--exit-code <n>] [--flood <bytes>], exitCode <n>, failFirst <count> <code> <mode> [options of the mode], holdFile <file>, idle [--exit-after-ms N], breakaway, printEnv, printLines <text>..., zeroWrite, spawnNestedGrandchild.\nEvery crash, from accessViolation to cppException and from invalidParameter to panic, takes --no-client.\nThe contract mode missingDll is the program test-missing-dll.";
 
 enum Mode {
     Connect(connect::Options),
@@ -39,6 +40,7 @@ enum Mode {
         code: u32,
         then: Box<Mode>,
     },
+    HoldFile(String),
     Idle(Option<Duration>),
     Crash(crash::Crash),
     RequestDump(request::Options),
@@ -93,6 +95,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                 then: Box::new(then),
             });
         }
+        "holdFile" => Mode::HoldFile(args.next().ok_or("holdFile needs a file")?),
         "idle" => Mode::Idle(match args.next().as_deref() {
             Some("--exit-after-ms") => {
                 Some(connect::timer(&args.next().ok_or("missing exit time")?)?)
@@ -184,6 +187,7 @@ fn main() {
             std::process::exit(code as i32);
         }
         Mode::FailFirst { .. } => unreachable!("taken before the start of the crash client"),
+        Mode::HoldFile(file) => hold::run(&file).or_else(said),
         Mode::Idle(exit) => {
             console();
             eprintln!("idle ready");

@@ -72,8 +72,8 @@ looks about half a second apart, and a healthy child beats once a second.
 `onFailure` needs `connects: true`: a child without a link cannot say goodbye,
 so each of its ends would count as a failure.
 In the plans of the assembled application audio and the shell have `onFailure`, and
-core keeps `never`; the shell has 300000 for its `readyTimeoutMs` (ADR-0030 items 1
-and 2), and the others keep the default. A test of `plan.rs` reads these plans.
+core keeps `never` (ADR-0030 item 1); the shell has 300000 for its `readyTimeoutMs`
+(ADR-0039 item 2), and the others keep the default. A test of `plan.rs` reads these plans.
 
 With `stdout` set to `jsonLines`, a child that has no access to files hands over
 its log: each line of its stdout that is whole, valid UTF-8 and a JSON object
@@ -193,9 +193,10 @@ child of the role `shell` that connects is Ready only when it sends
 `shell.ready`, which means that its main window is on the screen: a handshake
 says nothing about the web engine, which takes most of the time of such a start.
 The next child starts after Ready, actual process exit, or the readiness timeout
-measured from the moment when the process runs, immediately after the `proc.started`
-write. A timeout does not terminate the child. Start failures count as ended and the
-next entry is attempted.
+measured from the moment when the loop lets the process run, immediately after the
+`proc.started` write. The time in which Windows loads the program counts too, because the
+next child does not wait longer for a slow disk. A timeout does not terminate the child.
+Start failures count as ended and the next entry is attempted.
 
 One loop on the main thread supervises (`Supervision` in `src/runtime.rs`). The
 other threads tell it over one channel that a process has been created, that a child
@@ -247,7 +248,7 @@ the end of its process, `proc.ended` has an `error`, and the process is ended if
 still runs.
 
 A child with a link to the guardian (`connects`) has to send `session.heartbeat`
-(ADR-0028 item 3). Core sends it from its dispatch loop and the audio process
+(ADR-0039 item 1). Core sends it from its dispatch loop and the audio process
 from its dispatcher, so a beat shows that the thread that does the work still
 comes round. The session thread keeps the newest one in the record of the child,
 and the next look takes it (`src/hang.rs`). A heartbeat that cannot be read does
@@ -256,11 +257,21 @@ fields of the child and the `error`. `Watch` in `utai-supervise` decides
 whether a silent child hangs. It gets the time between two looks and reads no
 clock:
 
-- Until it is ready a child has the time of its `readyTimeoutMs`, but at least
+- A new process belongs to the loader of Windows at first, which reads the program and
+  the libraries that it needs, from a slow disk for minutes. No code of the child has run
+  then, so its silence says nothing. `Process::is_loading` asks the loader itself. The
+  processor time cannot tell it: a process that waits in its loader has used 0 to 16 ms,
+  and one that runs and waits from its first line on 0 to 31 ms (measured with our
+  programs on Windows 11). After 10 s `proc.loading` (warn) says once that the child is
+  still being loaded, with its fields, `elapsedMs`, `cpuMs` and `privateBytes`; one of
+  the last two is missing if it is not known. After 120 s (`LOADING_LIMIT`), or after the
+  time of its start if that is longer, as for a shell, the child hangs: the loader can also
+  be stuck for a reason that does not pass.
+- From then until it is ready a child has the time of its `readyTimeoutMs`, but at least
   3000 ms: a shorter `readyTimeoutMs` lets the next child start early, but gives
-  no hang in the first seconds. This time begins with the first look after the
-  process runs, so it has nothing of the time in which Windows created the process.
-  Once the child is ready, its limit is `heartbeatTimeoutMs` (10 s), for a worker
+  no hang in the first seconds. This time begins with the first look that finds the
+  child loaded, so it has nothing of the time in which Windows created and loaded the
+  process. Once the child is ready, its limit is `heartbeatTimeoutMs` (10 s), for a worker
   `workerHeartbeatTimeoutMs` (30 s).
 - The start of a shell hangs when that time is over, whatever processor time the
   shell had: a start that is only slow waits for the disk and for the processes of
@@ -277,8 +288,8 @@ clock:
   `sentQpc`, by the clock and the frequency of the sender.
 - If more than a second passed between two looks, the guardian did not run
   itself: the machine slept, or somebody held the guardian. That time counts for
-  nothing, and every silence then begins again. Only the time of the start of a
-  shell goes on from where it was.
+  nothing, and every silence then begins again. Only the time of the loader and that of
+  the start of a shell go on from where they were.
 - A child under a native debugger, or one whose threads are all suspended, is not
   judged. The guardian asks for this from half the limit on, and its silence then
   begins again. So a child that is let go has at least half its limit to beat.
@@ -291,13 +302,14 @@ it, which is missing if it is not known, and `action` is `end` if the guardian
 ends the child when it is still silent after its dump (its plan entry says
 `onFailure`, or it is stuck in its own crash), else `report` (ADR-0013 item 27,
 "A child that hangs" below). `proc.recovered` has the whole
-`silentMs` when such a child beats again or becomes ready; from its readiness on,
-a new silence can be judged again. `proc.unwatched` says once per
-silence why a child is not judged, with the `reason` `debugger` or `suspended`. The watch
-ends with `session.done`, with the process and when the end of the program begins; a
-link that breaks does not end it. `longestSilenceMs` in `proc.ended` is the longest
-silence since the child was ready, or since the start for a child that never was, in
-steps of about half a second, and shows how near a healthy child comes to its limit.
+`silentMs` when such a child beats again, becomes ready or is loaded after all; from
+then on a new silence can be judged again. `proc.unwatched` says once per silence why a
+child is not judged, with the `reason` `debugger` or `suspended`. The watch ends with
+`session.done`, with the process and when the end of the program begins; a link that
+breaks does not end it. `longestSilenceMs` in `proc.ended` is the longest
+silence since the child was ready, or since its first line if it never was, or since its
+start if it was never loaded, in steps of about half a second, and shows how near a
+healthy child comes to its limit.
 
 Both shells have a link to the guardian and are watched like core and audio. A shell
 whose plan entry says that it does not connect, as in the cases of the drill kit, has
@@ -565,8 +577,8 @@ which no plan can give to a child of its own. It is no part of the plan: core he
 nothing of it, and the loop does not go on for it alone. It is started when there is
 something to say for the first time, stays for the rest of the run, and is watched and
 started again as a child with `onFailure`; the next one shows what the last one did. It has
-10 s to become ready. If it stays off, each new state starts it once more, but nothing sets
-its counts back. A state that cannot be sent to it is sent again with each turn of the loop,
+10 s to become ready once it is loaded. If it stays off, each new state starts it once more,
+but nothing sets its counts back. A state that cannot be sent to it is sent again with each turn of the loop,
 and `session.notifyFailed` says so once for each.
 
 A report that stays until the user answers holds the loop, also when nothing of the plan
@@ -574,7 +586,8 @@ runs any more. If nobody shows such a report, the interface does not come back a
 can say so, and core and audio would go on without any window. So the guardian begins the
 end of the program once the report process stays off, or once it has not been told of the
 state for 30 s (`REPORT_WAIT`), counted in looks: Windows may not have created it, or it
-never answers. A report of an interface that may still come back ends nothing. A guardian
+never answers. The time in which Windows loads it does not count, because that has a limit
+of its own. A report of an interface that may still come back ends nothing. A guardian
 that somebody started with standard streams has no report process, `report.notShown` (info)
 says so once, and it goes on without one.
 
@@ -758,7 +771,7 @@ application errors include the English detail and an `ErrorObject` in their data
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `shutdown.level`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
-`proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.unwatched`, `proc.hang`,
+`proc.readyTimeout`, `proc.creationDelayed`, `proc.startFailed`, `proc.loading`, `proc.unwatched`, `proc.hang`,
 `proc.recovered`, `proc.notEnding`, `proc.ended`, `proc.restarting`,
 `proc.notRestarted`, `proc.startAgain`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
@@ -874,6 +887,7 @@ These additional modes are test-only and are not added to the contract:
 | `connect --commands <file>` | Do what the lines of this file say, below. |
 | `exitCode <n>` | Exit with a decimal or `0x` hexadecimal code. |
 | `failFirst <count> <code> <mode> [options]` | Count this start by creating `starts.<k>` exclusively in `temp` of `UTAI_DATA_ROOT`, from 1 on, and print `start <k>`. In the first `count` starts exit with the code at once, without a crash client; in every later one do what the mode says. Without `UTAI_DATA_ROOT` exit 2. |
+| `holdFile <file>` | Hold this file, which must be there, with an oplock: whoever opens it next waits, as for a slow disk. A program that needs it as a library so waits in the loader of Windows. Print `holds`, then `wanted` once somebody waits, and remain alive. The end of the process lets the other one go on. |
 | `idle` | Report console presence on stdout and `idle ready` on stderr, then remain alive. |
 | `idle --exit-after-ms <n>` | The same, but exit zero after that time. Unlike `connect` it does not notice the end of the guardian. |
 | `spawnNestedGrandchild` | Like `spawnGrandchild`, but assign the grandchild to the parent's own non-inheritable kill-on-close job, nested inside the guardian job. Check membership before printing the same identity line. A job-call failure prints its call and error number on stderr and exits 1. |
@@ -1009,6 +1023,7 @@ the first file and the last three, and the retention of 30 days and 256 MiB are 
 | Compile-time feature plus runtime opt-in for diagnostics | Diagnostic availability/release review; later. |
 | The limits, error codes and events of the dump server | Crash drills. |
 | The limits of a silence, 50 ms and three limits as the marks of processor time | `longestSilenceMs` of long sessions on slow and loaded machines. |
+| 120 s for the loader, and its line after 10 s | `elapsedMs` of `proc.loading` and the time until `proc.ready` on slow disks. |
 
 Additional implementation choices: instance uniqueness ignores ASCII case because
 Windows filenames do; plans cannot set hidden drive entries or NUL-containing

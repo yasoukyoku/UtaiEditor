@@ -10,7 +10,7 @@ use std::{
 };
 use utai_log::Logger;
 use utai_supervise::{
-    Child, DumpError, DumpKind, DumpSource, Process, Spawn, environment::Environment,
+    Child, DumpError, DumpKind, DumpSource, Process, Spawn, Suspended, environment::Environment,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -155,7 +155,14 @@ impl Drop for Removal {
 
 /// This test program again, in the job, in a test that only waits.
 pub fn idle_child(job: &Job, folder: &Folder, instance: &str) -> Child {
-    job.spawn(&Spawn {
+    let (child, suspended) = suspended_child(job, folder, instance);
+    suspended.run().unwrap();
+    child
+}
+
+/// The same, before it runs.
+pub fn suspended_child(job: &Job, folder: &Folder, instance: &str) -> (Child, Suspended) {
+    let spec = Spawn {
         exe: std::env::current_exe().unwrap(),
         args: ["--exact", "crash::tests::waits_as_a_child", "--ignored"]
             .map(Into::into)
@@ -167,8 +174,8 @@ pub fn idle_child(job: &Job, folder: &Folder, instance: &str) -> Child {
         role: "test".into(),
         instance: instance.into(),
         run: folder.run.to_string(),
-    })
-    .unwrap()
+    };
+    job.create(&spec, None).unwrap()
 }
 
 /// The smallest dump that `read_dump` takes: only the stream with the pid.

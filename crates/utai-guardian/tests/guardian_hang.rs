@@ -5,18 +5,25 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    io::{BufRead, BufReader},
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    process::{Command, Stdio},
     time::Duration,
 };
 use support::*;
 use utai_crash_format::read_dump;
+use utai_ipc::RunId;
 use windows_sys::Win32::{
     Foundation::{HANDLE, NTSTATUS},
     System::{
         Diagnostics::Debug::{
             DebugActiveProcess, DebugActiveProcessStop, DebugSetProcessKillOnExit,
         },
-        Threading::{OpenProcess, PROCESS_SUSPEND_RESUME},
+        Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_SUSPEND_RESUME},
     },
 };
 
@@ -135,6 +142,64 @@ fn a_child_that_never_connects_has_the_time_of_its_start() {
     let app = App::start(&test, vec![mute], false);
     let hang = first(&app, &test, "proc.hang", "mute");
     assert!(hang["silentMs"].as_u64().unwrap() >= LIMIT_MS, "{hang}");
+    app.cleanup();
+}
+
+/// The report process of the product, in a folder of its own with a library that it needs. Another process holds the file of
+/// that library, so the loader of Windows waits for it as for a slow disk. No window comes up, because nobody asks for one.
+#[test]
+fn a_child_that_windows_still_loads_does_not_hang_and_is_ready_in_the_end() {
+    let test = Test::new(120);
+    let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
+    let [program, library] =
+        ["UtaiEditor.exe", "bcrypt.dll"].map(|name| root.join("own").join(name));
+    fs::create_dir(root.join("own")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_UtaiEditor"), &program).unwrap();
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    fs::copy(windows.join("System32").join("bcrypt.dll"), &library).unwrap();
+    let mut holds = Command::new(test_child());
+    holds.arg("holdFile").arg(&library);
+    holds.stdin(Stdio::null()).stdout(Stdio::piped());
+    let holder = test.spawn(holds.stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW));
+    let output = holder.0.lock().unwrap().stdout.take().unwrap();
+    let mut said = BufReader::new(output).lines();
+    let mut says = || said.next().unwrap().unwrap();
+    assert_eq!(says(), "holds");
+
+    let mut loads = entry("loads", &["--report"], true);
+    loads["role"] = "report".into();
+    loads["exe"] = json!(program);
+    let mute = entry("mute", &["idle"], true);
+    let children = [loads, mute].map(|mut child| {
+        child["readyTimeoutMs"] = LIMIT_MS.into();
+        child
+    });
+    let app = App::start_in(
+        root,
+        RunId::generate().unwrap(),
+        &test,
+        children.into(),
+        false,
+        &[],
+    );
+    assert_eq!(says(), "wanted");
+    // It starts later, and hangs after the same limit.
+    first(&app, &test, "proc.hang", "mute");
+    assert_eq!(about(&app.logs(), "proc.hang", "loads"), [json!(null); 0]);
+    let loading = first(&app, &test, "proc.loading", "loads");
+    assert!(
+        loading["elapsedMs"].as_u64().unwrap() >= 10_000,
+        "{loading}"
+    );
+    for field in ["cpuMs", "privateBytes"] {
+        assert!(loading[field].is_u64(), "{loading}");
+    }
+    holder.kill();
+    ready(&app, &test, &["loads"]);
+    let lines = app.logs();
+    for (event, times) in [("proc.loading", 1), ("proc.hang", 0), ("proc.ended", 0)] {
+        assert_eq!(about(&lines, event, "loads").len(), times, "{event}");
+    }
     app.cleanup();
 }
 

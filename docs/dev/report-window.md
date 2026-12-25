@@ -78,9 +78,10 @@ Three messages belong to it (candidates of the [protocol](protocol.md)):
 Without its guardian it exits with 1. A call that fails is `report.failed` in its log, and a failure at the start is exit
 code 1. A panic leaves a dump and exits with 101 (`RUST_PANIC_EXIT`). It answers every request with -32601.
 
-It has 10 s to become ready, or the guardian ends it and starts it again. A state that lasts and that no report process
-has been told of for 30 s ends the program, because the interface is gone and nobody can say so. For so long the user can
-be without any window and any word.
+Once Windows has loaded it, it has 10 s to become ready, or the guardian ends it and starts it again; the loading itself
+may take 120 s ([guardian.md](guardian.md)). A state that lasts and that no report process has been told of for 30 s ends
+the program all the same, because the interface is gone and nobody can say so. The time in which Windows loads that
+process does not count. For so long the user can be without any window and any word.
 
 ## States
 

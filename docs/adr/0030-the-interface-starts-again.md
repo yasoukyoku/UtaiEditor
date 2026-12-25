@@ -1,6 +1,6 @@
 # ADR-0030: The interface starts again, and its report window is a process
 
-- Status: Accepted
+- Status: Accepted; item 2 superseded by ADR-0039
 - Date: 2026-12-24
 
 ## Context
@@ -15,7 +15,7 @@ ADR-0002 item 3 lets the guardian start the UI again when the shell's main proce
 ## Decision
 
 1. Supersedes ADR-0029 item 1. An instance is started again after a failed start and after every end with an exit code except a clean exit, if its launch plan entry allows it: at most three times in any 300 s, after 0 s, 1 s and 5 s. It also stays off after the fourth start in a row that failed or ended before the instance was ready; how long those starts took does not matter, and only readiness sets this count back. In both cases the user sees an error code. The same numbers hold for the shell's main process. It is ready when its main window is on the screen; every other process is ready when it has connected to the guardian. An end with which the shell refuses its start (ADR-0015 item 8) is final: a fact was read and is wrong, or the bundled runtime is missing. A fact that could not be read is no refusal. The user can ask for one more start in the report window, and that sets both counts of the shell back.
-2. The shell sets no limit of its own to the time of its start, except to its waits for the guardian and for a data folder that another process holds. The guardian ends a start of the shell that has shown no main window after 300 s, counted from the moment when its process runs, and item 1 applies. The report window says after 10 s that the start is slow, and offers the exit.
+2. The shell sets no limit of its own to the time of its start, except to its waits for the guardian and for a data folder that another process holds. The guardian ends a start of the shell that has shown no main window after 300 s, counted from the moment when its process runs, and item 1 applies. The report window says after 10 s that the start is slow, and offers the exit. (superseded by ADR-0039)
 3. Supersedes ADR-0002 item 2. Its table and all that item 2 says of it stay in force, with one row more:
 
 | Process | Responsibilities | Constraints |

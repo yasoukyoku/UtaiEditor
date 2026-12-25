@@ -959,10 +959,11 @@ impl Reporting {
     }
 
     /// One look, `elapsed` after the one before. As for every silence, only time in which the loop itself ran counts.
-    fn look(&mut self, elapsed: Duration) {
+    /// `loads`: the loader of Windows still has the report process, which has a limit of its own for that.
+    fn look(&mut self, elapsed: Duration, loads: bool) {
         if !self.waits() || self.told == Told::Yes {
             self.untold = Duration::ZERO;
-        } else if elapsed <= LATE {
+        } else if elapsed <= LATE && !loads {
             self.untold += elapsed;
         }
     }
@@ -1489,7 +1490,10 @@ impl Supervision<'_> {
         self.error_modes
             .look(self.job, self.outside.is_dumping(), say);
         if let Some(reporting) = &mut self.reporting {
-            reporting.look(elapsed);
+            let mut children = self.children.iter();
+            let report = children.find(|child| Some(child.place) == reporting.place);
+            let watched = report.and_then(|child| child.watched.as_ref());
+            reporting.look(elapsed, watched.is_some_and(Watched::is_loading));
         }
         for child in &mut self.children {
             let may_be_cloned = child.watched.as_ref().is_some_and(Watched::may_be_cloned);
@@ -5154,6 +5158,46 @@ mod tests {
             child.ends_in_order("noWindow");
             child.end();
         }
+    }
+
+    #[test]
+    fn the_program_waits_for_a_report_process_that_windows_still_loads() {
+        static RUN: AtomicUsize = AtomicUsize::new(0);
+        static LOADS: Mutex<Option<Suspended>> = Mutex::new(None);
+        let hooks = Hooks {
+            // The report process comes last. It stands for one whose loader waits for the disk.
+            create: Arc::new(|job, spec, inner| {
+                until("the others do not run", || {
+                    let others = RUN.load(Ordering::Relaxed);
+                    (spec.instance != "report" || others == 3).then_some(())
+                });
+                job.create(spec, inner)
+            }),
+            let_run: |suspended| {
+                if RUN.fetch_add(1, Ordering::Relaxed) < 3 {
+                    return suspended.run();
+                }
+                *LOADS.lock().unwrap() = Some(suspended);
+                Ok(())
+            },
+            // The start of the shell is slow at once, so the process is there before a report that stays.
+            patience: Duration::ZERO,
+            report: report_child(&["idle"]),
+            report_wait: Duration::from_secs(1),
+            ..with_a_report()
+        };
+        let looks = hooks.looks.clone();
+        let child = Supervised::product(hooks, "");
+        child.waits_for("proc.started", 4);
+        child.record_of("child").process.terminate(7).unwrap();
+        child.end_of("child");
+        // Longer than it waits for one that runs.
+        looks_go_by(&looks, 5);
+        assert_eq!(child.all("quit.begun"), [json!(null); 0]);
+        // It runs and never answers.
+        LOADS.lock().unwrap().take().unwrap().run().unwrap();
+        child.ends_in_order("noWindow");
+        child.end();
     }
 
     #[test]

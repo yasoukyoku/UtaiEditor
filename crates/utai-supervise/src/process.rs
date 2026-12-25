@@ -25,14 +25,17 @@ use utai_log::TextLog;
 use utai_protocol::{constants::LOG_ROTATION_BYTES, types::EndClass};
 use windows_sys::{
     Wdk::System::Threading::{
-        NtQueryInformationProcess, PROCESSINFOCLASS, ProcessDefaultHardErrorMode,
+        NtQueryInformationProcess, PROCESSINFOCLASS, ProcessBasicInformation,
+        ProcessDefaultHardErrorMode,
     },
     Win32::{
         Foundation::*,
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::*,
         System::{
-            Diagnostics::Debug::{CheckRemoteDebuggerPresent, SEM_NOGPFAULTERRORBOX},
+            Diagnostics::Debug::{
+                CheckRemoteDebuggerPresent, ReadProcessMemory, SEM_NOGPFAULTERRORBOX,
+            },
             JobObjects::*,
             Pipes::CreatePipe,
             ProcessStatus::*,
@@ -753,6 +756,50 @@ impl Process {
         let [_, kernel, user] = times(&self.handle)?;
         let time = kernel.saturating_add(user);
         Ok(Duration::from_nanos(time.saturating_mul(100)))
+    }
+    /// The memory that the process has for itself.
+    pub fn private_bytes(&self) -> Result<u64> {
+        private_bytes(&self.handle)
+    }
+    /// Whether the loader of Windows still has the process: it has not begun yet, or it reads the program and the libraries
+    /// that this needs, for which it can wait for minutes on a slow disk. Nothing of the program itself has run then.
+    ///
+    /// The processor time does not tell this. A process that waits in its loader has used 0 to 16 ms, 3 to 5 ms if its cycles
+    /// are counted, and one that runs and waits from its first line on has used 0 to 31 ms, or 4 to 11.
+    ///
+    /// The loader says it itself, in the environment block of the process: it sets `Ldr` when it begins, and a flag as long
+    /// as it works. Windows documents the block and `Ldr`, but not the flag. A test of this package reads it on every
+    /// Windows on which the tests run.
+    pub fn is_loading(&self) -> Result<bool> {
+        /// `ProcessInitializing`, a bit of `CrossProcessFlags`, which windows-sys calls `Reserved6`.
+        const INITIALIZING: u32 = 2;
+        let mut basic = PROCESS_BASIC_INFORMATION::default();
+        // SAFETY: The held handle grants queries, and the output is live and has the given size.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                self.handle.as_raw_handle(),
+                ProcessBasicInformation,
+                (&raw mut basic).cast(),
+                mem::size_of_val(&basic) as u32,
+                ptr::null_mut(),
+            )
+        };
+        succeeded(status, "NtQueryInformationProcess basic")?;
+        let mut block = PEB::default();
+        // SAFETY: Windows copies from the other process or fails, and the output is live and has the given size.
+        if unsafe {
+            ReadProcessMemory(
+                self.handle.as_raw_handle(),
+                basic.PebBaseAddress.cast(),
+                (&raw mut block).cast(),
+                mem::size_of_val(&block),
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(Error::last("ReadProcessMemory"));
+        }
+        Ok(block.Ldr.is_null() || block.Reserved6 & INITIALIZING != 0)
     }
     /// Whether a native debugger is attached, or somebody holds every thread of the process, as a tool that suspends it does.
     pub fn stopped(&self) -> Result<Option<Stopped>> {

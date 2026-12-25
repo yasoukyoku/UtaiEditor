@@ -33,12 +33,13 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0025](0025-hybrid-c-runtime.md) | Hybrid C runtime for the guardian, core and audio engine | Accepted |
 | [0026](0026-crash-capture-crates.md) | The crates of crash capture | Accepted |
 | [0027](0027-no-windows-error-reports.md) | Our crashes do not go to Windows Error Reporting | Accepted |
-| [0028](0028-process-ends-without-a-crash-and-hung-workers.md) | Process ends without a crash, and hung workers | Accepted |
+| [0028](0028-process-ends-without-a-crash-and-hung-workers.md) | Process ends without a crash, and hung workers | Accepted; item 3 superseded by ADR-0039 |
 | [0029](0029-instance-that-never-becomes-ready.md) | An instance that never becomes ready is not started again without end | Accepted; item 1 superseded by ADR-0030 |
-| [0030](0030-the-interface-starts-again.md) | The interface starts again, and its report window is a process | Accepted |
+| [0030](0030-the-interface-starts-again.md) | The interface starts again, and its report window is a process | Accepted; item 2 superseded by ADR-0039 |
 | [0033](0033-exports-without-their-audio-process.md) | An export whose audio process died ends as failed or lost | Accepted |
 | [0036](0036-programs-and-plugins-the-user-already-has.md) | Programs and plugins that the user already has are used in place | Accepted |
 | [0037](0037-licence-of-the-plugin-host.md) | The plugin host may load plugins under any licence | Accepted |
 | [0038](0038-a-stop-that-no-audio-process-took.md) | Core hears of a Stop that no audio process took | Accepted |
+| [0039](0039-processes-that-wait-for-the-disk.md) | A process that waits for the disk does not hang, and giving up is not for ever | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).

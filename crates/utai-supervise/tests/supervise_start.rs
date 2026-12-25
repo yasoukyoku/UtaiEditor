@@ -407,6 +407,65 @@ fn a_process_that_is_held_or_debugged_is_stopped() {
 }
 
 #[test]
+fn a_process_is_loading_until_its_own_code_runs() {
+    // The program needs a library, and that file is held, so the loader waits for it as for a slow disk.
+    let folder = std::env::temp_dir().join(format!("supervise loader {}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let [program, library] =
+        ["test-missing-dll.exe", "utai_test_missing.dll"].map(|name| folder.join(name));
+    fs::copy(test_program("test-missing-dll.exe"), &program).unwrap();
+    // What is in it does not matter: the loader has to open it first.
+    fs::copy(test_child(), &library).unwrap();
+    let mut holder = Run::start(&["holdFile", library.to_str().unwrap()]);
+    let until_it_says = |line: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let said = |lines: Vec<String>| {
+            lines
+                .iter()
+                .any(|kept| utai_log::without_time(kept) == line)
+        };
+        while !said(holder.child.as_ref().unwrap().last_log_lines()) {
+            assert!(Instant::now() < deadline, "the holder does not say {line}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    until_it_says("out holds");
+    let spec = Spawn {
+        exe: program,
+        args: Vec::new(),
+        current_dir: folder.clone(),
+        environment: Environment::default(),
+        log_dir: folder.clone(),
+        events_on_stdout: false,
+        role: "test".into(),
+        instance: "waits".into(),
+        run: "0123456789abcdef0123456789abcdef".into(),
+    };
+    let (child, suspended) = holder.job.create(&spec, None).unwrap();
+    let process = child.process.clone();
+    // It has not begun.
+    assert_eq!(process.is_loading(), Ok(true));
+    suspended.run().unwrap();
+    until_it_says("out wanted");
+    assert_eq!(process.is_loading(), Ok(true));
+    assert_eq!(process.is_running(), Ok(true));
+    // This one has said something.
+    assert_eq!(holder.process.is_loading(), Ok(false));
+
+    process.terminate(1).unwrap();
+    holder.process.terminate(1).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    assert!(process.wait_until(deadline).unwrap());
+    process
+        .is_loading()
+        .expect_err("a process that has ended has no memory");
+    holder.wait();
+    holder.cleanup();
+    drop(child);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_member_is_opened_only_with_its_own_start_time_and_while_it_runs() {
     let mut run = Run::start(&["idle"]);
     let (pid, start) = (run.process.pid(), run.process.process_start_time());
