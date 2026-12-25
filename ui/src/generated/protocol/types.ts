@@ -457,6 +457,26 @@ export interface CoreLink {
   state: CoreLinkState;
   error?: ErrorObject;
 }
+// Candidate: In pixels of the whole desktop. Settled by process supervision and restart measurements.
+export interface WindowPlace {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+// Candidate: Settled by process supervision and restart measurements.
+export interface ShellWindowState {
+  number: number;
+  kind: string;
+  params: Record<string, JsonValue>;
+  place?: WindowPlace;
+}
+// Candidate: Settled by process supervision and restart measurements.
+export interface ShellWindows {
+  windows: Array<ShellWindowState>;
+  next: number;
+}
 // Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 export interface UiAudioEmitted {
   windowId: string;
@@ -481,6 +501,7 @@ export interface ReportShow {
   restarts?: number;
   minutes?: number;
   starts?: number;
+  place?: WindowPlace;
 }
 // Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
 export type ReportButton = "stop" | "tryAgain" | "exit" | "close";

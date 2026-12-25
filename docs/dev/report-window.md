@@ -64,8 +64,8 @@ Three messages belong to it (candidates of the [protocol](protocol.md)):
 
 - `report.show` from the guardian has everything that the window shows: the `state`, how far a [Stop](#stop) is (`stop`),
   whether it can be tried again (`tryAgain`), whether playback and exports go on (`goesOn`), whether audio runs at all
-  (`audioRuns`), the counts that the text names (`restarts`, `minutes`, `starts`), an `error`, and a `number`, which rises
-  with every new state. It replaces the one before.
+  (`audioRuns`), the counts that the text names (`restarts`, `minutes`, `starts`), an `error`, the `place` of the main
+  window, and a `number`, which rises with every new state. It replaces the one before.
 - `report.hide` from the guardian takes the window away, since there is nothing to say any more. The process stays for the
   next time.
 - `report.pressed` from the process has the `button` and the `number` of what stood there. *Stop*, *Try again*, *Exit* and
@@ -155,9 +155,9 @@ When the window in front goes, Windows chooses the next one, and that can be the
 with the activation: the window itself has it, and Enter, the space bar and letters do nothing until the user goes to a
 button. A letter presses a button only together with Alt, although `IsDialogMessageW` would take it alone.
 
-It comes up in the middle of the first screen, also if the main window was on another one: no shell tells the guardian
-where that was. The taskbar button flashes three times for a state that lasts, and for Away and Hung while something may
-sound without an interface. The window makes no sound.
+It comes up in the middle of the screen on which the main window was, which a shell tells the guardian with
+`shell.windows`. Without that, and if this screen is gone, it is the first screen. The taskbar button flashes three times
+for a state that lasts, and for Away and Hung while something may sound without an interface. The window makes no sound.
 
 `SHQueryUserNotificationState` is asked for each new state, and once a second while something waits. While a program fills
 the screen or a presentation runs, the window comes up minimised and flashes, and it opens when the screen is free. While

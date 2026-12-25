@@ -609,7 +609,7 @@ impl Window {
         let comes_up = before.is_none();
         let is_new = (before.as_ref()).is_none_or(|before| before.view.state != view.state);
         let says_new = (before.as_ref()).is_none_or(|before| before.words != words);
-        let place = view.place;
+        let place = view.place.clone();
         // A button that goes, or takes no more keys, gives the keyboard to the window itself and not to the next button:
         // the second press of an impatient user would otherwise be an exit.
         let had_focus = self.has_focus();
@@ -643,8 +643,8 @@ impl Window {
             self.come_up(place.map(|place| RECT {
                 left: place.x,
                 top: place.y,
-                right: place.x.saturating_add(place.width),
-                bottom: place.y.saturating_add(place.height),
+                right: place.x.saturating_add_unsigned(place.width),
+                bottom: place.y.saturating_add_unsigned(place.height),
             }));
             // SAFETY: The window belongs to this thread. Neither way makes it active; the first call of `ShowWindow`
             // in a process may do something else than it is told, so the usual way is another call.

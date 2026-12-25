@@ -79,6 +79,10 @@ SHELL_OPEN_WINDOW = "shell.openWindow"
 SHELL_CORE_LINK = "shell.coreLink"
 # Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 SHELL_READY = "shell.ready"
+# Candidate: The windows that are open now, after one was opened, closed or moved, at most once a second. Settled by process supervision and restart measurements.
+SHELL_WINDOWS = "shell.windows"
+# Candidate: What a shell opens again at its start: nothing after the first start of the run. Settled by process supervision and restart measurements.
+SHELL_WINDOWS_BEFORE = "shell.windowsBefore"
 SHELL_PIN_CHECK = "shell.pinCheck"
 SHELL_REFUSED = "shell.refused"
 SHELL_RENDERER_GONE = "shell.rendererGone"
@@ -186,6 +190,8 @@ SHELL_QPC_SYNC: (T.Empty, T.QpcSync),
 SHELL_OPEN_WINDOW: (T.WindowOpen, T.WindowOpened),
 SHELL_CORE_LINK: (T.CoreLink, None),
 SHELL_READY: (T.Empty, None),
+SHELL_WINDOWS: (T.ShellWindows, None),
+SHELL_WINDOWS_BEFORE: (T.Empty, T.ShellWindows),
 SHELL_PIN_CHECK: (T.PinCheck, None),
 SHELL_REFUSED: (T.ErrorParams, None),
 SHELL_RENDERER_GONE: (T.RendererGone, None),

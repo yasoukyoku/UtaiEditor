@@ -385,6 +385,23 @@ CoreLinkState = Literal['starting', 'up', 'away']
 class CoreLink(TypedDict):
     state: CoreLinkState
     error: NotRequired[ErrorObject]
+# Candidate: In pixels of the whole desktop. Settled by process supervision and restart measurements.
+class WindowPlace(TypedDict):
+    x: int
+    y: int
+    width: int
+    height: int
+    maximized: bool
+# Candidate: Settled by process supervision and restart measurements.
+class ShellWindowState(TypedDict):
+    number: int
+    kind: str
+    params: dict[str, JsonValue]
+    place: NotRequired[WindowPlace]
+# Candidate: Settled by process supervision and restart measurements.
+class ShellWindows(TypedDict):
+    windows: list[ShellWindowState]
+    next: int
 # Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 class UiAudioEmitted(TypedDict):
     windowId: str
@@ -407,6 +424,7 @@ class ReportShow(TypedDict):
     restarts: NotRequired[int]
     minutes: NotRequired[int]
     starts: NotRequired[int]
+    place: NotRequired[WindowPlace]
 # Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
 ReportButton = Literal['stop', 'tryAgain', 'exit', 'close']
 # Candidate: Settled by process supervision and restart measurements.

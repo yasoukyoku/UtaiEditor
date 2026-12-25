@@ -80,6 +80,10 @@ interface Definitions {
 "shell.coreLink": {params:T.CoreLink; result:void; notification:true};
   // Candidate: The main window is on the screen. Settled by process supervision and restart measurements.
 "shell.ready": {params:T.Empty; result:void; notification:true};
+  // Candidate: The windows that are open now, after one was opened, closed or moved, at most once a second. Settled by process supervision and restart measurements.
+"shell.windows": {params:T.ShellWindows; result:void; notification:true};
+  // Candidate: What a shell opens again at its start: nothing after the first start of the run. Settled by process supervision and restart measurements.
+"shell.windowsBefore": {params:T.Empty; result:T.ShellWindows; notification:false};
 "shell.pinCheck": {params:T.PinCheck; result:void; notification:true};
 "shell.refused": {params:T.ErrorParams; result:void; notification:true};
 "shell.rendererGone": {params:T.RendererGone; result:void; notification:true};
@@ -192,6 +196,8 @@ export const SHELL_QPC_SYNC = "shell.qpcSync" as const;
 export const SHELL_OPEN_WINDOW = "shell.openWindow" as const;
 export const SHELL_CORE_LINK = "shell.coreLink" as const;
 export const SHELL_READY = "shell.ready" as const;
+export const SHELL_WINDOWS = "shell.windows" as const;
+export const SHELL_WINDOWS_BEFORE = "shell.windowsBefore" as const;
 export const SHELL_PIN_CHECK = "shell.pinCheck" as const;
 export const SHELL_REFUSED = "shell.refused" as const;
 export const SHELL_RENDERER_GONE = "shell.rendererGone" as const;
@@ -278,6 +284,8 @@ export const METHOD_TYPES: {readonly [M in keyof MethodTable]: readonly [params:
 "shell.openWindow": ["WindowOpen", "WindowOpened"],
 "shell.coreLink": ["CoreLink", null],
 "shell.ready": ["Empty", null],
+"shell.windows": ["ShellWindows", null],
+"shell.windowsBefore": ["Empty", "ShellWindows"],
 "shell.pinCheck": ["PinCheck", null],
 "shell.refused": ["ErrorParams", null],
 "shell.rendererGone": ["RendererGone", null],

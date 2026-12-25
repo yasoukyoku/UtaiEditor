@@ -45,7 +45,7 @@ use utai_protocol::{
     },
     types::{
         Empty, EndClass, ErrorObject, ProcEnded, ProcRestarting, ProcStarted, ReportButton,
-        ReportPressed, Role, Shutdown,
+        ReportPressed, Role, ShellWindows, Shutdown,
     },
 };
 use utai_supervise::{
@@ -120,6 +120,8 @@ pub enum Event {
     Linked(Arc<Record>),
     /// The main window of this shell is on the screen.
     Shown(Arc<Record>),
+    /// This shell has told which windows are open now.
+    Windows(Arc<Record>, ShellWindows),
     /// The user has pressed a button of the report window.
     Pressed(ReportPressed),
     /// Audio has answered the request with this id, which told it how many Stops there were. Whether it has stopped for it.
@@ -161,6 +163,8 @@ pub struct Record {
     pub requests: Arc<Requests>,
     /// The link of its newest session that became ready.
     link: Mutex<Option<utai_ipc::Sender>>,
+    /// What this shell opens again. It is set before the process runs.
+    pub windows_before: OnceLock<ShellWindows>,
 }
 impl Record {
     pub fn new(entry: Entry, process: Arc<Process>, server: Option<Arc<Uptime>>) -> Self {
@@ -172,6 +176,7 @@ impl Record {
             server,
             requests: Arc::default(),
             link: Mutex::default(),
+            windows_before: OnceLock::new(),
         }
     }
     pub fn fields(&self) -> Value {
@@ -1347,10 +1352,16 @@ impl Supervision<'_> {
             }
             Event::Shown(record) => {
                 if let Some(at) = self.child_of(&record)
-                    && let Some(Reporting { interface, .. }) = &mut self.reporting
-                    && interface.place == self.children[at].place
+                    && let Some(interface) = self.interface(self.children[at].place)
                 {
                     interface.shown();
+                }
+            }
+            Event::Windows(record, windows) => {
+                if let Some(at) = self.child_of(&record)
+                    && let Some(interface) = self.interface(self.children[at].place)
+                {
+                    interface.told(windows);
                 }
             }
             Event::Pressed(pressed) => self.pressed(pressed),
@@ -1405,6 +1416,12 @@ impl Supervision<'_> {
                 }
             }
         }
+    }
+
+    /// The interface, if this is its place in the plan.
+    fn interface(&mut self, place: usize) -> Option<&mut Interface> {
+        let interface = &mut self.reporting.as_mut()?.interface;
+        (interface.place == place).then_some(interface)
     }
 
     /// `None` if the end of this process is finished, or its start failed. Its threads can still tell something then: a
@@ -1715,10 +1732,9 @@ impl Supervision<'_> {
             exe,
         };
         self.instances.creating(place);
-        if let Some(Reporting { interface, .. }) = &mut self.reporting
-            && interface.place == place
-        {
-            interface.starting(self.begun.elapsed());
+        let now = self.begun.elapsed();
+        if let Some(interface) = self.interface(place) {
+            interface.starting(now);
         }
         let started = (self.start_thread)(Start {
             place,
@@ -1759,6 +1775,9 @@ impl Supervision<'_> {
         let shared = self.shared;
         let mut fields = record.fields();
         fields["crashChannel"] = record.server.is_some().into();
+        if let Some(interface) = self.interface(place) {
+            let _ = record.windows_before.set(interface.windows().clone());
+        }
         // Before the process runs, so that its first word on the pipe finds its identity held.
         let mut records = shared
             .records
@@ -1846,6 +1865,9 @@ impl Supervision<'_> {
                 let msg = "The child is started again.";
                 self.shared
                     .log(Level::Info, "proc.restarting", msg, fields, None);
+                if let Some(interface) = self.interface(place) {
+                    interface.restarts(attempt);
+                }
                 Next::Again(ProcRestarting {
                     role: entry.role.clone(),
                     instance: entry.instance.clone(),

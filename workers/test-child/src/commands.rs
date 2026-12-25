@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use utai_protocol::types::{ReportPressed, Stopped};
+use utai_protocol::types::{ReportPressed, ShellWindows, Stopped};
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -19,6 +19,10 @@ pub enum Command {
     Busy(Duration),
     /// Says as a shell that its window is on the screen.
     Ready,
+    /// Says as a shell that these windows are open.
+    Windows(ShellWindows),
+    /// Asks as a shell which windows were open before, and prints the answer.
+    AskWindows,
     /// Starts `test-third-party` with this mode and at most one argument for it. It goes on when this process ends.
     Start(Vec<String>),
     /// Says as the report process that the user pressed a button.
@@ -34,16 +38,21 @@ pub enum Command {
 }
 
 fn parse(line: &str) -> Result<Command, String> {
+    let unreadable = |error: serde_json::Error| error.to_string();
     Ok(match line.split_once(' ') {
         None if line == "silent" => Command::Silent,
         None if line == "beat" => Command::Beat,
         None if line == "ready" => Command::Ready,
+        None if line == "ask-windows" => Command::AskWindows,
         None if line == "goodbye" => Command::Goodbye,
         None if line == "done" => Command::Done,
         Some(("busy", time)) => Command::Busy(crate::connect::timer(time)?),
         Some(("start", mode)) => Command::Start(mode.splitn(2, ' ').map(Into::into).collect()),
         Some(("press", pressed)) => {
-            Command::Press(serde_json::from_str(pressed).map_err(|error| error.to_string())?)
+            Command::Press(serde_json::from_str(pressed).map_err(unreadable)?)
+        }
+        Some(("windows", windows)) => {
+            Command::Windows(serde_json::from_str(windows).map_err(unreadable)?)
         }
         Some(("answer", result)) => {
             Command::Answer(serde_json::from_str(result).map_err(|error| error.to_string())?)
@@ -109,7 +118,7 @@ mod tests {
             &path,
             "silent\nbusy 5000\nbeat\nready\nstart hold a file\n\
              press {\"number\": 2, \"button\": \"exit\"}\nanswer {\"stopped\": true}\n\
-             startAgain audio\ngoodbye\ndone\nbusy\n",
+             startAgain audio\nwindows {\"windows\": [], \"next\": 4}\nask-windows\ngoodbye\ndone\nbusy\n",
         )
         .unwrap();
         for command in [
@@ -123,6 +132,11 @@ mod tests {
             }),
             Command::Answer(Stopped { stopped: true }),
             Command::StartAgain("audio".into()),
+            Command::Windows(ShellWindows {
+                windows: vec![],
+                next: 4,
+            }),
+            Command::AskWindows,
             Command::Goodbye,
             Command::Done,
         ] {

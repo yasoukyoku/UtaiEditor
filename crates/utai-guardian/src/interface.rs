@@ -7,7 +7,7 @@ use crate::{
     restart::{End, Off, Why},
 };
 use std::time::Duration;
-use utai_protocol::types::ErrorObject;
+use utai_protocol::types::{ErrorObject, ShellWindows};
 use utai_supervise::{Beat, Stopped, Watch};
 
 enum Stage {
@@ -37,6 +37,16 @@ pub struct Interface {
     failed_starts: u32,
     /// Why its last start failed, as far as somebody knows it.
     error: Option<ErrorObject>,
+    /// The windows that it had open last, or that its next start opens again.
+    windows: ShellWindows,
+}
+
+/// What the first start of a run opens again. The number 1 is that of the main window.
+pub fn no_windows() -> ShellWindows {
+    ShellWindows {
+        windows: Vec::new(),
+        next: 2,
+    }
 }
 
 impl Interface {
@@ -52,6 +62,28 @@ impl Interface {
             start_failed: false,
             failed_starts: 0,
             error: None,
+            windows: no_windows(),
+        }
+    }
+
+    /// Its process has told which windows are open now. That counts from when its main window is on the screen: before that
+    /// nobody has seen them, and those of the process before it have not come back yet.
+    pub fn told(&mut self, windows: ShellWindows) {
+        if matches!(self.stage, Stage::Open(_)) {
+            self.windows = windows;
+        }
+    }
+
+    /// What its next start opens again.
+    pub fn windows(&self) -> &ShellWindows {
+        &self.windows
+    }
+
+    /// Its next start is the restart with this number within the time in which they count. From the second one on it opens
+    /// the main window alone, because another one may be the cause of its ends.
+    pub fn restarts(&mut self, attempt: u32) {
+        if attempt > 1 {
+            self.windows.windows.truncate(1);
         }
     }
 
@@ -95,8 +127,9 @@ impl Interface {
         };
     }
 
-    /// The user has asked for one more start of it, which is due now.
+    /// The user has asked for one more start of it, which is due now. It opens the main window alone too.
     pub fn start_again(&mut self) {
+        self.windows.windows.truncate(1);
         self.failed_starts = 0;
         self.stage = Stage::Waiting;
     }
@@ -117,10 +150,12 @@ impl Interface {
             },
             Stage::Refused => Shell::Refused,
         };
+        let main = self.windows.windows.first();
         Facts {
             was_open: self.was_open,
             start_failed: self.start_failed,
             error: self.error.clone(),
+            place: main.and_then(|main| main.place.clone()),
             ..shell.into()
         }
     }
@@ -130,6 +165,7 @@ impl Interface {
 mod tests {
     use super::*;
     use crate::report::{State, View, refusal, state};
+    use utai_protocol::types::{ShellWindowState, WindowPlace};
 
     const PATIENCE: Duration = Duration::from_secs(10);
     const LOOK: Duration = Duration::from_millis(500);
@@ -280,5 +316,58 @@ mod tests {
         interface.ended(&FAILED, true, off(Why::Policy), None);
         interface.start_again();
         assert_eq!(shows(&interface, ms(0)), Some(State::Away));
+    }
+
+    #[test]
+    fn the_first_restart_opens_every_window_again_and_a_later_one_the_main_window_alone() {
+        let window = |number, x| ShellWindowState {
+            number,
+            kind: "main".into(),
+            params: Default::default(),
+            place: Some(WindowPlace {
+                x,
+                y: 0,
+                width: 800,
+                height: 600,
+                maximized: false,
+            }),
+        };
+        let numbers = |interface: &Interface| {
+            let windows = interface.windows();
+            let numbers = windows.windows.iter().map(|window| window.number);
+            (numbers.collect::<Vec<_>>(), windows.next)
+        };
+        let place = |interface: &Interface| view(interface, ms(0)).unwrap().place.map(|at| at.x);
+        let told = ShellWindows {
+            windows: vec![window(1, -1500), window(3, 0), window(2, 0)],
+            next: 4,
+        };
+        let mut interface = Interface::new(2, PATIENCE);
+        interface.told(told.clone());
+        assert_eq!(numbers(&interface), (vec![], 2), "nobody has seen them");
+        interface.shown();
+        interface.told(told.clone());
+        interface.ended(&FAILED, true, None, None);
+        interface.restarts(1);
+        assert_eq!(interface.windows(), &told);
+        // The report comes up where the main window was.
+        assert_eq!(place(&interface), Some(-1500));
+        // Another one may be the cause of its ends. The numbers go on all the same.
+        interface.restarts(2);
+        assert_eq!(numbers(&interface), (vec![1], 4));
+        assert_eq!(place(&interface), Some(-1500));
+        // A start that fails before its main window is there forgets none.
+        interface.starting(ms(0));
+        interface.told(no_windows());
+        interface.ended(&FAILED, false, None, None);
+        assert_eq!(numbers(&interface), (vec![1], 4));
+        // The start that the user asks for opens the main window alone too.
+        interface.starting(ms(0));
+        interface.shown();
+        interface.told(told);
+        interface.ended(&FAILED, true, off(Why::Spent), None);
+        assert_eq!(numbers(&interface), (vec![1, 3, 2], 4));
+        interface.start_again();
+        assert_eq!(numbers(&interface), (vec![1], 4));
     }
 }

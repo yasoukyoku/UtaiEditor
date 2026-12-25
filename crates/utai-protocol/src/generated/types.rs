@@ -1032,6 +1032,40 @@ pub struct CoreLink {
     #[serde(rename = "error", default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorObject>,
 }
+/// Candidate: In pixels of the whole desktop. Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    #[serde(rename = "x")]
+    pub x: i32,
+    #[serde(rename = "y")]
+    pub y: i32,
+    #[serde(rename = "width")]
+    pub width: u32,
+    #[serde(rename = "height")]
+    pub height: u32,
+    #[serde(rename = "maximized")]
+    pub maximized: bool,
+}
+/// Candidate: Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellWindowState {
+    #[serde(rename = "number")]
+    pub number: u32,
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "params")]
+    pub params: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(rename = "place", default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<WindowPlace>,
+}
+/// Candidate: Settled by process supervision and restart measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellWindows {
+    #[serde(rename = "windows")]
+    pub windows: Vec<ShellWindowState>,
+    #[serde(rename = "next")]
+    pub next: u32,
+}
 /// Candidate: Use the shared error object with the UI audio invariant code; settled by shell invariant tests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiAudioEmitted {
@@ -1102,6 +1136,8 @@ pub struct ReportShow {
     pub minutes: Option<u32>,
     #[serde(rename = "starts", default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<u32>,
+    #[serde(rename = "place", default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<WindowPlace>,
 }
 /// Candidate: close is the close box of the window in a state that stays until the user does something. Settled by process supervision and restart measurements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

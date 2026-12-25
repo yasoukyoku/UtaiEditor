@@ -394,6 +394,24 @@ impl Method for ShellReadyMethod {
     const NAME: &'static str = SHELL_READY;
     const NOTIFICATION: bool = true;
 }
+/// Candidate: The windows that are open now, after one was opened, closed or moved, at most once a second. Settled by process supervision and restart measurements.
+pub const SHELL_WINDOWS: &str = "shell.windows";
+pub struct ShellWindowsMethod;
+impl Method for ShellWindowsMethod {
+    type Params = ShellWindows;
+    type Result = ();
+    const NAME: &'static str = SHELL_WINDOWS;
+    const NOTIFICATION: bool = true;
+}
+/// Candidate: What a shell opens again at its start: nothing after the first start of the run. Settled by process supervision and restart measurements.
+pub const SHELL_WINDOWS_BEFORE: &str = "shell.windowsBefore";
+pub struct ShellWindowsBeforeMethod;
+impl Method for ShellWindowsBeforeMethod {
+    type Params = Empty;
+    type Result = ShellWindows;
+    const NAME: &'static str = SHELL_WINDOWS_BEFORE;
+    const NOTIFICATION: bool = false;
+}
 pub const SHELL_PIN_CHECK: &str = "shell.pinCheck";
 pub struct ShellPinCheckMethod;
 impl Method for ShellPinCheckMethod {
@@ -781,6 +799,8 @@ pub const METHOD_TABLE: &[(&str, &str, Option<&str>)] = &[
     (SHELL_OPEN_WINDOW, "WindowOpen", Some("WindowOpened")),
     (SHELL_CORE_LINK, "CoreLink", None),
     (SHELL_READY, "Empty", None),
+    (SHELL_WINDOWS, "ShellWindows", None),
+    (SHELL_WINDOWS_BEFORE, "Empty", Some("ShellWindows")),
     (SHELL_PIN_CHECK, "PinCheck", None),
     (SHELL_REFUSED, "ErrorParams", None),
     (SHELL_RENDERER_GONE, "RendererGone", None),

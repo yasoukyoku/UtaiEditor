@@ -12,6 +12,7 @@ use std::{
 };
 use support::*;
 use utai_crash_format::read_dump;
+use utai_ipc::RunId;
 use utai_protocol::constants::LOG_ROTATION_BYTES;
 
 /// The fields of the events of this kind about this child.
@@ -154,6 +155,58 @@ fn a_start_again_writes_above_the_files_of_the_earlier_start() {
     // The second start begins above the highest file of the first one and keeps its own first file and last three.
     let second = of(Some(last[0]), last[1]);
     assert_eq!(second, [6, 9, 10, 11], "{indexes:?}");
+    app.cleanup();
+}
+
+/// The first start again of a shell gets every window that was open, the next one the main window alone, and a child in
+/// another role nothing at all.
+#[test]
+fn a_shell_that_is_started_again_hears_which_windows_were_open() {
+    let test = Test::new(60);
+    let mut shell = on_failure(commanded("shell"));
+    shell["role"] = "shell".into();
+    let window = |number, x| {
+        let place =
+            json!({"x": x, "y": -20, "width": 900, "height": 700, "maximized": number == 1});
+        json!({"number": number, "kind": "main", "params": {"text": "\u{e9}"}, "place": place})
+    };
+    let open = json!({"windows": [window(1, -1900), window(3, 40)], "next": 4});
+    let main = json!({"windows": [window(1, -1900)], "next": 4});
+    let none = json!({"windows": [], "next": 2});
+    // Each start does the same. The second answer comes when the guardian has heard of the windows.
+    let commands = format!("ask-windows\nready\nwindows {open}\nask-windows\n");
+    let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
+    fs::write(root.join("shell.commands"), commands).unwrap();
+    // Every other child is told that there is no such request.
+    let mut core = commanded("core");
+    core["role"] = "core".into();
+    fs::write(root.join("core.commands"), "ask-windows\n").unwrap();
+    let run = RunId::generate().unwrap();
+    let app = App::start_in(root, run, &test, vec![core, shell], false, &[]);
+    let refused = |output: &str| {
+        let answer = |line: &str| line.strip_prefix("out ask-windows ").map(str::to_owned);
+        output.lines().find_map(answer)
+    };
+    let output = app.output_until(&test, "core", |output| refused(output).is_some());
+    let expected = "error -32601 IPC_METHOD_NOT_FOUND";
+    assert_eq!(refused(&output).as_deref(), Some(expected));
+    let answers = |output: &str| {
+        let lines = output.lines();
+        let answers = lines.filter_map(|line| line.strip_prefix("out windows-before "));
+        let answers = answers.map(|answer| serde_json::from_str(answer).unwrap());
+        answers.collect::<Vec<Value>>()
+    };
+    for start in 1..=3 {
+        app.output_until(&test, "shell", |output| answers(output).len() >= 2 * start);
+        let started = app.until(&test, |lines| {
+            about(lines, "proc.started", "shell").len() == start
+        });
+        end(&about(&started, "proc.started", "shell")[start - 1], 7);
+    }
+    let answers = answers(&app.output("shell"));
+    let expected = [&none, &none, &open, &open, &main, &main];
+    assert_eq!(answers[..6].iter().collect::<Vec<_>>(), expected);
+    app.stop();
     app.cleanup();
 }
 

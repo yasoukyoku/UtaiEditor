@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::time::Duration;
 use utai_protocol::{
     constants::{RESTART_MAX, RESTART_WINDOW_SEC},
-    types::{ErrorObject, ReportShow, ReportState, ReportStop},
+    types::{ErrorObject, ReportShow, ReportState, ReportStop, WindowPlace},
 };
 
 /// A window that has come up stays at least that long, so that it can be read.
@@ -50,15 +50,6 @@ pub enum Stop {
     Failed,
 }
 
-/// Where the main window was, in pixels of the whole desktop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
 /// Everything on which the report depends.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
@@ -78,7 +69,8 @@ pub struct Facts {
     pub stop: Stop,
     /// Why the interface or the guardian did not start.
     pub error: Option<ErrorObject>,
-    pub place: Option<Place>,
+    /// Where the main window was last.
+    pub place: Option<WindowPlace>,
 }
 
 impl From<Shell> for Facts {
@@ -162,7 +154,8 @@ pub struct View {
     /// Exports go on, and an exit would end them and what still sounds.
     pub audio_runs: bool,
     pub error: Option<ErrorObject>,
-    pub place: Option<Place>,
+    /// The window comes up on the screen of this place.
+    pub place: Option<WindowPlace>,
 }
 
 impl View {
@@ -206,6 +199,7 @@ impl View {
             restarts,
             minutes,
             starts,
+            place: self.place.clone(),
         })
     }
 
@@ -259,7 +253,7 @@ impl From<ReportShow> for View {
             goes_on: show.goes_on,
             audio_runs: show.audio_runs,
             error: show.error,
-            place: None,
+            place: show.place,
         }
     }
 }
@@ -308,7 +302,7 @@ pub fn state(facts: &Facts) -> Option<View> {
         goes_on: may_sound && facts.can_play,
         audio_runs: may_sound && facts.audio_runs,
         error: facts.error.clone().filter(|_| has_error),
-        place: facts.place,
+        place: facts.place.clone(),
     })
 }
 
@@ -595,6 +589,13 @@ pub mod tests {
             for stop in [Stop::Offered, Stop::Asked, Stop::Stopped, Stop::Failed] {
                 let view = state(&Facts {
                     stop,
+                    place: Some(WindowPlace {
+                        x: -1920,
+                        y: 40,
+                        width: 1280,
+                        height: 800,
+                        maximized: true,
+                    }),
                     ..facts.clone()
                 })
                 .unwrap();

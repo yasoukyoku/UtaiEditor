@@ -3,7 +3,7 @@
 //! takes the keyboard of a user. Keys are messages that a test hands to its own window.
 use super::*;
 use crate::report::{
-    state::{Facts, Place, state, tests::fullest},
+    state::{Facts, state, tests::fullest},
     texts::tests::LANGUAGES,
 };
 use std::{
@@ -16,6 +16,7 @@ use std::{
     thread,
     time::Duration,
 };
+use utai_protocol::types::WindowPlace;
 use windows_sys::Win32::{
     Foundation::GENERIC_ALL,
     System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop},
@@ -973,24 +974,18 @@ fn a_report_goes_when_it_was_there_long_enough_to_be_read() {
 #[test]
 fn a_report_comes_up_in_the_middle_of_the_screen_of_the_main_window() {
     on_desktop(|| {
-        let far = Place {
-            x: i32::MAX - 100,
-            y: -30_000,
+        // On no screen, and on the only one.
+        let places = [(i32::MAX - 100, -30_000), (10, 10)].map(|(x, y)| WindowPlace {
+            x,
+            y,
             width: 800,
             height: 600,
-        };
-        for place_before in [
-            None,
-            Some(far),
-            Some(Place {
-                x: 10,
-                y: 10,
-                ..far
-            }),
-        ] {
+            maximized: false,
+        });
+        for place in [None].into_iter().chain(places.map(Some)) {
             let (window, _) = window();
             window.show(View {
-                place: place_before,
+                place,
                 ..full("off")
             });
             assert_in_the_middle(&window);

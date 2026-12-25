@@ -2,6 +2,7 @@
 use crate::{
     crash::Say,
     hang::{beat, between},
+    interface::no_windows,
     runtime::{self, Record, Shared, call_error, error, io_error},
 };
 use serde_json::json;
@@ -400,6 +401,9 @@ fn serve(
                             shared.tell(runtime::Event::Shown(record.clone()));
                         }
                         Some(Word::Goodbye) => record.said_goodbye(&shared),
+                        Some(Word::Windows(windows)) => {
+                            shared.tell(runtime::Event::Windows(record.clone(), windows));
+                        }
                         Some(Word::Pressed(pressed)) => {
                             shared.tell(runtime::Event::Pressed(pressed));
                         }
@@ -409,9 +413,9 @@ fn serve(
             }
             Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Request { .. }))) => {
                 let admitted = admitted.lock().unwrap_or_else(PoisonError::into_inner);
-                let is_core = (admitted.as_ref()).is_some_and(|it| it.entry.role.0 == Role::CORE);
+                let record = admitted.clone();
                 drop(admitted);
-                answer(&sender, message, is_core, &shared, &job)
+                answer(&sender, message, record.as_deref(), &shared, &job)
             }
             // The guardian asks nobody but audio, and nothing but this.
             Some(ConnectionEvent::Event(Event::Message(
@@ -481,6 +485,8 @@ enum Word {
     /// A shell is ready.
     Ready,
     Goodbye,
+    /// The windows of a shell that are open now.
+    Windows(ShellWindows),
     /// The user has pressed a button of the report window.
     Pressed(ReportPressed),
 }
@@ -512,6 +518,22 @@ impl Told {
                 largest_gap: Duration::ZERO,
             });
             return Some(Word::Ready);
+        } else if method == SHELL_WINDOWS && is_shell {
+            drop(state);
+            match envelope::typed_params::<ShellWindowsMethod>(message, "guardian") {
+                Ok(windows) => return Some(Word::Windows(windows)),
+                Err(error) => {
+                    let mut fields = record.fields();
+                    fields["error"] = json!(error);
+                    say(
+                        Level::Warn,
+                        "session.windowsIgnored",
+                        "The windows of the shell could not be read, so those that it told before count.",
+                        fields,
+                        Some(&error.code),
+                    );
+                }
+            }
         } else if method == REPORT_PRESSED && record.entry.role.0 == Role::REPORT {
             drop(state);
             match envelope::typed_params::<ReportPressedMethod>(message, "guardian") {
@@ -601,12 +623,20 @@ impl Told {
         );
     }
 }
-fn answer(sender: &Sender, message: Envelope, is_core: bool, shared: &Arc<Shared>, job: &Job) {
+/// `record`: that of the child that asks. A test client is none.
+fn answer(
+    sender: &Sender,
+    message: Envelope,
+    record: Option<&Record>,
+    shared: &Arc<Shared>,
+    job: &Job,
+) {
     let Envelope::Request { id, method, .. } = &message else {
         return;
     };
+    let role = record.map(|record| record.entry.role.0.as_str());
     let result = (|| {
-        if is_core && method == PROC_START_AGAIN {
+        if method == PROC_START_AGAIN && role == Some(Role::CORE) {
             let ProcStartAgain { instance } =
                 envelope::typed_params::<ProcStartAgainMethod>(&message, "core")
                     .map_err(utai_ipc::SendError::Error)?;
@@ -629,6 +659,16 @@ fn answer(sender: &Sender, message: Envelope, is_core: bool, shared: &Arc<Shared
             };
             shared.tell(runtime::Event::StartAgain(instance, Box::new(answer)));
             return Ok(());
+        }
+        if method == SHELL_WINDOWS_BEFORE
+            && role == Some(Role::SHELL)
+            && let Some(record) = record
+        {
+            return sender.send_response::<ShellWindowsBeforeMethod>(
+                id.clone(),
+                record.windows_before.get_or_init(no_windows),
+                SendWait::NoWait,
+            );
         }
         #[cfg(feature = "diag")]
         if shared.diag {
@@ -826,6 +866,7 @@ mod tests {
         now: Instant,
         /// What the loop would hear of the report window.
         presses: Vec<ReportPressed>,
+        windows: Vec<ShellWindows>,
         // Dropped after the job, whose process works in it and has its output open.
         folder: Folder,
     }
@@ -848,6 +889,7 @@ mod tests {
                 },
                 now: Instant::now(),
                 presses: Vec::new(),
+                windows: Vec::new(),
                 folder,
             }
         }
@@ -863,6 +905,7 @@ mod tests {
                 Some(Word::Ready) => self.record.ready(&self.folder.shared()),
                 Some(Word::Goodbye) => self.record.said_goodbye(&self.folder.shared()),
                 Some(Word::Pressed(pressed)) => self.presses.push(pressed),
+                Some(Word::Windows(windows)) => self.windows.push(windows),
                 None => {}
             }
         }
@@ -992,6 +1035,23 @@ mod tests {
             let expected = (role == "shell").then(|| error.clone());
             assert_eq!(kept.map(|kept| json!(kept)), expected, "{role}");
         }
+    }
+
+    #[test]
+    fn only_a_shell_can_say_which_windows_are_open() {
+        let windows = json!({"windows": [{"number": 1, "kind": "main", "params": {}}], "next": 2});
+        let mut core = Bench::new("core");
+        core.tell(SHELL_WINDOWS, windows.clone());
+        assert_eq!(core.windows, []);
+        let mut shell = Bench::new("shell");
+        shell.tell(SHELL_WINDOWS, windows.clone());
+        // Those that cannot be read say so and change nothing.
+        shell.tell(SHELL_WINDOWS, json!({"windows": [{"number": -1}]}));
+        let kept: Vec<_> = shell.windows.iter().map(|told| json!(told)).collect();
+        assert_eq!(kept, [windows]);
+        let ignored = shell.lines("session.windowsIgnored");
+        assert_eq!(ignored.len(), 1, "{ignored:?}");
+        assert!(ignored[0]["f"]["error"].is_object(), "{ignored:?}");
     }
 
     #[test]

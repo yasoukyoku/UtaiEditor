@@ -157,13 +157,13 @@ fn send_failure(
         _ => "send failed",
     }))
 }
-/// Sends one request and prints how it was answered, after its `name`.
+/// Sends one request and prints how it was answered, after its `name`. The result if it was not an error.
 fn ask<M: Method>(
     connection: &Connection,
     sender: &Sender,
     name: &str,
     params: &M::Params,
-) -> Result<(), Failure> {
+) -> Result<Option<M::Result>, Failure> {
     let failure = |detail: &str| Failure::Runtime(format!("{name} {detail}"));
     let id = sender
         .allocate_request_id()
@@ -183,20 +183,20 @@ fn ask<M: Method>(
                 id: reply,
                 result,
             }))) if reply == id => {
-                utai_ipc::envelope::typed_result::<M>(
+                let result = utai_ipc::envelope::typed_result::<M>(
                     &Envelope::Response { id: reply, result },
                     "guardian",
                 )
                 .map_err(|_| failure("undecodable reply"))?;
                 println!("{name} ok");
-                return Ok(());
+                return Ok(Some(result));
             }
             Some(ConnectionEvent::Event(Event::Message(Envelope::Error {
                 id: Some(reply),
                 error,
             }))) if reply == id => {
                 println!("{name} error {} {}", error.code, error.data.code);
-                return Ok(());
+                return Ok(None);
             }
             Some(ConnectionEvent::Ready(_)) => {}
             Some(ConnectionEvent::Event(Event::ProtocolError(_))) => {
@@ -371,6 +371,21 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
             Some(Command::StartAgain(instance)) => {
                 let start = ProcStartAgain { instance };
                 ask::<ProcStartAgainMethod>(&connection, &sender, "start-again", &start)?;
+            }
+            Some(Command::Windows(windows)) => {
+                if let Err(error) =
+                    sender.send_notification::<ShellWindowsMethod>(&windows, SendWait::NoWait)
+                {
+                    return send_failure(&connection, &sender, error);
+                }
+            }
+            Some(Command::AskWindows) => {
+                let name = "ask-windows";
+                let windows =
+                    ask::<ShellWindowsBeforeMethod>(&connection, &sender, name, &Empty {})?;
+                if let Some(windows) = windows {
+                    println!("windows-before {}", serde_json::json!(windows));
+                }
             }
             Some(Command::Goodbye) => {
                 if let Err(error) =

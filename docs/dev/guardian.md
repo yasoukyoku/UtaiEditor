@@ -408,6 +408,18 @@ a process of its own, with its own pid, start time and stdio file. Under `never`
   Those of audio still count, so as long as they do, one press gives one start (ADR-0013
   item 25e).
 
+The windows of the shell. The first shell of the plan tells the guardian with
+`shell.windows` which windows it has open and where, after each change. The guardian
+keeps the last word in memory and writes it nowhere: the windows are those of this run.
+One that cannot be read changes nothing (`session.windowsIgnored`, warn). Nor does one
+that comes before `shell.ready`, because nobody has seen those windows. A shell asks
+with `shell.windowsBefore` what it is to open. For the first start in a run that is
+nothing, and for the first restart in a window of `restartWindowSec` it is every window
+that was open. For each later restart in it, and for the start that the user asks for,
+it is the main window alone, since another window may be the cause of the ends. What a
+start is to open is settled before its process runs, so what the process tells later
+does not change the answer. The numbers of windows go on in every case (`next`).
+
 The loop ends when no child of the plan runs, none waits for its restart, none is
 left to start and no report waits for an answer of the user, or when the end of the
 program is over (both below).
@@ -720,9 +732,9 @@ with -32602. The guardian sets the error mode that forbids error reports
 (ADR-0027) before anything else, but Windows takes it away for some milliseconds
 of each dump ([crash-capture.md](crash-capture.md#limits)). So a test asks for a
 fault only while the guardian writes no dump.
-With diagnostics off, every request but the `proc.startAgain` of core receives -32601, and
-outside test clients are refused. RPC application errors include the English detail and an
-`ErrorObject` in their data.
+With diagnostics off, every request but the `proc.startAgain` of core and the
+`shell.windowsBefore` of a shell receives -32601, and outside test clients are refused. RPC
+application errors include the English detail and an `ErrorObject` in their data.
 
 Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.failed`,
 `guardian.panic`, `crash.capture`, `shutdown.level`, `logs.swept`, `diag.injected`, `proc.started`, `proc.ready`,
@@ -731,7 +743,7 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `proc.notRestarted`, `proc.startAgain`, `quit.begun`, `proc.overdue`, `proc.errorModeRepaired`,
 `proc.errorModeFailed`, `listener.acceptFailed`, `session.refused`,
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
-`session.reported`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
+`session.reported`, `session.windowsIgnored`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
 `job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, those of the dump server,
 `report.notShown`, `report.pressIgnored`, `stop.asked`, `stop.answered` and
 `stop.unanswered`, and `report.shown` and `report.failed` of a guardian that could not
@@ -862,6 +874,8 @@ or a file that got shorter, ends it as `runtime-failed`.
 | `beat` | Send a heartbeat now and one each second from then on. |
 | `busy <ms>` | Send a heartbeat whose `busy` announces a step of this length, and none after it. |
 | `ready` | Send `shell.ready`, as a shell does when its main window is on the screen. |
+| `windows <JSON>` | Send `shell.windows` with these parameters, as a shell does. |
+| `ask-windows` | Ask for `shell.windowsBefore` and print `windows-before <JSON>`. |
 | `start <mode> [<argument>]` | Start `test-third-party` in this mode and print `started <pid>`. It goes on when `test-child` ends. The rest of the line is one argument. |
 | `press <JSON>` | Send `report.pressed` with these parameters, as the report process does when the user presses a button. |
 | `answer <JSON>` | Answer the last request that came with this result of `transport.stopAll`, as the audio process does. Without a request it ends as `runtime-failed`. |

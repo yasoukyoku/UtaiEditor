@@ -1,6 +1,6 @@
-# Protocol contract 0.25
+# Protocol contract 0.26
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 25.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 26.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -609,6 +609,13 @@ webview reported the loss, for a helper process too, and sets neither of the
 optional `serviceName` and `name`. Shell B leaves the window empty for a helper
 process of the engine, which no window owns, and adds the helper's
 `serviceName` and `name` when the engine gives them as text that is not empty.
+
+`shell.windows` (`ShellWindows`) tells the guardian which windows are open: the main
+window first, and of each its number, which is never used twice in a run, its kind, the
+`params` with which it was opened, and its `place` if the shell knows it. `next` is the
+number of the next window. The guardian keeps the last one since `shell.ready` in memory, and `shell.windowsBefore` gives a
+shell what it is to open again: nothing at the first start of a run, every window at the
+first start again, and the main window alone after that ([guardian.md](guardian.md)).
 
 Audio opens files itself and never receives blocks of PCM from core. Loading a
 project replaces all prior voices. Graph includes tracks and clips and reserved
