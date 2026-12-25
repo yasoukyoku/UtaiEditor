@@ -277,12 +277,19 @@ impl Alone {
     }
     /// Somebody who does not wait for the answer asks for an export.
     pub fn exports(&mut self) {
+        self.exports_for(0, Duration::ZERO);
+    }
+    /// The window does, and has waited so long already.
+    pub fn window_exports(&mut self, waited: Duration) {
+        self.exports_for(WINDOW, waited);
+    }
+    fn exports_for(&mut self, session: u64, waited: Duration) {
         let State::Open(open) = &self.core.document else {
             panic!("no document");
         };
         let document = open.document().clone();
         let asker = Asker {
-            session: 0,
+            session,
             id: Id::Number(0),
         };
         let request = ExportStart {
@@ -295,7 +302,7 @@ impl Alone {
         };
         let export = Export {
             asker,
-            at: Instant::now(),
+            at: Instant::now().checked_sub(waited).unwrap(),
             request,
         };
         self.core.ask_audio(Waiting::Export(export, document));
@@ -420,6 +427,10 @@ impl Alone {
     /// The fields of the lines that core has written of this event.
     pub fn logged(&self, event: &str) -> Vec<Value> {
         self.root.logged(event)
+    }
+    /// The whole lines.
+    pub fn lines_of(&self, event: &str) -> Vec<Value> {
+        self.root.lines_of(event)
     }
     /// What the window has heard since the last call, without news of the document.
     pub fn told(&mut self) -> Vec<String> {

@@ -863,7 +863,8 @@ out. Core never sends it again. What comes while audio is away:
 - **The 5 s end earlier in a young core.** What comes in the first 5 s of core waits until core is
   5 s old, because it can have waited in a shell before ([protocol.md](protocol.md), "Relays").
 - **When a session ends**, what it has in the line is dropped, but not a `stop` or a `pause` that was
-  accepted.
+  accepted. Nobody is left who could hear of an export that is dropped so, and it was never a task,
+  so the log says it (`core.exportDropped`).
 - At most 1024 requests wait. The next one gets `IPC_TIMEOUT` (component audio, timeout_ms 0), and
   a `stop` or a `pause` always finds room.
 
@@ -1116,8 +1117,8 @@ files are numbered. Event names are `link.stats`, `core.started`,
 `core.docNotBegun`, `core.docCommitted` (debug), `core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
 `journal.damaged`, `journal.replaced`, `journal.notStartedAnew`, `journal.waited`,
 `journal.markFailed`, `journal.notReplayed`,
-`task.started`, `task.ended`, `core.exportFile`, `core.forwardFailed`, `core.fanoutDropped`,
-`settings.changed`, `settings.setAside`, `settings.refused`, `storage.held`,
+`task.started`, `task.ended`, `core.exportDropped`, `core.exportFile`, `core.forwardFailed`,
+`core.fanoutDropped`, `settings.changed`, `settings.setAside`, `settings.refused`, `storage.held`,
 `listener.acceptFailed`, `core.shutdown`, `core.exiting`, `core.panic`,
 `crash.capture`, `crash.channelFailed`, `crash.panicDump` and `shutdown.level`, plus
 received process lifecycle event names.
@@ -1145,6 +1146,9 @@ received process lifecycle event names.
   refused can still be in the journal, or a document that only core had is not on the disk.
   `error` says why. Without it the time was over, and changes that core had taken can have no
   answer.
+- `core.exportDropped {kind, path, waited_ms}` (`IPC_PEER_GONE`): the session that asked for this
+  export ended while the export waited for audio. `path` is its output file, and `waited_ms` counts
+  from `export.start`.
 - `core.exportFile {path, os_error}`: the record or the partial file of an export could not be
   read, written or removed. `os_error` is 0 for something that core does not remove. A record
   that is not taken and a log of audio that cannot be read have `why` instead, and a look without a

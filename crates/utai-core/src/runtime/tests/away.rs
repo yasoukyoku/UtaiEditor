@@ -338,6 +338,28 @@ fn what_a_window_asked_for_goes_with_it_but_not_its_stop() {
 }
 
 #[test]
+fn an_export_that_goes_with_its_window_leaves_a_line_in_the_log() {
+    let mut core = Alone::new(&[set_format(), add_track(), add_clip(CLIP, 10)]);
+    core.window_exports(2 * SECOND);
+    // This one belongs to somebody else and waits on.
+    core.exports();
+    core.window_ends();
+    let lines = core.lines_of("core.exportDropped");
+    let [line] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    let level_and_code = (&line["lvl"], &line["code"]);
+    assert_eq!(level_and_code, (&json!("warn"), &json!(IPC_PEER_GONE)));
+    let fields = &line["f"];
+    assert_eq!(fields["kind"], "export");
+    assert!(fields["path"].as_str().unwrap().ends_with("out.wav"));
+    assert!(fields["waited_ms"].as_u64().unwrap() >= 2000, "{line}");
+    core.links(Stopped, 0, 1);
+    core.export_is_recorded();
+    assert_eq!(core.asked_for(), ["load 3", "export 3"]);
+}
+
+#[test]
 fn a_play_waits_for_the_opening_but_not_that_of_a_window_that_is_gone_and_a_seek_does_not_wait() {
     let mut core = Alone::new(&[]);
     core.begins_to_open();

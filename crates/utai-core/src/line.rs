@@ -110,15 +110,20 @@ impl Line {
             .extract_if(.., |(until, waiting)| goes(*until, waiting));
         gone.map(|(_, waiting)| waiting).collect()
     }
-    /// A session has ended, and with it everybody who waits for what it asked for.
-    pub fn leave(&mut self, session: u64) {
-        self.0.retain(|(_, waiting)| {
+    /// A session has ended, and with it everybody who waits for what it asked for. Returns the exports that nobody gets now.
+    pub fn leave(&mut self, session: u64) -> Vec<Export> {
+        let gone = self.take_if(|_, waiting| {
             let asker = match waiting {
                 Waiting::Transport(asker, _) => asker.as_ref(),
                 Waiting::Export(export, _) => Some(&export.asker),
             };
-            asker.is_none_or(|asker| asker.session != session)
+            asker.is_some_and(|asker| asker.session == session)
         });
+        let exports = gone.into_iter().filter_map(|waiting| match waiting {
+            Waiting::Transport(..) => None,
+            Waiting::Export(export, _) => Some(export),
+        });
+        exports.collect()
     }
 }
 
@@ -277,7 +282,9 @@ mod tests {
         ] {
             assert!(line.add(ms(5000), waiting).is_ok());
         }
-        line.leave(1);
+        let dropped = line.leave(1).into_iter();
+        let dropped = dropped.map(|export| Waiting::Export(export, Arc::default()));
+        assert_eq!(says(dropped.collect()), ["export 1"]);
         assert_eq!(says(line.take_exports()), ["export 2"]);
         assert_eq!(all(&mut line), ["Stop kept", "Seek 2"]);
     }

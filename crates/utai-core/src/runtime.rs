@@ -584,6 +584,9 @@ pub(crate) fn write_log(
         "core.exportFile" => {
             "A record or the partial file of an export, or the log of its audio process, could not be read, written or removed."
         }
+        "core.exportDropped" => {
+            "The session that asked for an export ended while the export waited for audio, so it was not started."
+        }
         "task.started" => "The export task started.",
         "task.ended" => "The export task reached a terminal state.",
         "settings.changed" => "A setting was written.",
@@ -894,7 +897,17 @@ impl Core {
                 }
             }
             (Source::Session(id), ConnectionEvent::Ended(_)) => {
-                self.line.leave(id);
+                for Export { at, request, .. } in self.line.leave(id) {
+                    // It has no task yet, so its file names it. Nobody else could tell the user what became of it.
+                    let fields = json!({"kind":"export","path":request.output_path,
+                        "waited_ms":at.elapsed().as_millis() as u64});
+                    self.log(
+                        Level::Warn,
+                        "core.exportDropped",
+                        fields,
+                        Some(IPC_PEER_GONE),
+                    );
+                }
                 if let Some(session) = self.sessions.remove(&id)
                     && let Some((hello, true)) = session.metadata.lock().unwrap().as_ref()
                 {

@@ -115,18 +115,23 @@ impl Root {
     }
     /// The fields of each line of the log with this event.
     pub fn logged(&self, event: &str) -> Vec<Value> {
-        let mut fields = vec![];
+        let lines = self.lines_of(event).into_iter();
+        lines.map(|mut line| line["f"].take()).collect()
+    }
+    /// Each line of the log with this event.
+    pub fn lines_of(&self, event: &str) -> Vec<Value> {
+        let mut lines = vec![];
         for file in fs::read_dir(self.0.join("logs")).unwrap() {
             let text = fs::read_to_string(file.unwrap().path()).unwrap();
             // The thread may be writing the last line right now.
             for line in text.split_inclusive('\n').filter(|l| l.ends_with('\n')) {
-                let mut line: Value = serde_json::from_str(line).unwrap();
+                let line: Value = serde_json::from_str(line).unwrap();
                 if line["evt"] == event {
-                    fields.push(line["f"].take());
+                    lines.push(line);
                 }
             }
         }
-        fields
+        lines
     }
     fn start(&self, run: &str) -> Thread {
         self.start_with(run, Files::new(self.0.clone()))
