@@ -1466,8 +1466,14 @@ fn stall(path: &str) -> fs::File {
 /// they can be too late, or audio can. Then the attempt says so, proves nothing and is made again. Each has an audio of
 /// its own, because one whose load has waited in vain does not wait again for five seconds.
 fn prove(attempt: impl Fn(&Fixture) -> Result<(), &'static str>) {
+    prove_with(|| Fixture::new(false, "null", false), attempt);
+}
+fn prove_with(
+    fixture: impl Fn() -> Fixture,
+    attempt: impl Fn(&Fixture) -> Result<(), &'static str>,
+) {
     let proved = (0..5).any(|index| {
-        let outcome = attempt(&Fixture::new(false, "null", false));
+        let outcome = attempt(&fixture());
         if let Err(why) = outcome {
             eprintln!("attempt {index} proves nothing: {why}");
         }
@@ -1610,59 +1616,80 @@ fn only_the_first_of_several_loads_waits_for_a_source_that_stays_held() {
     // Each wait is a line in the log.
     assert_eq!(held_files(&f).len(), 1);
 }
-/// A shutdown deadline shorter than the remaining rename retries, so cleanup has to wait past it.
-const COMMIT_DEADLINE_MS: u32 = 500;
-/// The bound of docs/dev/audio.md for that shutdown: up to 1.2 s past the deadline for a committing
-/// export, then at least 200 ms of drain each for the session link and for session.done, and 100 ms
-/// joins of the loader and the render thread; one second covers those and a margin.
-const COMMIT_EXIT_BOUND: Duration = Duration::from_millis(COMMIT_DEADLINE_MS as u64 + 1200 + 1000);
-#[test]
-fn shutdown_during_an_export_commit_reports_its_outcome_not_cancelled() {
-    use std::io::Read;
-    let f = Fixture::new(false, "null", false);
-    let mut c = f.client();
-    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
-    // The shutdown is sent right after the job is known to be committing, well inside the second
-    // of retries, and the log check below shows that the export was still unfinished when the
-    // shutdown was handled.
-    let (run, held) = export_held_in_its_commit(&f, &mut c);
-    let exited = f.shutdown_within(COMMIT_DEADLINE_MS, COMMIT_EXIT_BOUND);
-    eprintln!(
-        "shutdown during the commit exited after {:.3} s",
-        exited.as_secs_f64()
-    );
-    let end = finished(&mut c, &run.task_id);
-    assert_eq!(end.outcome, Outcome::Failed, "{end:?}");
-    let error = end.error.expect("the failure carries its error");
-    assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
-    assert_eq!(error.params["path"], run.output_path);
-    assert!(
-        matches!(error.params["os_error"].as_u64(), Some(5 | 32 | 33)),
-        "{error:?}"
-    );
-    let mut kept = Vec::new();
-    (&held).read_to_end(&mut kept).unwrap();
-    assert_eq!(kept, b"kept by the test");
+/// How long audio may take to exit after the deadline of a shutdown, by docs/dev/audio.md: up to 1.2 s for a committing
+/// export, then at least 200 ms of drain each for the session link and for session.done, and 100 ms joins of the loader
+/// and the render thread; one second covers those and a margin.
+const COMMIT_EXIT_BOUND: Duration = Duration::from_millis(1200 + 1000);
+/// Ends audio while an export waits in its commit for a target that `held` keeps, and frees the target as soon as `sign`
+/// is there. The deadline of the shutdown is over at once, so whatever cleanup waits for, it waits for past it.
+///
+/// The export has to be complete then. The worker gives up one second after its first try, and cleanup 1.2 s after the
+/// deadline. If the sign or audio was too late for that, the attempt proves nothing.
+fn shut_down_during_a_commit(
+    f: &Fixture,
+    mut c: Client,
+    (run, held): (ExportRun, fs::File),
+    sign: impl Fn() -> bool,
+) -> Result<(), &'static str> {
+    let sent = Instant::now();
+    f.send_shutdown(0);
+    while !sign() && f.audio.runs() {
+        thread::sleep(Duration::from_millis(1));
+    }
     drop(held);
-    assert!(!std::path::Path::new(&run.temp_path).exists());
+    f.await_exit(sent + HANG, 0);
+    let took = sent.elapsed();
     let lines = f.log_lines();
-    let shutdown = lines
-        .iter()
-        .position(|v| v["evt"] == "audio.shutdown")
-        .expect("audio.shutdown is logged");
+    let at = |event: &str| lines.iter().position(|line| line["evt"] == event);
+    let of_run = |line: &serde_json::Value| line["f"]["taskId"] == run.task_id;
     let ended = lines
         .iter()
-        .position(|v| v["evt"] == "export.ended" && v["f"]["taskId"] == run.task_id)
+        .position(|line| line["evt"] == "export.ended" && of_run(line))
         .expect("export.ended is logged");
-    assert!(
-        ended > shutdown,
-        "the export had ended before the shutdown was handled: the commit window was missed"
-    );
-    assert_eq!(lines[ended]["f"]["outcome"], "failed");
-    assert_eq!(lines[ended]["code"], "STORAGE_CANNOT_WRITE");
-    assert!(!lines.iter().any(|v| v["evt"] == "export.commitUnfinished"));
-    assert_eq!(lines.last().unwrap()["evt"], "audio.exiting");
-    assert_eq!(lines.last().unwrap()["f"]["exitCode"], 0);
+    if ended < at("audio.shutdown").expect("audio.shutdown is logged") {
+        return Err("the export had ended before the shutdown");
+    }
+    if at("export.commitUnfinished").is_some() {
+        return Err("cleanup had given up before the export was complete");
+    }
+    if lines[ended]["code"] == "STORAGE_CANNOT_WRITE" {
+        return Err("the export had given up before its target was free");
+    }
+    assert_eq!(lines[ended]["f"]["outcome"], "completed");
+    let decoded = utai_audio_decode::decode_file(&run.output_path).unwrap();
+    assert_eq!(decoded.frames, 96000);
+    assert!(!std::path::Path::new(&run.temp_path).exists());
+    let last = lines.last().unwrap();
+    assert!(last["evt"] == "audio.exiting" && last["f"]["exitCode"] == 0);
+    let told = c.rest().iter().any(|message| {
+        matches!(message, Envelope::Notification { method, params, .. }
+            if method == ExportFinishedMethod::NAME
+                && params["taskId"] == run.task_id
+                && params["outcome"] == "completed")
+    });
+    if !told || took > COMMIT_EXIT_BOUND {
+        return Err("the machine was too busy for the end of audio");
+    }
+    Ok(())
+}
+#[test]
+fn shutdown_during_an_export_commit_reports_its_outcome_not_cancelled() {
+    prove(|f| {
+        let mut c = f.client();
+        c.call::<EngineLoadProjectMethod>(&mix_project(f)).unwrap();
+        let held = export_held_in_its_commit(f, &mut c);
+        // Cleanup marks every export before it waits for one, and takes them by their ids. So when this one has ended,
+        // the other is the next.
+        let before = f.export("a", 300_000_000, SampleFormat::Int, 16);
+        assert!(c.call::<ExportRunMethod>(&before).unwrap().accepted);
+        shut_down_during_a_commit(f, c, held, || {
+            let lines = f.log_lines();
+            let ended = |line: &serde_json::Value| {
+                line["evt"] == "export.ended" && line["f"]["taskId"] == before.task_id
+            };
+            lines.iter().any(ended)
+        })
+    });
 }
 /// Plays from frame 0 until the tap holds some audio, and returns the tap's path.
 #[cfg(feature = "diag")]
@@ -1736,38 +1763,18 @@ fn diagnostic_tap_is_finished_by_a_stop_of_the_guardian() {
 #[cfg(feature = "diag")]
 #[test]
 fn shutdown_finishes_the_tap_before_it_waits_for_a_committing_export() {
-    // Cleanup waits for a committing export until its worker has recorded the outcome, and a
-    // worker whose rename gave up removes its temporary file before it records that. So a tap that
-    // is finished while the temporary file still exists was finished before that wait ended, and a
-    // tap that is finished after the wait never meets the file. Only a stall of the watcher below
-    // of most of a second can hide the file from a correct build; another attempt covers that.
-    for attempt in 0..3 {
-        let f = Fixture::new(true, "null", true);
-        let mut c = f.client();
-        c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
-        let tap = record_into_tap(&f, &mut c);
-        let (run, held) = export_held_in_its_commit(&f, &mut c);
-        let export_waits = thread::scope(|scope| {
-            let watcher = scope.spawn(|| {
-                let until = Instant::now() + HANG;
-                while Instant::now() < until {
-                    if tap_is_finished(&tap) {
-                        return Some(std::path::Path::new(&run.temp_path).exists());
-                    }
-                    thread::sleep(Duration::from_millis(1));
-                }
-                None
-            });
-            f.shutdown_within(COMMIT_DEADLINE_MS, COMMIT_EXIT_BOUND);
-            watcher.join().unwrap()
-        });
-        drop(held);
-        if export_waits.expect("the shutdown finishes the tap") {
-            return;
-        }
-        eprintln!("tap attempt {attempt}: the export had ended when the finished tap was seen");
-    }
-    panic!("the tap was finished only after the wait for the committing export");
+    // The target is free only when the tap is finished. If cleanup finished it after its wait for the export, the export
+    // would never be complete.
+    prove_with(
+        || Fixture::new(true, "null", true),
+        |f| {
+            let mut c = f.client();
+            c.call::<EngineLoadProjectMethod>(&mix_project(f)).unwrap();
+            let tap = record_into_tap(f, &mut c);
+            let held = export_held_in_its_commit(f, &mut c);
+            shut_down_during_a_commit(f, c, held, || tap_is_finished(&tap))
+        },
+    );
 }
 /// Each core that takes over sends the same project once more. Nobody hears that, nor that a core has ended.
 #[cfg(feature = "diag")]

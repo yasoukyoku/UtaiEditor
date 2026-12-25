@@ -40,6 +40,9 @@ impl Guard {
             thread::sleep(Duration::from_millis(10));
         }
     }
+    pub fn runs(&self) -> bool {
+        self.0.lock().unwrap().try_wait().unwrap().is_none()
+    }
     pub fn kill(&self) -> Result<(), String> {
         end_child(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -361,6 +364,16 @@ impl Client {
             }
         }
     }
+    /// Whatever audio has still sent. It has ended, so the connection ends too.
+    pub fn rest(&mut self) -> Vec<Envelope> {
+        let mut rest = Vec::from(std::mem::take(&mut self.saved));
+        for event in self.events.iter() {
+            if let ConnectionEvent::Event(Event::Message(message)) = event {
+                rest.push(message);
+            }
+        }
+        rest
+    }
     pub fn assert_no_notice(&mut self, name: &str) {
         let matches =
             |e: &Envelope| matches!(e,Envelope::Notification{method,..} if method == name);
@@ -575,19 +588,16 @@ impl Fixture {
         }
     }
     pub fn shutdown(&self) {
-        self.shutdown_within(3000, HANG);
+        self.shutdown_with(3000, HANG, 0);
     }
-    /// Sends `session.shutdown` with this deadline; `session.done` and exit code 0 must both come
-    /// within `bound` of the send. Returns the time from the send to the observed exit.
-    pub fn shutdown_within(&self, deadline_ms: u32, bound: Duration) -> Duration {
-        let sent = Instant::now();
-        let until = sent + bound;
-        self.until_done(deadline_ms, until);
-        assert_eq!(self.audio.wait_until(until).code(), Some(0));
-        sent.elapsed()
+    /// Sends `session.shutdown` with this deadline; `session.done` and this exit code must both come
+    /// within `bound` of the send.
+    pub fn shutdown_with(&self, deadline_ms: u32, bound: Duration, code: i32) {
+        let until = Instant::now() + bound;
+        self.send_shutdown(deadline_ms);
+        self.await_exit(until, code);
     }
-    /// Sends `session.shutdown` with this deadline and waits for `session.done`, which comes before the exit.
-    pub fn until_done(&self, deadline_ms: u32, until: Instant) {
+    pub fn send_shutdown(&self, deadline_ms: u32) {
         self.guardian
             .sender()
             .send_notification::<SessionShutdownMethod>(
@@ -598,6 +608,18 @@ impl Fixture {
                 SendWait::NoWait,
             )
             .unwrap();
+    }
+    /// Sends `session.shutdown` with this deadline and waits for `session.done`, which comes before the exit.
+    pub fn until_done(&self, deadline_ms: u32, until: Instant) {
+        self.send_shutdown(deadline_ms);
+        self.await_done(until);
+    }
+    /// Waits for `session.done` and then for the exit.
+    pub fn await_exit(&self, until: Instant, code: i32) {
+        self.await_done(until);
+        assert_eq!(self.audio.wait_until(until).code(), Some(code));
+    }
+    fn await_done(&self, until: Instant) {
         loop {
             match self
                 .guardian_events
