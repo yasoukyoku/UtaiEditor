@@ -181,6 +181,8 @@ test("each page hears of the link at its start and at every change, and misses n
   const next = start("main:1", "p2");
   assert.deepEqual(told(next), ["post main:1 p2", "post main:1 p2"]);
   assert.deepEqual(posts(next)[0]?.params, { state: "away", error });
+  const link = { state: "away", error: { code: "PROC_STAYS_OFF", params: {}, englishDetail: "core stays off" } };
+  assert.deepEqual(posts(hop.coreStaysOff(link.error)).map(({ params }) => params), [link, link]);
 });
 
 test("a page that starts later hears what core last said of audio, and misses nothing of it", () => {

@@ -379,9 +379,9 @@ class RendererGone(TypedDict):
     action: RendererAction
     serviceName: NotRequired[str]
     name: NotRequired[str]
-# Candidate: A shell that has had no connection to core yet says starting; one that has lost it says away. Settled by supervision and recovery experiments.
+# Candidate: A shell that has had no connection to core yet says starting; one that has lost it, or that the guardian has told that core stays off, says away. Settled by supervision and recovery experiments.
 CoreLinkState = Literal['starting', 'up', 'away']
-# Candidate: The error is the last cause for which there is no connection. Settled by supervision and recovery experiments.
+# Candidate: The error is the last cause for which there is no connection, or that of core's proc.ended once core stays off. Settled by supervision and recovery experiments.
 class CoreLink(TypedDict):
     state: CoreLinkState
     error: NotRequired[ErrorObject]

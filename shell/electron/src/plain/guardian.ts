@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The link to the guardian. Over it the shell says that the thread that serves its windows runs, that the main window is
-// on the screen, which windows are open, and that the user ended it. At its start it asks which windows were open before.
-// A timer of that thread sends the heartbeats, so they stop when the windows stop. They also stop while the main window
-// has lost its page: the thread runs then, but the user can do nothing. The connection of this link is not made again: when
-// it ends, nobody would look after the shell any more, and it ends too.
+// on the screen, which windows are open, and that the user ended it. At its start it asks which windows were open before,
+// and it hears why core stays off. A timer of that thread sends the heartbeats, so they stop when the windows stop. They
+// also stop while the main window has lost its page: the thread runs then, but the user can do nothing. The connection of
+// this link is not made again: when it ends, nobody would look after the shell any more, and it ends too.
 import {
   HEARTBEAT_INTERVAL_MS,
   IPC_FRAME_MALFORMED,
   IPC_TIMEOUT,
   READINESS_TIMEOUT_MS,
 } from "../../../../ui/src/generated/protocol/constants.ts";
-import { SESSION_HEARTBEAT, SHELL_WINDOWS_BEFORE } from "../../../../ui/src/generated/protocol/methods.ts";
-import type { ErrorObject, Hello, ShellWindows } from "../../../../ui/src/generated/protocol/types.ts";
+import { PROC_ENDED, SESSION_HEARTBEAT, SHELL_WINDOWS_BEFORE } from "../../../../ui/src/generated/protocol/methods.ts";
+import type { ErrorObject, Hello, ProcEnded, ShellWindows } from "../../../../ui/src/generated/protocol/types.ts";
 import type { QpcClock } from "./clock.ts";
 import { Connection } from "./connection.ts";
 import type { ConnectionEvent, Received, Sending } from "./connection.ts";
@@ -24,6 +24,8 @@ import type { PipeOpen } from "./pipeOpen.ts";
 
 /** What the guardian is called in errors, and the role that it states in its hello. */
 const GUARDIAN = "guardian";
+/** The role of core. */
+const CORE = "core";
 /** How long the shell looks for the pipe, as the other processes do. */
 const CONNECT_LIMIT_MS = 10_000;
 const CONNECT_RETRY_MS = 20;
@@ -49,6 +51,9 @@ export class GuardianLink {
   readonly #waiting = new Map<number, (error: ErrorObject) => void>();
   /** The one request of the shell, while it has no answer. */
   #asked: { readonly id: Id; readonly answered: (windows: ShellWindows | ErrorObject) => void } | undefined;
+  /** Why core stays off, once the guardian has said so, and who hears it. */
+  #coreError: ErrorObject | undefined;
+  #onCoreOff: (error: ErrorObject) => void = () => {};
   #isUp = false;
   #isEnding = false;
   /** The main window has no page, so no heartbeat is sent. */
@@ -153,6 +158,12 @@ export class GuardianLink {
     });
   }
 
+  /** `heard` is called with the reason when the guardian says that core stays off, and at once if it has said so already. */
+  onCoreOff(heard: (error: ErrorObject) => void): void {
+    this.#onCoreOff = heard;
+    if (this.#coreError !== undefined) heard(this.#coreError);
+  }
+
   /**
    * The main window has lost its page, or has one again. The shell sets no limit for the page to come back. It asks the
    * guardian for patience once and is silent until the page is there: so the user hears that the window does not respond,
@@ -196,13 +207,22 @@ export class GuardianLink {
     if (sending.kind === "refused") notSent(sending.error);
   }
 
-  /** The guardian asks nothing of a shell, so only the answer to the shell's own question matters. */
+  /**
+   * The guardian asks nothing of a shell. What matters is the answer to the shell's own question, and why core stays off,
+   * which is all that the guardian tells a shell by itself.
+   */
   #take(event: Received): void {
-    if (event.kind !== "message" || this.#asked === undefined) return;
+    if (event.kind !== "message" || this.#isEnding) return;
     const { message } = event;
-    if (message.kind !== "response" && message.kind !== "error") return;
-    if (message.id !== this.#asked.id) return;
-    this.#asked.answered(message.kind === "response" ? (message.result as ShellWindows) : message.error.data);
+    if (message.kind === "notification") {
+      if (message.method !== PROC_ENDED) return;
+      const { role, error } = message.params as ProcEnded;
+      if (role !== CORE || error === undefined) return;
+      this.#coreError = error;
+      this.#onCoreOff(error);
+    } else if (message.kind !== "request" && message.id === this.#asked?.id) {
+      this.#asked?.answered(message.kind === "response" ? (message.result as ShellWindows) : message.error.data);
+    }
   }
 }
 

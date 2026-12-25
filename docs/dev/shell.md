@@ -240,6 +240,8 @@ thread beside the two of its connection: a timer of the main thread, which owns 
 - `shell.pinCheck` and `shell.rendererGone` tell what the lines of the same names say. `shell.refused` comes right before
   an exit with one of the two codes of a refusal.
 - `shell.windows` and `shell.windowsBefore` are described above.
+- The guardian tells a shell one thing that it has not asked for: why core stays off. The pages hear it
+  ([protocol.md](protocol.md), "Relays").
 - `session.done` is the goodbye, when the user closes the main window or logs off. The shell says it before the window
   goes, because Windows waits there for processes of the engine, and one that stands still would keep it back. The
   guardian ends core and audio as soon as it hears it, so the shell ends its links to them first, and it tells the

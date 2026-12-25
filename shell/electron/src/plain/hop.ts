@@ -233,6 +233,11 @@ export class Hop {
     return this.#act(this.#relay.onLink(now, event));
   }
 
+  /** The guardian says that no core comes any more, and why. */
+  coreStaysOff(error: ErrorObject): Effect[] {
+    return this.#act(this.#relay.coreStaysOff(error));
+  }
+
   /** Sends an answer to a page, unless another page has taken its place; then it is dropped, with a line in the log. */
   answer(label: string, page: string, message: Reply): Effect[] {
     const current = this.#windows.get(label)?.current;

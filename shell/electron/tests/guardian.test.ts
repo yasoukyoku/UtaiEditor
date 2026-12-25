@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { Duplex } from "node:stream";
 import test, { afterEach, beforeEach, mock } from "node:test";
 import {
+  PROC_ENDED,
   SESSION_DONE,
   SESSION_HEARTBEAT,
   SESSION_HELLO,
@@ -311,6 +312,31 @@ test("the guardian says which windows were open before", async () => {
   pipe.send({ id: pipe.got[1]?.id, error: { code: 1, message: "a test", data } });
   assert.equal(await refused, null);
   assert.deepEqual(lines, [["guardian.notAnswered", { method: SHELL_WINDOWS_BEFORE, error: data }]]);
+});
+
+test("the shell hears why core stays off, also when the guardian says it before anybody listens", async () => {
+  const { link, pipe } = await up();
+  const ended = (role: string, detail?: string) => {
+    const error = detail === undefined ? {} : { error: errorObject("PROC_STAYS_OFF", { component: role }, detail) };
+    pipe.send({ method: PROC_ENDED, params: { role, instance: role, lastLogLines: [], ...error } });
+  };
+  // Another process and a clean end are nothing to a shell.
+  const all = async (detail: string) => {
+    ended("audio", "another reason");
+    ended("core", detail);
+    ended("core");
+    ended("audio", "another reason");
+    await turns();
+  };
+  const heard: string[] = [];
+  await all("early");
+  link.onCoreOff((error) => heard.push(error.englishDetail));
+  assert.deepEqual(heard, ["early"]);
+  await all("late");
+  assert.deepEqual(heard, ["early", "late"]);
+  link.end(() => {});
+  await all("too late");
+  assert.deepEqual(heard, ["early", "late"]);
 });
 
 test("a question that finds no room is over, and a shell without a guardian had no windows", async () => {

@@ -384,14 +384,16 @@ and a window that has no page at that moment (between two loads) misses them,
 which the shell counts. `shell.coreLink` is the shell's own: while core is away
 nobody else can tell a window. A page gets it with its first message and then
 whenever it changes: `starting` before the first link, `up`, and `away` after a
-link has ended. While the link is up, a page that starts also gets what this core
-has last said of audio, since core repeats it for nobody: the last
+link has ended, or once the guardian has said that core stays off. While the link is
+up, a page that starts also gets what this core has last said of audio, since core
+repeats it for nobody: the last
 `engine.status` and the last `transport.stateChanged`. No status makes the
 transport an old one: when audio ends, core tells the windows where it stands,
 and nothing more of it until that changes ([core.md](core.md), "While audio is
-away"). Without a link, `error` is the last cause, if there was one. Only `error`
-tells a link that will never come, because none is configured or the shell's own
-link code failed, from one that is on its way. The notice comes before the
+away"). Without a link, `error` is the last cause, if there was one; when core stays
+off it is the error of core's `proc.ended`, whatever the link meets after that. Only
+`error` tells a link that will never come, because core stays off, none is configured or
+the shell's own link code failed, from one that is on its way. The notice comes before the
 answers to which the change leads. `shell.windowLost` is the shell's own too: the
 page of the main window gets it once for each other window that the shell has
 closed or could not open again ([shell.md](shell.md#a-window-without-its-page)).
@@ -401,8 +403,8 @@ message of the link or of a window, about every 250 ms while its main
 thread is free) and then ends with IPC_PEER_GONE; when the last attempt met a
 cause that the next one would meet too (another protocol version, a missing
 capability, a peer that is not core or is of another run, a pipe of another
-owner), it ends at once with that cause's own error, and with no link configured
-at all it ends at once with IPC_PEER_GONE. A window's notifications for core
+owner), or core stays off, it ends at once with that cause's own error, and with no link
+configured at all it ends at once with IPC_PEER_GONE. A window's notifications for core
 wait with its requests, in the order the window sent them, and go when the link
 is up; one that is not sent is logged, since a notification has no answer. A
 message that did not go out because the connection has just ended waits in the
@@ -944,8 +946,8 @@ implement less of it so far (docs/dev/core.md, docs/dev/guardian.md):
   Of the `proc.*` notifications the guardian sends core `proc.started`,
   `proc.ended` and `proc.restarting`, and the last of them about each other
   instance when core becomes ready, and a shell the `proc.ended` of a core that
-  stays off (docs/dev/guardian.md, "What core hears"). Neither shell passes that on
-  in `shell.coreLink`.
+  stays off, whose error the shell passes on in `shell.coreLink`
+  (docs/dev/guardian.md, "What core hears").
 - Elsewhere: the guardian starts a process again only under `restart:
   onFailure`, which the plans of the application set for audio and the shell, or when the user
   asks for it, a shell in the report window and audio through core, answers

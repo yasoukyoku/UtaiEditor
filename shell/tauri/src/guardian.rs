@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The link to the guardian. Over it the shell says that the thread that serves its windows runs, that the main window is
-//! on the screen, which windows are open, and why it ends. At its start it asks which windows were open before. A timer
-//! of that thread serves the link, so its heartbeats stop when the windows stop, and they go on while others serve its
-//! messages: the engine while it makes a window, or Windows while the user moves one. They also stop while the main window
-//! has lost its page: the thread runs then, but the user can do nothing.
+//! on the screen, which windows are open, and why it ends. At its start it asks which windows were open before, and it
+//! hears why core stays off. A timer of that thread serves the link, so its heartbeats stop when the windows stop, and
+//! they go on while others serve its messages: the engine while it makes a window, or Windows while the user moves one.
+//! They also stop while the main window has lost its page: the thread runs then, but the user can do nothing.
+use crate::core_relay::CORE;
 use crate::pins::Refusal;
 use crate::{log, relay, views};
 use serde_json::json;
@@ -16,7 +17,7 @@ use utai_ipc::{
 };
 use utai_protocol::constants::*;
 use utai_protocol::methods::{
-    Method, SessionDoneMethod, SessionHeartbeatMethod, ShellWindowsBeforeMethod,
+    Method, ProcEndedMethod, SessionDoneMethod, SessionHeartbeatMethod, ShellWindowsBeforeMethod,
 };
 use utai_protocol::types::{Busy, Empty, ErrorObject, Heartbeat, Hello, QpcSync, ShellWindows};
 use windows::Win32::Foundation::HWND;
@@ -41,6 +42,8 @@ struct Link {
     is_standing: bool,
     /// The shell itself closes the connection.
     closing: bool,
+    /// Why core stays off, as heard in this turn.
+    core_error: Option<ErrorObject>,
 }
 /// What a turn of the link has done.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,6 +62,7 @@ impl Link {
             beats: 0,
             is_standing: false,
             closing: false,
+            core_error: None,
         }
     }
     /// What sends on the link, until the shell closes it: nothing that is told after that is a message that got lost.
@@ -74,10 +78,13 @@ impl Link {
         if !self.is_standing {
             self.send_beat(None);
         }
-        // The guardian asks nothing of a shell, so only the end of the link matters.
         while let Some(event) = self.connection.next_event(Some(Instant::now())) {
-            if matches!(event, ConnectionEvent::Ended(_)) {
-                return Served::Gone;
+            match event {
+                ConnectionEvent::Ended(_) => return Served::Gone,
+                ConnectionEvent::Event(Event::Message(message)) => {
+                    self.core_error = why_core_stays_off(&message).or(self.core_error.take());
+                }
+                _ => {}
             }
         }
         match self.is_standing {
@@ -106,6 +113,12 @@ impl Link {
         }
         self.is_standing = is_standing;
     }
+}
+
+/// The guardian asks nothing of a shell, and this is all that it tells one by itself.
+fn why_core_stays_off(message: &Envelope) -> Option<ErrorObject> {
+    let ended = envelope::typed_params::<ProcEndedMethod>(message, GUARDIAN).ok()?;
+    ended.error.filter(|_| ended.role.0 == CORE)
 }
 
 /// Not bound to the main thread: the thread that watches its steps ends the shell when one hangs. It is locked only for
@@ -185,12 +198,20 @@ pub fn turn() {
 }
 fn serve(age: Duration) {
     // The link is free again before anything else is done.
-    let served = link().as_mut().map(|link| link.serve(age));
+    let served = link()
+        .as_mut()
+        .map(|link| (link.serve(age), link.core_error.take()));
+    let Some((served, core_error)) = served else {
+        return;
+    };
     match served {
-        Some(Served::Gone) => gone(),
+        Served::Gone => gone(),
         // With the heartbeats, and so at most once a second.
-        Some(Served::Beat) => views::each_second(),
-        Some(Served::Nothing) | None => {}
+        Served::Beat => views::each_second(),
+        Served::Nothing => {}
+    }
+    if let Some(error) = core_error {
+        relay::core_stays_off(error);
     }
 }
 /// The main window has lost its page, or has one again. The shell sets no limit for the page to come back. It asks the
@@ -206,7 +227,7 @@ fn gone() -> ! {
 }
 
 /// Asks the guardian which windows the shell before this one had open, and waits for the answer. It must come before the
-/// first turn of the link, which looks at nothing that the guardian sends. A shell without a guardian had none.
+/// first turn of the link, which takes no answer. A shell without a guardian had none.
 pub fn windows_before() -> Option<ShellWindows> {
     let connection = link().as_ref()?.connection.clone();
     let answer = ask::<ShellWindowsBeforeMethod>(&connection, &Empty {});
@@ -241,7 +262,11 @@ fn ask<M: Method>(
                 Envelope::Error { id: of, error } if of.as_ref() == Some(&id) => {
                     return Err(error.data.clone());
                 }
-                _ => {}
+                other => {
+                    if let Some(error) = why_core_stays_off(other) {
+                        relay::core_stays_off(error);
+                    }
+                }
             },
             Some(ConnectionEvent::Ended(_)) => return Ok(None),
             _ => {}
@@ -466,8 +491,10 @@ mod tests {
                 };
                 assert_eq!(method, ShellWindowsBeforeMethod::NAME);
                 let sender = guardian.sender();
-                // What the shell did not ask for does not count.
+                // What the shell did not ask for does not count, but why core stays off it hears only once.
                 let _ = sender.send_notification::<SessionDoneMethod>(&Empty {}, SendWait::NoWait);
+                says(&guardian, "core", Some("the reason"));
+                says(&guardian, "audio", Some("another reason"));
                 match answer {
                     Ok(windows) => sender.send_response::<ShellWindowsBeforeMethod>(
                         id,
@@ -482,12 +509,57 @@ mod tests {
             }
             guardian.close(LAST_WORDS);
         });
+        relay::init(relay::config(run_id), false);
         let ask = || ask::<ShellWindowsBeforeMethod>(&shell, &Empty {});
         assert_eq!(ask(), Ok(Some(expected)));
+        assert_eq!(page_hears().as_deref(), Some("the reason"));
         assert_eq!(ask().unwrap_err().english_detail, "a test");
         answering.join().unwrap();
         // The guardian has ended the link, before the question or after it.
         assert!(matches!(ask(), Ok(None) | Err(_)));
+    }
+
+    /// The environment of a shell that has a run and so a link to core.
+    fn run_id(name: &str) -> Option<String> {
+        (name == "UTAI_RUN_ID").then(|| "0".repeat(32))
+    }
+    /// What the guardian says of a process that has ended, with the error if it stays off.
+    fn says(guardian: &Connection, role: &str, error: Option<&str>) {
+        let error = error.map(|detail| peer_gone(CORE, detail));
+        let ended = json!({"role": role, "instance": role, "lastLogLines": [], "error": error});
+        let ended = serde_json::from_value(ended).unwrap();
+        let sender = guardian.sender();
+        let sent = sender.send_notification::<ProcEndedMethod>(&ended, SendWait::NoWait);
+        sent.unwrap();
+    }
+
+    /// What a page that starts now hears of an error of the link to core.
+    fn page_hears() -> Option<String> {
+        let start = relay::at_start();
+        let [Envelope::Notification { params, .. }] = &start[..] else {
+            panic!("{start:?}");
+        };
+        params["error"]["englishDetail"].as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_turn_of_the_link_takes_the_reason_why_core_stays_off() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        relay::init(relay::config(run_id), false);
+        assert_eq!(page_hears(), None);
+        let (shell, guardian) = linked(65536, 1024);
+        hold(shell);
+        let until = Instant::now() + LONG;
+        while page_hears().as_deref() != Some("the reason") {
+            assert!(Instant::now() < until, "the page does not hear it");
+            says(&guardian, "core", Some("the reason"));
+            // Another process and a clean end are nothing to it.
+            says(&guardian, "core", None);
+            says(&guardian, "audio", Some("another reason"));
+            serve(Duration::ZERO);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        end_link();
     }
 
     #[test]

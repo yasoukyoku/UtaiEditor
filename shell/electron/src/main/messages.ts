@@ -12,7 +12,7 @@ import { Link } from "../plain/link.ts";
 import type { Pipe, PipeOpen } from "../plain/pipeOpen.ts";
 import { config } from "../plain/settings.ts";
 import type { Own } from "../plain/settings.ts";
-import { atEnd, end, ended, later, log, panic, sayGoodbye } from "./ending.ts";
+import { atEnd, end, ended, guardian, later, log, panic, sayGoodbye } from "./ending.ts";
 import { CHANNEL, Windows } from "./windows.ts";
 
 export interface Messages {
@@ -63,6 +63,7 @@ export function connect(
     sayGoodbye();
   };
   const windows = new Windows(hop, act, userCloses, () => end(0, closeCore), before);
+  guardian.onCoreOff((error) => act(hop.coreStaysOff(error)));
 
   function act(effects: Effect[]): void {
     for (const effect of effects) {

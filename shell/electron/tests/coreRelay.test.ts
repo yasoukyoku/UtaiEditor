@@ -783,6 +783,38 @@ test("a page that starts later hears what core last said of audio and nothing ol
   step(FAILED, "coreLink away");
 });
 
+test("when core stays off the pages hear why and nothing waits for the next one", () => {
+  const off = failure("PROC_STAYS_OFF", {}, "core stays off");
+  const news = "link away PROC_STAYS_OFF";
+  const refused = "main:1 p1 3 PROC_STAYS_OFF core stays off";
+  const asks = (relay: CoreRelay) => told(relay.onPage(0, "main:1", "p1", request(3, "task.list")));
+  const link = (relay: CoreRelay) => relay.atStart().map(linkOf);
+
+  // The guardian can say it before the link has ended. The Stop would have waited for the next core.
+  const [relay, fake] = connected();
+  relay.onPage(0, "main:1", "p1", request(1, "transport.command", { op: "stop" }));
+  assert.deepEqual([relay.coreStaysOff(off), link(relay)], [[], ["up"]]);
+  const stopped = "sent; core ended before answering; it may have been carried out; then core stays off";
+  assert.deepEqual(told(relay.onLink(0, down(1))), ["core.lost", news, `main:1 p1 1 IPC_PEER_GONE ${stopped}`]);
+  // What the link meets from then on is no news, and a page that starts now hears the same.
+  assert.deepEqual(told(relay.onLink(0, unreachable(missing()))), ["core.unreachable"]);
+  assert.deepEqual([link(relay), asks(relay)], [["away PROC_STAYS_OFF"], [refused]]);
+  // A core that nobody could end may answer after all.
+  assert.deepEqual(told(relay.onLink(0, up(2, fake))), ["core.connected", "link up"]);
+  assert.deepEqual(asks(relay), []);
+  const lost = "sent; core ended before answering (peerClosed); it may have been carried out";
+  assert.deepEqual(told(relay.onLink(0, down(2))), ["core.lost", news, `main:1 p1 3 IPC_PEER_GONE ${lost}`]);
+
+  // Or after it, or to a shell that has never seen a core.
+  const [seen] = connected();
+  seen.onLink(0, down(1));
+  for (const relay of [seen, new CoreRelay(null)]) {
+    assert.deepEqual(asks(relay), []);
+    assert.deepEqual(told(relay.coreStaysOff(off)), [news, refused]);
+    assert.deepEqual(asks(relay), [refused]);
+  }
+});
+
 test("unreachable is logged at the start on a new cause and then seldom", () => {
   // Whether or not the next attempt would meet it too.
   for (const permanent of [false, true]) {

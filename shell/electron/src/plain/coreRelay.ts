@@ -86,6 +86,8 @@ export class CoreRelay {
   #link: Link;
   /** Whether the link has been up. */
   #wasUp = false;
+  /** Why no core comes any more, once the guardian has said so. */
+  #staysOff: ErrorObject | null = null;
   /** What the pages were last told of the link. */
   #told: Notice | null = null;
   /**
@@ -132,7 +134,8 @@ export class CoreRelay {
 
   #coreLink(): Notice {
     const link = this.#link;
-    const params: CoreLink = { state: link.kind === "up" ? "up" : this.#wasUp ? "away" : "starting" };
+    const isAway = this.#wasUp || this.#staysOff !== null;
+    const params: CoreLink = { state: link.kind === "up" ? "up" : isAway ? "away" : "starting" };
     if (link.kind === "off") params.error = peerGone(`no core is configured (${link.reason})`);
     if (link.kind === "failed") params.error = peerGone(LINK_FAILED);
     if (link.kind === "connecting" && link.last !== null) params.error = link.last;
@@ -324,13 +327,41 @@ export class CoreRelay {
     const counts = { failedRequests: ended.length, keptStop, ...this.#counts, longestDelayMs };
     this.#pending.clear();
     this.#counts = { orphanReplies: 0, protocolErrors: 0, evicted: 0 };
-    this.#link = { kind: "connecting", last: error, permanent: false };
     const told = peerGone(`sent; core ended before answering (${reason}); it may have been carried out`);
     return [
       log("core.lost", { generation, reason, error, ...counts }),
-      ...this.#tell(),
+      ...this.#connecting(error, false),
       ...ended.map((request) => fail(request, told)),
+      ...this.#giveUpHeld(),
     ];
+  }
+
+  /**
+   * The guardian says that no core comes any more, and why. The end of the link may come later, and a core that nobody
+   * could end may still answer: the pages hear of this once the link is not up.
+   */
+  coreStaysOff(error: ErrorObject): Action[] {
+    this.#staysOff = error;
+    return this.#link.kind === "connecting" ? [...this.#connecting(null, false), ...this.#giveUpHeld()] : [];
+  }
+
+  /** The link is not up, for this cause. If core stays off, that is the cause, whatever the link meets. */
+  #connecting(cause: ErrorObject | null, permanent: boolean): Action[] {
+    const last = this.#staysOff ?? cause;
+    this.#link =
+      last !== null && (permanent || this.#staysOff !== null)
+        ? { kind: "connecting", last, permanent: true }
+        : { kind: "connecting", last, permanent: false };
+    return this.#tell();
+  }
+
+  /** Gives up what waits for the link if the next attempt would meet the same cause. */
+  #giveUpHeld(): Action[] {
+    const link = this.#link;
+    if (link.kind !== "connecting" || !link.permanent) return [];
+    const held = this.#held;
+    this.#held = [];
+    return held.map((message) => fail(message, link.last));
   }
 
   /**
@@ -365,12 +396,7 @@ export class CoreRelay {
       this.#unreachableLogged = { at: now, error, permanent };
       lines.push(log("core.unreachable", { error, permanent, attempts }));
     }
-    this.#link = { kind: "connecting", last: error, permanent };
-    lines.push(...this.#tell());
-    if (!permanent) return lines;
-    const held = this.#held;
-    this.#held = [];
-    return [...lines, ...held.map((message) => fail(message, error))];
+    return [...lines, ...this.#connecting(error, permanent), ...this.#giveUpHeld()];
   }
 
   #core(now: number, sender: CoreSender, event: Exclude<EndpointEvent, { kind: "reply" }>): Action[] {

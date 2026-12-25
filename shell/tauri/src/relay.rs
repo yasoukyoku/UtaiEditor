@@ -199,6 +199,15 @@ fn on_link(batch: Vec<LinkEvent<Sender>>) {
     });
 }
 
+/// The guardian says that no core comes any more, and why.
+pub fn core_stays_off(error: ErrorObject) {
+    act(with_relay(|relay| relay.core_stays_off(error)));
+}
+/// What a new page gets at its start.
+pub fn at_start() -> Vec<Envelope> {
+    with_relay(|relay| relay.at_start())
+}
+
 /// The connection's sender, with the generated type of each method and a short wait for room.
 impl CoreSender for Sender {
     fn allocate(&self) -> Result<Id, ErrorObject> {
@@ -316,7 +325,7 @@ pub fn receive(label: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode 
         );
     }
     if received.is_new {
-        for message in with_relay(|relay| relay.at_start()) {
+        for message in at_start() {
             answer(label, page, &message);
         }
         views::tell_lost();

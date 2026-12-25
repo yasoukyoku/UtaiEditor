@@ -494,8 +494,9 @@ first start has not come yet. It hears nothing about itself.
 A shell hears one thing of all this: the `proc.ended` of a core that has an `error`, at
 once or, if core stays off already, as soon as the shell has its link to the guardian,
 whatever the plan says of its `connects`. That core has gone a shell sees by itself, and it
-looks for the next one; that none comes any more, and why, only the guardian knows. Neither
-shell does anything with it so far. Children of other roles hear nothing of all this.
+looks for the next one; that none comes any more, and why, only the guardian knows. The
+shell tells its pages in `shell.coreLink` ([protocol.md](protocol.md), "Relays"). Children of
+other roles hear nothing of all this.
 
 `proc.ended` has the fields of its line except `processStartTime` and
 `longestSilenceMs`, and an `error` of its own, which is there whenever the instance

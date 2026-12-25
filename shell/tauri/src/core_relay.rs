@@ -194,6 +194,8 @@ pub struct Relay<S> {
     link: Link<S>,
     /// Whether the link has been up.
     was_up: bool,
+    /// Why no core comes any more, once the guardian has said so.
+    stays_off: Option<ErrorObject>,
     /// What the pages were last told of the link.
     told: Option<Envelope>,
     /// The last `engine.status` and `transport.stateChanged` of this connection. Core sends them only when they change, so
@@ -261,6 +263,7 @@ impl<S: CoreSender> Relay<S> {
         Self {
             link,
             was_up: false,
+            stays_off: None,
             told: None,
             engine: None,
             transport: None,
@@ -296,7 +299,7 @@ impl<S: CoreSender> Relay<S> {
         };
         let state = match &self.link {
             Link::Up { .. } => CoreLinkState::Up,
-            _ if self.was_up => CoreLinkState::Away,
+            _ if self.was_up || self.stays_off.is_some() => CoreLinkState::Away,
             _ => CoreLinkState::Starting,
         };
         Envelope::Notification {
@@ -578,12 +581,7 @@ impl<S: CoreSender> Relay<S> {
                         "evicted": std::mem::take(&mut self.evicted),
                     }),
                 ));
-                self.link = Link::Connecting {
-                    since: now,
-                    last: error,
-                    permanent: false,
-                };
-                self.tell(&mut out);
+                self.connecting(now, error, false, &mut out);
                 let detail = format!(
                     "sent; core ended before answering ({reason}); it may have been carried out"
                 );
@@ -601,6 +599,7 @@ impl<S: CoreSender> Relay<S> {
                     // It came before what is held already.
                     self.held.insert(0, Held::Request(again, params));
                 }
+                self.give_up_held(&mut out);
             }
             LinkEvent::Down { .. } => {}
             LinkEvent::Unreachable {
@@ -648,13 +647,46 @@ impl<S: CoreSender> Relay<S> {
                 json!({"error": error, "permanent": permanent, "attempts": attempts}),
             ));
         }
+        self.connecting(since, Some(error), permanent, out);
+        self.give_up_held(out);
+    }
+
+    /// The guardian says that no core comes any more, and why. The end of the link may come later, and a core that nobody
+    /// could end may still answer: the pages hear of this once the link is not up.
+    pub fn core_stays_off(&mut self, error: ErrorObject) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.stays_off = Some(error);
+        if let Link::Connecting { since, .. } = self.link {
+            self.connecting(since, None, false, &mut out);
+            self.give_up_held(&mut out);
+        }
+        out
+    }
+
+    /// The link is not up, for this cause. If core stays off, that is the cause, whatever the link meets.
+    fn connecting(
+        &mut self,
+        since: Instant,
+        last: Option<ErrorObject>,
+        permanent: bool,
+        out: &mut Vec<Action>,
+    ) {
         self.link = Link::Connecting {
             since,
-            last: Some(error.clone()),
-            permanent,
+            last: self.stays_off.clone().or(last),
+            permanent: permanent || self.stays_off.is_some(),
         };
         self.tell(out);
-        if permanent {
+    }
+
+    /// Gives up what waits for the link if the next attempt would meet the same cause.
+    fn give_up_held(&mut self, out: &mut Vec<Action>) {
+        if let Link::Connecting {
+            permanent: true,
+            last: Some(error),
+            ..
+        } = &self.link
+        {
             for held in std::mem::take(&mut self.held) {
                 held.fail(error.clone(), out);
             }
@@ -1605,6 +1637,51 @@ mod tests {
             logs(&relay.on_page(now, "main:1", "p1", notification)),
             ["page.messageDropped"]
         );
+    }
+
+    #[test]
+    fn when_core_stays_off_the_pages_hear_why_and_nothing_waits_for_the_next_one() {
+        let now = Instant::now();
+        let off = || ErrorObject {
+            code: "PROC_STAYS_OFF".into(),
+            english_detail: "core stays off".into(),
+            ..peer_gone(CORE, "")
+        };
+        let news = "link away PROC_STAYS_OFF";
+        let refused = "main:1 p1 Number(3) PROC_STAYS_OFF";
+        let asks = |relay: &mut Relay<Fake>| {
+            words(&relay.on_page(now, "main:1", "p1", request(3, TASK_LIST)))
+        };
+
+        // The guardian can say it before the link has ended. The Stop would have waited for the next core.
+        let (mut relay, fake) = connected(now);
+        relay.on_page(now, "main:1", "p1", command(1, "stop"));
+        assert_eq!(relay.core_stays_off(off()), []);
+        assert_eq!(link_of(&relay.core_link()), "up");
+        let lost = relay.on_link_event(now, down(1));
+        let gone = "main:1 p1 Number(1) IPC_PEER_GONE";
+        assert_eq!(words(&lost), ["core.lost", news, gone]);
+        assert!(detail(&lost).ends_with("then core stays off"), "{lost:?}");
+        // What the link meets from then on is no news, and a page that starts now hears the same.
+        let missed = relay.on_link_event(now, unreachable(missing(), false));
+        assert_eq!(words(&missed), ["core.unreachable"]);
+        assert_eq!(link_of(&relay.core_link()), "away PROC_STAYS_OFF");
+        assert_eq!(asks(&mut relay), [refused]);
+        // A core that nobody could end may answer after all.
+        assert_eq!(links(&relay.on_link_event(now, up(2, &fake))), ["up"]);
+        assert_eq!(asks(&mut relay), [""; 0]);
+        let gone = "main:1 p1 Number(3) IPC_PEER_GONE";
+        let lost = relay.on_link_event(now, down(2));
+        assert_eq!(words(&lost), ["core.lost", news, gone]);
+
+        // Or after it, or to a shell that has never seen a core.
+        let (mut seen, _) = connected(now);
+        seen.on_link_event(now, down(1));
+        for mut relay in [seen, Relay::new(now, None)] {
+            assert_eq!(asks(&mut relay), [""; 0]);
+            assert_eq!(words(&relay.core_stays_off(off())), [news, refused]);
+            assert_eq!(asks(&mut relay), [refused]);
+        }
     }
 
     #[test]
