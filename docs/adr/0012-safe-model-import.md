@@ -55,7 +55,7 @@ External facts as of 2026-12:
 ### Around the import
 
 10. Import never loads the model for use. File names are sanitized. Scanners serve only as tripwires, never as the gate that allows a load. Every step reports success or failure visibly and writes a log.
-11. Native code never enters through model or voicebank import. UTAU resampler executables (ADR-0009), DLLs inside .oudep packages and ORT custom operators go only through the plugin trust flow (ADR-0004 item 6) and run out of process.
+11. Native code never enters through model or voicebank import. UTAU resampler executables (ADR-0009), DLLs inside .oudep packages and ORT custom operators go only through the plugin trust flow (ADR-0036 item 1) and run out of process.
 12. Models that we publish ourselves are released only as safetensors or ONNX.
 13. Downloads follow the integrity rules of ADR-0004 item 7. The signed catalogue that will carry the entries is part of ADR-0018; the owner deferred building it until distribution is near.
 

@@ -1,6 +1,6 @@
 # ADR-0004: Component model and extension tiers
 
-- Status: Accepted
+- Status: Accepted; item 6 superseded by ADR-0036
 - Date: 2026-12-06
 
 ## Context
@@ -74,7 +74,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
    - the signature state of every installed component is recorded;
    - its code runs only out of process (tier C).
 
-   What the user confirms before a native executable is installed, and whether unsigned components are accepted, belong to the trust policy (see Open questions). Importing a model or a voicebank never installs or runs native code: resampler executables, DLLs inside .oudep packages and ONNX Runtime custom-operator libraries are refused on that path (ADR-0012).
+   What the user confirms before a native executable is installed, and whether unsigned components are accepted, belong to the trust policy (see Open questions). Importing a model or a voicebank never installs or runs native code: resampler executables, DLLs inside .oudep packages and ONNX Runtime custom-operator libraries are refused on that path (ADR-0012). (superseded by ADR-0036)
 7. Integrity:
    - Every file named in a manifest is checked against its hash before installation.
    - Downloads come only over https and must match a pinned SHA-256. Release builds ignore environment-variable overrides of download sources. A third-party entry without a hash is never processed automatically.
@@ -83,7 +83,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
 8. Necessary components with non-commercial licences (for example some vocoders) are linked, not bundled (owner decision, 2026-12-06). The program does not ship them. Their entry gives the original download address and states the licence and availability clearly, so users do not have to search and responsibility is clear. Downloaded bytes are still checked against the pinned hash. This includes the non-commercial S2CV and autotune_a1 weights (ADR-0005). This ADR owns this rule; other ADRs point here.
 9. SoVITS is a separately distributed AGPL component. It runs out of process and exchanges only files and arrays with the rest of the program (owner decision, 2026-12-06; ADR-0017).
 10. Only the host's component manager installs software on the user's machine. Components and scripts never run pip or any other installer themselves (ADR-0011).
-11. Runtimes, backends and plugins are stored content-addressed in the data root's components folder (ADR-0014). Models and voicebanks follow the storage layout of ADR-0014; voicebanks may stay at any user path. An installation counts as done only when its marker file is written; this commit-point pattern is kept from v2.
+11. Runtimes, backends and installed plugins are stored content-addressed in the data root's components folder (ADR-0014); plugins that are used in place stay where they are (ADR-0036). Models and voicebanks follow the storage layout of ADR-0014; voicebanks may stay at any user path. An installation counts as done only when its marker file is written; this commit-point pattern is kept from v2.
 12. Components and scripts use the shared error-code table and the shared message catalogue (ADR-0013, ADR-0016). Raw third-party error text goes to the log only.
 13. Scope and timing (owner decisions, 2026-12-06):
     - Mixing starts with built-in effects plus an effects and scripting API. The mixer has insert slots, sends and buses from the first day. Third-party CLAP/VST3 hosting comes in the later mixing and extensions phase as an optional out-of-process component, CLAP first, then VST3. Instrument plugins wait for the instrument-track phase. Recording and low-latency monitoring get interfaces only.
@@ -99,7 +99,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
 - Verification can follow component boundaries: each component gets contract tests with real assets, sized to the change, instead of whole-application checks after every edit.
 - Licence boundaries follow process boundaries. AGPL code and the non-commercial weights covered by item 8, including S2CV and autotune_a1, stay outside the program package.
 - Harder: the manifest schema becomes a public contract. It must be versioned and kept compatible, because third parties will write against it.
-- Harder: tier A cannot add a new model architecture. A new architecture needs a backend component with code, which goes through the plugin trust flow.
+- Harder: tier A cannot add a new model architecture. A new architecture needs a backend component with code, which goes through the plugin trust flow (ADR-0036 item 1).
 - Harder: more processes and more IPC. Each process boundary needs supervision, and the per-call overhead must stay acceptable.
 - Harder: linked non-commercial components depend on upstream addresses staying alive. The availability label has to be honest and kept current.
 - Risk: until the signed catalogue exists, integrity rests on hashes alone. We watch this by refusing any unpinned download and by recording the signature state of every installed component.
@@ -113,7 +113,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
 - In-process native plugins (DLLs through a C or Rust ABI), as in OpenUtau. Rejected: no crash containment, full user privileges, and under the GPL FAQ a shared address space almost surely makes one combined program.
 - Python plugins inside the application's main process, as in ComfyUI. Rejected: CPython cannot be sandboxed (PEP 578), and this model produced the incidents listed above.
 - One mechanism for everything, with every extension as an out-of-process component. Rejected: models would then have to bring code, which reopens the code-execution path that data-only packages close. Data-only packages are also lighter to install and check.
-- Declared permissions without enforcement, as in VS Code (and in Blender, per search snippets, unverified). Rejected: a declaration stops nothing on its own. Enforcement comes only from the script sandbox (tier B). Tier C gives crash containment, not capability limits: tier C code runs with the user's full rights, so it is trusted code, and third-party tier C code enters only through the plugin trust flow (item 6). In this design the only OS-sandboxed worker is the one-shot import converter (ADR-0012).
+- Declared permissions without enforcement, as in VS Code (and in Blender, per search snippets, unverified). Rejected: a declaration stops nothing on its own. Enforcement comes only from the script sandbox (tier B). Tier C gives crash containment, not capability limits: tier C code runs with the user's full rights, so it is trusted code, and third-party tier C code enters only through the plugin trust flow (ADR-0036 item 1). In this design the only OS-sandboxed worker is the one-shot import converter (ADR-0012).
 - One global training page, as in v2. Rejected: recipes, parameters and outputs differ per backend, and the requirement is that each backend owns its training.
 - Bundling necessary non-commercial weights in the program. Rejected by the owner decision of 2026-12-06: such terms must not travel inside the program package.
 
@@ -121,7 +121,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
 
 - Manifest serialisation (TOML or JSON), schema identifiers, and whether all kinds share one schema with per-kind sections.
 - The form of UI contributions, which this ADR owns: declarative descriptions rendered by our UI, or component-supplied UI in a sandbox. The research did not settle this. Either form is bound by item 14. The web-engine security update policy (ADR-0018 item 27) rests on the rule of ADR-0015 item 13 that the UI shows only the application's own bundled local content, with no remote pages. That rule favours declarative descriptions; component-supplied web UI would need the rule to be reviewed.
-- Trust policy, which this ADR owns for components, model packages and scripts. It must settle the open parts of the plugin trust flow (item 6): what the user confirms before a native executable or other tier C code is installed (the trust prompt); whether unsigned components, unsigned community model packages and unsigned scripts are accepted with a visible state or refused; and what review and revocation a public registry would need.
+- Trust policy, which this ADR owns for installed components, model packages and scripts; ADR-0036 owns it for programs and plugins that are used in place. It must settle what the user confirms before a component with a native executable or other tier C code is installed (the trust prompt); whether unsigned components, unsigned community model packages and unsigned scripts are accepted with a visible state or refused; and what review and revocation a public registry would need.
 - Linked non-commercial components: whether a mirror may be used before the signed catalogue exists, whether a manual download plus import is also offered, and what the entry shows when the original address disappears. v2 did not bundle its non-commercial finetuned vocoder weights (mirrored with a licence notice) or the non-commercial weights of one other model (downloaded against a pinned hash, with a mirror). Its shipped default vocoder was probably non-commercial (inferred; ADR-0005). The owner decision keeps not bundling and adds the original download address and a clear statement of licence and availability (item 8).
 - The weights of S2CV and of the auto-pitch model autotune_a1 are non-commercial, because they were trained mostly on non-commercial corpora, so item 8 applies to them. Open: how the first UTAU slice behaves before autotune_a1 is downloaded, since that slice depends on it (ADR-0005).
 - Whether the application provides one reusable training shell, shown by the ui process inside each backend's panel, or each backend supplies its own training UI. The research recommends one reusable shell shown inside each backend's panel. It also lists a training shell per backend among later work, which also allows backend-supplied UI.

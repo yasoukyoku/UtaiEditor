@@ -45,7 +45,7 @@ Layout
      logs/           per-process logs; crash/ holds dumps with a size cap and retention (ADR-0013)
      webview/        user data of the web engine (ADR-0015)
      data/           the data root (library); here by default; can move as a whole to another drive
-       components/     runtimes, backends, plugins (content-addressed)
+       components/     runtimes, backends, installed plugins (content-addressed)
        models/  voicebanks/  cache/  temp/
        staging-ascii/  for UTAU resamplers that accept only ASCII paths
    ```
@@ -54,6 +54,7 @@ Layout
 
 1a. The data root also has `recovery/`, with the command journal (ADR-0007 item 10d). (settled on 2026-12-23)
 1b. `recovery/` also has the records of exports (ADR-0013 item 25a). (settled on 2026-12-24)
+1c. Programs and plugins that are used in place stay where they are, also outside the app root and the data root (ADR-0036 item 1). `config/` has the agreements of the user to them (ADR-0036 item 5). (settled on 2026-12-25)
 2. The portable zip runs where it is unpacked. The optional installer also defaults to a location off the system drive.
 3. A copy of the whole app root on another drive starts without changes when the data root still meets the path constraints of item 7; otherwise the app shows the rule as item 8 describes (gate 4 of ADR-0015).
 
@@ -89,6 +90,7 @@ Honest boundaries
     - Windows ML execution-provider installs (an optional accelerator on Windows 11 24H2 and later only);
     - antivirus, Prefetch, and third-party libraries that ask Windows for known folders;
     - the optional installer's uninstall registry entry and Start menu entry.
+17a. What a program or a plugin that is used in place (ADR-0036) writes outside our folders cannot be redirected either, and the documentation says so. (settled on 2026-12-25)
 18. The portable zip writes no registry entries. The single exception is the WER value of ADR-0013, which exists only while the app runs and is removed on clean exit. (superseded by ADR-0027)
 18a. The test of item 5 and the audit of item 19 also guard the rule of ADR-0027 item 3: they compare the keys of `HKEY_CURRENT_USER` before and after each smoke test, by the time of their last write. A key that is new, gone or changed is a failure. The time does not say which value of a key changed. (settled on 2026-12-22)
 19. "Nothing on the system drive" is guarded by audit. On a clean virtual machine, `%USERPROFILE%` (including `%APPDATA%` and `%LOCALAPPDATA%`), the default user temp folder (`%TEMP%`) and `%PROGRAMDATA%` are snapshotted before and after each component's smoke test. A new file is a failure. Writes that cannot be stopped are written into the documentation.

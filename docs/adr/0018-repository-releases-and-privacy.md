@@ -157,7 +157,7 @@ Risks and how we watch them:
 - Which language release notes are written in first, whether machine-translated drafts are acceptable, and who reviews them.
 - Whether a web-engine security release under item 27 goes to beta first or straight to stable (item 12).
 - Where in the repository the assessments of item 27 are recorded, for example in the SECURITY file or in a log under `docs/dev/`.
-- The trust policy for unsigned third-party plugins is open in ADR-0004.
+- The trust policy for unsigned third-party plugins that are installed as components is open in ADR-0004.
 - Where large assets (runtime packs, models) are hosted; the archive of ADR-0019 item 10 is placed at the same time (item 28).
 - The signing route and its timing, deferred by the owner.
 - How development and test builds obtain component packs before the signed catalogue exists.
