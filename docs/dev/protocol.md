@@ -79,9 +79,10 @@ kinds and references their generated methods; arbitrary interface syntax is
 unsupported. It emits declarations for ShellBridge, ClockReader, QpcMapper,
 WindowBridge, AuditionBridge and DiagBridge, without implementations. The parts
 that both shells share are in `ui/src/bridge`: the clock record reader, the QPC
-mapping, the JSON-RPC client, and the bridge that joins them, which tells the last
-`shell.coreLink` at once to each part of the page that begins to listen. A shell adapter
-adds the message port and the source of the clock records.
+mapping, the JSON-RPC client, and the bridge that joins them. A part of the page that
+begins to listen gets at once what the shell told the page at its start ("Relays" below),
+in its last state. A shell adapter adds the message port and the source of the clock
+records.
 
 `layouts` contains the little-endian, 128-byte ClockRecord. Each field has name,
 type, offset and bytes, with an optional scalar const. Supported storage types
@@ -383,10 +384,15 @@ and a window that has no page at that moment (between two loads) misses them,
 which the shell counts. `shell.coreLink` is the shell's own: while core is away
 nobody else can tell a window. A page gets it with its first message and then
 whenever it changes: `starting` before the first link, `up`, and `away` after a
-link has ended. Without a link, `error` is the last cause, if there was one. Only
-`error` tells a link that will never come, because none is configured or the
-shell's own link code failed, from one that is on its way. The notice comes
-before the answers to which the change leads. While the link to core is not up,
+link has ended. While the link is up, a page that starts also gets what this core
+has last said of audio, since core repeats it for nobody: the last
+`engine.status` and the last `transport.stateChanged`. No status makes the
+transport an old one: when audio ends, core tells the windows where it stands,
+and nothing more of it until that changes ([core.md](core.md), "While audio is
+away"). Without a link, `error` is the last cause, if there was one. Only `error`
+tells a link that will never come, because none is configured or the shell's own
+link code failed, from one that is on its way. The notice comes before the
+answers to which the change leads. While the link to core is not up,
 a request waits for it `coreAwayMs` (5000 ms; the shell looks at the next
 message of the link or of a window, about every 250 ms while its main
 thread is free) and then ends with IPC_PEER_GONE; when the last attempt met a

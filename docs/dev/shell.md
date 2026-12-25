@@ -190,8 +190,8 @@ is up and while it is not, is described in `docs/dev/protocol.md` ("Relays"); ev
   windows are remade after the engine was lost. From then on answers for it are dropped (`page.answerDropped`) instead
   of reaching the next page, what it left waiting for the link is given up (`page.heldDropped`) except a Stop or a Pause
   that no Play of the page follows, and notifications are counted as missed until the next page sends its first message,
-  also across a remade window (`page.notificationsMissed`, and `window.closed`). `shell.coreLink` does not count, because
-  the next page gets it at its start.
+  also across a remade window (`page.notificationsMissed`, and `window.closed`). `shell.coreLink`, `engine.status` and
+  `transport.stateChanged` do not count, because the next page gets them at its start.
 - When the main window is closed, or the shell ends itself because of a failure, the connection is closed at once. The
   link thread is not waited for, unless it is just closing the connection itself.
   A connection that ended by itself gets up to 1 s to write its last notice to core (a protocol error, say) before it

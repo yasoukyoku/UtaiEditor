@@ -59,17 +59,13 @@ const say = (hop: Hop, page: string, text: string) =>
     .filter((effect) => effect.kind !== "post" || !effect.text.includes('"method":"shell.coreLink"'));
 const fromCore = (hop: Hop, message: Envelope) =>
   hop.onLink(0, { kind: "core", generation: 1, event: { kind: "message", message } });
-const PLAYING: Envelope = {
-  kind: "notification",
-  method: "transport.stateChanged",
-  params: { seq: 1, state: "playing", frame: 0, epoch: 1, stops: 0 },
-};
+const CHANGED: Envelope = { kind: "notification", method: "doc.changed", params: { revision: 7 } };
 const navigation = { url: OURS, isMainFrame: true, isSameDocument: false };
 
 interface Sent {
   id?: Id | null;
   method?: string;
-  params?: { error?: ErrorObject; state?: string };
+  params?: { error?: ErrorObject; state?: string; revision?: number };
   result?: unknown;
   error?: { code: number; message: string; data: ErrorObject };
 }
@@ -128,14 +124,14 @@ test("a retired page gets nothing and its late batches are turned away", () => {
   const [hop, sent] = linked();
   say(hop, "p1", LIST);
   const delivered = (page: string) => {
-    const effects = fromCore(hop, PLAYING);
+    const effects = fromCore(hop, CHANGED);
     assert.deepEqual(told(effects), [`post main:1 ${page}`]);
-    assert.deepEqual([post(effects).method, post(effects).params?.state], ["transport.stateChanged", "playing"]);
+    assert.deepEqual([post(effects).method, post(effects).params?.revision], ["doc.changed", 7]);
   };
   delivered("p1");
   assert.deepEqual(told(hop.navigationStarted("main:1", navigation)), ["page.replaced"]);
   assert.deepEqual(hop.navigationStarted("main:1", navigation), []);
-  for (let n = 0; n < 2; n++) assert.deepEqual(fromCore(hop, PLAYING), []);
+  for (let n = 0; n < 2; n++) assert.deepEqual(fromCore(hop, CHANGED), []);
   assert.deepEqual(say(hop, "p1", LIST), []);
   assert.equal(sent.length, 1);
   const first = say(hop, "p2", LIST);
@@ -187,6 +183,20 @@ test("each page hears of the link at its start and at every change, and misses n
   assert.deepEqual(posts(next)[0]?.params, { state: "away", error });
 });
 
+test("a page that starts later hears what core last said of audio, and misses nothing of it", () => {
+  const [hop] = linked();
+  const tell = (method: string, params: unknown) => fromCore(hop, { kind: "notification", method, params });
+  const engine = { state: "running", epoch: 1 };
+  const transport = { seq: 1, state: "playing", frame: 0, epoch: 1, stops: 0 };
+  assert.deepEqual([tell("engine.status", engine), tell("transport.stateChanged", transport)], [[], []], "no page");
+  const first = hop.receive(0, "main:1", FRAME, "p", request(1, "shell.qpcSync"));
+  assert.deepEqual(told(first), Array.from({ length: 4 }, () => "post main:1 p"));
+  assert.deepEqual(
+    posts(first).map(({ id, method, params }) => id ?? [method, params]),
+    [["shell.coreLink", { state: "up" }], ["engine.status", engine], ["transport.stateChanged", transport], 1],
+  );
+});
+
 test("only the current page may get answers", () => {
   const [hop] = linked();
   const answer = (label: string, page: string) => told(hop.answer(label, page, { kind: "response", id: 1, result: {} }));
@@ -211,7 +221,7 @@ test("each window gets its own answers and its own copy of a notification", () =
   const [hop, sent] = linked();
   say(hop, "p", LIST);
   hop.receive(0, "w2:1", FRAME, "q", LIST);
-  assert.deepEqual(told(fromCore(hop, PLAYING)), ["post main:1 p", "post w2:1 q"]);
+  assert.deepEqual(told(fromCore(hop, CHANGED)), ["post main:1 p", "post w2:1 q"]);
   // Both pages asked with the id 1; core knows the requests by ids of its own.
   assert.deepEqual(sent, ["task.list", "task.list"]);
   const answered = (id: number) => fromCore(hop, { kind: "response", id, result: { tasks: [] } });
@@ -293,7 +303,7 @@ test("a new page starts over and the old one is turned away", () => {
 
 test("the lines about a new page come before what its first message leads to", () => {
   const [hop] = linked();
-  fromCore(hop, PLAYING);
+  fromCore(hop, CHANGED);
   const ask = request(1, "shell.qpcSync");
   assert.deepEqual(told(say(hop, "p", ask)), ["page.notificationsMissed", "post main:1 p"]);
   assert.deepEqual(told(say(hop, "q", ask)), ["page.replaced", "post main:1 q"]);
@@ -315,11 +325,11 @@ test("malformed batches are refused without touching the page", () => {
     assert.deepEqual(told(hop.receive(0, "main:1", FRAME, page, text)), refused, `${String(page)} ${String(text)}`);
   }
   assert.equal(sent.length, 0);
-  assert.deepEqual(fromCore(hop, PLAYING), [], "no page");
+  assert.deepEqual(fromCore(hop, CHANGED), [], "no page");
   const longest = "p".repeat(64);
   assert.deepEqual(told(say(hop, longest, LIST)), ["page.notificationsMissed"]);
   hop.receive(0, "main:1", FRAME, "", LIST);
-  assert.deepEqual(told(fromCore(hop, PLAYING)), [`post main:1 ${longest}`]);
+  assert.deepEqual(told(fromCore(hop, CHANGED)), [`post main:1 ${longest}`]);
 });
 
 test("a message counts only from the main frame of a document of ours", () => {
@@ -574,12 +584,12 @@ test("a page ends with its renderer", () => {
 
 test("a window that closes tells its counts and gets nothing more", () => {
   const [hop] = linked();
-  for (let n = 0; n < 3; n++) fromCore(hop, PLAYING);
+  for (let n = 0; n < 3; n++) fromCore(hop, CHANGED);
   assert.deepEqual(hop.closed("w2:1"), { effects: [], stats: null, missedNotifications: 3 });
   say(hop, "p", LIST);
   const { effects, stats, missedNotifications } = hop.closed("main:1");
   assert.deepEqual([effects, stats?.byMethod["task.list"]?.msgsIn, missedNotifications], [[], 1, 0]);
-  assert.deepEqual(fromCore(hop, PLAYING), []);
+  assert.deepEqual(fromCore(hop, CHANGED), []);
   assert.deepEqual(say(hop, "p", LIST), []);
   assert.deepEqual(hop.navigated("main:1", "about:blank"), []);
   const late = fromCore(hop, { kind: "response", id: 1, result: { tasks: [] } });

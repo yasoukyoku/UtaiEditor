@@ -3,7 +3,8 @@
 // and the way clock records arrive (ClockRecordReader.attach or accept); the shell adapter brings both.
 import type { ClockReader, ShellBridge } from "../generated/protocol/bridge.ts";
 import { IPC_FRAME_MALFORMED } from "../generated/protocol/constants.ts";
-import type { CoreLink, ErrorObject } from "../generated/protocol/types.ts";
+import type { NotificationMethod, ParamsOf } from "../generated/protocol/methods.ts";
+import type { ErrorObject } from "../generated/protocol/types.ts";
 import { QpcOffsetMapper } from "./qpcMapper.ts";
 import { RpcClient, ShellError } from "./rpcClient.ts";
 import type { ShellPort } from "./rpcClient.ts";
@@ -18,10 +19,16 @@ export interface ShellBridgeParts {
 
 export function createShellBridge({ windowId, port, clock, report }: ShellBridgeParts): ShellBridge {
   const rpc = new RpcClient(port, { report });
-  // The shell tells it in answer to the first message, and again only when it changes. No part of the page listens yet.
-  let link: CoreLink | null = null;
-  rpc.onNotification("shell.coreLink", (params) => {
-    link = params;
+  // The shell tells these in answer to the first message, and again only when they change. No part of the page listens yet.
+  const last = new Map<NotificationMethod, unknown>();
+  for (const name of ["shell.coreLink", "engine.status", "transport.stateChanged"] as const) {
+    rpc.onNotification(name, (params) => last.set(name, params));
+  }
+  // Without core nobody knows how audio is. The status of audio says nothing of the transport: core tells where that stands.
+  rpc.onNotification("shell.coreLink", ({ state }) => {
+    if (state === "up") return;
+    last.delete("engine.status");
+    last.delete("transport.stateChanged");
   });
   const qpc = new QpcOffsetMapper(() => rpc.request("shell.qpcSync", {}));
   // The mapping is due at startup anyway, and its first message makes this page the current one of its window, so that
@@ -37,9 +44,9 @@ export function createShellBridge({ windowId, port, clock, report }: ShellBridge
   return {
     windowId,
     request: (method, params, options) => rpc.request(method, params, options),
-    onNotification: (name, cb) => {
+    onNotification: <N extends NotificationMethod>(name: N, cb: (params: ParamsOf<N>) => void) => {
       const stop = rpc.onNotification(name, cb);
-      if (name === "shell.coreLink" && link !== null) (cb as (params: CoreLink) => void)(link);
+      if (last.has(name)) cb(last.get(name) as ParamsOf<N>);
       return stop;
     },
     clock,

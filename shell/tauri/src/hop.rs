@@ -107,6 +107,8 @@ pub const FROM_CORE: &[&str] = &[
     HW_USAGE,
     TASK_UPDATED,
 ];
+/// What the next page gets at its start (`Relay::at_start`), so that a window without a page misses nothing of it.
+const AT_START: [&str; 3] = [SHELL_CORE_LINK, ENGINE_STATUS, TRANSPORT_STATE_CHANGED];
 
 /// Whether the diagnostic methods are served: they need the `diag` feature and UTAI_DIAG=1 (docs/dev/protocol.md).
 static DIAG: AtomicBool = AtomicBool::new(false);
@@ -217,9 +219,8 @@ impl Pages {
     /// notification too large for the page is replaced by session.protocolError with the size error.
     pub fn deliver(&mut self, message: &Envelope) -> (Option<String>, Option<ErrorObject>) {
         let Some(page) = self.current.as_mut() else {
-            // The next page gets the state of the link at its start, so it misses nothing of that.
-            let news = !matches!(message, Envelope::Notification { method, .. } if method == SHELL_CORE_LINK);
-            self.missed += u64::from(news);
+            let kept = matches!(message, Envelope::Notification { method, .. } if AT_START.contains(&method.as_str()));
+            self.missed += u64::from(!kept);
             return (None, None);
         };
         let (text, error) = page.encode_reply(message);
@@ -366,27 +367,29 @@ mod tests {
         let text = request(1, TASK_LIST, json!({}));
         pages.receive("p1", "1", text.as_bytes(), 0).unwrap();
         let notice = Envelope::Notification {
-            method: TRANSPORT_STATE_CHANGED.into(),
-            params: json!({"seq": 1, "state": "playing", "frame": 0, "epoch": 1, "stops": 0}),
+            method: DOC_CHANGED.into(),
+            params: json!({"revision": 7}),
         };
         let delivered = |pages: &mut Pages| {
             let (text, error) = pages.deliver(&notice);
             assert_eq!(error, None);
             let sent: Value = serde_json::from_str(&text.unwrap()).unwrap();
-            assert_eq!(sent["method"], TRANSPORT_STATE_CHANGED);
-            assert_eq!(sent["params"]["state"], "playing");
+            assert_eq!(sent["method"], DOC_CHANGED);
+            assert_eq!(sent["params"]["revision"], 7);
         };
         delivered(&mut pages);
         assert_eq!(pages.retire().unwrap().id, "p1");
         assert!(pages.retire().is_none());
         assert_eq!(pages.deliver(&notice), (None, None));
         assert_eq!(pages.deliver(&notice), (None, None));
-        // The next page gets this one at its start.
-        let link = Envelope::Notification {
-            method: SHELL_CORE_LINK.into(),
+        // The next page gets these at its start.
+        let state = |method: &str| Envelope::Notification {
+            method: method.into(),
             params: json!({"state": "away"}),
         };
-        assert_eq!(pages.deliver(&link), (None, None));
+        for method in AT_START {
+            assert_eq!(pages.deliver(&state(method)), (None, None));
+        }
         assert_eq!(
             pages.receive("p1", "2", text.as_bytes(), 0).err(),
             Some(StatusCode::GONE)
@@ -397,7 +400,7 @@ mod tests {
             .unwrap();
         assert_eq!((received.missed, pages.missed), (2, 0));
         assert!(received.is_new && received.replaced.is_none());
-        let (sent, _) = pages.deliver(&link);
+        let (sent, _) = pages.deliver(&state(SHELL_CORE_LINK));
         assert!(sent.unwrap().contains(r#"{"state":"away"}"#));
         let received = pages.receive("p2", "2", b"", 0).unwrap().unwrap();
         assert!(!received.is_new);

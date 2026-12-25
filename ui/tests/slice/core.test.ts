@@ -78,8 +78,9 @@ test("the window says how the link is, and nothing of the sound while core is aw
   assert.deepEqual(audio(), ["unknown", null]);
   // A Play of now is as old as the last thing that this window heard.
   assert.equal(window.state().stops, 2);
+  window.notify("engine.status", RUNNING);
   window.notify("transport.stateChanged", PLAYING);
-  assert.deepEqual(window.state().transport, PLAYING);
+  assert.deepEqual(audio(), ["running", PLAYING]);
 });
 
 test("the window says how audio is and where the transport stands, and keeps all that it heard of audio", async () => {

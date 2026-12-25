@@ -462,14 +462,14 @@ test("the end of a page counts for its own stops and plays, also for a stop that
 test("every page hears of the link and it is away only after it was up", () => {
   const fake = new Fake();
   const relay = new CoreRelay(null);
-  assert.deepEqual(relay.coreLink(), note("shell.coreLink", { state: "starting" }));
+  assert.deepEqual(relay.atStart(), [note("shell.coreLink", { state: "starting" })]);
   relay.onPage(0, "main:1", "p1", request(1, "task.list"));
   const links = (actions: Action[]) => told(actions).filter((each) => each.startsWith("link "));
   const step = (event: LinkEvent, all: string[], now: string) => {
     const actions = relay.onLink(0, event);
     assert.deepEqual(links(actions), all.map((each) => `link ${each}`));
     // A page that starts now hears the same.
-    assert.equal(linkOf(relay.coreLink()), now);
+    assert.deepEqual(relay.atStart().map(linkOf), [now]);
     return told(actions);
   };
   const [starting, away] = ["starting IPC_CONNECTION_FAILED", "away IPC_CONNECTION_FAILED"];
@@ -489,7 +489,7 @@ test("every page hears of the link and it is away only after it was up", () => {
   assert.deepEqual(links(new CoreRelay(null).onLink(0, FAILED)), ["link starting IPC_PEER_GONE"]);
   const error = gone("no core is configured (UTAI_RUN_ID is not set)");
   const off = new CoreRelay("UTAI_RUN_ID is not set");
-  assert.deepEqual(off.coreLink(), note("shell.coreLink", { state: "starting", error }));
+  assert.deepEqual(off.atStart(), [note("shell.coreLink", { state: "starting", error })]);
 });
 
 test("a request waits for the link no longer than its limit", () => {
@@ -744,6 +744,43 @@ test("core s notifications for pages go to every page and others are logged once
   relay.onLink(0, down(1));
   relay.onLink(0, up(2, fake));
   assert.deepEqual(relay.onLink(0, fromCore(note("session.shutdown"), 2)), []);
+});
+
+test("a page that starts later hears what core last said of audio and nothing old", () => {
+  const [relay, fake] = connected();
+  /** After this event a new page hears these: each message by its name without the subsystem, and what it says. */
+  const step = (event: LinkEvent, ...all: string[]) => {
+    relay.onLink(0, event);
+    const words = relay.atStart().map(({ method, params }) => {
+      const { state, epoch } = params as { state: string; epoch?: number };
+      return `${method.split(".")[1]} ${state} ${epoch ?? ""}`.trimEnd();
+    });
+    assert.deepEqual(words, all);
+  };
+  const engine = (state: string, epoch?: number) =>
+    fromCore(note("engine.status", { state, ...(epoch !== undefined && { epoch }) }));
+  const transport = (state: string, epoch: number, generation = 1) =>
+    fromCore(note("transport.stateChanged", { seq: 1, state, frame: 0, epoch, stops: 0 }), generation);
+  step(TICK, "coreLink up");
+  step(engine("running", 1), "coreLink up", "status running 1");
+  step(transport("playing", 1), "coreLink up", "status running 1", "stateChanged playing 1");
+  step(fromCore(note("doc.changed", { revision: 1 })), "coreLink up", "status running 1", "stateChanged playing 1");
+  step(transport("stopped", 1), "coreLink up", "status running 1", "stateChanged stopped 1");
+  // An error of a load says nothing about the transport.
+  step(engine("running", 1), "coreLink up", "status running 1", "stateChanged stopped 1");
+  // No other status does either. After an end of audio core says once where the transport stands, and that is so until it
+  // says another, also while audio stays off and when the next one runs.
+  step(engine("restarting"), "coreLink up", "status restarting", "stateChanged stopped 1");
+  step(transport("paused", 1), "coreLink up", "status restarting", "stateChanged paused 1");
+  step(engine("down"), "coreLink up", "status down", "stateChanged paused 1");
+  step(engine("running", 2), "coreLink up", "status running 2", "stateChanged paused 1");
+  step(transport("playing", 2), "coreLink up", "status running 2", "stateChanged playing 2");
+  // Without core nobody knows it, and the next core tells it anew.
+  step(down(1), "coreLink away");
+  step(up(2, fake), "coreLink up");
+  step(transport("playing", 2), "coreLink up");
+  step(transport("paused", 3, 2), "coreLink up", "stateChanged paused 3");
+  step(FAILED, "coreLink away");
 });
 
 test("unreachable is logged at the start on a new cause and then seldom", () => {

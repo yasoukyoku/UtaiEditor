@@ -11,9 +11,11 @@ import {
   IPC_TIMEOUT,
 } from "../../../../ui/src/generated/protocol/constants.ts";
 import {
+  ENGINE_STATUS,
   SESSION_PROTOCOL_ERROR,
   SHELL_CORE_LINK,
   TRANSPORT_COMMAND,
+  TRANSPORT_STATE_CHANGED,
 } from "../../../../ui/src/generated/protocol/methods.ts";
 import type {
   CoreLink,
@@ -86,6 +88,12 @@ export class CoreRelay {
   #wasUp = false;
   /** What the pages were last told of the link. */
   #told: Notice | null = null;
+  /**
+   * The last `engine.status` and `transport.stateChanged` of this connection. Core sends them only when they change, so a
+   * page that starts later gets them from here.
+   */
+  #engine: Notice | null = null;
+  #transport: Notice | null = null;
   /** Requests at core by core's id, oldest first. All of them belong to the connection that is up. */
   readonly #pending = new Map<Id, Waiting>();
   /**
@@ -113,8 +121,16 @@ export class CoreRelay {
     this.#link = off === null ? { kind: "connecting", last: null, permanent: false } : { kind: "off", reason: off };
   }
 
-  /** What a page has to know of the link; each new one gets it at its start. */
-  coreLink(): Notice {
+  /**
+   * What a new page gets at its start: the state of the link, and while it is up what core has last said of audio. Without
+   * core nobody knows that.
+   */
+  atStart(): Notice[] {
+    const audio = this.#link.kind === "up" ? [this.#engine, this.#transport] : [];
+    return [this.#coreLink(), ...audio.filter((each) => each !== null)];
+  }
+
+  #coreLink(): Notice {
     const link = this.#link;
     const params: CoreLink = { state: link.kind === "up" ? "up" : this.#wasUp ? "away" : "starting" };
     if (link.kind === "off") params.error = peerGone(`no core is configured (${link.reason})`);
@@ -125,10 +141,19 @@ export class CoreRelay {
 
   /** Tells every page what has changed of the link; an attempt that fails like the last one is no news. */
   #tell(): Action[] {
-    const message = this.coreLink();
+    const message = this.#coreLink();
     if (isDeepStrictEqual(message, this.#told)) return [];
     this.#told = message;
     return [{ kind: "fanOut", message }];
+  }
+
+  /**
+   * Keeps what core says of audio. The status says nothing of the transport: when audio ends, core tells where that stands,
+   * and then no more until it changes.
+   */
+  #keep(message: Notice): void {
+    if (message.method === ENGINE_STATUS) this.#engine = message;
+    if (message.method === TRANSPORT_STATE_CHANGED) this.#transport = message;
   }
 
   /** A request or notification of a page for core. All times are in milliseconds. */
@@ -277,6 +302,7 @@ export class CoreRelay {
   #up(now: number, { generation, sender, peer, attempts }: LinkEvent & { kind: "up" }): Action[] {
     this.#link = { kind: "up", generation, sender };
     this.#wasUp = true;
+    this.#engine = this.#transport = null;
     this.#unreachableLogged = null;
     const held = this.#held;
     this.#held = [];
@@ -377,7 +403,10 @@ export class CoreRelay {
       }
       case "notification": {
         const { method, params } = message;
-        if (FROM_CORE.has(method)) return [{ kind: "fanOut", message }];
+        if (FROM_CORE.has(method)) {
+          this.#keep(message);
+          return [{ kind: "fanOut", message }];
+        }
         // Core could not take one of the shell's messages; the request it belonged to waits on.
         if (method === SESSION_PROTOCOL_ERROR) return this.#protocolError((params as ProtocolError).error);
         if (this.#droppedMethods.has(method)) return [];

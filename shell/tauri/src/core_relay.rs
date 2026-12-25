@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use utai_ipc::{Envelope, Event, Id, RpcError, SendError, envelope, peer_gone, timeout};
 use utai_protocol::constants::{CORE_AWAY_MS, HEARTBEAT_TIMEOUT_MS, IPC_PEER_GONE};
-use utai_protocol::methods::{SESSION_PROTOCOL_ERROR, SHELL_CORE_LINK, TRANSPORT_COMMAND};
+use utai_protocol::methods::{
+    ENGINE_STATUS, SESSION_PROTOCOL_ERROR, SHELL_CORE_LINK, TRANSPORT_COMMAND,
+    TRANSPORT_STATE_CHANGED,
+};
 use utai_protocol::types::{CoreLink, CoreLinkState, ErrorObject};
 
 /// What core is called in errors and log lines.
@@ -193,6 +196,10 @@ pub struct Relay<S> {
     was_up: bool,
     /// What the pages were last told of the link.
     told: Option<Envelope>,
+    /// The last `engine.status` and `transport.stateChanged` of this connection. Core sends them only when they change, so
+    /// a page that starts later gets them from here.
+    engine: Option<Envelope>,
+    transport: Option<Envelope>,
     /// Requests at core, by the generation of the connection and core's id.
     pending: BTreeMap<(u64, Id), Waiting>,
     /// The last Stop or Pause that went to core, with its params, unless a Play went after it. A Stop that is older than
@@ -255,6 +262,8 @@ impl<S: CoreSender> Relay<S> {
             link,
             was_up: false,
             told: None,
+            engine: None,
+            transport: None,
             pending: BTreeMap::new(),
             last_stop: None,
             held: Vec::new(),
@@ -267,8 +276,16 @@ impl<S: CoreSender> Relay<S> {
         }
     }
 
-    /// What a page has to know of the link; each new one gets it at its start.
-    pub fn core_link(&self) -> Envelope {
+    /// What a new page gets at its start: the state of the link, and while it is up what core has last said of audio.
+    /// Without core nobody knows that.
+    pub fn at_start(&self) -> Vec<Envelope> {
+        let mut all = vec![self.core_link()];
+        if matches!(self.link, Link::Up { .. }) {
+            all.extend(self.engine.iter().chain(&self.transport).cloned());
+        }
+        all
+    }
+    fn core_link(&self) -> Envelope {
         let error = match &self.link {
             Link::Up { .. } => None,
             Link::Connecting { last, .. } => last.clone(),
@@ -293,6 +310,19 @@ impl<S: CoreSender> Relay<S> {
         if self.told.as_ref() != Some(&message) {
             self.told = Some(message.clone());
             out.push(Action::FanOut { message });
+        }
+    }
+    /// Keeps what core says of audio. The status says nothing of the transport: when audio ends, core tells where that
+    /// stands, and then no more until it changes.
+    fn keep(&mut self, message: &Envelope) {
+        match message {
+            Envelope::Notification { method, .. } if method == ENGINE_STATUS => {
+                self.engine = Some(message.clone());
+            }
+            Envelope::Notification { method, .. } if method == TRANSPORT_STATE_CHANGED => {
+                self.transport = Some(message.clone());
+            }
+            _ => {}
         }
     }
 
@@ -502,6 +532,7 @@ impl<S: CoreSender> Relay<S> {
                 ));
                 self.link = Link::Up { generation, sender };
                 self.was_up = true;
+                (self.engine, self.transport) = (None, None);
                 self.tell(&mut out);
                 self.unreachable_logged = None;
                 for held in std::mem::take(&mut self.held) {
@@ -650,9 +681,9 @@ impl<S: CoreSender> Relay<S> {
             }
             Event::Message(Envelope::Notification { method, params }) => {
                 if FROM_CORE.contains(&method.as_str()) {
-                    out.push(Action::FanOut {
-                        message: Envelope::Notification { method, params },
-                    });
+                    let message = Envelope::Notification { method, params };
+                    self.keep(&message);
+                    out.push(Action::FanOut { message });
                 } else if method == SESSION_PROTOCOL_ERROR {
                     // Core could not take one of the shell's messages; the request it belonged to waits on.
                     self.protocol_errors += 1;
@@ -1702,6 +1733,79 @@ mod tests {
             fake.sent.borrow().last().unwrap(),
             "refuse Number(5) IPC_METHOD_NOT_FOUND"
         );
+    }
+
+    #[test]
+    fn a_page_that_starts_later_hears_what_core_last_said_of_audio_and_nothing_old() {
+        let now = Instant::now();
+        let (mut relay, fake) = connected(now);
+        let mut say = |event: LinkEvent<Fake>, all: &[&str]| {
+            relay.on_link_event(now, event);
+            // Each message by its name without the subsystem, and what it says.
+            let words: Vec<_> = relay
+                .at_start()
+                .iter()
+                .map(|message| match message {
+                    Envelope::Notification { method, params } => {
+                        let state = params["state"].as_str().unwrap();
+                        let epoch = params["epoch"].as_u64();
+                        let epoch = epoch.map(|epoch| format!(" {epoch}")).unwrap_or_default();
+                        format!("{} {state}{epoch}", method.split('.').nth(1).unwrap())
+                    }
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(words, all);
+        };
+        let from = |generation, method: &str, params: Value| LinkEvent::Core {
+            generation,
+            event: Event::Message(Envelope::Notification {
+                method: method.into(),
+                params,
+            }),
+        };
+        let engine = |state: &str| from(1, ENGINE_STATUS, json!({"state": state}));
+        let running = |epoch: u32| {
+            from(
+                1,
+                ENGINE_STATUS,
+                json!({"state": "running", "epoch": epoch}),
+            )
+        };
+        let transport = |generation, state: &str, epoch: u32| {
+            let params = json!({"seq": 1, "state": state, "frame": 0, "epoch": epoch, "stops": 0});
+            from(generation, TRANSPORT_STATE_CHANGED, params)
+        };
+        say(LinkEvent::Tick, &["coreLink up"]);
+        say(running(1), &["coreLink up", "status running 1"]);
+        let playing = ["coreLink up", "status running 1", "stateChanged playing 1"];
+        say(transport(1, "playing", 1), &playing);
+        say(from(1, DOC_CHANGED, json!({"revision": 1})), &playing);
+        let stopped = ["coreLink up", "status running 1", "stateChanged stopped 1"];
+        say(transport(1, "stopped", 1), &stopped);
+        // An error of a load says nothing about the transport.
+        say(running(1), &stopped);
+        // No other status does either. After an end of audio core says once where the transport stands, and that is so until
+        // it says another, also while audio stays off and when the next one runs.
+        let (away, paused) = ("status restarting", "stateChanged paused 1");
+        say(engine("restarting"), &["coreLink up", away, stopped[2]]);
+        say(transport(1, "paused", 1), &["coreLink up", away, paused]);
+        say(engine("down"), &["coreLink up", "status down", paused]);
+        say(running(2), &["coreLink up", "status running 2", paused]);
+        let next = ["coreLink up", "status running 2", "stateChanged playing 2"];
+        say(transport(1, "playing", 2), &next);
+        // Without core nobody knows it, and the next core tells it anew.
+        say(down(1), &["coreLink away"]);
+        say(up(2, &fake), &["coreLink up"]);
+        say(transport(1, "playing", 2), &["coreLink up"]);
+        say(
+            transport(2, "paused", 3),
+            &["coreLink up", "stateChanged paused 3"],
+        );
+        let failed = LinkEvent::Failed {
+            message: "boom".into(),
+        };
+        say(failed, &["coreLink away"]);
     }
 
     #[test]

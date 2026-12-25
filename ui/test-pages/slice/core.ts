@@ -73,7 +73,8 @@ export function followCore(
       update(link.state === "up" ? { link } : { link, engine: null, transport: null });
       if (link.state === "up") readTasks(false);
     }),
-    // Core sends it to every shell that connects. It knows the exports of the core before it once audio has told them.
+    // Core sends it to every shell that connects, and the shell to every page that starts later. Core knows the exports
+    // of the core before it once audio has told them.
     bridge.onNotification("engine.status", (status) => {
       const { state: audio, error } = status;
       const engine = { status, at: new Date().toISOString() };

@@ -120,6 +120,9 @@ export const FROM_CORE: ReadonlySet<string> = new Set([
   TASK_UPDATED,
 ]);
 
+/** What the next page gets at its start (`CoreRelay.atStart`), so that a window without a page misses nothing of it. */
+export const AT_START: ReadonlySet<string> = new Set([SHELL_CORE_LINK, ENGINE_STATUS, TRANSPORT_STATE_CHANGED]);
+
 /** Who handles a page's message. */
 export function target(method: string): "shell" | "core" | "refused" {
   if (method === SHELL_QPC_SYNC || method === SHELL_OPEN_WINDOW) return "shell";
@@ -209,7 +212,7 @@ export class Hop {
       pages.current = { id: page, endpoint: new Endpoint(MAX_MESSAGE_BYTES, this.#clock.since(), SHELL, PAGE) };
       if (pages.missed > 0) effects.push(log("page.notificationsMissed", { view: label, count: pages.missed }));
       pages.missed = 0;
-      effects.push(...this.answer(label, page, this.#relay.coreLink()));
+      effects.push(...this.#relay.atStart().flatMap((message) => this.answer(label, page, message)));
     }
     const events = pages.current.endpoint.receive(text);
     return [...effects, ...events.flatMap((event) => this.#take(now, label, page, event))];
@@ -322,8 +325,7 @@ export class Hop {
   /** Gives a notification to the current page of a window; without one, it is counted as missed. */
   #deliver(label: string, pages: Pages, message: Envelope & { kind: "notification" }): Effect[] {
     if (pages.current === null) {
-      // The next page gets the state of the link at its start, so it misses nothing of that.
-      if (message.method !== SHELL_CORE_LINK) pages.missed += 1;
+      if (!AT_START.has(message.method)) pages.missed += 1;
       return [];
     }
     const { id, endpoint } = pages.current;

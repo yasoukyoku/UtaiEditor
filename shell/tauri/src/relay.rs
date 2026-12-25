@@ -315,8 +315,8 @@ pub fn receive(label: &str, page: &str, batch: &str, body: &[u8]) -> StatusCode 
         );
     }
     if received.is_new {
-        if let Some(link) = with_relay(|relay| Some(relay.core_link())) {
-            answer(label, page, &link);
+        for message in with_relay(|relay| relay.at_start()) {
+            answer(label, page, &message);
         }
         if let Some(webview) = with_view(label, |view| view.webview.clone()) {
             clock::post(label, &webview);
