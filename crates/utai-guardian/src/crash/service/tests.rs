@@ -164,8 +164,9 @@ fn processes_whose_dumps_fail_at_once_do_not_answer_for_the_next_one() {
     bench.handler.on_minidump_created(Err(cut.into()));
 
     assert!(a.process.is_running().unwrap() && b.process.is_running().unwrap());
-    let ended = json!({"role": "test", "instance": "c", "pid": c.process.pid(), "limitMs": 200});
-    assert_eq!(bench.events("crash.dumpTimeout"), [ended]);
+    let ended = bench.events("crash.dumpTimeout");
+    let instances: Vec<_> = ended.iter().map(|fields| &fields["instance"]).collect();
+    assert_eq!(instances, ["c"]);
     let failed = bench.events("crash.dumpFailed");
     let numbers: Vec<_> = failed
         .iter()
@@ -441,8 +442,8 @@ fn a_dump_fails_because_its_process_ended_only_if_the_limit_did_not_end_it() {
     assert!(matches!(outcome(&of_c), Outcome::Failed(_)));
 }
 
-/// The turn of a dump of a process that hangs, which gives it up when a process asks.
-fn hang_dump(turns: &Arc<Turns>) -> (Arc<Stop>, thread::JoinHandle<()>) {
+/// The turn of a dump of a process that hangs, which gives it up so long after a process has asked.
+fn hang_dump(turns: &Arc<Turns>, after: Duration) -> (Arc<Stop>, thread::JoinHandle<()>) {
     let stop = Arc::new(Stop::default());
     let turn = turns.patient(&stop).unwrap();
     let asked = stop.clone();
@@ -451,6 +452,7 @@ fn hang_dump(turns: &Arc<Turns>) -> (Arc<Stop>, thread::JoinHandle<()>) {
         while asked.reason().is_none() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
+        thread::sleep(after);
         drop(turn);
     });
     (stop, thread)
@@ -461,7 +463,7 @@ fn a_process_that_asks_goes_before_one_that_hangs_and_both_turns_end_with_their_
     let bench = Bench::new(LONG);
     let (a, of_a) = bench.child("a");
     let turns = &bench.handler.0.crashes.turns;
-    let (stop, thread) = hang_dump(turns);
+    let (stop, thread) = hang_dump(turns, Duration::ZERO);
     bench.announce(&crash(&a));
     bench.dump(a.process.pid());
     assert!(matches!(outcome(&of_a), Outcome::Written { .. }));
@@ -511,63 +513,44 @@ fn a_request_whose_turn_does_not_come_has_no_dump_and_the_next_one_has() {
 
 #[test]
 fn the_wait_for_the_turn_is_part_of_the_limit_of_a_dump() {
-    let limit = Duration::from_secs(1);
-    let bench = Bench::new(limit);
+    let bench = Bench::new(SHORT);
     let (a, _) = bench.child("a");
     // The dump of a process that hangs gives way only after the whole limit.
-    let turn = bench
-        .handler
-        .0
-        .crashes
-        .turns
-        .patient(&Arc::new(Stop::default()))
-        .unwrap();
-    let given = thread::spawn(move || {
-        thread::sleep(limit + Duration::from_millis(500));
-        drop(turn);
-    });
+    let (_, thread) = hang_dump(&bench.handler.0.crashes.turns, 2 * SHORT);
     bench.announce(&crash(&a));
-    let begun = Instant::now();
     let (file, _) = bench.handler.create_minidump_file().unwrap();
-    assert!(begun.elapsed() >= limit);
-    // Nothing of the limit is left, so the process is ended at once and not a whole limit later.
-    assert!(a.process.wait_until(Instant::now() + limit / 2).unwrap());
-    given.join().unwrap();
+    until_ended(&a);
+    thread.join().unwrap();
     drop(file);
     let cut = io::Error::from_raw_os_error(0x8007_012B_u32.cast_signed());
     bench.handler.on_minidump_created(Err(cut.into()));
-    let ended = json!({"role": "test", "instance": "a", "pid": a.process.pid(), "limitMs": 1000});
+    // Nothing of the limit was left. How soon the process has ended after that is up to the machine.
+    let pid = a.process.pid();
+    let ended = json!({"role": "test", "instance": "a", "pid": pid, "limitMs": 200, "leftMs": 0});
     assert_eq!(bench.events("crash.dumpTimeout"), [ended]);
 }
 
 #[test]
 fn the_wait_for_the_turn_shortens_only_the_limit_of_the_first_process_that_is_ended() {
-    let limit = Duration::from_secs(2);
-    let bench = Bench::new(limit);
+    let bench = Bench::new(2 * SHORT);
     let ((a, _), (b, _)) = (bench.child("a"), bench.child("b"));
-    // The dump of a process that hangs gives way after three quarters of the limit.
-    let stop = Arc::new(Stop::default());
-    let turn = bench.handler.0.crashes.turns.patient(&stop).unwrap();
-    let given = thread::spawn(move || {
-        thread::sleep(limit * 3 / 4);
-        drop(turn);
-    });
+    // The dump of a process that hangs gives way after half of the limit.
+    let (_, thread) = hang_dump(&bench.handler.0.crashes.turns, SHORT);
     bench.announce(&crash(&a));
     bench.announce(&crash(&b));
     let (file, _) = bench.handler.create_minidump_file().unwrap();
+    // The dump goes on after the end of the first one, so it is that of the other one, which has the whole limit.
     until_ended(&a);
-    let after_a = Instant::now();
-    // The dump goes on, so it is that of the other one, which has the whole limit from now on.
-    let early = b.process.wait_until(after_a + limit / 2).unwrap();
     until_ended(&b);
-    given.join().unwrap();
+    thread.join().unwrap();
     drop(file);
     let cut = io::Error::from_raw_os_error(0x8007_012B_u32.cast_signed());
     bench.handler.on_minidump_created(Err(cut.into()));
-    assert!(!early, "it was ended after {:?}", after_a.elapsed());
     let ended = bench.events("crash.dumpTimeout");
     let instances: Vec<_> = ended.iter().map(|fields| &fields["instance"]).collect();
     assert_eq!(instances, ["a", "b"]);
+    assert!(ended[0]["leftMs"].as_u64().unwrap() <= 200, "{ended:?}");
+    assert_eq!(ended[1]["leftMs"], 400);
 }
 
 #[test]

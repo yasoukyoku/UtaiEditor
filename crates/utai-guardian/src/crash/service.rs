@@ -378,9 +378,10 @@ impl Service {
         }
         let processes = askers.iter().map(|asker| asker.process.clone()).collect();
         let (voice, limit) = (self.voice.clone(), self.limit);
-        Watch::start(processes, left, limit, move |place| {
+        Watch::start(processes, left, limit, move |place, left| {
             let mut fields = askers[place].fields();
             fields["limitMs"] = (limit.as_millis() as u64).into();
+            fields["leftMs"] = (left.as_millis() as u64).into();
             voice.log(
                 Level::Warn,
                 "crash.dumpTimeout",

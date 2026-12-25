@@ -526,7 +526,7 @@ one stops all other threads of the guardian, also the one that watches over `DUM
 | `crash.dumpRequested` | info | `role`, `instance`, `pid`, `thread`, `exceptionCode`, `trigger`, and `message` for a panic |
 | `crash.dumpWritten` | info | The same without `message`, and `processStartTime`, `file`, `dumpBytes`, `ms`. For the dump of a process that hangs: `role`, `instance`, `pid`, `processStartTime`, `trigger`, `file`, `dumpBytes`, `ms`, `dumpKind`, `dumpReason`, `privateBytes` and `commitHeadroom` as far as known, and `snapshotFailed` if Windows gave no snapshot |
 | `crash.dumpFailed` | error | `error`, and the fields of the request if it is clear whose it was, else `waiting` with `role`, `instance` and `pid` of each process that waited. For the dump of a process that hangs: `error`, `role`, `instance`, `pid`, `processStartTime`, `trigger`, the four fields of its kind if it had its turn, and `snapshotFailed` if Windows gave no snapshot |
-| `crash.dumpTimeout` | warn | `role`, `instance`, `pid`, `limitMs`: the guardian ended this process |
+| `crash.dumpTimeout` | warn | `role`, `instance`, `pid`, `limitMs`, `leftMs`: the guardian ended this process. `leftMs` is what the wait for the turn had left of the limit |
 | `crash.recordFailed` | error | `role`, `instance`, `pid`, `error` |
 | `crash.previousDump` | warn | `file`, `instance`, `pid`, `dumpBytes`, and `exceptionCode` if the dump has one |
 | `crash.folderTrimmed` | info, or warn if `failed` is not 0 | `files` and `bytes`: what was removed. `failed`: the files that could be neither removed nor finished |

@@ -103,12 +103,12 @@ pub struct Watch {
 
 impl Watch {
     /// minidumper does not say whose dump it writes. The first process is ended after `first`. If that does not help within
-    /// `step`, the next one is ended, and so on. `report` gets the place of each one that was ended.
+    /// `step`, the next one is ended, and so on. `report` gets the place of each one that was ended, and the time that it had.
     pub fn start(
         processes: Vec<Arc<Process>>,
         first: Duration,
         step: Duration,
-        report: impl Fn(usize) + Send + 'static,
+        report: impl Fn(usize, Duration) + Send + 'static,
     ) -> io::Result<Self> {
         let ended = Arc::new(Mutex::new(None));
         let (over, is_over) = mpsc::channel::<()>();
@@ -125,7 +125,7 @@ impl Watch {
                     // Failing means that the process ended by itself.
                     if process.terminate(HANG_TERMINATED_EXIT as u32).is_ok() {
                         *ended = Some(process.pid());
-                        report(place);
+                        report(place, limit);
                     }
                 }
             }
@@ -246,7 +246,7 @@ mod tests {
         let start = |processes: &[&Child]| {
             let processes = processes.iter().map(|child| child.process.clone());
             let report = report.clone();
-            Watch::start(processes.collect(), limit, limit, move |place| {
+            Watch::start(processes.collect(), limit, limit, move |place, _| {
                 report.send(place).unwrap();
             })
             .unwrap()
