@@ -567,6 +567,7 @@ pub(crate) fn write_log(
         "core.sessionEnded" => "The session ended.",
         "core.audioUp" => "The audio link is ready.",
         "core.audioDown" => "The audio link ended.",
+        "core.transportRestored" => "A new audio process gets the place of the one before it.",
         "core.docOpened" => "Core has the document of the journal.",
         "core.noDocument" => "The journal gives no document.",
         "core.docCommitted" => "The command is recorded in the journal.",
