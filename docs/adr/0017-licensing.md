@@ -1,6 +1,6 @@
 # ADR-0017: Licensing
 
-- Status: Accepted
+- Status: Accepted; item 3 superseded by ADR-0037
 - Date: 2026-12-06
 
 ## Context
@@ -32,12 +32,13 @@ The owner decided on 2026-12-06, following the research recommendation, with one
 ## Decision
 
 1. The application code is licensed GPL-3.0-or-later. Application code means all source code in the product repository except the SDK, the protocol definitions and the examples (item 2) and the AGPL component (item 4). The owner decision calls this part the core; it is wider than the core process of ADR-0002, so this ADR says application code. Non-code assets (user documentation, release notes, translations, themes, icons, fonts, first-party model weights) are not covered by this item until the Open question on them is settled.
+1a. The plugin host is under this licence with an additional permission for nonfree plugins (ADR-0037). (settled on 2026-12-25)
 2. The SDK, the protocol definitions and the examples are licensed MIT OR Apache-2.0, at the recipient's choice. Reasons:
    - Apache-2.0 carries an explicit patent grant, which plugin authors (and we) can choose when they want that protection.
    - Both licences are compatible with the GPL-3.0-or-later application code.
    - The dual licence is common practice in the Rust ecosystem.
 2a. The protocol schema (`protocol/schema/`), the crate generated from it (`utai-protocol`) and the crate that frames and carries protocol messages (`utai-ipc`) fall under item 2. So do the error codes that the protocol layer itself reports, such as a version mismatch, an oversized message, a timeout or a malformed frame: they are defined with the protocol, and the application's error code table (ADR-0013 item 14) includes them. A crate under MIT OR Apache-2.0 never depends on a crate under GPL-3.0-or-later, and CI checks this. Every other crate, worker and shell, and the UI, is application code under item 1 (owner decision, 2026-12-10). (settled on 2026-12-10)
-3. Third-party components that connect across a process boundary (ADR-0002, ADR-0003) and scripts that use the script API (ADR-0006) may use any licence. Per the accepted licensing option, the SDK states this as a plugin exception. The exact wording goes to legal review.
+3. Third-party components that connect across a process boundary (ADR-0002, ADR-0003) and scripts that use the script API (ADR-0006) may use any licence. Per the accepted licensing option, the SDK states this as a plugin exception. The exact wording goes to legal review. (superseded by ADR-0037)
 4. SoVITS support is a separately distributed AGPL-3.0 component. It runs out of process and exchanges only files and plain arrays with the rest of UtaiEditor; it does not share complex internal data structures, in shared memory or otherwise. The application code contains no code derived from so-vits-svc.
 5. Every file derived from upstream code carries an SPDX licence identifier and a provenance header (upstream repository, commit, original file). Upstream copyright and licence notices are reproduced, MIT notices included.
 6. Third-party licences and notices are generated in CI from the lock files into `third_party/` and ship with every release (ADR-0018).
@@ -64,7 +65,7 @@ Easier:
 
 Harder:
 
-- Every library linked into the application must be compatible with GPL-3.0. The generated notices list each licence, so this can be reviewed.
+- Every library linked into the application must be compatible with GPL-3.0, except the plugins that the plugin host loads (ADR-0037). The generated notices list each licence, so this can be reviewed.
 - The AGPL component needs its own distribution, source offer and notices.
 - SPDX and provenance headers add work to every derived file.
 - so-vits-svc is archived, so the AGPL component gets no upstream fixes; we maintain it.
@@ -75,7 +76,7 @@ Harder:
 Risks and how we watch them:
 
 - Process separation is a legal judgement, not a technical guarantee. If a later change lets the AGPL component exchange complex internal structures with the rest, for example through shared memory, the separation argument weakens. Changes to the protocol used by the AGPL component need a licence check; legal review comes before the design ships.
-- Script plugins that call the script API may count as linked to the application under the GPL FAQ. The plugin exception in item 3 must address this; its wording is not final until legal review.
+- Script plugins that call the script API may count as linked to the application under the GPL FAQ. The plugin exception of ADR-0037 item 6 must address this; its wording is not final until it is reviewed (ADR-0037 item 7).
 - Non-commercial weights restrict commercial use regardless of the code licence. The licence fields of model packages make this visible to users.
 
 ## Alternatives considered
@@ -89,7 +90,7 @@ Risks and how we watch them:
 
 ## Open questions
 
-- The exact wording of the plugin exception in item 3 for components across process boundaries and for scripts. For legal review.
+- The exact wording of the plugin exception for components across process boundaries and for scripts. ADR-0037 items 6 and 7 say when it is reviewed, and by whom.
 - Where the source, releases and notices of the AGPL SoVITS component live.
 - The licence of user documentation, release notes, translations, themes, icons, first-party fonts, first-party model weights, the English technical documentation (`docs/dev/`, `docs/adr/`) and the files of `docs/design/` other than its code and the readout font (the documents, the tokens, the measured results, the screenshots and their manifest). These are non-code assets in the sense of item 1. The inputs do not settle it. Third-party fonts keep their upstream licences and are listed in the notices (see Consequences).
 - Contributor terms (for example DCO or CLA). Not decided.

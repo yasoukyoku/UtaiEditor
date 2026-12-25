@@ -52,7 +52,7 @@ External facts as of 2026-12:
 - Harder: JavaScript strings are UTF-16. The API must define how lyric text is counted and indexed, or scripts will split Japanese and Chinese text in different ways.
 - Risk: the sandbox is only as narrow as the API. Every capability added to the API widens what scripts can do, so additions go through API versioning and are visible to the user.
 - Risk: shared scripts are a supply-chain channel, as ComfyUI's nodes were. The trust policy for third-party scripts (ADR-0004) must be settled before scripts are shared through any registry.
-- Risk: the GPL FAQ treats scripts that use an application's bindings as linked to that application. Per the accepted licensing option, the SDK states that scripts may use any licence, as a plugin exception (ADR-0017 item 3). The exact wording is not final; it awaits legal review before public release.
+- Risk: the GPL FAQ treats scripts that use an application's bindings as linked to that application. Per the accepted licensing option, the SDK states that scripts may use any licence, as a plugin exception. The exact wording is not final; it is reviewed before the first release (ADR-0037 items 6 and 7).
 
 ## Alternatives considered
 

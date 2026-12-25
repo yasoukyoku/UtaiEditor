@@ -22,7 +22,7 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0014](0014-storage-and-portability.md) | Storage and portability | Accepted; item 18 superseded by ADR-0027 |
 | [0015](0015-ui-shell-and-windowing.md) | UI shell and windowing | Accepted |
 | [0016](0016-design-system-i18n-and-fonts.md) | Design system, i18n and fonts | Accepted; items 4, 6 and 18 superseded by ADR-0022; item 14 superseded by ADR-0023 |
-| [0017](0017-licensing.md) | Licensing | Accepted |
+| [0017](0017-licensing.md) | Licensing | Accepted; item 3 superseded by ADR-0037 |
 | [0018](0018-repository-releases-and-privacy.md) | Repository, releases and privacy | Accepted; item 1 superseded by ADR-0022 |
 | [0019](0019-pinned-dependencies.md) | Pinned dependencies: nothing nightly or self-updating | Accepted; items 1 and 6 superseded by ADR-0024; item 14 superseded by ADR-0026 |
 | [0020](0020-audio-device-layer.md) | Audio device layer | Accepted |
@@ -38,5 +38,6 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0030](0030-the-interface-starts-again.md) | The interface starts again, and its report window is a process | Accepted |
 | [0033](0033-exports-without-their-audio-process.md) | An export whose audio process died ends as failed or lost | Accepted |
 | [0036](0036-programs-and-plugins-the-user-already-has.md) | Programs and plugins that the user already has are used in place | Accepted |
+| [0037](0037-licence-of-the-plugin-host.md) | The plugin host may load plugins under any licence | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).

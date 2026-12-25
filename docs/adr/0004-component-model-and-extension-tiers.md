@@ -97,7 +97,7 @@ Terms: 'host' has the meaning defined in ADR-0002, the application's own trusted
 - New backends, models, effects and scripts are added without editing the core. The hard-coded lists and duplicated per-backend code of v1 and v2 have no place to grow back.
 - A crash in a component becomes a failed task with a diagnosis, not the end of the application (ADR-0002, ADR-0013).
 - Verification can follow component boundaries: each component gets contract tests with real assets, sized to the change, instead of whole-application checks after every edit.
-- Licence boundaries follow process boundaries. AGPL code and the non-commercial weights covered by item 8, including S2CV and autotune_a1, stay outside the program package.
+- Licence boundaries follow process boundaries, except inside the plugin host (ADR-0037). AGPL code and the non-commercial weights covered by item 8, including S2CV and autotune_a1, stay outside the program package.
 - Harder: the manifest schema becomes a public contract. It must be versioned and kept compatible, because third parties will write against it.
 - Harder: tier A cannot add a new model architecture. A new architecture needs a backend component with code, which goes through the plugin trust flow (ADR-0036 item 1).
 - Harder: more processes and more IPC. Each process boundary needs supervision, and the per-call overhead must stay acceptable.
