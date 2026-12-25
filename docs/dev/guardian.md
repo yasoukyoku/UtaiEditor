@@ -542,7 +542,8 @@ What audio hears. The first request on every link to a child in the role `audio`
 window of this run. Audio lets core in only after it. Each further Stop is one more such
 request, and the loop goes on without its answer:
 [report-window.md](report-window.md#stop) has the whole way. One that cannot be sent is a
-`session.notifyFailed` without `about`.
+`session.notifyFailed` without `about`. A Stop that no audio process has taken goes to core, as the
+same request, and the loop does not wait for that answer either.
 
 What the user hears of the interface (ADR-0002 item 3). The interface is the first shell
 of the plan. After each event and each look the loop finds out from what it knows what
@@ -764,10 +765,10 @@ Events are `link.stats`, `guardian.started`, `guardian.exiting`, `guardian.faile
 `session.ended`, `session.replyFailed`, `session.notifyFailed`, `session.heartbeatInvalid`,
 `session.reported`, `session.windowsIgnored`, `session.beats`, `job.memberSkipped`, `job.memberEnded`,
 `job.leftRunning`, `job.notEmpty`, `shell.runtimeAccess`, `shell.toTheFront`, those of
-the dump server, `report.notShown`, `report.pressIgnored`, `stop.asked`, `stop.answered` and
-`stop.unanswered`, and `report.shown` and `report.failed` of a guardian that could not
-start ([report-window.md](report-window.md#events)). The two events of the error
-mode can be about any process of the job, and
+the dump server, `report.notShown`, `report.pressIgnored`, `stop.asked`, `stop.answered`,
+`stop.unanswered` and `stop.passedOn`, and `report.shown` and `report.failed` of a
+guardian that could not start ([report-window.md](report-window.md#events)). The two
+events of the error mode can be about any process of the job, and
 [crash-capture.md](crash-capture.md#the-error-mode-of-the-whole-job) has their
 fields. The other process events (`proc.*`) contain role,
 instance, PID and `processStartTime`; start failures instead contain role,

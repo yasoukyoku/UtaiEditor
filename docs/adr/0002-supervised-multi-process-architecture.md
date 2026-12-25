@@ -1,6 +1,6 @@
 # ADR-0002: Supervised multi-process architecture
 
-- Status: Accepted; item 2 superseded by ADR-0030
+- Status: Accepted; item 2 superseded by ADR-0030; item 3b superseded by ADR-0038
 - Date: 2026-12-06
 
 ## Context
@@ -68,7 +68,7 @@ External facts (2026-12):
 
 3a. When the user closes the main window, the shell says goodbye to the guardian, and that goodbye ends the program, whatever the shell does afterwards. The guardian then starts nothing again, tells core and the audio process at the same time to end, and closes the job when they have ended or after a time limit. An exit in the guardian's report window (item 3) begins the same end, and so does the end of any child while Windows signs the user out or shuts down. Any other end of the shell before the end of the program has begun is a UI death. (settled on 2026-12-23)
 
-3b. The Stop of the report window goes from the guardian to the audio process directly. The guardian counts the Stops of a run, and the audio process refuses every start that is older than the last one. Core hears of it as of every change of the transport. (settled on 2026-12-24)
+3b. The Stop of the report window goes from the guardian to the audio process directly. The guardian counts the Stops of a run, and the audio process refuses every start that is older than the last one. Core hears of it as of every change of the transport. (settled on 2026-12-24) (superseded by ADR-0038)
 
 4. Core is a separate process from the UI, for three reasons:
    - Headless operation. Core needs no window. End-to-end tests drive the real core, so verification follows the real program path. Command-line batch render and export come with it.

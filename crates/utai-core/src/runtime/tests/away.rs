@@ -353,8 +353,6 @@ fn a_play_waits_for_the_opening_but_not_that_of_a_window_that_is_gone_and_a_seek
 
 #[test]
 fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came() {
-    let mut core = Alone::new(&[]);
-    core.begins_to_open();
     let play = |core: &mut Alone, stops| core.asks_with(Play, None, stops);
     let says = |stops, epoch| {
         let mut said = audio::told(0, Stopped, json!([])).unwrap();
@@ -362,29 +360,35 @@ fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came()
         said.transport.stops = stops;
         said
     };
-    // It comes to a new core that has not heard of audio.
-    play(&mut core, None);
-    core.links_and_says(says(0, 1));
-    core.audio_says::<TransportStateChangedMethod>(&says(3, 1).transport);
-    play(&mut core, None);
-    // The page may know less than core.
-    play(&mut core, Some(1));
-    // Another audio process has heard of more Stops, and the next Play comes before it.
-    core.link_ends();
-    play(&mut core, None);
-    core.links_and_says(says(5, 2));
-    core.opens(Arc::new(made_by(&[set_format()])), false);
-    let asked = core.asks_audio().into_iter();
-    let stops = asked.filter_map(|request| match request {
-        Envelope::Request { method, params, .. } if method == TRANSPORT_COMMAND => {
-            Some(decode::<TransportCommand>(params).stops)
+    for (stops_again, goes, refused) in [(false, vec![Some(3)], 2), (true, vec![], 4)] {
+        let mut core = Alone::new(&[]);
+        core.begins_to_open();
+        // It comes to a new core that has not heard of audio.
+        play(&mut core, None);
+        core.links_and_says(says(0, 1));
+        core.audio_says::<TransportStateChangedMethod>(&says(3, 1).transport);
+        // This one is newer than every Stop.
+        play(&mut core, None);
+        // The page may know less than core.
+        play(&mut core, Some(1));
+        if stops_again {
+            // Another audio process has heard of more Stops, and the next Play comes before it.
+            core.link_ends();
+            play(&mut core, None);
+            core.links_and_says(says(5, 2));
         }
-        _ => None,
-    });
-    assert_eq!(
-        stops.collect::<Vec<_>>(),
-        [Some(0), Some(3), Some(1), Some(3)]
-    );
+        core.told();
+        core.opens(Arc::new(made_by(&[set_format()])), false);
+        let asked = core.asks_audio().into_iter();
+        let stops = asked.filter_map(|request| match request {
+            Envelope::Request { method, params, .. } if method == TRANSPORT_COMMAND => {
+                Some(decode::<TransportCommand>(params).stops)
+            }
+            _ => None,
+        });
+        assert_eq!(stops.collect::<Vec<_>>(), goes);
+        assert_eq!(core.told(), vec!["Play: refused Stopped"; refused]);
+    }
 }
 
 #[test]

@@ -313,24 +313,46 @@ impl Shared {
         }
         audio.linked(link);
     }
-    /// One more Stop, for this audio process if it is linked.
-    fn stop_playback(&self, audio: Option<&Record>) -> Asked {
+    /// One more Stop, for this audio process if it is linked, and else for core (ADR-0038).
+    fn stop_playback(&self, audio: Option<&Record>, core: Option<&Record>) -> Asked {
         let mut stops = self.stops.lock().unwrap_or_else(PoisonError::into_inner);
         *stops += 1;
-        let asked = match audio.and_then(|audio| Some((audio, audio.link()?))) {
-            None => Asked::Nobody,
-            Some((audio, link)) => stop::send(&link, *stops).map_or_else(
-                |error| {
-                    not_sent(self, audio, TRANSPORT_STOP_ALL, None, error);
-                    Asked::InVain
-                },
-                Asked::Audio,
-            ),
+        let asked = self.send_stops(audio, *stops);
+        let told = match asked {
+            Asked::Sent(_) => Role::AUDIO,
+            Asked::Nobody | Asked::InVain => self.tell_core_of_stops(core, *stops),
         };
         let msg = "The user has asked for a Stop in the report window.";
-        let fields = json!({"stops": *stops, "audioIsLinked": !matches!(asked, Asked::Nobody)});
+        let fields = json!({"stops": *stops, "told": told});
         self.log(Level::Info, "stop.asked", msg, fields, None);
         asked
+    }
+    /// Audio has ended and has not answered the last Stop. So core may have heard nothing of it.
+    fn stop_was_not_answered(&self, core: Option<&Record>) {
+        let stops = *self.stops.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = self.tell_core_of_stops(core, stops);
+        let msg = "Audio has ended before it answered a Stop.";
+        let fields = json!({"stops": stops, "told": told});
+        self.log(Level::Info, "stop.passedOn", msg, fields, None);
+    }
+    /// Core may know this count already, from audio, and then does nothing. Returns who was told.
+    fn tell_core_of_stops(&self, core: Option<&Record>, stops: u32) -> &'static str {
+        match self.send_stops(core, stops) {
+            Asked::Sent(_) => Role::CORE,
+            Asked::Nobody | Asked::InVain => "nobody",
+        }
+    }
+    fn send_stops(&self, child: Option<&Record>, stops: u32) -> Asked {
+        let Some((child, link)) = child.and_then(|child| Some((child, child.link()?))) else {
+            return Asked::Nobody;
+        };
+        match stop::send(&link, stops) {
+            Ok(id) => Asked::Sent(id),
+            Err(error) => {
+                not_sent(self, child, TRANSPORT_STOP_ALL, None, error);
+                Asked::InVain
+            }
+        }
     }
     pub fn tell(&self, event: Event) {
         if let Some(events) = self.events.get() {
@@ -1186,12 +1208,17 @@ impl Supervision<'_> {
         Ok(())
     }
 
-    /// Tells audio to be silent, and goes on without its answer.
-    fn stop_playback(&mut self) {
+    /// The process in this role that runs, if there is one.
+    fn child_in(&self, role: &str) -> Option<&Record> {
         let mut children = self.children.iter();
-        let audio =
-            children.find(|child| child.record.entry.role.0 == Role::AUDIO && !child.exited);
-        let asked = (self.shared).stop_playback(audio.map(|child| &*child.record));
+        let child = children.find(|child| child.record.entry.role.0 == role && !child.exited);
+        child.map(|child| &*child.record)
+    }
+
+    /// Tells audio to be silent, or core if audio cannot hear it, and goes on without the answer.
+    fn stop_playback(&mut self) {
+        let (audio, core) = (self.child_in(Role::AUDIO), self.child_in(Role::CORE));
+        let asked = self.shared.stop_playback(audio, core);
         let until = self.begun.elapsed() + self.stop_wait;
         self.last_stop.pressed(asked, until);
     }
@@ -1390,11 +1417,14 @@ impl Supervision<'_> {
                 let Some(at) = self.child_of(&record) else {
                     return;
                 };
+                if record.entry.role.0 == Role::AUDIO
+                    && self.last_stop.audio_ended()
+                    && self.ending.is_none()
+                {
+                    self.shared.stop_was_not_answered(self.child_in(Role::CORE));
+                }
                 let child = &mut self.children[at];
                 child.exited = true;
-                if record.entry.role.0 == Role::AUDIO {
-                    self.last_stop.audio_ended();
-                }
                 self.instances.released(child.place);
                 // A dump that is written now needs a clone of the process in the same job, so then the last step of the end
                 // does this.
@@ -3695,12 +3725,19 @@ mod tests {
     impl Supervised {
         /// Everything after this word in the output of every start of the child, once there are `count` lines with it.
         fn said(&self, word: &str, count: usize) -> Vec<String> {
+            self.said_by("", word, count)
+        }
+        /// The same of the instances alone whose names begin so.
+        fn said_by(&self, instance: &str, word: &str, count: usize) -> Vec<String> {
             until(&format!("nothing says {word}"), || {
                 let files = fs::read_dir(self.folder.join("logs")).unwrap();
                 let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
                 // One start has one file here, and there are fewer than ten.
                 files.sort();
-                files.retain(|path| path.to_string_lossy().contains(".stdio."));
+                files.retain(|path| {
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    name.starts_with(instance) && name.contains(".stdio.")
+                });
                 let text: String = files
                     .iter()
                     .map(|path| fs::read_to_string(path).unwrap())
@@ -4540,21 +4577,25 @@ mod tests {
         child.end();
     }
 
-    /// Core, and an audio process that does what the test writes into `audio.commands` and starts again after a failure.
+    /// Core and audio, which do what the test writes into `core.commands` and `audio.commands`. Audio starts again after a
+    /// failure.
     fn with_an_audio_that_obeys() -> [Value; 2] {
-        let args = json!(["connect", "--commands", "audio.commands"]);
-        [
-            json!({"role": "core", "instance": "core", "exe": test_child(), "args": ["connect"], "connects": true}),
-            json!({"role": "audio", "instance": "audio", "exe": test_child(), "args": args, "connects": true,
-                "restart": "onFailure"}),
-        ]
+        [("core", "never"), ("audio", "onFailure")].map(|(role, restart)| {
+            let args = json!(["connect", "--commands", format!("{role}.commands")]);
+            json!({"role": role, "instance": role, "exe": test_child(), "args": args, "connects": true,
+                "restart": restart})
+        })
     }
     impl Supervised {
         /// What the audio processes were asked, once that is so much.
         fn stops(&self, count: usize) -> Vec<Value> {
-            let said = self.said("heard transport.stopAll", count).into_iter();
-            said.map(|asked| serde_json::from_str(&asked).unwrap())
-                .collect()
+            self.stops_for("audio", count)
+        }
+        /// The same of core or of audio.
+        fn stops_for(&self, role: &str, count: usize) -> Vec<Value> {
+            let said = self.said_by(role, "heard transport.stopAll", count);
+            let asked = said.iter().map(|asked| serde_json::from_str(asked));
+            asked.map(Result::unwrap).collect()
         }
         /// The number of each report, and what it says of the Stop.
         fn stages(&self, count: usize) -> Vec<(u64, String)> {
@@ -4597,6 +4638,14 @@ mod tests {
         assert_eq!(child.stages(4)[3], said_state(1, "asked"));
         child.tells("audio.commands", "answer {\"stopped\": false}");
         assert_eq!(child.stages(5)[4], said_state(1, "failed"));
+        // Core hears of both from audio, and not from the guardian.
+        let asked = [1, 2].map(|stops| json!({"stops": stops, "told": "audio"}));
+        let said = child.all("stop.asked").into_iter();
+        assert_eq!(
+            said.map(|line| line["f"].clone()).collect::<Vec<_>>(),
+            asked
+        );
+        assert_eq!(child.stops_for("core", 0), [json!(null); 0]);
         // The user wants silence, not another interface or an end.
         assert_eq!(child.started(), ["child", "core", "audio", "report"]);
         for event in ["quit.begun", "report.pressIgnored", "stop.unanswered"] {
@@ -4609,8 +4658,12 @@ mod tests {
         until("the next report offers no Stop", || {
             (child.stages(7).last().unwrap().1 == "offered").then_some(())
         });
+        // Core stops audio itself once it is asked to end, so nobody tells it of a Stop that audio leaves unanswered.
+        child.press("stop", 1);
+        child.stops(4);
         child.press("exit", 1);
         child.waits_for_its_end();
+        assert_eq!(child.all("stop.passedOn"), [json!(null); 0]);
         child.end();
     }
 
@@ -4620,8 +4673,11 @@ mod tests {
             stop_wait: LONG,
             ..with_a_report()
         };
-        let child = Supervised::product(hooks, "ready\n");
+        let looks = hooks.looks.clone();
+        let more = json!({"role": "shell", "restart": "never", "connects": false});
+        let child = Supervised::plan(hooks, "ready\n", more, with_an_audio_that_obeys());
         child.stops(1);
+        child.record_of("core");
         let audio = child.record_of("audio");
         let works = until("audio has no link", || audio.link());
         child.open().process.terminate(7).unwrap();
@@ -4631,20 +4687,38 @@ mod tests {
         child.press("stop", 1);
         let stages = ["offered", "failed"].map(|stage| said_state(1, stage));
         assert_eq!(child.stages(2), stages);
+        // Core hears of it instead.
         assert_eq!(
             child.until("stop.asked"),
-            json!({"stops": 1, "audioIsLinked": true})
+            json!({"stops": 1, "told": "core"})
         );
+        child.press("stop", 1);
+        assert_eq!(child.stops_for("core", 2), [1, 2].map(stop_all));
         let failed = child.until("session.notifyFailed");
         assert_eq!(
             (&failed["method"], &failed["instance"]),
             (&json!("transport.stopAll"), &json!("audio"))
         );
-        // The next request has the count of both.
+        // The next request has the count of all.
         audio.linked(works);
         child.press("stop", 1);
-        assert_eq!(child.stops(2)[1], stop_all(2));
+        assert_eq!(child.stops(2)[1], stop_all(3));
         assert_eq!(child.stages(3)[2], said_state(1, "asked"));
+        // It is the second one on this link, as the last one to core is on that link. So both have the same id, and only
+        // audio can say that the playback has stopped.
+        child.tells("core.commands", "answer {\"stopped\": true}");
+        looks_go_by(&looks, 4);
+        child.tells("audio.commands", "answer {\"stopped\": false}");
+        assert_eq!(child.stages(4)[3], said_state(1, "failed"));
+        let answered = child.all("stop.answered");
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        // The process has ended, but its link still takes what is sent.
+        child.shared.tell(Event::Exited(audio.clone()));
+        child.press("stop", 1);
+        let asked = &child.waits_for("stop.asked", 4)[3]["f"];
+        assert_eq!(*asked, json!({"stops": 4, "told": "core"}));
+        audio.process.terminate(7).unwrap();
+        child.end_of("audio");
         child.press("exit", 1);
         child.waits_for_its_end();
         drop(audio);
@@ -4665,6 +4739,11 @@ mod tests {
         child.shows(1);
         child.press("stop", 1);
         child.stops(2);
+        // Only the end of audio ends every sound.
+        child.record_of("core").process.terminate(7).unwrap();
+        child.end_of("core");
+        assert_eq!(child.all("stop.passedOn"), [json!(null); 0]);
+        assert_eq!(child.stages(2).last().unwrap().1, "asked");
         let first = child.record_of("audio");
         first.process.terminate(7).unwrap();
         // The next process hears of that Stop first, and then of one of its own, with the same ids as the first one.
@@ -4716,6 +4795,10 @@ mod tests {
         });
         // The next audio process hears of it before it plays anything.
         assert_eq!(child.stops(3)[1..], [stop_all(1), stop_all(1)]);
+        // Nobody knows whether the one that has ended told core of it.
+        let passed_on = json!({"stops": 1, "told": "core"});
+        assert_eq!(child.until("stop.passedOn"), passed_on);
+        assert_eq!(child.stops_for("core", 1), [stop_all(1)]);
         child.press("exit", 1);
         child.waits_for_its_end();
         child.end();
@@ -4733,17 +4816,24 @@ mod tests {
         let child = Supervised::plan(hooks, "ready\n", more, with_a_late_audio());
         let shell = child.open();
         child.waits_for("proc.started", 3);
+        let core = child.record_of("core");
         shell.process.terminate(7).unwrap();
         child.shows(1);
         child.press("stop", 1);
         let stages = ["offered", "stopped"].map(|stage| said_state(1, stage));
         assert_eq!(child.stages(2), stages);
+        // Until audio is linked, core hears of it from the guardian.
+        assert_eq!(child.stops_for("core", 1), [stop_all(1)]);
+        core.process.terminate(7).unwrap();
+        child.end_of("core");
+        child.press("stop", 1);
+        let asked = child.waits_for("stop.asked", 2).into_iter();
         assert_eq!(
-            child.until("stop.asked"),
-            json!({"stops": 1, "audioIsLinked": false})
+            asked.map(|line| line["f"].clone()).collect::<Vec<_>>(),
+            [(1, "core"), (2, "nobody")].map(|(stops, told)| json!({"stops": stops, "told": told}))
         );
         fs::write(child.folder.join("now"), "").unwrap();
-        assert_eq!(child.stops(1), [stop_all(1)]);
+        assert_eq!(child.stops(1), [stop_all(2)]);
         child.press("exit", 1);
         child.waits_for_its_end();
         drop(shell);

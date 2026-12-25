@@ -7,7 +7,7 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Superseded by ADR-0021 |
-| [0002](0002-supervised-multi-process-architecture.md) | Supervised multi-process architecture | Accepted; item 2 superseded by ADR-0030 |
+| [0002](0002-supervised-multi-process-architecture.md) | Supervised multi-process architecture | Accepted; item 2 superseded by ADR-0030; item 3b superseded by ADR-0038 |
 | [0003](0003-ipc-protocol.md) | IPC protocol | Accepted |
 | [0004](0004-component-model-and-extension-tiers.md) | Component model and extension tiers | Accepted; item 6 superseded by ADR-0036 |
 | [0005](0005-voice-pipeline-stage-chain.md) | Voice pipeline as a typed stage chain | Accepted |
@@ -39,5 +39,6 @@ An Accepted ADR may carry a "Status note" naming items that still await the owne
 | [0033](0033-exports-without-their-audio-process.md) | An export whose audio process died ends as failed or lost | Accepted |
 | [0036](0036-programs-and-plugins-the-user-already-has.md) | Programs and plugins that the user already has are used in place | Accepted |
 | [0037](0037-licence-of-the-plugin-host.md) | The plugin host may load plugins under any licence | Accepted |
+| [0038](0038-a-stop-that-no-audio-process-took.md) | Core hears of a Stop that no audio process took | Accepted |
 
 Related technical documents are in [docs/dev](../dev/), and the approved visual design is in [docs/design](../design/).

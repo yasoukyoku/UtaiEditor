@@ -371,9 +371,10 @@ than audio knew, audio does what Stop does, also to a held playback, and sends
 count was new. An export goes on. Every `transport.stateChanged`, also the one in
 `engine.describe`, has the count, and a Play brings back the one that its window knew when the
 user pressed. If that is less than the count of audio, the user has asked for silence since, or
-that window had not heard of the Stop yet ([core.md](core.md#while-audio-is-away)), and audio
-answers `accepted: false` before it opens an output. A Play without a count is taken, and no
-command changes the count.
+that window had not heard of the Stop yet, and audio answers `accepted: false` before it opens
+an output. A Play without a count is taken, and no command changes the count. A Stop that no
+audio process has taken goes to core ([core.md](core.md#while-audio-is-away)), and the next audio
+process hears of it before it lets core in.
 
 Invalid Seek or SetLoop answers `accepted: false`. Pause, Stop, Seek, playing
 SetLoop, output reopen, and a project rate change change generation. So does

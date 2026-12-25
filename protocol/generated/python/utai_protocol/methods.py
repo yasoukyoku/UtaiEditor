@@ -40,7 +40,7 @@ DIAG_INJECT = "diag.inject"
 DIAG_CLOCK_MAPPING = "diag.clockMapping"
 # Candidate: Shell A only. Settled by the measurement of the clock paths.
 DIAG_CLOCK_CHANNEL = "diag.clockChannel"
-# Candidate: The first request on every link of an audio process, which lets core in after it. Settled by the audio engine prototype and recovery measurements.
+# Candidate: The first request on every link of an audio process, which lets core in after it. Core gets it for a Stop that no audio process has taken. Settled by the audio engine prototype and recovery measurements.
 TRANSPORT_STOP_ALL = "transport.stopAll"
 # Candidate: Settled by the two shell prototypes and window isolation measurements.
 CLOCK_DESCRIBE = "clock.describe"

@@ -398,6 +398,29 @@ impl Alone {
         };
         self.event(Source::Guardian, event(answer));
     }
+    /// The guardian tells core so many Stops of the report window, because no audio process took the last one. Returns
+    /// whether that was news to core.
+    pub fn guardian_counts_a_stop(&mut self, stops: u32) -> bool {
+        let sender = self.guardian.peer.sender();
+        let id = sender.allocate_request_id().unwrap();
+        let request = StopAll { stops };
+        sender
+            .send_request::<TransportStopAllMethod>(id, &request, SendWait::NoWait)
+            .unwrap();
+        let until = Some(Instant::now() + DEADLINE);
+        let request = self.guardian.core.next_event(until).unwrap();
+        self.event(Source::Guardian, request);
+        let sent = self.guardian.sent();
+        let [answer @ Envelope::Response { .. }] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let said = envelope::typed_result::<TransportStopAllMethod>(answer, "guardian");
+        said.unwrap().stopped
+    }
+    /// The fields of the lines that core has written of this event.
+    pub fn logged(&self, event: &str) -> Vec<Value> {
+        self.root.logged(event)
+    }
     /// What the window has heard since the last call, without news of the document.
     pub fn told(&mut self) -> Vec<String> {
         let code = |error: Option<ErrorObject>| error.map_or(String::new(), |error| error.code);

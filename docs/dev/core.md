@@ -799,12 +799,19 @@ the transport stays `stopped` at 0 too. Lost with the process are its loop and t
 `stop` returns, so a `stop` returns to 0 before the next Play. Core keeps the place in its memory
 only: if core ends too, the transport is stopped at 0.
 
-**A Stop of the report window while audio is away** is unknown here until the next audio process has
-been described, because the guardian tells only audio of it
-([report-window.md](report-window.md#stop)). Until then the windows show the old place, for as long
-as audio stays off, and a Play that the user presses there has the old count. Audio takes it for one
-from before the Stop, and it is answered `accepted: false`. With the next audio the windows hear the
-new count, so the Play after that is taken.
+**A Stop of the report window while audio is away** comes from the guardian, as
+`transport.stopAll {stops}` ([report-window.md](report-window.md#stop)), because no audio process
+could take it. Core does what it does with a `stop` of a window: the transport is `stopped` at 0,
+each Play that waits is taken back, and a seek or an export that waits stays in line. The windows
+hear the new count with the transport, so a Play that the user presses after that is newer than the
+Stop, and audio takes it. The answer `stopped` says whether the count was new. If it was not, a new
+audio process has told of this Stop first, and core does nothing: the user can have pressed Play
+since. A core that has had no audio yet has no place to show, and keeps the count. Core does nothing
+either once it is asked to end, because then it stops audio itself.
+
+Core can get this also while its link to audio is there: if the process has just ended, or if only
+the guardian could not send it anything. Then audio gets a `stop` at once, over this link or the
+next one, and what it had said before that moves the transport no more.
 
 **A project that ends audio.** If audio ends before it has answered to a load of the recorded
 document, the load may be the reason. After two such ends in a row core keeps the project back: it
@@ -870,10 +877,11 @@ Core assigns transport sequence numbers across all sessions and audio
 reconnections. A client's own `seq` has no meaning outside that client. Commands
 that are refused, that wait, or that are above the forwarding cap consume no sequence; a send
 that then finds no room consumes one, and so does what puts the transport elsewhere while audio is
-away: a `stop` or a `pause`, another document or another format. Results and errors return
-to the requesting session unchanged; answers for departed sessions are dropped. Audio's
-transport notices are retained and broadcast unchanged while audio is there; the stand-in
-never advances time itself.
+away: a `stop` or a `pause`, a Stop of the report window, another document or another format.
+Results and errors return to the requesting session unchanged; answers for departed sessions
+are dropped. Audio's transport notices are retained and broadcast unchanged while audio is
+there, except that `stops` is never lower than the count that core knows; the stand-in never
+advances time itself.
 
 Core also keeps one frame, where the sound was when audio told of it last. Every
 `transport.stateChanged` and every answer to `engine.describe` replaces it. A
@@ -884,10 +892,12 @@ clock record is there for that ([protocol.md](protocol.md)). The windows see the
 audio is away, and the line `core.audioDown` has it.
 
 A Play carries the count of the Stops of the report window (`stops`) that its window knew, so
-that audio can refuse one from before the last Stop ([audio.md](audio.md)). Core changes none.
-If it is missing, core sets the one that it heard from audio last, and it does so when the
-command comes and not when it is sent: a Stop that comes while the command waits is newer than
-it. A core that has heard of none yet sets it from the answer to its first `engine.describe`.
+that audio can refuse one from before the last Stop ([audio.md](audio.md)). Core changes none,
+and counts no Stop itself: it knows the highest count that audio or the guardian has told it. It
+answers a Play with a lower one `accepted: false`, because audio may not have heard of that Stop.
+If the one of a Play is missing, core sets that, and it does so when the command comes and not
+when it is sent: a Stop that comes while the command waits is newer than it. A core that has
+heard of none yet sets it from the answer to its first `engine.describe`.
 
 Audio requests time out after 10000 ms. Late answers are dropped, except that to
 `export.run` ("Exports" below) and that to `engine.loadProject`: audio decodes whole
@@ -1097,9 +1107,9 @@ was lost, although it never began.
 Core logs to `<instance>.<run8>.<n>.jsonl`; [guardian.md](guardian.md) says how the
 files are numbered. Event names are `link.stats`, `core.started`,
 `core.guardianReady`, `core.sessionAccepted`, `core.sessionRefused`,
-`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.transportRestored`, `core.docOpened`,
-`core.noDocument`, `core.recover`, `core.docNotBegun`, `core.docCommitted` (debug),
-`core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
+`core.sessionEnded`, `core.audioUp`, `core.audioDown`, `core.transportRestored`,
+`transport.stopAll`, `core.docOpened`, `core.noDocument`, `core.recover`,
+`core.docNotBegun`, `core.docCommitted` (debug), `core.docRefused`, `core.journalNotDone`, `journal.tailCut`,
 `journal.damaged`, `journal.replaced`, `journal.notStartedAnew`, `journal.waited`,
 `journal.markFailed`, `journal.notReplayed`,
 `task.started`, `task.ended`, `core.exportFile`, `core.forwardFailed`, `core.fanoutDropped`,
@@ -1115,6 +1125,8 @@ received process lifecycle event names.
   without these two. If audio stays off, the `code` says why.
 - `core.transportRestored {frame, state}`: a new audio process gets this place, `paused` or
   `stopped`.
+- `transport.stopAll {stops, state, frame}`: the guardian has told core of a Stop that was new
+  to it. `state` and `frame` are the place that it ended, and are missing without one.
 - `core.docOpened {revision, setAside}`: the document is there. `setAside` is that of the
   snapshot.
 - `core.noDocument {error}`: there is no document. A later try that ends with the same

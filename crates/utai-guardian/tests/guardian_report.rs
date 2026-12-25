@@ -912,7 +912,7 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
     window.shown().close();
     assert_eq!(guardian.code(LIMIT), 0);
     let lines = events(&root, "guardian");
-    let asked = json!({"stops": 1, "audioIsLinked": true});
+    let asked = json!({"stops": 1, "told": "audio"});
     assert_eq!(one(&lines, "stop.asked")["f"], asked);
     assert_eq!(one(&lines, "quit.begun")["f"]["source"], "report");
     let ends = lines.iter().filter(|line| line["evt"] == "proc.ended");

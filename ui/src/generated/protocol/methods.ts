@@ -41,7 +41,7 @@ interface Definitions {
 "diag.clockMapping": {params:T.Empty; result:T.ClockMapping; notification:false};
   // Candidate: Shell A only. Settled by the measurement of the clock paths.
 "diag.clockChannel": {params:T.DiagClockChannel; result:T.Empty; notification:false};
-  // Candidate: The first request on every link of an audio process, which lets core in after it. Settled by the audio engine prototype and recovery measurements.
+  // Candidate: The first request on every link of an audio process, which lets core in after it. Core gets it for a Stop that no audio process has taken. Settled by the audio engine prototype and recovery measurements.
 "transport.stopAll": {params:T.StopAll; result:T.Stopped; notification:false};
   // Candidate: Settled by the two shell prototypes and window isolation measurements.
 "clock.describe": {params:T.Empty; result:T.ClockDescription; notification:false};

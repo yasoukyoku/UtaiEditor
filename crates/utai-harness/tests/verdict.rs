@@ -424,9 +424,10 @@ fn only_the_link_of_the_guardian_to_core_carries_what_core_hears() {
         }
     }
 }
-/// The guardian tells audio of the Stops of its report window with its first request, also if there was none.
+/// The guardian tells audio of the Stops of its report window with its first request, also if there was none, and core only
+/// of one that no audio process took.
 #[test]
-fn only_audio_hears_of_the_stops_and_always() {
+fn audio_always_hears_of_the_stops_and_core_may() {
     let table = verdict::table();
     let row = MethodStats {
         msgs_in: 1,
@@ -438,8 +439,10 @@ fn only_audio_hears_of_the_stops_and_always() {
     for (peer, methods, codes) in [
         ("audio", vec!["session.hello", "transport.stopAll"], vec![]),
         ("audio", vec!["session.hello"], vec!["LINK_REQUIRED"]),
+        ("core", vec!["session.hello", "transport.stopAll"], vec![]),
+        ("core", vec!["session.hello"], vec![]),
         (
-            "core",
+            "shell",
             vec!["session.hello", "transport.stopAll"],
             vec!["LINK_METHOD"],
         ),

@@ -418,7 +418,7 @@ fn serve(
                 drop(admitted);
                 answer(&sender, message, record.as_deref(), &shared, &job)
             }
-            // The guardian asks nobody but audio, and nothing but this.
+            // The guardian asks nobody but audio and core, and nothing but this. Nothing follows from what core answers.
             Some(ConnectionEvent::Event(Event::Message(
                 answer @ (Envelope::Response { .. } | Envelope::Error { .. }),
             ))) => {
@@ -429,6 +429,7 @@ fn serve(
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .as_ref()
+                        .filter(|record| record.entry.role.0 == Role::AUDIO)
                 {
                     shared.tell(runtime::Event::StopAnswered(audio.clone(), id, stopped));
                 }

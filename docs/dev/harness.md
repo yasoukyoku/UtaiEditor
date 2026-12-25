@@ -224,7 +224,7 @@ carry are more than an ordinary run has.
 
 The link of the guardian to audio always carries `transport.stopAll`, the first request
 on it ([guardian.md](guardian.md), "What audio hears"), so a run without one is a
-finding.
+finding. Its link to core carries one only for a Stop that no audio process has taken.
 
 The link of the guardian to core also carries what core hears of the other
 processes ([guardian.md](guardian.md), "What core hears"); that to audio does

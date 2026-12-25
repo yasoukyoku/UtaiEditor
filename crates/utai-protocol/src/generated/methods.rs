@@ -208,7 +208,7 @@ impl Method for DiagClockChannelMethod {
     const NAME: &'static str = DIAG_CLOCK_CHANNEL;
     const NOTIFICATION: bool = false;
 }
-/// Candidate: The first request on every link of an audio process, which lets core in after it. Settled by the audio engine prototype and recovery measurements.
+/// Candidate: The first request on every link of an audio process, which lets core in after it. Core gets it for a Stop that no audio process has taken. Settled by the audio engine prototype and recovery measurements.
 pub const TRANSPORT_STOP_ALL: &str = "transport.stopAll";
 pub struct TransportStopAllMethod;
 impl Method for TransportStopAllMethod {

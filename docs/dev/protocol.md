@@ -1,6 +1,6 @@
-# Protocol contract 0.26
+# Protocol contract 0.27
 
-The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 26.
+The source is `protocol/schema/protocol.json`, with protocol major 0 and minor 27.
 The protocol error catalogue remains `protocol/schema/error-codes.tsv`. Application
 error names and translations retain their existing owner. Protocol and IPC crates
 are MIT OR Apache-2.0 and never depend on the application error crate.
@@ -630,8 +630,9 @@ Transport commands use a serial sequence queue; an earlier play cannot follow
 a later stop. The Stop of the report window has no place in that queue, because it comes
 from the guardian (`transport.stopAll`). So `stops` counts it: `transport.stateChanged`
 tells the windows the count, a play brings it back, and audio refuses one with a lower
-count than its own. Preview is latest-owner-wins. Audition uses an immediate bus,
-with keep-alive and release timing still candidates. Offline exports use the
+count than its own. If no audio process takes the Stop, the guardian sends the same request
+to core, which then tells the windows ([core.md](core.md#while-audio-is-away)). Preview is
+latest-owner-wins. Audition uses an immediate bus, with keep-alive and release timing still candidates. Offline exports use the
 same renderer, write a temporary sibling file, and rename only after success.
 Formats, bit depth, range and metronome inclusion are explicit. Progress is in
 rendered frames; injected timing delays must not change output bits. Audio death

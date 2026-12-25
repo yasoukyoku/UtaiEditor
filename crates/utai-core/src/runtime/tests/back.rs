@@ -547,7 +547,8 @@ fn the_whole_core_keeps_a_project_back_that_ends_audio_twice() {
 fn the_whole_core_brings_the_sound_back() {
     let (mut core, mut client) = Running::with(&[set_format()]);
     let mut changed = audio::told(0, Playing, json!([])).unwrap().transport;
-    changed.frame = 500;
+    // Core has not asked this audio for anything.
+    (changed.seq, changed.frame) = (0, 500);
     core.audio.notify::<TransportStateChangedMethod>(&changed);
     let position = TransportPosition {
         epoch: 1,

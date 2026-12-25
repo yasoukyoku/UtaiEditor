@@ -182,10 +182,11 @@ pub fn table() -> Table {
                 ("proc.restarting", 0, 0), // guardian: runtime.rs::decide.
             ]);
         }
+        // guardian: runtime.rs::stop_playback. To audio also runtime.rs::audio_linked, always, and to core only what no audio
+        // process took.
+        methods.push(("transport.stopAll", 0, 0));
         let mut required = vec!["session.hello"];
         if peer == "audio" {
-            // guardian: runtime.rs::audio_linked, always, and stop_playback.
-            methods.push(("transport.stopAll", 0, 0));
             required.push("transport.stopAll");
         }
         table.insert(Pair::new("guardian", peer), rule(&methods, &required, true));

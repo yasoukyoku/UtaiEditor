@@ -767,7 +767,7 @@
       "fields": {
         "stopped": {
           "type": "bool",
-          "note": "The count was new to audio, so it did what Stop does."
+          "note": "The count was new to audio or core, so it did what Stop does."
         }
       }
     },
@@ -1748,7 +1748,7 @@
         },
         "stops": {
           "type": "u32",
-          "note": "The highest count of transport.stopAll that audio knows."
+          "note": "The highest count of transport.stopAll that audio knows. A window hears the highest one that core knows."
         }
       }
     },
@@ -3467,10 +3467,10 @@
       "params": "StopAll",
       "result": "Stopped",
       "notification": false,
-      "route": "guardian->audio",
+      "route": "guardian->audio,core",
       "diagnostic": false,
       "candidate": true,
-      "note": "The first request on every link of an audio process, which lets core in after it. Settled by the audio engine prototype and recovery measurements."
+      "note": "The first request on every link of an audio process, which lets core in after it. Core gets it for a Stop that no audio process has taken. Settled by the audio engine prototype and recovery measurements."
     },
     {
       "name": "clock.describe",
@@ -4372,7 +4372,7 @@
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },
     "protocolMinor": {
-      "value": 26,
+      "value": 27,
       "candidate": true,
       "note": "Settled by the corresponding shell, supervision, audio and traffic measurements."
     },

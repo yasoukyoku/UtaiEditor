@@ -120,7 +120,7 @@ taskbar button stays until nothing is left to say. Esc does nothing.
 ## Stop
 
 The user can end the playback while there is no interface to do it in. The Stop goes from the guardian to the audio
-process directly (ADR-0002 item 3b): the interface is gone, and core can be away as well.
+process directly (ADR-0038): the interface is gone, and core can be away as well.
 
 1. The guardian counts the Stops of the run. A press raises the count, whatever the number of the state is, and sends
    `transport.stopAll` with it (`stops`) to audio.
@@ -129,8 +129,11 @@ process directly (ADR-0002 item 3b): the interface is gone, and core can be away
    hangs.
 3. The first request to each new audio process is `transport.stopAll` with the count so far, also if it is 0, and audio
    lets core in only after it. So a Stop also counts for an audio process that was not there when the user pressed.
-   Core and the windows hear of such a Stop only from that process. Until then a window that has come back shows the old
-   place, and the first Play there is refused ([core.md](core.md#while-audio-is-away)).
+4. Core and the windows hear of a Stop from audio. If no audio process has taken it, the guardian sends the same request
+   to core: at once if none is linked or the request cannot be sent, and when the process ends if it has not answered.
+   So a window that has come back shows the playback stopped also while audio is away, and the first Play there counts
+   ([core.md](core.md#while-audio-is-away)). If core is away too, the next one hears the count from the next audio
+   process.
 
 The guardian goes on without waiting for the answer. `stop` in `report.show` has the stage, and with it the window
 changes and the number does not:
@@ -227,9 +230,10 @@ it if it does not load.
 | `report.pressed` | info | The process | `number` of the state, `button`: `stop`, `tryAgain`, `logs`, `exit` or `close` |
 | `report.pressIgnored` | info | The guardian | `button` and `number` of a press for something that is no longer there |
 | `report.pressIgnored` | warn | The guardian | The fields of the child and the `error` of a press that cannot be read |
-| `stop.asked` | info | The guardian | `stops`, the count with this one, and `audioIsLinked` |
+| `stop.asked` | info | The guardian | `stops`, the count with this one, and `told`: `audio`, `core` or `nobody` |
 | `stop.answered` | info | The guardian | `stopped`: whether audio has stopped for it |
 | `stop.unanswered` | warn | The guardian | |
+| `stop.passedOn` | info | The guardian | Audio has ended before it answered: `stops`, and `told`: `core` or `nobody` |
 | `report.shutdown` | info | The process | Those of `session.shutdown` |
 | `report.guardianEnded` | warn | The process | |
 | `report.panic` | error | The process | Those of a panic ([crash-capture.md](crash-capture.md)) |

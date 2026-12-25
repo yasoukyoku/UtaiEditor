@@ -264,7 +264,8 @@ struct Core {
     last_transport: Option<TransportChanged>,
     /// Where the sound was when audio told of it last: the frame of its last state, or the position that came after it.
     last_frame: i64,
-    /// How many Stops of the report window audio has told of. It outlives the link, and is missing until the first one.
+    /// The highest count of the Stops of the report window that audio or the guardian has told of. It outlives the link, and
+    /// is missing until the first one.
     stops: Option<u32>,
     started: Instant,
     accept_control: Arc<Control>,
@@ -568,6 +569,9 @@ pub(crate) fn write_log(
         "core.audioUp" => "The audio link is ready.",
         "core.audioDown" => "The audio link ended.",
         "core.transportRestored" => "A new audio process gets the place of the one before it.",
+        "transport.stopAll" => {
+            "The user stopped the playback in the report window, and no audio process has taken that."
+        }
         "core.docOpened" => "Core has the document of the journal.",
         "core.noDocument" => "The journal gives no document.",
         "core.docCommitted" => "The command is recorded in the journal.",
@@ -934,6 +938,17 @@ impl Core {
                     id: Some(id),
                     error,
                 } => self.start_answered(id, Some(error.clone())),
+                Envelope::Request { id, method, params } if method == TRANSPORT_STOP_ALL => {
+                    let StopAll { stops } = decode(params.clone());
+                    let stopped = self.stop_all(stops);
+                    let answer = Stopped { stopped };
+                    let guardian = self.guardian.sender();
+                    let _ = guardian.send_response::<TransportStopAllMethod>(
+                        id.clone(),
+                        &answer,
+                        SendWait::NoWait,
+                    );
+                }
                 Envelope::Request { id, method, .. } => {
                     if let Envelope::Error { error, .. } =
                         envelope::unknown_request(id.clone(), method, "core")
@@ -1485,11 +1500,11 @@ impl Core {
         let resume = last
             .as_ref()
             .and_then(|last| Resume::of(last, &audio.transport));
-        self.line.know_stops(audio.transport.stops);
+        let stops = self.hear_stops(audio.transport.stops);
+        self.line.know_stops(stops);
         if let Some(Resume { is_paused, frame }) = resume {
             // The windows see this until audio tells that it is there.
             self.last_transport = last;
-            self.stops = Some(audio.transport.stops);
             let state = if is_paused { "paused" } else { "stopped" };
             let fields = json!({"frame":frame,"state":state});
             self.log(Level::Info, "core.transportRestored", fields, None);
@@ -1498,6 +1513,8 @@ impl Core {
             self.runs(self.kept_back());
         }
         if resume.is_none() {
+            // This is what audio does now, whatever core has put there meanwhile.
+            self.last_transport = None;
             self.transport_changed(audio.transport);
         }
         self.take_exports(audio.exports);
@@ -1746,11 +1763,12 @@ impl Core {
             });
         }
     }
-    fn transport_changed(&mut self, changed: TransportChanged) {
-        self.stops = Some(changed.stops);
+    fn transport_changed(&mut self, mut changed: TransportChanged) {
+        changed.stops = self.hear_stops(changed.stops);
         let is_newer = |last: &TransportChanged| last.seq > changed.seq;
-        if !self.described && self.last_transport.as_ref().is_some_and(is_newer) {
-            // Audio is gone, and core has accepted a `stop` or a `pause` since, or has another document.
+        if self.last_transport.as_ref().is_some_and(is_newer) {
+            // Audio has said it before it could hear what core has put there since: a Stop of the report window, or, with
+            // audio gone, a `stop`, a `pause` or another document.
             return;
         }
         self.last_frame = changed.frame;
@@ -1785,15 +1803,59 @@ impl Core {
     /// The place where the sound ended means nothing any more: the document is another one, or its frames have another
     /// length. Audio that is there has its own place.
     fn rewind(&mut self) {
-        let last = self.last_transport.as_mut().filter(|_| !self.described);
-        if let Some(last) = last {
-            // What the ended process said before that can still come, as after a `stop` that core has accepted.
+        if !self.described && self.last_transport.is_some() {
             self.transport_seq += 1;
-            last.seq = self.transport_seq;
-            last.state = TransportState::Stopped;
-            self.last_frame = 0;
-            self.tell_transport();
+            self.put(TransportState::Stopped);
         }
+    }
+    /// Core says where the transport is, and not audio. What audio said before that can still come, so this has the newest
+    /// number, which the caller has raised.
+    fn put(&mut self, state: TransportState) {
+        let Some(last) = &mut self.last_transport else {
+            return;
+        };
+        if state == TransportState::Stopped {
+            self.last_frame = 0;
+        }
+        last.seq = self.transport_seq;
+        last.state = state;
+        last.frame = self.last_frame;
+        last.hold = None;
+        last.stops = self.stops.unwrap_or(last.stops);
+        self.tell_transport();
+    }
+    /// Audio or the guardian tells how many Stops of the report window there were. Returns the highest count that core
+    /// knows. An audio process that the guardian could not reach knows a lower one.
+    fn hear_stops(&mut self, stops: u32) -> u32 {
+        let stops = self.stops.map_or(stops, |known| known.max(stops));
+        self.stops = Some(stops);
+        stops
+    }
+    /// The user has pressed Stop in the report window, and no audio process has taken it. Returns whether that is news: if
+    /// audio has told of this Stop already, the user may have pressed Play since.
+    fn stop_all(&mut self, stops: u32) -> bool {
+        // A core that ends stops audio itself.
+        if self.ending.is_some() || self.stops.is_some_and(|known| known >= stops) {
+            return false;
+        }
+        let mut fields = json!({"stops":stops});
+        if let Some(ended) = self.shown_transport() {
+            fields["state"] = json!(ended.state);
+            fields["frame"] = json!(self.last_frame);
+        }
+        self.log(Level::Info, TRANSPORT_STOP_ALL, fields, None);
+        self.hear_stops(stops);
+        let plays = self.line.take_plays();
+        self.take_back(plays, TransportState::Stopped);
+        let stop = self.next(TransportOp::Stop, None);
+        self.put(TransportState::Stopped);
+        // The end of the process can still be on its way to core, or only the guardian could not send it anything.
+        if self.described {
+            self.keep_promise(stop);
+        } else if self.audio_off.is_none() {
+            self.line.keep(stop);
+        }
+        true
     }
     fn tell_transport(&mut self) {
         if let Some(transport) = self.shown_transport().filter(|_| self.ending.is_none()) {
@@ -1851,14 +1913,7 @@ impl Core {
             state: state.clone(),
         };
         self.reply::<TransportCommandMethod>(session, id, &accepted);
-        if let Some(last) = &mut self.last_transport {
-            last.seq = self.transport_seq;
-            if state == TransportState::Stopped {
-                self.last_frame = 0;
-            }
-            last.state = state;
-            self.tell_transport();
-        }
+        self.put(state);
         if self.audio_off.is_none() && self.ending.is_none() {
             self.line.keep(command);
         }
@@ -1928,10 +1983,17 @@ impl Core {
         }
     }
     fn transport(&mut self, Asker { session, id }: Asker, mut command: TransportCommand) {
-        if command.op == TransportOp::Play
-            && let Some(error) = self.silent()
-        {
-            return self.error(session, id, error);
+        if command.op == TransportOp::Play {
+            if let Some(error) = self.silent() {
+                return self.error(session, id, error);
+            }
+            // The user has pressed Stop in the report window since. Audio refuses it too, but only if it has heard of that.
+            if command.stops < self.stops {
+                let shown = self.shown_transport();
+                let state = shown.map_or(TransportState::Stopped, |shown| shown.state);
+                let play = Waiting::Transport(Some(Asker { session, id }), command);
+                return self.take_back(vec![play], state);
+            }
         }
         if self.forwarded >= FORWARD_LIMIT {
             return self.error(session, id, timeout(0));

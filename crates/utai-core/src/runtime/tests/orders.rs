@@ -12,7 +12,7 @@ enum Happens {
     Pause,
     Stop,
     Seek,
-    /// The user, in the report window. The guardian tells audio, or the audio that comes next.
+    /// The user, in the report window. The guardian tells audio, or, if there is none, core and the audio that comes next.
     StopInReport,
     /// Audio lives on.
     LinkBreaks,
@@ -188,14 +188,19 @@ impl Scene<'_> {
             Seek => self.asks(TransportOp::Seek),
             StopInReport => {
                 self.stops += 1;
-                // Before core has heard of audio for the first time nobody can say which came first, the Play or this.
-                if self.alone.core.stops.is_some() {
+                // Before core has heard of any count nobody can say which came first, the Play or this.
+                if self.audio.is_none() || self.alone.core.stops.is_some() {
                     self.takes_back();
                 }
                 if let Some(audio) = &mut self.audio {
                     audio.stops = self.stops;
                     audio.stop();
                     self.tells_state();
+                } else {
+                    assert!(self.alone.guardian_counts_a_stop(self.stops));
+                    let shown = self.alone.core.shown_transport();
+                    let shown = shown.map(|shown| (shown.state, shown.frame, shown.stops));
+                    assert!(shown.is_none_or(|shown| shown == (Stopped, 0, self.stops)));
                 }
             }
             LinkBreaks => self.link_ends(),
