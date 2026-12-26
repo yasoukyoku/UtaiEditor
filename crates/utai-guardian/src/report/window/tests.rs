@@ -485,19 +485,24 @@ fn has_room(window: &Window, case: &str) {
     assert!(needed <= height, "{case}: needs {needed}, has {height}");
     areas.push(place(window.words));
     areas.push(place(window.picture));
-    let mut inside = RECT::default();
+    let mut frame = RECT::default();
     let mut corner = POINT::default();
     // SAFETY: The outputs are live.
     unsafe {
-        GetClientRect(window.frame, &mut inside);
+        AdjustWindowRectExForDpi(&mut frame, STYLE, 0, 0, window.dpi.get());
         ClientToScreen(window.frame, &mut corner);
     }
+    // Windows draws the frame in the scaling of the screen, also when a test has told the window another one. The room is
+    // what a frame of the scaling that the window knows would leave.
+    let (width, height) = size(window.frame);
+    let right = corner.x + width - (frame.right - frame.left);
+    let bottom = corner.y + height - (frame.bottom - frame.top);
     for (at, area) in areas.iter().enumerate() {
         assert!(
             area.left >= corner.x
                 && area.top >= corner.y
-                && area.right <= corner.x + inside.right
-                && area.bottom <= corner.y + inside.bottom,
+                && area.right <= right
+                && area.bottom <= bottom,
             "{case}: a control reaches out of the window"
         );
         for other in &areas[..at] {
