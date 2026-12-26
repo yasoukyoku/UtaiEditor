@@ -49,11 +49,18 @@ const BEHIND_MS: u64 = 500;
 /// A place that Electron gives can be a pixel off (docs/dev/shell-electron.md).
 const PIXELS: i32 = 1;
 
-/// Runs one of the cases on a desktop of its own that is never shown. `writer` is the program of the clock records.
-pub fn run(name: &str, root: &Path, writer: &Path, layout: &Layout) -> Result<Outcome> {
+/// Runs `shell-playing` or `shell-exporting` on a desktop of its own that is never shown. `writer` is the program of the
+/// clock records.
+pub fn run_ended(name: &str, root: &Path, writer: &Path, layout: &Layout) -> Result<Outcome> {
+    let doing = match name {
+        "shell-playing" => Doing::Playing,
+        _ => Doing::Exporting,
+    };
+    on_desktop(&mut Ended::new(doing, writer), root, layout)
+}
+/// Runs one of the other cases on such a desktop.
+pub fn run(name: &str, root: &Path, layout: &Layout) -> Result<Outcome> {
     match name {
-        "shell-playing" => on_desktop(&mut Ended::new(Doing::Playing, writer), root, layout),
-        "shell-exporting" => on_desktop(&mut Ended::new(Doing::Exporting, writer), root, layout),
         "shell-off" => on_desktop(&mut Off::default(), root, layout),
         "core-off" => on_desktop(&mut CoreOff::default(), root, layout),
         "close-playing" => on_desktop(&mut Closed::new(Doing::Playing), root, layout),

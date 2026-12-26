@@ -393,18 +393,11 @@ fn run<E: Default>(
     steps: impl FnOnce(&mut Session<'_>, Vec<Window>, &mut E) -> Result<()>,
     judge: impl FnOnce(&E, &mut Vec<Line>) -> Verdict,
 ) -> Result<Outcome> {
-    let wait = Deadline::after(
-        "clock case",
-        "its programs and page",
-        Duration::from_secs(1),
-    );
+    let wait = Deadline::after("clock case", "its page", Duration::from_secs(1));
     let page = case.root.join("app").join(env!("CARGO_PKG_VERSION"));
     let html = fs::read_to_string(page.join("ui/index.html")).unwrap_or_default();
     if !html.contains(MARKER) {
         return Err(wait.fail("app root does not hold the build of test-pages/clock"));
-    }
-    if !case.child.is_file() {
-        return Err(wait.fail("test-child.exe is not beside this program"));
     }
     held::keep_evidence(
         case.root,

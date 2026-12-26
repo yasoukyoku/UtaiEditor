@@ -286,11 +286,6 @@ fn run_inner(
     let root_text = root
         .to_str()
         .ok_or_else(|| overall.fail("UTF-8 app root required"))?;
-    if !stand_in.is_file() {
-        return Err(overall.fail(
-            "stand-in-core.exe missing beside slice-e2e; run tools/ci/run_drill_kit.py --work WORK",
-        ));
-    }
     let helper = fs::canonicalize(stand_in)
         .map_err(|error| overall.os("GetFullPathNameW stand-in", error))?;
     if helper.starts_with(&root) {

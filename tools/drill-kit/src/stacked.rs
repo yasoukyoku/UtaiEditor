@@ -797,11 +797,6 @@ pub fn run(
     let wait = Deadline::after("stacked case", "case folder", Duration::from_secs(10));
     let root =
         fs::canonicalize(root).map_err(|error| wait.os("GetFullPathNameW stacked root", error))?;
-    if !stand_in.is_file() {
-        return Err(wait.fail(
-            "stand-in-core.exe missing beside slice-e2e; run tools/ci/run_drill_kit.py --work WORK",
-        ));
-    }
     let helper =
         fs::canonicalize(stand_in).map_err(|error| wait.os("GetFullPathNameW stand-in", error))?;
     if helper.starts_with(&root) {

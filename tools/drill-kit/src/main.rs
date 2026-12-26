@@ -233,6 +233,7 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
         Some(leave) => shell_layout::read_unmuted(&root, version, kind, leave),
         None => shell_layout::read(&root, version, kind),
     }?;
+    // The case that needs the program starts only when it is there.
     let beside = |name: &str| -> Result<PathBuf, String> {
         let executable = std::env::current_exe().map_err(|error| {
             format!(
@@ -240,13 +241,17 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
                 error.raw_os_error().unwrap_or(0)
             )
         })?;
-        Ok(executable
-            .parent()
-            .ok_or("program folder missing")?
-            .join(name))
+        let folder = executable.parent().ok_or("program folder missing")?;
+        let program = folder.join(format!("{name}.exe"));
+        if !program.is_file() {
+            return Err(format!(
+                "{name}.exe missing beside slice-e2e; build it into the same folder with cargo build --locked -p utai-{name}"
+            ));
+        }
+        Ok(program)
     };
-    let stand_in = || beside("stand-in-core.exe");
-    let writer = || beside("test-child.exe");
+    let stand_in = || beside("stand-in-core");
+    let writer = || beside("test-child");
     let outcome = match case {
         "browser" => utai_drill_kit::engine::run_browser(&root, &layout),
         "renderer" => utai_drill_kit::engine::run_renderer(&root, &layout),
@@ -256,8 +261,12 @@ fn engine_case(arguments: &[String]) -> Result<u8, String> {
         "audio-playing" | "audio-exporting" | "audio-off" | "audio-loads" => {
             utai_drill_kit::audio_ends::run(case, &root, &layout)
         }
-        "shell-playing" | "shell-exporting" | "shell-off" | "core-off" | "close-playing"
-        | "close-exporting" => utai_drill_kit::interface::run(case, &root, &writer()?, &layout),
+        "shell-playing" | "shell-exporting" => {
+            utai_drill_kit::interface::run_ended(case, &root, &writer()?, &layout)
+        }
+        "shell-off" | "core-off" | "close-playing" | "close-exporting" => {
+            utai_drill_kit::interface::run(case, &root, &layout)
+        }
         "clock-stress" => clock::run_stress(&root, &writer()?, &layout),
         "clock" => {
             let options = clock::Options {

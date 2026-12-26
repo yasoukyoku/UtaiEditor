@@ -162,6 +162,63 @@ fn an_unknown_or_missing_case_is_refused_before_the_root_and_names_the_cases() {
     }
 }
 
+/// The kit gets a folder of its own here, because the folder of cargo can hold the other programs. The programs of the
+/// root are empty files, so none of them could start.
+#[test]
+fn a_case_without_the_program_that_it_needs_beside_the_kit_names_it_before_anything_starts() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli-beside-{}", std::process::id()));
+    let root = folder.join("root");
+    let app = format!("app/{}", env!("CARGO_PKG_VERSION"));
+    let programs = root.join(&app);
+    fs::create_dir_all(programs.join("webview2")).unwrap();
+    fs::write(root.join("UtaiEditor.exe"), []).unwrap();
+    for name in [
+        "utai-core.exe",
+        "audio.exe",
+        "utai-ui.exe",
+        "webview2/msedgewebview2.exe",
+    ] {
+        fs::write(programs.join(name), []).unwrap();
+    }
+    let shell = serde_json::json!({"role": "shell", "exe": format!("{app}/utai-ui.exe")});
+    let plan = serde_json::json!({ "children": [shell] });
+    fs::write(programs.join("plan.json"), plan.to_string()).unwrap();
+    let kit = folder.join("slice-e2e.exe");
+    fs::copy(env!("CARGO_BIN_EXE_slice-e2e"), &kit).unwrap();
+    for (case, program) in [
+        ("shell-playing", "test-child"),
+        ("shell-exporting", "test-child"),
+        ("clock-stress", "test-child"),
+        ("clock", "test-child"),
+        ("held-reload", "stand-in-core"),
+        ("held-close", "stand-in-core"),
+        ("stacked-reload", "stand-in-core"),
+    ] {
+        let mut command = Command::new(&kit);
+        command.args(["engine", "--case", case, "--app-root"]);
+        command.arg(&root);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let output = command.output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{case}: {text}");
+        assert_eq!(
+            text,
+            format!(
+                "could not begin: {program}.exe missing beside slice-e2e; build it into the same folder with cargo build --locked -p utai-{program}\n"
+            ),
+            "{case}"
+        );
+        // A case makes a folder in the root before it starts something.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2, "{case}");
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn the_options_of_the_clock_case_are_refused_where_they_mean_nothing() {
     let absent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

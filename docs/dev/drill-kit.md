@@ -804,7 +804,9 @@ The kit ends the shell, and core in `core-off`, through `diag.kill` with the cod
 `shell-playing` and `shell-exporting` open a second window, move both, wait until the shell must have told the guardian
 of their places, and start the sound or an export. Then the shell ends once. When the windows are back, the kit ends a
 renderer of the new shell too. `test-child clockWriter` takes the place of the clock pipe of audio, as in
-[the clock cases](#clock-record), and stays the same process throughout. It lies beside `slice-e2e.exe`.
+[the clock cases](#clock-record), and stays the same process throughout. It lies beside `slice-e2e.exe`. A case that needs
+a program there looks for it before anything starts; without it the kit names the program and the command that builds it,
+and ends with exit 3.
 
 | Code | What it says |
 | --- | --- |
