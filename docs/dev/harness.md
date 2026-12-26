@@ -295,7 +295,7 @@ ipc-bytes-smoke --programs <target>/debug --runs ../smoke-runs --audio <target>/
 is sixty seconds: the measured debug fixture-and-load steps were 0.71-0.91 s,
 below the three-second threshold for shortening the default. Every audio start
 uses `--output null`; no sound device or shell is opened. The overall deadline
-is 120 seconds.
+is 120 seconds, and a step that hangs fails after 90 (`HANG`).
 
 `<target>` is the Cargo target folder: `CARGO_TARGET_DIR`, otherwise `target` in
 the repository. The folder of `--runs` is the parent of the run folder, so it
@@ -440,7 +440,7 @@ exit code of every planned program from the guardian's log and returns them as
 The drill checks guardian.started diagnostics before App::wait_started:
 false is a build refusal with exit 3, with normal member cleanup and scan.
 Its readiness allowance covers every planned child's readyTimeoutMs plus
-fifteen seconds; the guardian alone enforces shell's 45-second limit.
+fifteen seconds; the guardian alone enforces the limit of each child.
 The first planned ending or timeout after guardian.started identifies failure.
 
 The drill gives a polled page read the start deadline. Its two-second relay

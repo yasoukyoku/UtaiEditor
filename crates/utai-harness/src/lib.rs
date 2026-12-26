@@ -22,4 +22,4 @@ pub mod smoke;
 pub mod verdict;
 pub mod wav;
 
-pub use error::{Deadline, Error, Result};
+pub use error::{Deadline, Error, HANG, Result};

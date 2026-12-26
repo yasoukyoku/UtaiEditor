@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{Deadline, Result};
+use crate::{Deadline, HANG, Result};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -41,7 +41,7 @@ impl Program {
             stdout: Stdout::Text,
             environment: BTreeMap::new(),
             connects: true,
-            ready_timeout_ms: 30_000,
+            ready_timeout_ms: HANG.as_millis() as u64,
             ready_event: None,
             start_event: format!("{role}.started"),
             log_name: instance.into(),
@@ -82,7 +82,7 @@ mod tests {
     use super::*;
     #[test]
     fn stdout_written_only_for_json_lines() {
-        let wait = Deadline::after("plan", "stdout", std::time::Duration::from_secs(1));
+        let wait = Deadline::after("plan", "stdout", crate::HANG);
         let mut shell = Program::new("shell.exe", "shell", "shell");
         assert!(shell.entry(&wait).unwrap().get("stdout").is_none());
         shell.stdout = Stdout::JsonLines;
@@ -90,7 +90,7 @@ mod tests {
     }
     #[test]
     fn restart_and_heartbeat_limit_written_only_when_set() {
-        let wait = Deadline::after("plan", "restart", std::time::Duration::from_secs(1));
+        let wait = Deadline::after("plan", "restart", crate::HANG);
         let mut child = Program::new("test-child.exe", "test", "child");
         let entry = child.entry(&wait).unwrap();
         assert!(entry.get("restart").is_none());
@@ -108,11 +108,7 @@ mod tests {
         let mut shell = Program::new("shell.exe", "shell", "shell");
         shell.connects = false;
         shell.ready_event = Some("shell.started".into());
-        let wait = Deadline::after(
-            "plan",
-            "child descriptions",
-            std::time::Duration::from_secs(1),
-        );
+        let wait = Deadline::after("plan", "child descriptions", crate::HANG);
         let value = plan(&[core, audio, shell], &wait).unwrap();
         assert_eq!(
             value["children"]
@@ -135,11 +131,7 @@ mod tests {
             "test",
             "test",
         );
-        let wait = Deadline::after(
-            "plan",
-            "JSON program path",
-            std::time::Duration::from_secs(1),
-        );
+        let wait = Deadline::after("plan", "JSON program path", crate::HANG);
         assert!(
             plan(&[program], &wait)
                 .unwrap_err()

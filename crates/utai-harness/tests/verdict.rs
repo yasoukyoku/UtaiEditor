@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     finding::Finding,
     logs::Line,
     verdict::{self, Context, ExpectedEnd, Pair},
@@ -13,11 +10,7 @@ use utai_harness::{
 use utai_protocol::types::MethodStats;
 
 fn wait() -> Deadline {
-    Deadline::after(
-        "byte verdict",
-        "all required link reports",
-        Duration::from_secs(1),
-    )
+    Deadline::after("byte verdict", "all required link reports", HANG)
 }
 fn context() -> Context {
     Context {

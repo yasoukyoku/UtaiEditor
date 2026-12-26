@@ -7,14 +7,14 @@ use std::{
     time::Duration,
 };
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     logs::{self, Completion},
     run::{PreparedRun, RUN_PARENT_MAX_BYTES, RunFolder, tests_parent},
 };
 use utai_ipc::RunId;
 
 fn wait() -> Deadline {
-    Deadline::after("files", "run folder and logs", Duration::from_secs(5))
+    Deadline::after("files", "run folder and logs", HANG)
 }
 fn folder() -> RunFolder {
     RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap()

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg(windows)]
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path};
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     logs::Line,
     members::MemberIdentity,
     run::{RunFolder, tests_parent},
@@ -18,7 +18,7 @@ fn good() -> Value {
 }
 #[test]
 fn export_progress_accepts_forward_steps_and_exact_completion() {
-    let wait = Deadline::after("export", "task completion", Duration::from_secs(1));
+    let wait = Deadline::after("export", "task completion", HANG);
     let mut task = good();
     assert!(
         !check_task_progress(&serde_json::from_value(task.clone()).unwrap(), 4, 1, &wait).unwrap()
@@ -29,7 +29,7 @@ fn export_progress_accepts_forward_steps_and_exact_completion() {
 }
 #[test]
 fn each_progress_contract_has_its_own_control() {
-    let wait = Deadline::after("export", "task completion", Duration::from_secs(1));
+    let wait = Deadline::after("export", "task completion", HANG);
     for (key, value) in [
         ("done", json!(0)),
         ("done", json!(5)),
@@ -91,11 +91,7 @@ fn each_tap_event_and_early_error_has_one_finding_and_late_error_is_only_recorde
 
 #[test]
 fn a_completed_export_cannot_leave_a_partial_file() {
-    let wait = Deadline::after(
-        "export",
-        "no partial export siblings",
-        Duration::from_secs(5),
-    );
+    let wait = Deadline::after("export", "no partial export siblings", HANG);
     let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait).unwrap();
     no_partial_exports(&folder.media, &wait).unwrap();
     std::fs::write(
@@ -180,7 +176,7 @@ fn path_allowance_counts_the_longest_media_path_as_json_text() {
 }
 #[test]
 fn a_passed_run_folder_that_cannot_be_removed_is_only_a_warning() {
-    let wait = Deadline::after("cleanup control", "run folder", Duration::from_secs(5));
+    let wait = Deadline::after("cleanup control", "run folder", HANG);
     let parent = tests_parent(env!("CARGO_TARGET_TMPDIR"));
     let folder = RunFolder::create(&parent, &wait).unwrap();
     let root = folder.root.clone();

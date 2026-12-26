@@ -7,6 +7,10 @@ use utai_protocol::types::ErrorObject;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// How long a test or a step of a run waits for something that has to come. It is there for a hang and decides nothing
+/// else, however busy the machine is (docs/dev/ci.md).
+pub const HANG: Duration = Duration::from_secs(90);
+
 /// Errors contain context and codes, never OS error text or data values.
 #[derive(Clone, Debug)]
 pub struct Error {

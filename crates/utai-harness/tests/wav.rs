@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{fs, time::Duration};
+use std::fs;
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     run::{RunFolder, tests_parent},
     wav::{self, Part, Wav},
 };
 
 fn wait() -> Deadline {
-    Deadline::after("WAV control", "bit comparison", Duration::from_secs(5))
+    Deadline::after("WAV control", "bit comparison", HANG)
 }
 fn folder() -> RunFolder {
     RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &wait()).unwrap()

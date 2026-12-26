@@ -627,7 +627,6 @@ pub fn startup_status(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::time::Duration;
     fn line(value: Value) -> Line {
         Line {
             file: "made-up.jsonl".into(),
@@ -636,7 +635,7 @@ mod tests {
         }
     }
     fn wait() -> Deadline {
-        Deadline::after("start", "window.shown", Duration::from_secs(1))
+        Deadline::after("start", "window.shown", crate::HANG)
     }
     #[test]
     fn the_parent_of_a_run_folder_may_have_seventy_bytes() {

@@ -168,9 +168,8 @@ fn first_line(bytes: &[u8]) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     fn deadline() -> Deadline {
-        Deadline::after("read", "logs", Duration::from_secs(1))
+        Deadline::after("read", "logs", crate::HANG)
     }
     /// A file that a chain deleted between the listing and the read is left out; any other failure is an error.
     #[test]

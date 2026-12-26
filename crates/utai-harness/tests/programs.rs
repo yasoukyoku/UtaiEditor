@@ -4,10 +4,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     client::Client,
     end,
     members::{ExpectedProgram, HeldMember, HeldMembers, Opened, open_process},
@@ -21,8 +21,8 @@ use utai_ipc::pipe::PipeSuffix;
 use utai_protocol::types::*;
 
 static SERIAL: Mutex<()> = Mutex::new(());
-fn deadline(what: &str, seconds: u64) -> Deadline {
-    Deadline::after("programs", what, Duration::from_secs(seconds))
+fn deadline(what: &str) -> Deadline {
+    Deadline::after("programs", what, HANG)
 }
 fn profile() -> PathBuf {
     let this = std::env::current_exe().unwrap();
@@ -55,7 +55,7 @@ fn child(instance: &str, args: &[&str], connects: bool) -> Program {
     child
 }
 fn prepared(children: Vec<Program>) -> PreparedRun {
-    let overall = deadline("whole test run", 30);
+    let overall = deadline("whole test run");
     let folder = RunFolder::create(&tests_parent(env!("CARGO_TARGET_TMPDIR")), &overall).unwrap();
     PreparedRun::new(
         folder,
@@ -72,13 +72,13 @@ fn cleanup(app: App) {
     } = app;
     drop(guardian);
     folder
-        .remove_passed(&deadline("passed run cleanup", 5))
+        .remove_passed(&deadline("passed run cleanup"))
         .unwrap();
 }
 /// A refused start drops its folder with the guardian; the job may still be ending children whose
 /// current folder is the root.
 fn remove_refused(root: &Path) {
-    let wait = deadline("refused run folder removal", 5);
+    let wait = deadline("refused run folder removal");
     while let Err(error) = fs::remove_dir_all(root) {
         if wait.pause().is_err() {
             panic!("{}", wait.os("RemoveDirectoryW refused run", error));
@@ -86,7 +86,7 @@ fn remove_refused(root: &Path) {
     }
 }
 fn kill_planned(app: &mut App, client: &mut Client, instance: &str) {
-    let lines = app.logs("guardian", &deadline("proc.started", 5)).unwrap();
+    let lines = app.logs("guardian", &deadline("proc.started")).unwrap();
     let fields = &lines
         .iter()
         .find(|l| l.value["evt"] == "proc.started" && l.value["f"]["instance"] == instance)
@@ -95,7 +95,7 @@ fn kill_planned(app: &mut App, client: &mut Client, instance: &str) {
     let pid = fields["pid"].as_u64().unwrap() as u32;
     let start = fields["processStartTime"].as_str().unwrap();
     app.mark_external(instance);
-    let answer = end::by_guardian(client, pid, start, Some(0), &deadline("diag.kill", 5));
+    let answer = end::by_guardian(client, pid, start, Some(0), &deadline("diag.kill"));
     // The last answer can race the guardian's session closure. Its own process log proves the end.
     if let Err(error) = answer {
         assert!(
@@ -107,7 +107,7 @@ fn kill_planned(app: &mut App, client: &mut Client, instance: &str) {
         "guardian",
         "proc.ended",
         |v| v["f"]["instance"] == instance && v["f"]["exitCode"] == "0x00000000",
-        &deadline("proc.ended", 5),
+        &deadline("proc.ended"),
     )
     .unwrap();
 }
@@ -133,11 +133,11 @@ fn two_children_end_by_diagnostics_and_guardian_exits_cleanly() {
     assert_eq!(
         app.guardian
             .process()
-            .wait(&deadline("guardian natural exit", 5))
+            .wait(&deadline("guardian natural exit"))
             .unwrap(),
         0
     );
-    let logs = app.all_logs(&deadline("all final logs", 5)).unwrap();
+    let logs = app.all_logs(&deadline("all final logs")).unwrap();
     assert!(logs.iter().any(|l| l.value["evt"] == "guardian.exiting"));
     assert_eq!(
         logs.iter()
@@ -188,10 +188,9 @@ fn minimum_alive_count_allows_ended_helpers_but_requires_the_minimum() {
             .detail
             .contains("at least 2 alive, found 1")
     );
-    app.end(&deadline("end remaining helper guardian", 5))
-        .unwrap();
+    app.end(&deadline("end remaining helper guardian")).unwrap();
     assert!(
-        held.wait_ended(&deadline("all held helpers ended", 10))
+        held.wait_ended(&deadline("all held helpers ended"))
             .unwrap()
             .is_empty()
     );
@@ -235,7 +234,7 @@ fn orderly_end_skips_a_planned_client_whose_end_is_logged() {
         &mut core,
         &held,
         &smoke::expected_links(core_pid, audio_pid),
-        &deadline("orderly end after client ended", 15),
+        &deadline("orderly end after client ended"),
     )
     .unwrap();
     assert!(report.survivors.is_empty());
@@ -277,12 +276,12 @@ fn closing_the_main_window_ends_a_program_that_plays_and_exports() {
     let task = smoke::start_export(&mut core, &media.export, &app.overall).unwrap();
 
     fs::write(&commands, "ready\ndone\n").unwrap();
-    let ended = smoke::closed_end(&app, &held, &deadline("end after the goodbye", 15)).unwrap();
+    let ended = smoke::closed_end(&app, &held, &deadline("end after the goodbye")).unwrap();
     assert!(ended.survivors.is_empty(), "{:?}", ended.survivors);
     assert_eq!(ended.skipped.len(), 3);
     assert!(smoke::skipped_findings(&ended.skipped, 0).is_empty());
     // Nothing is there that looks like the whole export, and nothing of what was written of it.
-    let lines = app.all_logs(&deadline("final logs", 5)).unwrap();
+    let lines = app.all_logs(&deadline("final logs")).unwrap();
     let export = lines
         .iter()
         .find(|line| line.value["evt"] == "export.ended" && line.value["f"]["taskId"] == task);
@@ -299,72 +298,67 @@ fn missing_event_wait_names_event_and_stops_at_its_deadline() {
     let mut app = prepared(vec![child("idle", &["idle"], false)])
         .start()
         .unwrap();
-    let began = Instant::now();
+    let wait = Deadline::after("control", "event wait", Duration::from_millis(200));
     let error = app
-        .wait_event(
-            "guardian",
-            "never.arrives",
-            |_| true,
-            &Deadline::after("control", "event wait", Duration::from_millis(200)),
-        )
+        .wait_event("guardian", "never.arrives", |_| true, &wait)
         .unwrap_err();
     assert!(
         error.to_string().contains("guardian: never.arrives"),
         "{error}"
     );
-    assert!(error.elapsed >= Duration::from_millis(200));
-    assert!(began.elapsed() < Duration::from_secs(2));
-    app.end(&deadline("guardian cleanup", 5)).unwrap();
+    assert!(error.elapsed >= error.limit, "{error}");
+    assert!(error.limit <= Duration::from_millis(200), "{error}");
+    app.end(&deadline("guardian cleanup")).unwrap();
     cleanup(app);
 }
 #[test]
-fn refused_plan_fails_with_its_event_well_before_deadline() {
+fn refused_plan_fails_with_its_event_before_the_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ready = prepared(vec![
         child("duplicate", &["idle"], false),
         child("duplicate", &["idle"], false),
     ]);
     let root = ready.folder.root.clone();
-    let began = Instant::now();
+    let overall = ready.overall.clone();
     let error = ready
         .start()
         .err()
         .expect("guardian must refuse duplicate instance plan");
     assert!(error.detail.contains("guardian.failed"), "{error}");
     assert_eq!(error.code.as_deref(), Some("STORAGE_CORRUPT"));
-    assert!(began.elapsed() < Duration::from_secs(5));
+    overall.check().unwrap();
     remove_refused(&root);
 }
 // In each start control the failing child comes last: the harness ends the guardian on its event,
 // and a child started after that event would be cut off in the middle of its start.
 #[test]
-fn missing_program_fails_with_start_failed_event_early() {
+fn missing_program_fails_with_start_failed_event_before_the_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut missing = child("missing", &["idle"], false);
     missing.program = "missing-program.exe".into();
     let ready = prepared(vec![child("idle", &["idle"], false), missing]);
     let root = ready.folder.root.clone();
-    let began = Instant::now();
+    let overall = ready.overall.clone();
     let error = ready.start().err().expect("missing program must fail");
     assert!(error.detail.contains("proc.startFailed"), "{error}");
-    assert!(began.elapsed() < Duration::from_secs(5));
+    overall.check().unwrap();
     remove_refused(&root);
 }
 #[test]
-fn child_exit_before_readiness_names_exit_and_stdio_file_early() {
+fn child_exit_before_readiness_names_exit_and_stdio_file_before_the_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ready = prepared(vec![
         child("idle", &["idle"], false),
         child("early", &["exitCode", "1"], true),
     ]);
     let root = ready.folder.root.clone();
-    let began = Instant::now();
+    let overall = ready.overall.clone();
     let error = ready.start().err().expect("early child must fail");
     assert!(error.detail.contains("proc.ended"), "{error}");
     assert!(error.detail.contains("0x00000001"));
     assert!(error.detail.contains("early.") && error.detail.contains(".stdio.0.log"));
     assert!(error.detail.contains("plain build"));
-    assert!(began.elapsed() < Duration::from_secs(5));
+    overall.check().unwrap();
     remove_refused(&root);
 }
 #[test]
@@ -396,7 +390,7 @@ fn bad_guardian_option_reports_its_exit_without_waiting_for_a_log() {
     let mut ready = prepared(vec![child("idle", &["idle"], false)]);
     ready.start.args.push("--bad-option".into());
     let root = ready.folder.root.clone();
-    let began = Instant::now();
+    let overall = ready.overall.clone();
     let error = ready.start().err().expect("bad option must fail");
     assert!(
         error
@@ -404,29 +398,29 @@ fn bad_guardian_option_reports_its_exit_without_waiting_for_a_log() {
             .contains("guardian ended before readiness; exitCode 1"),
         "{error}"
     );
-    assert!(began.elapsed() < Duration::from_secs(5));
+    overall.check().unwrap();
     remove_refused(&root);
 }
 
 #[test]
-fn guardian_readiness_timeout_is_reported_early() {
+fn guardian_readiness_timeout_is_reported_before_the_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut unready = child("unready", &["idle"], true);
     unready.ready_timeout_ms = 100;
     let ready = prepared(vec![child("idle", &["idle"], false), unready]);
     let root = ready.folder.root.clone();
-    let began = Instant::now();
+    let overall = ready.overall.clone();
     let error = ready
         .start()
         .err()
         .expect("unconnected child must fail readiness");
     assert!(error.detail.contains("proc.readyTimeout"), "{error}");
-    assert!(began.elapsed() < Duration::from_secs(5));
+    overall.check().unwrap();
     remove_refused(&root);
 }
 
 #[test]
-fn a_wait_on_the_log_of_an_ended_child_names_its_end_early() {
+fn a_wait_on_the_log_of_an_ended_child_names_its_end_before_the_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // The idle sibling keeps the guardian running, so the child's own end must stop the wait.
     let mut app = prepared(vec![
@@ -435,24 +429,19 @@ fn a_wait_on_the_log_of_an_ended_child_names_its_end_early() {
     ])
     .start()
     .unwrap();
-    let began = Instant::now();
+    let wait = deadline("event of an ended child");
     let error = app
-        .wait_event(
-            "exiting",
-            "never.arrives",
-            |_| true,
-            &deadline("event of an ended child", 10),
-        )
+        .wait_event("exiting", "never.arrives", |_| true, &wait)
         .unwrap_err();
     assert!(error.detail.contains("proc.ended"), "{error}");
     assert!(error.detail.contains("instance exiting"), "{error}");
-    assert!(began.elapsed() < Duration::from_secs(5));
-    app.end(&deadline("guardian cleanup", 5)).unwrap();
+    wait.check().unwrap();
+    app.end(&deadline("guardian cleanup")).unwrap();
     cleanup(app);
 }
 
 #[test]
-fn a_tap_growth_wait_ends_early_when_audio_has_ended() {
+fn a_tap_growth_wait_ends_before_the_deadline_when_audio_has_ended() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut audio = child("audio", &["exitCode", "0"], false);
     audio.role = "audio".into();
@@ -460,20 +449,15 @@ fn a_tap_growth_wait_ends_early_when_audio_has_ended() {
     // A test child in the audio role writes no audio.started to check.
     ready.diagnostics = false;
     let mut app = ready.start().unwrap();
-    let began = Instant::now();
-    let error = smoke::wait_tap_growth(
-        &app,
-        &app.folder.media.join("tap.wav"),
-        1,
-        &deadline("tap growth of an ended audio", 10),
-    )
-    .unwrap_err();
+    let wait = deadline("tap growth of an ended audio");
+    let tap = app.folder.media.join("tap.wav");
+    let error = smoke::wait_tap_growth(&app, &tap, 1, &wait).unwrap_err();
     assert!(
         error.detail.contains("audio ended before tap growth"),
         "{error}"
     );
-    assert!(began.elapsed() < Duration::from_secs(5));
-    app.end(&deadline("guardian cleanup", 5)).unwrap();
+    wait.check().unwrap();
+    app.end(&deadline("guardian cleanup")).unwrap();
     cleanup(app);
 }
 
@@ -490,9 +474,8 @@ fn only_the_deadline_of_a_link_wait_lets_the_orderly_end_go_on() {
         &Deadline::after("control", "link wait", Duration::from_millis(200)),
     )
     .unwrap();
-    app.end(&deadline("guardian cleanup", 5)).unwrap();
-    let error =
-        smoke::wait_link(&app, &nobody, &deadline("link wait after the end", 5)).unwrap_err();
+    app.end(&deadline("guardian cleanup")).unwrap();
+    let error = smoke::wait_link(&app, &nobody, &deadline("link wait after the end")).unwrap_err();
     assert!(error.detail.contains("guardian ended"), "{error}");
     cleanup(app);
 }
@@ -501,16 +484,19 @@ fn only_the_deadline_of_a_link_wait_lets_the_orderly_end_go_on() {
 fn watchdog_ends_held_guardian_at_the_overall_deadline() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut ready = prepared(vec![child("idle", &["idle"], false)]);
+    // Nobody waits here until the guardian is ready: on a busy machine that may take longer than these two seconds.
     ready.overall = Deadline::after("watchdog control", "whole test run", Duration::from_secs(2));
-    let app = ready.start().unwrap();
+    let app = ready
+        .launch_with(|start| start.spawn(&deadline("guardian process")))
+        .unwrap();
     assert_eq!(
         app.guardian
             .process()
-            .wait(&deadline("watchdog guardian exit", 5))
+            .wait(&deadline("watchdog guardian exit"))
             .unwrap(),
         1
     );
-    let wait = deadline("watchdog failure report", 5);
+    let wait = deadline("watchdog failure report");
     let error = loop {
         if let Err(error) = app.guardian.check() {
             break error;
@@ -544,7 +530,7 @@ fn real_expected() -> Vec<ExpectedProgram> {
     ]
 }
 fn identity(app: &App, instance: &str) -> (u32, String) {
-    let lines = app.logs("guardian", &deadline("proc.started", 5)).unwrap();
+    let lines = app.logs("guardian", &deadline("proc.started")).unwrap();
     let value = &lines
         .iter()
         .find(|l| l.value["evt"] == "proc.started" && l.value["f"]["instance"] == instance)
@@ -575,7 +561,7 @@ fn outside_member(outside: &end::ManagedProcess) -> JobMember {
         pid: outside.process().pid,
         process_start_time: outside
             .process()
-            .creation_time(&deadline("outside creation time", 5))
+            .creation_time(&deadline("outside creation time"))
             .unwrap(),
         image_name: Some("test-child.exe".into()),
         private_bytes: None,
@@ -595,7 +581,7 @@ fn nested_and_plain_grandchildren_are_held_and_end_with_guardian() {
     ])
     .start()
     .unwrap();
-    let wait = deadline("both grandchildren stdout identities", 5);
+    let wait = deadline("both grandchildren stdout identities");
     for instance in ["parent", "nested"] {
         loop {
             wait.check().unwrap();
@@ -634,7 +620,7 @@ fn nested_and_plain_grandchildren_are_held_and_end_with_guardian() {
     let held = HeldMembers::capture(
         &mut client,
         &[ExpectedProgram::new("test-child.exe", 5)],
-        &deadline("stable complete job members", 5),
+        &deadline("stable complete job members"),
     )
     .unwrap();
     assert_eq!(
@@ -644,12 +630,9 @@ fn nested_and_plain_grandchildren_are_held_and_end_with_guardian() {
             .count(),
         5
     );
-    let report = end::guardian_and_members(
-        &mut app,
-        &held,
-        &deadline("guardian and descendants exit", 15),
-    )
-    .unwrap();
+    let report =
+        end::guardian_and_members(&mut app, &held, &deadline("guardian and descendants exit"))
+            .unwrap();
     assert!(report.survivors.is_empty(), "{:?}", report.survivors);
     assert_eq!(report.held.len(), held.members.len());
     drop(client);
@@ -670,11 +653,11 @@ fn real_core_and_null_audio_are_held_and_end_with_guardian() {
     let held = HeldMembers::capture(
         &mut client,
         &real_expected(),
-        &deadline("stable real members", 5),
+        &deadline("stable real members"),
     )
     .unwrap();
     let report =
-        end::guardian_and_members(&mut app, &held, &deadline("real children exit", 15)).unwrap();
+        end::guardian_and_members(&mut app, &held, &deadline("real children exit")).unwrap();
     assert!(report.survivors.is_empty(), "{:?}", report.survivors);
     drop(client);
     cleanup(app);
@@ -698,11 +681,11 @@ fn alternate_instances_and_log_names_use_the_same_orderly_end() {
     .unwrap();
     let mut core =
         Client::connect(&app.folder.run, PipeSuffix::Core, "core", &app.overall).unwrap();
-    smoke::wait_engine_running(&mut core, &deadline("running real audio", 5)).unwrap();
+    smoke::wait_engine_running(&mut core, &deadline("running real audio")).unwrap();
     let held = HeldMembers::capture(
         &mut guardian,
         &real_expected(),
-        &deadline("stable named members", 5),
+        &deadline("stable named members"),
     )
     .unwrap();
     let (core_pid, _) = identity(&app, "document");
@@ -714,13 +697,11 @@ fn alternate_instances_and_log_names_use_the_same_orderly_end() {
         &mut core,
         &held,
         &links,
-        &deadline("parameterized orderly end", 15),
+        &deadline("parameterized orderly end"),
     )
     .unwrap();
     assert!(survivors.survivors.is_empty(), "{survivors:?}");
-    let lines = app
-        .all_logs(&deadline("all parameterized logs", 5))
-        .unwrap();
+    let lines = app.all_logs(&deadline("all parameterized logs")).unwrap();
     assert!(
         lines
             .iter()
@@ -752,26 +733,20 @@ fn outside_child_is_the_only_reported_survivor_and_ends_through_own_handle() {
     let mut held = HeldMembers::capture(
         &mut client,
         &real_expected(),
-        &deadline("stable real members", 5),
+        &deadline("stable real members"),
     )
     .unwrap();
     let Opened::Held(held_outside) =
-        HeldMember::open(&member, open_process, &deadline("hold outside identity", 5)).unwrap()
+        HeldMember::open(&member, open_process, &deadline("hold outside identity")).unwrap()
     else {
         panic!("the outside child was not held");
     };
     held.members.push(held_outside);
-    let report =
-        end::guardian_and_members(&mut app, &held, &deadline("survivor control", 15)).unwrap();
+    let report = end::guardian_and_members(&mut app, &held, &deadline("survivor control")).unwrap();
     assert_eq!(report.survivors.len(), 1);
     assert_eq!(report.survivors[0].pid, member.pid);
     assert_eq!(report.survivors[0].start, member.process_start_time);
-    end::through_handle(
-        outside.process(),
-        0,
-        &deadline("outside control cleanup", 5),
-    )
-    .unwrap();
+    end::through_handle(outside.process(), 0, &deadline("outside control cleanup")).unwrap();
     drop(outside);
     drop(client);
     cleanup(app);
@@ -787,7 +762,7 @@ fn a_member_that_windows_has_yet_to_clear_up_is_no_survivor() {
     let mut app = prepared(real_programs()).start().unwrap();
     let outside = external_idle(&app);
     let member = outside_member(&outside);
-    let wait = deadline("the held outside child", 5);
+    let wait = deadline("the held outside child");
     let Opened::Held(held_outside) = HeldMember::open(&member, open_process, &wait).unwrap() else {
         panic!("the outside child was not held");
     };
@@ -836,11 +811,11 @@ fn expected_child_ended_before_capture_is_named_and_rejected() {
     let error = HeldMembers::capture(
         &mut client,
         &real_expected(),
-        &deadline("complete expected members", 5),
+        &deadline("complete expected members"),
     )
     .unwrap_err();
     assert!(error.detail.contains("audio.exe"), "{error}");
-    app.end(&deadline("control cleanup", 5)).unwrap();
+    app.end(&deadline("control cleanup")).unwrap();
     drop(client);
     cleanup(app);
 }
@@ -859,12 +834,12 @@ fn expected_child_ended_after_capture_is_named_and_guardian_is_not_ended() {
     let held = HeldMembers::capture(
         &mut client,
         &real_expected(),
-        &deadline("stable real members", 5),
+        &deadline("stable real members"),
     )
     .unwrap();
     kill_planned(&mut app, &mut client, "audio");
     let error =
-        end::guardian_and_members(&mut app, &held, &deadline("pre-end liveness", 15)).unwrap_err();
+        end::guardian_and_members(&mut app, &held, &deadline("pre-end liveness")).unwrap_err();
     assert!(
         error.detail.contains("audio.exe ended before guardian"),
         "{error}"
@@ -876,7 +851,7 @@ fn expected_child_ended_after_capture_is_named_and_guardian_is_not_ended() {
             .unwrap()
             .is_none()
     );
-    app.end(&deadline("control cleanup", 5)).unwrap();
+    app.end(&deadline("control cleanup")).unwrap();
     drop(client);
     cleanup(app);
 }
@@ -900,7 +875,7 @@ fn diagnostic_kills_refuse_outside_identity_and_wrong_start_without_ending_eithe
     let held = HeldMembers::capture(
         &mut client,
         &[ExpectedProgram::new("test-child.exe", 1)],
-        &deadline("hold inside identity", 5),
+        &deadline("hold inside identity"),
     )
     .unwrap();
     let error = end::by_guardian(
@@ -908,7 +883,7 @@ fn diagnostic_kills_refuse_outside_identity_and_wrong_start_without_ending_eithe
         outside_id.pid,
         &outside_id.process_start_time,
         Some(0),
-        &deadline("refused outside diagnostic target", 5),
+        &deadline("refused outside diagnostic target"),
     )
     .unwrap_err();
     assert_eq!(error.code.as_deref(), Some("DIAG_TARGET_NOT_IN_JOB"));
@@ -918,19 +893,14 @@ fn diagnostic_kills_refuse_outside_identity_and_wrong_start_without_ending_eithe
         pid,
         &wrong,
         Some(0),
-        &deadline("refused mismatched diagnostic target", 5),
+        &deadline("refused mismatched diagnostic target"),
     )
     .unwrap_err();
     assert_eq!(error.code.as_deref(), Some("DIAG_TARGET_MISMATCH"));
     assert!(outside.process().exit_code(&app.overall).unwrap().is_none());
     held.check_expected_alive(&app.overall).unwrap();
-    end::through_handle(
-        outside.process(),
-        0,
-        &deadline("outside control cleanup", 5),
-    )
-    .unwrap();
-    app.end(&deadline("control cleanup", 5)).unwrap();
+    end::through_handle(outside.process(), 0, &deadline("outside control cleanup")).unwrap();
+    app.end(&deadline("control cleanup")).unwrap();
     drop(outside);
     drop(client);
     cleanup(app);

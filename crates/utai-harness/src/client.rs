@@ -91,7 +91,7 @@ impl Client {
         let wait = overall.capped(
             "connect",
             &format!("{peer} pipe and session.hello"),
-            Duration::from_secs(10),
+            crate::HANG,
         );
         let name = PipeName::new(run, suffix);
         let stream = loop {

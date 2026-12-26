@@ -308,11 +308,7 @@ mod tests {
     use super::*;
     use utai_protocol::types::JobMemberSkip;
     fn wait() -> Deadline {
-        Deadline::after(
-            "members",
-            "complete stable member identities",
-            Duration::from_secs(2),
-        )
+        Deadline::after("members", "complete stable member identities", crate::HANG)
     }
     fn member() -> JobMember {
         JobMember {

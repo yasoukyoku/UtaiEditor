@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reusable command, wait, orderly-end and judgement operations for a headless run.
 use crate::{
-    Deadline, Error, Result,
+    Deadline, Error, HANG, Result,
     audit::{self, StreamPolicy},
     client::{Client, Stamped},
     end,
@@ -905,7 +905,7 @@ pub fn run(options: Options) -> Result<Outcome> {
         let mut core = Client::connect(&run, PipeSuffix::Core, "core", &overall)?;
         wait_engine_running(
             &mut core,
-            &overall.capped("start", "engine.status running", Duration::from_secs(15)),
+            &overall.capped("start", "engine.status running", HANG),
         )?;
         let held = HeldMembers::capture(
             &mut guardian,
@@ -913,11 +913,7 @@ pub fn run(options: Options) -> Result<Outcome> {
                 ExpectedProgram::new("utai-core.exe", 1),
                 ExpectedProgram::new("audio.exe", 1),
             ],
-            &overall.capped(
-                "members",
-                "stable complete job membership",
-                Duration::from_secs(5),
-            ),
+            &overall.capped("members", "stable complete job membership", HANG),
         )?;
         Ok((guardian, core, held))
     });
@@ -950,21 +946,13 @@ pub fn run(options: Options) -> Result<Outcome> {
     let action = (|| -> Result<OrderlyEnd> {
         timed(&mut seconds, "load", || {
             wav::fixture(&media.source, options.frames as usize, &overall)?;
-            let wait = overall.capped(
-                "load",
-                "audio.loaded with answered revision",
-                Duration::from_secs(15),
-            );
+            let wait = overall.capped("load", "audio.loaded with answered revision", HANG);
             let revision = new_project(&mut core_client, &media.source, options.frames, &wait)?;
             wait_loaded(&app, revision, &wait)?;
             Ok(())
         })?;
         let first = timed(&mut seconds, "play", || {
-            let wait = overall.capped(
-                "play",
-                "playing state and two seconds of tap growth",
-                Duration::from_secs(15),
-            );
+            let wait = overall.capped("play", "playing state and two seconds of tap growth", HANG);
             transport(
                 &mut core_client,
                 1,
@@ -979,7 +967,7 @@ pub fn run(options: Options) -> Result<Outcome> {
             let wait = overall.capped(
                 "seek",
                 "playing seek and two more seconds of tap growth",
-                Duration::from_secs(15),
+                HANG,
             );
             transport(
                 &mut core_client,
@@ -999,20 +987,12 @@ pub fn run(options: Options) -> Result<Outcome> {
                 TransportOp::Stop,
                 None,
                 TransportState::Stopped,
-                &overall.capped(
-                    "stop",
-                    "stopped state and finished tap",
-                    Duration::from_secs(10),
-                ),
+                &overall.capped("stop", "stopped state and finished tap", HANG),
             )?;
             Ok(())
         })?;
         timed(&mut seconds, "export", || {
-            let wait = overall.capped(
-                "export",
-                "completed float32 export task",
-                Duration::from_secs(40),
-            );
+            let wait = overall.capped("export", "completed float32 export task", HANG);
             let task = start_export(&mut core_client, &media.export, &wait)?;
             wait_export(&mut core_client, &task, options.frames, &wait)?;
             no_partial_exports(&app.folder.media, &wait)
@@ -1028,11 +1008,7 @@ pub fn run(options: Options) -> Result<Outcome> {
                 &mut core_client,
                 &held,
                 &links,
-                &overall.capped(
-                    "orderly end",
-                    "quiet links and guardian exit",
-                    Duration::from_secs(25),
-                ),
+                &overall.capped("orderly end", "quiet links and guardian exit", HANG),
             )
         })
     })();

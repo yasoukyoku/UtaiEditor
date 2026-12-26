@@ -711,6 +711,12 @@ package. Missing results fail separately from zero results. Ignored and filtered
 tests are not executed tests.
 A test program that fails does not stop the ones after it, so that one run shows every failure.
 
+A Rust test must not fail because the machine is busy. Its limit against a hang is long, 60 seconds or more but well below
+the limit of the whole run (`utai_harness::HANG` for the harness and the kit), and a test that goes well never comes near
+it. A test that is about a limit of time does not race with the machine: a stand-in says that it is there before the time
+begins and holds its answer until it is told, or the test sets the clock. No test asks for an upper bound of the time that
+something took, unless nothing else can show what it is about.
+
 The Python tests are the files `test_*.py` in `tools/ci/tests`. Each file runs in a process of its own
 (`_test_file.py`), and `TEMP` and `TMP` name a folder of its own there. Programs that its tests started and left behind
 end with that process. Four files run at the same time. They mostly wait for the programs that they start, so this also
