@@ -255,6 +255,13 @@ pause made main grow to more than 3 GiB within ten seconds, so a page that needs
 The way round can go once `NodeStreamLoader` of Electron (`shell/browser/net/node_stream_loader.cc`) copies the bytes
 before it hands them to the thread, or keeps them until the thread is done.
 
+CI does not run `tools/dev/electron_windows.py`, so run it after an update of Electron. With `--only ends_while_loading` it
+tells whether the way round still holds and whether it is still needed. It counts the bodies of which Electron makes a
+stream of Node, which it does for all but those that it passes on itself: none with our answers, and each one if main makes
+a new `Response`. It ends the shell on one processor during a load, twelve times, and compares the exit code with the one
+that the shell meant. And with a new `Response` such an end must crash within 30 attempts; about every third one does. If
+that case alone fails, Electron may have mended the fault.
+
 ## A window without its page
 
 The section of the same name in `docs/dev/shell.md` holds, with these differences:
@@ -374,7 +381,7 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   features at the start and at the main window's close, the pages' guards, the network, sound, lost renderers, a lost
   GPU process and the name of its service, two windows sharing core, a page that sends without a pause, the priority of
   a page that is not shown yet, a second shell, a logoff, faults (one of them in the link's own code, after which the
-  windows stay) and the sandbox.
+  windows stay), ends during a load (see "The files of a page") and the sandbox.
 
 `tools/dev/electron_unmuted.py`, with the options of `electron_checks.py`, starts nothing. It assembles into NEW/electron
 the shell whose windows are not muted, which one control of the drill kit needs (see "Without the mute" in

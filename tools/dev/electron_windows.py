@@ -122,6 +122,20 @@ def command_line(pid):
     return ctypes.wstring_at(ctypes.addressof(buffer) + 16, int.from_bytes(buffer.raw[:2], 'little') // 2)
 
 
+@contextlib.contextmanager
+def one_processor():
+    """What is started in here runs on one processor, with all that it starts: a machine that has no time."""
+    this, mine, system = w.HANDLE(-1), ctypes.c_size_t(), ctypes.c_size_t()
+    kernel.GetProcessAffinityMask(this, ctypes.byref(mine), ctypes.byref(system))
+    # The last one, because the first ones serve the devices.
+    if not kernel.SetProcessAffinityMask(this, ctypes.c_size_t(1 << (mine.value.bit_length() - 1))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel.SetProcessAffinityMask(this, mine)
+
+
 def priority(pid):
     """The priority class of a process, 0 if it is gone."""
     with opened(pid, 0x1000) as handle:
@@ -263,6 +277,14 @@ class Run:
     def close_window(self, index=0):
         """As its user does. Windows lists the youngest window first."""
         user.PostMessageW(w.HWND(self.windows()[index][2]), 0x0010, 0, 0)
+
+    def sign_out(self):
+        """What Windows sends each window when the user signs out, to the youngest one. Whether that agreed; one that does
+        not answer within the limit has not. SendMessageW would wait for ever for a shell that hangs."""
+        window, agreed = w.HWND(self.windows()[0][2]), ctypes.c_size_t()
+        user.SendMessageTimeoutW(window, 0x0011, 0, 0, 0, LIMIT * 1000, ctypes.byref(agreed))  # WM_QUERYENDSESSION
+        user.SendNotifyMessageW(window, 0x0016, 1, 0)  # WM_ENDSESSION
+        return bool(agreed.value)
 
     def ended(self, limit=LIMIT):
         """The exit code and the events of the last lines; None for a shell that does not end."""
@@ -685,9 +707,7 @@ const ticking = setInterval(async () => {
         with Run(self, self.shell, 'say("there");\n') as run:
             run.start_core(self)
             run.wait('core.connected')
-            window = w.HWND(run.shown()[0][2])
-            agreed = user.SendMessageW(window, 0x0011, 0, 0)  # WM_QUERYENDSESSION
-            user.SendNotifyMessageW(window, 0x0016, 1, 0)  # WM_ENDSESSION
+            agreed = run.shown() and run.sign_out()
             code, events = run.ended()
             self.case('a sign-out ends the shell in order', run, agreed and code == 0
                       and events[-2:] == ['link.stats', 'core.closed'] and 'window.closed' not in events)
@@ -788,6 +808,91 @@ const ticking = setInterval(async () => {
                       and panic[0]['message'] == 'Error: in the relay: [path]'
                       and 'main.cjs:' in str(panic[0]['location']))
 
+    def ends_while_loading(self):
+        """The shell ends with its own exit code also while files are on their way to a page: Electron passes their bytes on
+        in native code. Buffers of JavaScript would be freed at the end while a thread of the engine still copies them
+        (electron/electron#55988)."""
+        # Electron makes a Node stream of each body that it does not pass on itself, and this shell writes a line then. With
+        # one variable it has no preload script, and with the other it answers with a new Response.
+        watch = '''{
+  const { Readable } = require("node:stream");
+  const { fromWeb } = Readable;
+  Readable.fromWeb = (...body) => {
+    process.stdout.write('{"evt":"test.bodyInJavaScript","f":{}}\\n');
+    return fromWeb(...body);
+  };
+}
+'''
+
+        def changed(text):
+            preload, answer = '"preload.cjs"', 'headers.set("cache-control", "no-store");\n\treturn found;'
+            assert text.count(preload) == 1, 'the preload script is not named where it was'
+            assert text.count(answer) == 1, 'the answer for a file is not given where it was'
+            text = text.replace(preload, 'process.env.UTAI_NO_PRELOAD ? "absent.cjs" : "preload.cjs"')
+            return watch + text.replace(answer, answer.replace(
+                'found;', 'process.env.UTAI_NEW_RESPONSE ? new Response(found.body, { headers }) : found;'))
+        watched, new_response = self.variant('watched', change=changed), {'UTAI_NEW_RESPONSE': '1'}
+        ui = watched / 'app/0.0.0/ui'
+        ui.mkdir(exist_ok=True)
+        (ui / 'large.js').write_bytes(b'/*' + b'x' * (32 << 20) + b'*/')
+        page = """void (async () => {
+  const { length } = await (await fetch("large.js")).text();
+  say(`length ${length}`);
+})();
+"""
+        # The page itself, its style, its script and the large file.
+        for name, variables, expected in (('the bytes of a file never come to JavaScript', {}, 0),
+                                          ('those of a response that main makes do', new_response, 4)):
+            with Run(self, watched, page, **variables) as run:
+                there = run.saw(f'length {(32 << 20) + 4}')
+                bodies = run.count('test.bodyInJavaScript')
+                print(f'  bodies in JavaScript: {bodies}')
+                self.case(name, run, there and bodies == expected)
+        # Loads files again and again, keeps nothing of them, and says so once the first piece is there. They are small: with
+        # the bytes in JavaScript 17 of 60 closes and sign-outs crashed so, and 3 of 60 with files of 32 MiB. Without a
+        # preload script it does not come so far, and the shell ends while this script itself is on its way, so it is long.
+        page = """const drain = async (name) => {
+  for (;;) {
+    const reader = (await fetch(name)).body.getReader();
+    while (!(await reader.read()).done);
+  }
+};
+for (let count = 0; count < 4; count++) void drain(count % 2 ? "page.js" : "style.css");
+void (async () => {
+  await (await fetch("page.js")).body.getReader().read();
+  say("a piece");
+})();
+""" + f'/*{"x" * (300 << 10)}*/\n'
+        # The thread that copies has to wait for its turn while main ends, so all of the shell shares one processor.
+        for times in range(1, 5):
+            for name, end in (('the user closes the window', Run.close_window), ('Windows signs out', Run.sign_out)):
+                with one_processor():
+                    run = Run(self, self.shell, page)
+                with run:
+                    if run.shown() and run.saw('a piece'):
+                        end(run)
+                        code, _ = run.ended()
+                    else:
+                        code = None
+                    self.case(f'{name} while files load, time {times}: exit code 0', run, code == 0)
+            with one_processor():
+                run = Run(self, watched, page, UTAI_NO_PRELOAD='1')
+            with run:
+                code, _ = run.ended()
+                failed = run.wait('shell.failed', limit=0)
+                self.case(f'the preload script fails while files load, time {times}: the exit code of the log', run,
+                          code == 1 and failed and int(failed[0]['exitCode'], 16) == code)
+        # About every third one of these ends is a crash, so this many without one mean that Electron has changed.
+        for times in range(1, 31):
+            with one_processor():
+                run = Run(self, watched, page, UTAI_NO_PRELOAD='1', **new_response)
+            with run:
+                code, _ = run.ended()
+            if code != 1:
+                break
+        print(f'  with the bytes in JavaScript: end {times} had the exit code {"none" if code is None else hex(code)}')
+        self.case('with the bytes in JavaScript the shell crashes at such an end', run, code == 0xc0000005)
+
     def sandbox(self):
         unguarded = self.variant('window-without-sandbox', change=lambda text: text.replace('sandbox: true', 'sandbox: false'))
         alone = self.variant('no-sandbox', change=lambda text: text.replace('sandbox: true', 'sandbox: false')
@@ -804,7 +909,7 @@ def run_parts(args):
     checks = WindowChecks(args)
     parts = [checks.pages, checks.guards, checks.blank, checks.network, checks.sound, checks.lost_processes,
              checks.windows_and_core, checks.busy_page, checks.hidden_page, checks.second_shell, checks.signed_out,
-             checks.faults, checks.sandbox]
+             checks.faults, checks.ends_while_loading, checks.sandbox]
     for part in parts:
         if args.only is None or part.__name__ in args.only.split(','):
             part()
