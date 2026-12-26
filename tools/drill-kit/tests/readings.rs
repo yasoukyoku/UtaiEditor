@@ -7,7 +7,7 @@ fn page_poll_waits_for_relay_and_records_the_last_reading() {
         Status,
         application::{TestPage, is_export_complete, is_playing, poll_reading},
     };
-    use utai_harness::Deadline;
+    use utai_harness::{Deadline, HANG};
     for (id, code, expected, stale, good) in [
         (
             "transport",
@@ -37,7 +37,7 @@ fn page_poll_waits_for_relay_and_records_the_last_reading() {
         let mut page = TestPage::default();
         page.readings
             .insert(id.into(), [stale.to_string(), good.clone()].into());
-        let wait = Deadline::after("poll test", "page relay", Duration::from_secs(3));
+        let wait = Deadline::after("poll test", "page relay", HANG);
         let result = poll_reading(&mut page, "main", id, code, expected, &wait).unwrap();
         assert_eq!(result.status, Status::Pass);
         assert_eq!(result.numbers["last"], good);

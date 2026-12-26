@@ -698,7 +698,7 @@ test features), always builds diagnostic guardian/core/audio, test-child and
 stand-in-core from the root, builds the exact plain and `programs` test
 configurations in separate steps under a 900-second build limit, and
 compile-checks `machine` in its own named step before running plain tests
-and `programs` under their 180-second
+and `programs` under their 600-second
 limits, then runs one round of the crash matrix (`slice-e2e crash`, under a 240-second limit) with the
 programs that it built, and cargo-deny bans, licences and sources. Cargo runs in the workspace it checks. It shares
 the smoke runner's bounded step runner, redaction, folder preparation and
@@ -863,7 +863,7 @@ Ignored and filtered tests never satisfy either rule. Baseline job rows carry
 their working directories explicitly, including one cargo-deny row per
 workspace. The output table sizes its name column to the longest job name.
 
-Before running either drill test step under its 180-second test limit, the
+Before running either drill test step under its 600-second test limit, the
 runner builds that exact Cargo test configuration under the 900-second
 build limit: cargo test --locked --offline --no-run, then the same with
 --features diag-programs --test programs. A separately named machine-build
@@ -876,5 +876,5 @@ logs must show no Compiling utai-drill-kit inside tests or programs.
 Diagnostic rehearsals additionally cover persistent attach/poll driver
 lifetimes, missing readings, first-stopped observer duration and whole-start
 control judgement. Pure startup and run-sequence controls use made-up log
-times and starts, with no 45-second wait. Skipped starts remain exit-4
+times and starts, with no wait for a real child. Skipped starts remain exit-4
 missing evidence in run.json; a diagnostic-build refusal stops later starts.

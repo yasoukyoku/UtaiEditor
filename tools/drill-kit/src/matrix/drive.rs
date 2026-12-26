@@ -77,6 +77,8 @@ pub struct Place<'a> {
     /// The folder of this command, in which each cell has its root.
     pub folder: &'a Path,
     pub programs: &'a Path,
+    /// How many times as long as in a drill, where it is 1, each wait may take. A test can run on a busy machine.
+    pub slower: u32,
 }
 
 /// Runs the cell in a new root and returns the root's name and what each start of the guardian gave.
@@ -112,10 +114,15 @@ fn copy_name(program: &str, cell: &Cell, round: u32) -> String {
 
 /// Adds what each start gave to `seen`. An error is one before or between two starts.
 fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Seen>) -> Result<()> {
-    let wait = Deadline::after("prepare cell", "copied programs", START_LIMIT);
+    let wait = Deadline::after(
+        "prepare cell",
+        "copied programs",
+        START_LIMIT * place.slower,
+    );
     let run = RunId::generate().map_err(|error| wait.os("BCryptGenRandom run id", error))?;
     let folder = RunFolder::create_at(root, run, &wait)?;
     let root = folder.root.clone();
+    let waits = (WAITS * place.slower).as_millis().to_string();
     let copy = |program: &str| -> Result<PathBuf> {
         let to = root.join(copy_name(program, cell, round));
         fs::copy(place.programs.join(program), &to)
@@ -129,7 +136,6 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         child
     };
     let connected = |program: &Path, instance: &str, option: &str| {
-        let waits = WAITS.as_millis().to_string();
         let mut child = child(program, instance, &["connect", option, &waits]);
         child.connects = true;
         child
@@ -142,7 +148,6 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         let path = commands
             .to_str()
             .ok_or_else(|| wait.fail("the root is not UTF-8"))?;
-        let waits = WAITS.as_millis().to_string();
         let args = ["connect", "--commands", path, "--exit-after-ms", &waits];
         let mut child = child(&copy("test-child.exe")?, CHILD, &args);
         child.connects = true;
@@ -169,26 +174,25 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         }
         Ok(programs)
     };
-    let guardian = place.programs.join("UtaiEditor.exe");
     match &cell.act {
         Act::Trigger(words) | Act::LongRoot(words) => {
             let child = child(&copy("test-child.exe")?, CHILD, &words.arguments());
-            let run = Run::new(folder, &guardian, vec![child], Begin::Trigger);
+            let run = Run::new(folder, place, vec![child], Begin::Trigger);
             seen.push(run.act(Start::finish));
         }
         Act::Quiet(args) => {
             let child = child(&copy("test-child.exe")?, CHILD, args);
-            let run = Run::new(folder, &guardian, vec![child], Begin::Start);
+            let run = Run::new(folder, place, vec![child], Begin::Start);
             seen.push(run.act(Start::finish));
         }
         Act::MissingDll => {
             let child = child(&copy("test-missing-dll.exe")?, CHILD, &[]);
-            let run = Run::new(folder, &guardian, vec![child], Begin::Start);
+            let run = Run::new(folder, place, vec![child], Begin::Start);
             seen.push(run.act(Start::finish));
         }
         Act::End(code) => {
             let waits = connected(&copy("test-child.exe")?, CHILD, "--exit-after-ms");
-            let run = Run::new(folder, &guardian, vec![waits], Begin::Asked);
+            let run = Run::new(folder, place, vec![waits], Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.end_children(&[CHILD], *code)?;
@@ -196,7 +200,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             }));
         }
         Act::Product => {
-            let run = Run::new(folder, &guardian, product()?, Begin::Asked);
+            let run = Run::new(folder, place, product()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.captures();
@@ -205,7 +209,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             }));
         }
         Act::AudioEnded => {
-            let run = Run::new(folder, &guardian, comes_back()?, Begin::Asked);
+            let run = Run::new(folder, place, comes_back()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.captures();
@@ -227,7 +231,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         }
         Act::AudioRestarted => {
             let source = folder.media.join("source.wav");
-            let run = Run::new(folder, &guardian, comes_back()?, Begin::Asked);
+            let run = Run::new(folder, place, comes_back()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.captures();
@@ -248,7 +252,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             }));
         }
         Act::CoreEnded => {
-            let run = Run::new(folder, &guardian, product()?, Begin::Asked);
+            let run = Run::new(folder, place, product()?, Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.captures();
@@ -266,7 +270,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             // Each process of it says that its window is there.
             let (mut shell, _) = commanded("ready\n")?;
             shell.role = "shell".into();
-            let run = Run::new(folder, &guardian, vec![shell], Begin::Asked);
+            let run = Run::new(folder, place, vec![shell], Begin::Asked);
             seen.push(run.act(|start| {
                 start.ready()?;
                 start.end_children(&[CHILD], Some(END_TASK))?;
@@ -280,7 +284,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         Act::Hang => {
             let (mut silent, commands) = commanded("silent\n")?;
             silent.heartbeat_timeout_ms = Some(HEARTBEAT_LIMIT_MS);
-            let run = Run::new(folder, &guardian, vec![silent], Begin::Start);
+            let run = Run::new(folder, place, vec![silent], Begin::Start);
             seen.push(run.act(|start| {
                 start.follow_instance(CHILD, HANG_GIVE_UP)?;
                 // The next process ends in order: it finds the end after the silence.
@@ -292,7 +296,6 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
         }
         Act::Inject(_) | Act::EndGuardian => {
             let program = copy("test-child.exe")?;
-            let waits = WAITS.as_millis().to_string();
             let mut asks = vec!["requestDump", "--trigger", "crashHandler"];
             let fault = match &cell.act {
                 // One dump, which is finished before the crash: while Windows writes a dump, it takes the error mode away
@@ -311,7 +314,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
                 child(&program, LEFT, &asks),
                 child(&program, DEAF, &["idle", "--exit-after-ms", &waits]),
             ];
-            let run = Run::new(folder, &guardian, children, Begin::Asked);
+            let run = Run::new(folder, place, children, Begin::Asked);
             let first = run.act(|start| start.interrupt(fault));
             let left = match &first {
                 Ok(evidence) => evidence.children[0].pid,
@@ -324,7 +327,7 @@ fn starts(place: &Place, cell: &Cell, round: u32, root: &Path, seen: &mut Vec<Se
             let before = files(&root.join("logs").join("crash"), &wait)?;
             let folder = RunFolder::assembled(&root, &wait)?;
             let crashes = child(&program, CHILD, &CRASHES.arguments());
-            let mut run = Run::new(folder, &guardian, vec![crashes], Begin::Trigger);
+            let mut run = Run::new(folder, place, vec![crashes], Begin::Trigger);
             run.earlier = Some((LEFT, left));
             let mut second = run.act(Start::finish);
             if let Ok(Evidence {
@@ -353,17 +356,17 @@ enum Begin {
 /// A start that is about to be made.
 struct Run<'a> {
     folder: RunFolder,
-    guardian: &'a Path,
+    place: &'a Place<'a>,
     programs: Vec<Program>,
     begin: Begin,
     /// The child of an earlier start in the same root whose dumps this start finds.
     earlier: Option<(&'static str, u32)>,
 }
 impl<'a> Run<'a> {
-    fn new(folder: RunFolder, guardian: &'a Path, programs: Vec<Program>, begin: Begin) -> Self {
+    fn new(folder: RunFolder, place: &'a Place, programs: Vec<Program>, begin: Begin) -> Self {
         Self {
             folder,
-            guardian,
+            place,
             programs,
             begin,
             earlier: None,
@@ -382,6 +385,7 @@ impl<'a> Run<'a> {
 struct Start {
     app: App,
     wait: Deadline,
+    slower: u32,
     windows: Option<WindowWatch>,
     begin: Begin,
     earlier: Option<(&'static str, u32)>,
@@ -396,19 +400,22 @@ struct Start {
 
 impl Start {
     fn launch(run: Run) -> Result<Self> {
-        let wait = Deadline::after("run cell", "end of the guardian", START_LIMIT);
+        let slower = run.place.slower;
+        let wait = Deadline::after("run cell", "end of the guardian", START_LIMIT * slower);
         let windows = WindowWatch::start().map_err(|error| wait.fail(error.to_string()))?;
-        let app = PreparedRun::new(run.folder, run.guardian, run.programs, true, wait.clone())?
+        let program = run.place.programs.join("UtaiEditor.exe");
+        let app = PreparedRun::new(run.folder, &program, run.programs, true, wait.clone())?
             .launch_with(|start| start.spawn(&wait))?;
         let guardian = Process {
             instance: GUARDIAN.into(),
-            program: file_name(run.guardian),
+            program: file_name(&program),
             pid: app.guardian.process().pid,
             ..Process::default()
         };
         Ok(Self {
             app,
             wait,
+            slower,
             windows: Some(windows),
             begin: run.begin,
             earlier: run.earlier,
@@ -418,6 +425,11 @@ impl Start {
             revision: None,
             notes: Vec::new(),
         })
+    }
+
+    /// The end of one wait of the start.
+    fn capped(&self, what: &str, limit: Duration) -> Deadline {
+        self.wait.capped("run cell", what, limit * self.slower)
     }
 
     /// Waits until the guardian has started every child.
@@ -460,9 +472,7 @@ impl Start {
 
     /// The fields of the `crash.capture` in a log. If it does not come soon, it is for the judge to miss it.
     fn capture(&self, log: &str) -> Option<Value> {
-        let wait = self
-            .wait
-            .capped("run cell", "crash.capture", CAPTURE_WITHIN);
+        let wait = self.capped("crash.capture", CAPTURE_WITHIN);
         let line = self.app.wait_event(log, "crash.capture", |_| true, &wait);
         line.ok().map(|mut line| line.value["f"].take())
     }
@@ -482,7 +492,7 @@ impl Start {
 
     /// Waits until the lines of a log are as `done` wants them, or gives up. A process of the log may have ended before.
     fn until(&self, log: &str, what: &str, done: impl Fn(&[Line]) -> bool) -> Result<()> {
-        let wait = self.wait.capped("run cell", what, GIVE_UP);
+        let wait = self.capped(what, GIVE_UP);
         loop {
             if done(&self.app.logs(log, &wait)?) {
                 return Ok(());
@@ -496,7 +506,7 @@ impl Start {
         let mut client = Client::connect(&self.app.folder.run, PipeSuffix::Core, CORE, &self.wait)?;
         wav::fixture(source, FRAMES as usize, &self.wait)?;
         let revision = smoke::new_project(&mut client, source, FRAMES, &self.wait)?;
-        let wait = self.wait.capped("run cell", "audio.loaded", GIVE_UP);
+        let wait = self.capped("audio.loaded", GIVE_UP);
         smoke::wait_loaded(&self.app, revision, &wait)?;
         client.close(&self.wait)?;
         self.revision = Some(revision);
@@ -567,7 +577,7 @@ impl Start {
         }
         self.guardian.begun_ms = self.last_child_ended();
         let from = Instant::now();
-        let limit = self.wait.capped("run cell", "end of the guardian", GIVE_UP);
+        let limit = self.capped("end of the guardian", GIVE_UP);
         let ends = self.guardian.begun_ms.is_some();
         while ends && self.app.guardian.process().exit_code(&self.wait)?.is_none() {
             if limit.pause().is_err() {
@@ -637,7 +647,7 @@ impl Start {
                 child.exit = Exit::Ended(fields);
                 return Ok(());
             }
-            if gone || from.elapsed() >= give_up {
+            if gone || from.elapsed() >= give_up * self.slower {
                 return Ok(());
             }
             self.wait.pause()?;
@@ -667,7 +677,7 @@ impl Start {
         }
         // Before the first dump, so that few of them follow if there are more.
         let mut client = self.client()?;
-        let limit = self.wait.capped("run cell", "first dump", GIVE_UP);
+        let limit = self.capped("first dump", GIVE_UP);
         self.app
             .wait_event(GUARDIAN, "crash.dumpWritten", |_| true, &limit)?;
         self.guardian.begun_ms = Some(epoch_ms());
@@ -679,9 +689,7 @@ impl Start {
                 if let Err(error) = answer {
                     self.notes.push(format!("diag.inject: {error}"));
                 }
-                let limit = self
-                    .wait
-                    .capped("run cell", "crash of the guardian", GIVE_UP);
+                let limit = self.capped("crash of the guardian", GIVE_UP);
                 self.app.guardian.process().wait(&limit).ok()
             }
             None => Some(self.app.end(&self.wait)?),
@@ -694,7 +702,7 @@ impl Start {
         let wait = &self.wait;
         let root = &self.app.folder.root;
         let text = root.to_string_lossy();
-        let scan = wait.capped("run cell", "end of the job", GONE_WITHIN);
+        let scan = self.capped("end of the job", GONE_WITHIN);
         let from = Instant::now();
         let survivors = scan_until_empty(&text, &text, &[], &scan)
             .map_err(|error| wait.fail(error.to_string()))?;
@@ -795,7 +803,11 @@ impl Start {
     /// What is known of the processes after a step that failed. It ends those that still run.
     fn failed(&mut self, error: Error) -> NotRun {
         let mut errors = vec![error.to_string()];
-        let wait = Deadline::after("clean up cell", "end of the guardian", CLEAN_UP);
+        let wait = Deadline::after(
+            "clean up cell",
+            "end of the guardian",
+            CLEAN_UP * self.slower,
+        );
         // Later than this it can have been the watchdog that ended the guardian.
         let in_time = self.wait.check().is_ok();
         if let Ok(Some(code)) = self.app.guardian.process().exit_code(&wait)

@@ -2,9 +2,9 @@
 //! What the cases for the whole application take from the plan of the app root, and which processes may start only once.
 #![cfg(windows)]
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf};
 use utai_drill_kit::app_case::{as_planned, started_once};
-use utai_harness::{Deadline, plan::Program};
+use utai_harness::{Deadline, HANG, plan::Program};
 
 #[test]
 fn a_process_that_starts_again_in_a_case_may_start_more_than_once_there() {
@@ -26,7 +26,7 @@ fn a_process_connects_and_starts_again_as_the_plan_of_the_root_says() {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("planned-{}", std::process::id()));
     let folder = root.join("app").join(env!("CARGO_PKG_VERSION"));
     fs::create_dir_all(&folder).unwrap();
-    let wait = Deadline::after("app_case", "the plan", Duration::from_secs(20));
+    let wait = Deadline::after("app_case", "the plan", HANG);
     let said = |program: &Program| -> Value {
         json!([program.connects, program.ready_timeout_ms, program.restart])
     };

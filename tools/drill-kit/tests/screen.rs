@@ -9,14 +9,13 @@ use std::{
     io::{self, Read},
     os::windows::{ffi::OsStringExt, io::AsHandle},
     path::{Path, PathBuf},
-    time::Duration,
 };
 use utai_drill_kit::{
     desktop::Desktop,
     launch::{self, Mode, Spec},
 };
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     end::ManagedProcess,
     process::{command_line, filtered_environment},
 };
@@ -27,7 +26,7 @@ fn no_machine() -> String {
 
 /// The exit code and all that the program writes. A program that does not end by itself is ended, and the test fails.
 fn run(program: &Path, arguments: &[OsString]) -> (u32, String) {
-    let wait = Deadline::after("shell-screen", "its end", Duration::from_secs(60));
+    let wait = Deadline::after("shell-screen", "its end", HANG);
     let id = utai_ipc::RunId::generate().unwrap();
     let mut desktop = Desktop::create(id.as_str()).unwrap();
     let (mut output, end) = io::pipe().unwrap();
@@ -193,7 +192,7 @@ fn script_folder(name: &str, script: &str) -> PathBuf {
     folder
 }
 fn run_script(folder: &Path) -> (u32, String) {
-    let wait = Deadline::after("script", "the folder of Windows", Duration::from_secs(5));
+    let wait = Deadline::after("script", "the folder of Windows", HANG);
     let powershell = utai_drill_kit::driver::powershell(&wait).unwrap();
     let options = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File";
     let mut arguments: Vec<OsString> = options.split(' ').map(OsString::from).collect();

@@ -126,6 +126,7 @@ pub fn run(arguments: &[String]) -> Result<u8, String> {
     let place = Place {
         folder: &folder,
         programs: &programs,
+        slower: 1,
     };
     let from = Instant::now();
     let mut checks = Vec::new();

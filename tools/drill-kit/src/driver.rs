@@ -23,6 +23,8 @@ use utai_harness::{
 };
 use windows_sys::Win32::System::{Pipes::CreatePipe, SystemInformation::GetSystemDirectoryW};
 pub const SCRIPT: &str = include_str!("../driver/page-driver.ps1");
+/// A driver that has not answered so long after the limit of a command is lost.
+pub const ANSWER_MARGIN: Duration = Duration::from_secs(10);
 pub struct Reply {
     pub writing_qpc: i64,
     pub arrival_qpc: i64,
@@ -187,7 +189,7 @@ impl Driver {
             transcript,
             next: 1,
             lost: None,
-            answer_margin: Duration::from_secs(10),
+            answer_margin: ANSWER_MARGIN,
         })
     }
     /// Whether a command went unanswered and the driver was given up.

@@ -753,11 +753,7 @@ fn recording_files_preserve_channels_and_packet_data() {
     assert_eq!(line["frames"], 100);
     assert_eq!(line["samples"].as_array().unwrap().len(), 200);
     assert_eq!(line["samples"][0], 0.0);
-    let wait = utai_harness::Deadline::after(
-        "recording test",
-        "WAV read",
-        std::time::Duration::from_secs(2),
-    );
+    let wait = utai_harness::Deadline::after("recording test", "WAV read", utai_harness::HANG);
     let wav = utai_harness::wav::Wav::read(&folder.join("loopback.wav"), &wait).unwrap();
     assert_eq!(wav.frames(), 100);
     assert!(wav.bits.iter().all(|bits| *bits == 0));

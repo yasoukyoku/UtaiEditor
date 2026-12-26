@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The owners of audio sessions, from made-up lists of sessions and processes.
 #![cfg(windows)]
-use std::{cell::Cell, sync::mpsc, time::Duration};
+use std::{cell::Cell, sync::mpsc};
 use utai_drill_kit::{
     Error,
     processes::{CallError, Identity, Process},
     sessions::{Seen, Session, Watch},
 };
-use utai_harness::Deadline;
+use utai_harness::{Deadline, HANG};
 
 const SHELL: Identity = Identity {
     pid: 10,
@@ -182,7 +182,7 @@ fn a_watch_hears_a_session_that_becomes_active_after_its_first_look() {
     let watch = Watch::with(SHELL, look, || Ok(processes())).unwrap();
     assert!(!watch.heard());
     send.send(vec![session(12, true)]).unwrap();
-    let wait = Deadline::after("watch", "an active session", Duration::from_secs(10));
+    let wait = Deadline::after("watch", "an active session", HANG);
     while !watch.heard() {
         wait.pause().unwrap_or_else(|error| panic!("{error}"));
     }

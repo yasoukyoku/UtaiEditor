@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg(windows)]
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf};
 use utai_drill_kit::{
     Check, Status, app_judge,
     application::ShellDescription,
@@ -11,7 +11,7 @@ use utai_drill_kit::{
     page_links,
     stacked::{self, Answer, Attempt, Reply, WindowResult},
 };
-use utai_harness::logs::Line;
+use utai_harness::{HANG, logs::Line};
 
 const ROOT: &str = r"\\server\share\root";
 const FOLDER: &str = r"\\?\UNC\server\share\root\webview\158\EBWebView\Crashpad\reports";
@@ -447,7 +447,7 @@ fn one_call_reads_all_windows_and_waits_for_a_new_clock_of_the_lost_ones_only() 
     let reads = stacked::read_windows(
         &[("main", "1"), ("w2", "2"), ("w3", "3")],
         &earlier,
-        Duration::from_secs(5),
+        HANG,
         |handle, control| {
             let id = WINDOWS[handle.parse::<usize>().unwrap() - 1];
             if id == "w3" && control == "sync" {

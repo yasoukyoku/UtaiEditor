@@ -248,7 +248,6 @@ fn run_inner(
     shell.connects = false;
     shell.start_event = "shell.policies".into();
     shell.ready_event = Some("core.connected".into());
-    shell.ready_timeout_ms = 45_000;
     let prepared = PreparedRun::new(
         folder,
         &root.join("UtaiEditor.exe"),

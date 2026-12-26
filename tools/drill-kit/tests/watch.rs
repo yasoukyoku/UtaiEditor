@@ -9,6 +9,7 @@ use utai_drill_kit::{
     Status,
     watch::{self, Action, Event, Evidence, Watch},
 };
+use utai_harness::HANG;
 const TASK: &str = "01234567-89ab-cdef-0123-456789abcdef";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn folder() -> PathBuf {
@@ -21,7 +22,7 @@ fn folder() -> PathBuf {
     folder
 }
 fn drain(watch: &mut Watch) {
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + HANG;
     while watch.poll(30).unwrap() {
         assert!(Instant::now() < until, "folder drain deadline");
     }
@@ -265,11 +266,7 @@ fn completed_snapshot_precedes_a_delayed_consumer_and_catches_a_late_rename() {
         types::{Role, TaskUpdated},
     };
     for late in [false, true] {
-        let wait = Deadline::after(
-            "completed snapshot control",
-            "eager folder evidence",
-            Duration::from_secs(5),
-        );
+        let wait = Deadline::after("completed snapshot control", "eager folder evidence", HANG);
         let folder = folder();
         let temporary = watch::temporary_name("out.wav", TASK).unwrap();
         let mut watched = Watch::start(&folder).unwrap();

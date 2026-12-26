@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 use utai_drill_kit::{
     Status,
     page_links::{self, PageExpected},
 };
 use utai_harness::{
-    Deadline,
+    Deadline, HANG,
     finding::Finding,
     logs::Line,
     verdict::{Context, Pair},
 };
 fn wait() -> Deadline {
-    Deadline::after("page links", "pure counts", Duration::from_secs(1))
+    Deadline::after("page links", "pure counts", HANG)
 }
 fn context() -> Context {
     Context {
@@ -570,7 +570,9 @@ fn readiness_allows_the_last_child_its_own_limit_and_reports_first_failure() {
         .into_iter()
         .map(|name| Program::new(format!("{name}.exe"), name, name))
         .collect();
-    programs[2].ready_timeout_ms = 45_000;
+    for (program, limit) in programs.iter_mut().zip([30_000, 30_000, 45_000]) {
+        program.ready_timeout_ms = limit;
+    }
     let make = |number, at, event, instance| Line {
         file: "guardian.jsonl".into(),
         number,

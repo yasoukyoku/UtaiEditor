@@ -444,9 +444,10 @@ fifteen seconds; the guardian alone enforces the limit of each child.
 The first planned ending or timeout after guardian.started identifies failure.
 
 The drill gives a polled page read the start deadline. Its two-second relay
-window limits starting further reads, leaving an active driver's normal
-command limit intact. No successful read means STEP_FAILED with the last
-driver error, rather than a judgement of an invented empty reading.
+window limits starting further reads, except for a last one that begins after
+it, leaving an active driver's normal command limit intact. No successful read
+means STEP_FAILED with the last driver error, rather than a judgement of an
+invented empty reading.
 
 The first-stopped observer reads and parses the whole audio log to freeze
 first-Play stream evidence. This synchronous work delays later notice reads

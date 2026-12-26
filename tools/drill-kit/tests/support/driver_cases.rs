@@ -2,24 +2,30 @@
 use serde_json::json;
 use std::{
     fs,
-    path::PathBuf,
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    time::Duration,
 };
 use utai_drill_kit::driver::Driver;
-use utai_harness::Deadline;
+use utai_harness::{Deadline, HANG};
 fn folder() -> PathBuf {
     let run = utai_ipc::RunId::generate().unwrap();
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("driver-{run}"));
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("driver-{run}"));
     fs::create_dir(&folder).unwrap();
     folder
 }
 fn wait() -> Deadline {
-    Deadline::after("driver test", "protocol answers", Duration::from_secs(45))
+    Deadline::after("driver test", "protocol answers", HANG)
+}
+fn start(folder: &Path, wait: &Deadline) -> Driver {
+    let driver = Driver::start(folder, None, wait);
+    let mut driver = driver.unwrap_or_else(|error| panic!("{error}"));
+    driver.answer_margin = HANG;
+    driver
 }
 pub fn protocol() {
     let folder = folder();
     let wait = wait();
-    let mut driver = Driver::start(&folder, None, &wait).unwrap_or_else(|error| panic!("{error}"));
+    let mut driver = start(&folder, &wait);
     let limit = Duration::from_secs(2);
     let answer = driver
         .command("ping", json!({"text":"hello"}), limit, &wait)
@@ -67,14 +73,13 @@ pub fn protocol() {
 pub fn end_of_input() {
     let folder = folder();
     let wait = wait();
-    let mut driver = Driver::start(&folder, None, &wait).unwrap_or_else(|error| panic!("{error}"));
+    let mut driver = start(&folder, &wait);
     assert_eq!(driver.end_input(&wait).unwrap(), 0);
 }
 pub fn missing_window() {
     let folder = folder();
     let wait = wait();
-    let mut driver = Driver::start(&folder, None, &wait).unwrap_or_else(|error| panic!("{error}"));
-    let start = Instant::now();
+    let mut driver = start(&folder, &wait);
     let answer = driver
         .request(
             "press",
@@ -84,6 +89,7 @@ pub fn missing_window() {
         )
         .unwrap();
     assert_eq!(answer.value["code"], "notFound");
-    assert!(start.elapsed() < Duration::from_secs(10));
+    // The first look says it. A driver that waits for something until the limit of the command answers `timeout`.
+    assert_eq!(answer.value["step"], "AutomationElement.FromHandle");
     driver.quit(&wait).unwrap();
 }

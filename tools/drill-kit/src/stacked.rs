@@ -295,9 +295,19 @@ pub fn read_windows(
     windows: &[(&str, &str)],
     before: &[WindowResult],
     limit: Duration,
-    mut read: impl FnMut(&str, &str) -> Reply,
+    read: impl FnMut(&str, &str) -> Reply,
 ) -> Reads {
     let from = Instant::now();
+    read_windows_by(|| from.elapsed(), windows, before, limit, read)
+}
+/// The same with the clock of the caller, which gives the time since the start of the reads.
+pub fn read_windows_by(
+    elapsed: impl Fn() -> Duration,
+    windows: &[(&str, &str)],
+    before: &[WindowResult],
+    limit: Duration,
+    mut read: impl FnMut(&str, &str) -> Reply,
+) -> Reads {
     // Each window with its handle and the clock that it showed before the ends.
     let targets: Vec<(&str, &str, Option<&str>)> = windows
         .iter()
@@ -314,9 +324,7 @@ pub fn read_windows(
     let mut error = None;
     'passes: loop {
         for (&(id, handle, earlier), tried) in targets.iter().zip(&mut attempts) {
-            if lost
-                || from.elapsed() >= limit
-                || tried.iter().any(|attempt| attempt.reads(id, earlier))
+            if lost || elapsed() >= limit || tried.iter().any(|attempt| attempt.reads(id, earlier))
             {
                 continue;
             }
@@ -337,7 +345,7 @@ pub fn read_windows(
             .all(|(&(id, _, earlier), tried)| {
                 tried.iter().any(|attempt| attempt.reads(id, earlier))
             });
-        let spent = from.elapsed();
+        let spent = elapsed();
         if lost || all_read || spent >= limit {
             break;
         }
@@ -1012,7 +1020,6 @@ fn round_inner(
     shell.connects = false;
     shell.start_event = "shell.policies".into();
     shell.ready_event = Some("window.opened".into());
-    shell.ready_timeout_ms = 45_000;
     let prepared = PreparedRun::new(
         folder,
         &root.join("UtaiEditor.exe"),

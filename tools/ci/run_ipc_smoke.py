@@ -16,7 +16,7 @@ MARKER_TEXT = 'Work folder of tools/ci/run_ipc_smoke.py.\n'
 RUN_MARKER = 'smoke-run.marker'
 EXPECTED_CONTROL = [('audio<->core', 'transport.stateChanged'), ('core<->test', 'transport.stateChanged')]
 BUILD_LIMIT = 900
-TEST_LIMIT = 180
+TEST_LIMIT = 600  # The programs of the drill kit need four minutes with one test thread.
 SMOKE_LIMIT = 150  # Longer than the program's own 120-second watchdog.
 # As in crates/utai-harness/src/run.rs, which refuses a longer parent itself.
 RUNS_VARIABLE = 'UTAI_HARNESS_RUNS'

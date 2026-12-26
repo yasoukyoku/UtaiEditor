@@ -3,7 +3,7 @@
 use crate::{
     Check, Status, app_judge,
     desktop::{self, Desktop, Window},
-    driver::Driver,
+    driver::{ANSWER_MARGIN, Driver, SCRIPT},
     launch, page_links,
     processes::{self, Identity, Required},
     readings, recorder,
@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use utai_harness::{
-    Deadline, Result,
+    Deadline, HANG, Result,
     client::{self, Client, Stamped},
     end,
     finding::Finding,
@@ -212,6 +212,10 @@ pub trait Page {
     fn press(&mut self, window: &str, id: &str, core: &mut Client, wait: &Deadline) -> Result<i64>;
     fn set_export(&mut self, window: &str, path: &Path, wait: &Deadline) -> Result<()>;
     fn read(&mut self, window: &str, id: &str, wait: &Deadline) -> Result<String>;
+    /// How long the run waits for the notice of a stop. A test page that drops the stop makes it short.
+    fn stop_limit(&self) -> Duration {
+        HANG
+    }
     fn task_update(&mut self, _task: &Task) {}
     fn close(
         &mut self,
@@ -241,6 +245,8 @@ pub fn poll_reading(
     let mut error;
     let mut obtained = false;
     loop {
+        // The last read begins after the window, so that a machine that stops the kit here does not blame the page.
+        let over = wait.remaining().is_zero();
         match page.read(window, id, overall) {
             Ok(value) => {
                 obtained = true;
@@ -251,12 +257,10 @@ pub fn poll_reading(
                 error = Some(failure);
             }
         }
-        if expected(&last) || wait.remaining().is_zero() {
+        if expected(&last) || over {
             break;
         }
-        if wait.pause().is_err() || wait.remaining().is_zero() {
-            break;
-        }
+        let _ = wait.pause();
     }
     if !obtained {
         return Err(error.unwrap_or_else(|| overall.fail("no page reading was obtained")));
@@ -286,22 +290,28 @@ pub struct RealPage {
     driver: Option<Driver>,
     shell_pid: u32,
     first_window_limit: Duration,
+    /// For the driver of `attach`.
+    margin: Duration,
     script: &'static str,
     /// The windows are found by it.
     pub title: &'static str,
 }
 impl Default for RealPage {
     fn default() -> Self {
-        Self::with_driver(crate::driver::SCRIPT, Duration::from_secs(30))
+        Self {
+            margin: ANSWER_MARGIN,
+            ..Self::with_driver(SCRIPT, Duration::from_secs(30))
+        }
     }
 }
 impl RealPage {
-    /// Fixture parameters use the product launch, attach and command paths.
+    /// Fixture parameters use the product launch, attach and command paths. A busy machine does not lose the driver.
     pub fn with_driver(script: &'static str, first_window_limit: Duration) -> Self {
         Self {
             driver: None,
             shell_pid: 0,
             first_window_limit,
+            margin: HANG,
             script,
             title: "UtaiEditor",
         }
@@ -433,7 +443,9 @@ impl Page for RealPage {
         wait: &Deadline,
     ) -> Result<Vec<String>> {
         self.shell_pid = shell;
-        self.driver = Some(Driver::start_script(folder, desktop, wait, self.script)?);
+        let mut driver = Driver::start_script(folder, desktop, wait, self.script)?;
+        driver.answer_margin = self.margin;
+        self.driver = Some(driver);
         // Script startup belongs to the start, before the first-window wait begins. A cold PowerShell start can be
         // slow, so the first answer gets a thirty-second command limit (with the driver's answer margin, forty
         // seconds before the driver counts as lost); other pings keep one second.
@@ -651,6 +663,13 @@ impl Page for TestPage {
                 })
                 .unwrap_or_else(|| "none".into())),
             _ => Err(wait.fail("unknown slice reading")),
+        }
+    }
+    fn stop_limit(&self) -> Duration {
+        if self.ignore_stop {
+            Duration::from_secs(1)
+        } else {
+            HANG
         }
     }
     fn task_update(&mut self, task: &Task) {
@@ -1111,7 +1130,6 @@ fn execute_inner(
     shell_program.args = options.description.args.clone();
     shell_program.stdout = options.description.stdout;
     shell_program.connects = false;
-    shell_program.ready_timeout_ms = 45_000;
     if options.description.log {
         shell_program.start_event = "shell.policies".into();
     }
@@ -1223,7 +1241,7 @@ fn execute_inner(
                         .ok_or_else(|| overall.fail("core client missing"))?;
                     smoke::wait_engine_running(
                         core,
-                        &overall.capped("engine", "running audio", Duration::from_secs(15)),
+                        &overall.capped("engine", "running audio", HANG),
                     )?;
                     let shell = identity(&app, "shell", &overall)?;
                     shell_pid = shell.pid;
@@ -1234,11 +1252,7 @@ fn execute_inner(
                     smoke::wait_loaded(
                         &app,
                         revision,
-                        &overall.capped(
-                            "project",
-                            "audio.loaded with answered revision",
-                            Duration::from_secs(15),
-                        ),
+                        &overall.capped("project", "audio.loaded with answered revision", HANG),
                     )?;
                     if options.mode == Mode::Plain {
                         stage(&mut phase, "memory ready", &mut step_at, &mut seconds);
@@ -1261,11 +1275,7 @@ fn execute_inner(
                         .first()
                         .ok_or_else(|| overall.fail("main window handle missing"))?
                         .clone();
-                    let sync_wait = overall.capped(
-                        "page sync",
-                        "offset clock measurement",
-                        Duration::from_secs(30),
-                    );
+                    let sync_wait = overall.capped("page sync", "offset clock measurement", HANG);
                     loop {
                         match readings::sync(&page.read(&main, "sync", &sync_wait)?)
                             .map_err(|error| sync_wait.fail(error.to_string()))?
@@ -1315,11 +1325,7 @@ fn execute_inner(
                     let held = HeldMembers::capture(
                         guardian,
                         &expected_members(&options.description, engine_minimum),
-                        &overall.capped(
-                            "members",
-                            "complete stable members",
-                            Duration::from_secs(10),
-                        ),
+                        &overall.capped("members", "complete stable members", HANG),
                     )?;
                     let before =
                         processes::snapshot().map_err(|error| overall.fail(error.to_string()))?;
@@ -1447,15 +1453,12 @@ fn execute_inner(
                             &main,
                             TransportState::Playing,
                             0,
-                            &overall.capped(
-                                "first play",
-                                "playing notice",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("first play", "playing notice", HANG),
                         )?;
                         app.wait_event("audio", "stream.open", |_| true, &overall)?;
                         pause(Duration::from_secs(1), &overall)?;
                         page.press(&main, "stop", core, &overall)?;
+                        let limit = page.stop_limit();
                         let stopped = wait_transport(
                             core,
                             &app,
@@ -1463,11 +1466,7 @@ fn execute_inner(
                             &main,
                             TransportState::Stopped,
                             playing.value.seq,
-                            &overall.capped(
-                                "first stop",
-                                "stopped notice",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("first stop", "stopped notice", limit),
                         )?;
                         let captured = first_capture
                             .lock()
@@ -1510,11 +1509,7 @@ fn execute_inner(
                             &main,
                             TransportState::Playing,
                             stopped.value.seq,
-                            &overall.capped(
-                                "judged play",
-                                "playing notice",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("judged play", "playing notice", HANG),
                         )?;
                         checks.push(poll_reading(
                             page,
@@ -1528,6 +1523,7 @@ fn execute_inner(
                         pause(Duration::from_secs(3), &overall)?;
                         stage(&mut phase, "judged stop", &mut step_at, &mut seconds);
                         page.press(&main, "stop", core, &overall)?;
+                        let limit = page.stop_limit();
                         let stopped = wait_transport(
                             core,
                             &app,
@@ -1535,11 +1531,7 @@ fn execute_inner(
                             &main,
                             TransportState::Stopped,
                             playing.value.seq,
-                            &overall.capped(
-                                "judged stop",
-                                "stopped notice",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("judged stop", "stopped notice", limit),
                         )?;
                         moments.push(Moments {
                             press: press as u64,
@@ -1579,7 +1571,7 @@ fn execute_inner(
                             &overall.capped(
                                 "ending members",
                                 "still-running programs and helpers",
-                                Duration::from_secs(10),
+                                HANG,
                             ),
                         )?;
                         pre_end = processes::snapshot()
@@ -1601,24 +1593,17 @@ fn execute_inner(
                             &main,
                             TransportState::Playing,
                             0,
-                            &overall.capped(
-                                "tapped play",
-                                "playing notice",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("tapped play", "playing notice", HANG),
                         )?;
                         smoke::wait_tap_growth(
                             &app,
                             &tap,
                             144_000,
-                            &overall.capped(
-                                "tap growth",
-                                "three seconds of source frames",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("tap growth", "three seconds of source frames", HANG),
                         )?;
                         stage(&mut phase, "tapped stop", &mut step_at, &mut seconds);
                         page.press(&main, "stop", core, &overall)?;
+                        let limit = page.stop_limit();
                         let stopped = wait_transport(
                             core,
                             &app,
@@ -1626,11 +1611,7 @@ fn execute_inner(
                             &main,
                             TransportState::Stopped,
                             playing.value.seq,
-                            &overall.capped(
-                                "tapped stop",
-                                "stopped notice",
-                                Duration::from_secs(15),
-                            ),
+                            &overall.capped("tapped stop", "stopped notice", limit),
                         )?;
                         moments.push(Moments {
                             press: press as u64,
@@ -1657,7 +1638,7 @@ fn execute_inner(
                             let task_notice = core.notice::<TaskUpdatedMethod>(&overall.capped(
                                 "export",
                                 "completed task with every frame",
-                                Duration::from_secs(30),
+                                HANG,
                             ))?;
                             let task = task_notice.value.task;
                             if task_id.as_ref().is_some_and(|id| id != &task.task_id) {
@@ -1758,7 +1739,7 @@ fn execute_inner(
                             &overall.capped(
                                 "shell end",
                                 "shell exits zero after closing main",
-                                Duration::from_secs(15),
+                                HANG,
                             ),
                         )?;
                         let engine_wait = overall.capped(

@@ -3,22 +3,41 @@ use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     sync::mpsc::RecvTimeoutError,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use utai_drill_kit::{
     Check, Status,
     desktop::{self, Placement, Window},
     stacked::{self, Answer, Attempt, Evidence, ROUNDS, Reading, Reply, Round, WindowResult},
 };
-use utai_harness::logs::Line;
+use utai_harness::{HANG, logs::Line};
 
 const MAIN: &str = "65930";
 const W2: &str = "131468";
 const MEASURED: &str = "offset -1234, round trip 312 us";
 /// The clock of a page loaded after the loss: a new document has a new time origin, so the offset differs.
 const RELOADED: &str = "offset 48210, round trip 298 us";
-/// The reading time of the made-up reads: long enough that every window gets its first read in the first pass.
+/// The reading time of the made-up reads.
 const LIMIT: Duration = Duration::from_millis(500);
+
+/// Reads w2, then main, by a made-up clock on which each reply takes 100 ms. So both get their first read within `LIMIT`,
+/// however busy the machine is.
+fn read_windows(
+    before: &[WindowResult],
+    mut read: impl FnMut(&str, &str) -> Reply,
+) -> stacked::Reads {
+    let now = Cell::new(Duration::ZERO);
+    stacked::read_windows_by(
+        || now.get(),
+        &[("w2", W2), ("main", MAIN)],
+        before,
+        LIMIT,
+        |handle, control| {
+            now.set(now.get() + Duration::from_millis(100));
+            read(handle, control)
+        },
+    )
+}
 
 fn text(id: &str) -> &'static str {
     if id == "main" {
@@ -64,21 +83,16 @@ fn read(
     w2: impl Fn(&str) -> Reply,
 ) -> (Vec<WindowResult>, Vec<(String, String)>) {
     let calls = RefCell::new(Vec::new());
-    let reads = stacked::read_windows(
-        &[("w2", W2), ("main", MAIN)],
-        &[],
-        LIMIT,
-        |handle, control| {
-            calls
-                .borrow_mut()
-                .push((handle.to_string(), control.to_string()));
-            if handle == MAIN {
-                main(control)
-            } else {
-                w2(control)
-            }
-        },
-    );
+    let reads = read_windows(&[], |handle, control| {
+        calls
+            .borrow_mut()
+            .push((handle.to_string(), control.to_string()));
+        if handle == MAIN {
+            main(control)
+        } else {
+            w2(control)
+        }
+    });
     if let Some(error) = reads.error {
         panic!("{error}");
     }
@@ -256,21 +270,16 @@ fn an_error_that_does_not_lose_the_driver_stops_the_reads_and_blames_no_window()
     assert!(matches!(Reply::of(Err(expired()), false), Reply::Failed(_)));
     assert!(matches!(Reply::of(Err(expired()), true), Reply::Lost(_)));
     let calls = RefCell::new(Vec::new());
-    let reads = stacked::read_windows(
-        &[("w2", W2), ("main", MAIN)],
-        &[],
-        LIMIT,
-        |handle, control| {
-            calls
-                .borrow_mut()
-                .push((handle.to_string(), control.to_string()));
-            if handle == W2 {
-                Reply::of(Err(expired()), false)
-            } else {
-                running("main", control)
-            }
-        },
-    );
+    let reads = read_windows(&[], |handle, control| {
+        calls
+            .borrow_mut()
+            .push((handle.to_string(), control.to_string()));
+        if handle == W2 {
+            Reply::of(Err(expired()), false)
+        } else {
+            running("main", control)
+        }
+    });
     let error = reads
         .error
         .expect("an error that did not lose the driver stops the reads");
@@ -278,18 +287,13 @@ fn an_error_that_does_not_lose_the_driver_stops_the_reads_and_blames_no_window()
     assert!(reads.windows.is_empty());
     assert_eq!(calls.into_inner(), [(W2.to_string(), "sync".to_string())]);
     // A window that had already given `read` keeps its result; the window whose read failed is not judged.
-    let reads = stacked::read_windows(
-        &[("w2", W2), ("main", MAIN)],
-        &[],
-        LIMIT,
-        |handle, control| {
-            if handle == W2 {
-                running("w2", control)
-            } else {
-                Reply::of(Err(expired()), false)
-            }
-        },
-    );
+    let reads = read_windows(&[], |handle, control| {
+        if handle == W2 {
+            running("w2", control)
+        } else {
+            Reply::of(Err(expired()), false)
+        }
+    });
     assert!(reads.error.is_some());
     assert_eq!(readings(&reads.windows), [("w2", Reading::Read, 1)]);
 }
@@ -322,11 +326,7 @@ fn a_read_that_the_round_deadline_could_cut_short_is_not_begun() {
     };
     assert!(error.to_string().contains("no read begun"));
     // Enough time left: the read is begun.
-    let long = stacked::read_in_time(
-        &round(stacked::READ_LIMIT + margin + Duration::from_secs(5)),
-        margin,
-        read,
-    );
+    let long = stacked::read_in_time(&round(stacked::READ_LIMIT + margin + HANG), margin, read);
     assert_eq!(begun.get(), 1);
     assert!(matches!(long, Reply::Answered(_)));
 }
@@ -334,16 +334,17 @@ fn a_read_that_the_round_deadline_could_cut_short_is_not_begun() {
 #[test]
 fn a_window_whose_turn_comes_after_the_reading_time_is_not_read() {
     // w2's read answers only after the reading time; main, which would give `read` at once, is not read any more.
-    let limit = Duration::from_millis(100);
+    let now = Cell::new(Duration::ZERO);
     let calls = RefCell::new(Vec::new());
-    let reads = stacked::read_windows(
+    let reads = stacked::read_windows_by(
+        || now.get(),
         &[("w2", W2), ("main", MAIN)],
         &[],
-        limit,
+        LIMIT,
         |handle, control| {
             calls.borrow_mut().push(handle.to_string());
             if handle == W2 {
-                std::thread::sleep(limit + Duration::from_millis(50));
+                now.set(LIMIT);
                 timeout()
             } else {
                 running("main", control)
@@ -361,6 +362,18 @@ fn a_window_whose_turn_comes_after_the_reading_time_is_not_read() {
         json!({"control":null,"notRead":"the reading time was over before its first read"})
     );
     assert_eq!(calls.into_inner(), [W2.to_string()]);
+}
+
+#[test]
+fn the_reads_of_a_page_that_never_shows_its_clock_end_when_their_time_is_over() {
+    let begun = Instant::now();
+    let reads = stacked::read_windows(&[("main", MAIN)], &[], LIMIT, |_, _| {
+        assert!(begun.elapsed() < HANG, "the reads do not end");
+        timeout()
+    });
+    assert!(begun.elapsed() >= LIMIT);
+    assert!(reads.error.is_none());
+    assert_eq!(reads.windows[0].reading, Reading::Empty);
 }
 
 #[test]
@@ -410,25 +423,20 @@ fn a_window_that_shows_the_clock_read_before_the_ends_is_empty() {
     // After the losses w2 has a new document; main still shows exactly the text read before, as the old page's
     // tree would.
     let calls = RefCell::new(Vec::new());
-    let reads = stacked::read_windows(
-        &[("w2", W2), ("main", MAIN)],
-        &before,
-        LIMIT,
-        |handle, control| {
-            calls
-                .borrow_mut()
-                .push((handle.to_string(), control.to_string()));
-            if handle == MAIN {
-                running("main", control)
+    let reads = read_windows(&before, |handle, control| {
+        calls
+            .borrow_mut()
+            .push((handle.to_string(), control.to_string()));
+        if handle == MAIN {
+            running("main", control)
+        } else {
+            found(if control == "sync" {
+                RELOADED
             } else {
-                found(if control == "sync" {
-                    RELOADED
-                } else {
-                    text("w2")
-                })
-            }
-        },
-    );
+                text("w2")
+            })
+        }
+    });
     assert!(reads.error.is_none());
     let reads = reads.windows;
     assert_eq!(
@@ -477,22 +485,17 @@ fn a_window_that_shows_the_clock_read_before_the_ends_is_empty() {
 fn a_window_that_shows_the_clock_read_before_the_ends_without_a_loss_line_cannot_be_judged() {
     // After the ends w2 has a new document, and main still shows exactly the clock read before.
     let before = both_read();
-    let reads = stacked::read_windows(
-        &[("w2", W2), ("main", MAIN)],
-        &before,
-        LIMIT,
-        |handle, control| {
-            if handle == MAIN {
-                running("main", control)
+    let reads = read_windows(&before, |handle, control| {
+        if handle == MAIN {
+            running("main", control)
+        } else {
+            found(if control == "sync" {
+                RELOADED
             } else {
-                found(if control == "sync" {
-                    RELOADED
-                } else {
-                    text("w2")
-                })
-            }
-        },
-    );
+                text("w2")
+            })
+        }
+    });
     assert!(reads.error.is_none());
     let reads = reads.windows;
     assert_eq!(
@@ -551,7 +554,7 @@ fn a_window_that_reloads_is_read_again_until_it_gives_read() {
     let reads = stacked::read_windows(
         &[("w2", W2), ("main", MAIN)],
         &[],
-        Duration::from_secs(5),
+        HANG,
         |handle, control| {
             calls
                 .borrow_mut()

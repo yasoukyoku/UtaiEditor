@@ -406,6 +406,5 @@ fn programs(root: &Path, layout: &Layout, audio_arguments: Vec<String>) -> Vec<P
     shell.connects = false;
     shell.start_event = "shell.policies".into();
     shell.ready_event = Some("core.connected".into());
-    shell.ready_timeout_ms = 45_000;
     vec![core, audio, shell]
 }

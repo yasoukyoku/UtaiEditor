@@ -440,8 +440,8 @@ that the start before it left is removed, unless no test made it or a core still
 it; then the kit stops with a message ([harness.md](harness.md), "Library and
 ownership"). The root must have no live process either. The harness starts core, audio
 and shell in order. Shell uses `shell.policies` as its first log event and
-`core.connected` as readiness, with 45 seconds to outlast its own engine
-check. The test client creates the default noise project and receives notices;
+`core.connected` as readiness. Each program has 90 seconds until it is ready, which
+is longer than the shell's own engine check. The test client creates the default noise project and receives notices;
 all Play, Stop and export requests go through page controls. The page's clock
 must be measured before commands. Startup order, engine pins, logs, streams,
 unexpected link/page losses and any UI sound event are judged independently.
@@ -1699,12 +1699,13 @@ is COULD_NOT_BEGIN and exit 3, decided before waiting for child readiness;
 cleanup still ends and waits for members and scans ROOT. This build refusal
 is the sole exit-3 case after guardian launch. The outer readiness allowance
 is the sum of all planned readyTimeoutMs values plus fifteen seconds from
-launch, so the guardian can enforce each child's own timeout (shell: 45 s).
+launch, so the guardian can enforce each child's own timeout.
 APP_NOT_READY identifies the first planned proc.ended or proc.readyTimeout
 after guardian.started, rather than the last child ended during cleanup.
 
 Each polled page read uses the whole start deadline and its normal command
-limit. The two-second relay window decides whether to begin another read;
+limit. Reads follow one another for the two seconds of the relay window, and a last one
+begins after it, so that a stop of the kit itself is not taken for a slow page;
 an in-flight read may finish later without losing the driver. A stale value
 is a page finding with the last obtained value and elapsed time. If every
 read fails, the last read error fails the step as STEP_FAILED; an empty
@@ -1716,8 +1717,9 @@ A ping completes script startup before the first-window wait begins. It has
 a thirty-second command limit, so the driver counts as lost when a cold
 PowerShell start takes more than forty seconds; later pings keep one second.
 The first-window wait is capped at thirty seconds. Fixture parameters for
-the script and first-window cap exercise the same attach path with a short
-cap, and a later ping proves that the driver survives it.
+the script and the first-window cap exercise the same attach path with a cap that is
+over at once and a long answer margin, and a later ping proves that the driver
+survives the cap.
 
 Recording length uses the endpoints of all captured packets. The first
 packet starting at or beyond the judged span end closes coverage across
@@ -1761,7 +1763,7 @@ GUARDIAN_LEFT_ALIVE simply because cleanup still has to end its guardian.
 The CI runner builds the plain tests and the diag-programs programs target
 separately with --no-run before their test steps, using exactly each step's
 features and target selection. Each build gets 900 seconds; each test step
-gets 180 seconds and reuses its compiled kit. A separate machine-build
+gets 600 seconds and reuses its compiled kit. A separate machine-build
 compile-checks the machine target without running it. The first and last
 acceptance step logs are retained to verify no kit compilation occurs in
 either test step. A cold hosted CI trial is still required before adoption.
