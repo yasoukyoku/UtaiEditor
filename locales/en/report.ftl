@@ -40,6 +40,7 @@ report-ending = UtaiEditor is closing
 report-goes-on = Playback and exports that are running go on.
     .exports = Exports that are running go on.
 report-exit-note = Exiting also stops playback and cancels exports that are running.
+    .exports = Exiting cancels exports that are running.
 
 report-stop = &Stop playback
 # The message is the text of the button, the detail a line of the window.

@@ -40,6 +40,7 @@ report-ending = UtaiEditor を終了しています
 report-goes-on = 再生中の音と実行中の書き出しは、そのまま続きます。
     .exports = 実行中の書き出しは、そのまま続きます。
 report-exit-note = 終了すると、再生中の音は止まり、実行中の書き出しは取り消されます。
+    .exports = 終了すると、実行中の書き出しは取り消されます。
 
 report-stop = 再生を停止(&S)
 # The message is the text of the button, the detail a line of the window.

@@ -16,7 +16,7 @@ report-closed = UtaiEditor 的窗口意外关闭了
     .detail = 选择“再试一次”可重新打开窗口。
 
 report-keeps-closing = UtaiEditor 的窗口反复意外关闭
-    .detail = { $minutes } 分钟内重新打开了 { $restarts } 次，但每次都再次关闭。UtaiEditor 不再自动打开窗口。
+    .detail = { $minutes } 分钟内重新打开了 { $restarts } 次，每次都又关闭了，因此不再自动打开。
 
 # "once" stands in place of the detail if only the last start failed, after others that had opened the window.
 report-off = UtaiEditor 无法打开窗口
@@ -40,6 +40,7 @@ report-ending = UtaiEditor 正在退出
 report-goes-on = 正在播放的声音和正在进行的导出会继续。
     .exports = 正在进行的导出会继续。
 report-exit-note = 退出后，播放会停止，正在进行的导出会取消。
+    .exports = 退出后，正在进行的导出会取消。
 
 report-stop = 停止播放(&S)
 # The message is the text of the button, the detail a line of the window.

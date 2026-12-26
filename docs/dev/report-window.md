@@ -115,7 +115,8 @@ that it can be read.
 
 If a window was open before, the text says what goes on: playback and exports while core and audio both run (`goesOn`),
 and only exports while audio runs without core, because audio then holds the playback after 5 s and works on at its
-exports ([audio.md](audio.md#sessions-and-shutdown)). While audio runs (`audioRuns`), a note says that an exit ends both.
+exports ([audio.md](audio.md#sessions-and-shutdown)). While audio runs (`audioRuns`), a note says that an exit ends both,
+or only the exports once *Stop playback* has worked.
 
 Off says how many starts in a row showed no window, if more than one did. If only the last one did, its windows had
 opened before, and the text has no number.

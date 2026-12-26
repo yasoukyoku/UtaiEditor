@@ -206,10 +206,14 @@ pub fn words(view: &View, language: Language) -> Words {
         _ => &["report-goes-on.exports"],
     };
     lines.extend(sound.iter().map(|id| language.text(id).to_owned()));
+    let note = match view.stop {
+        Stop::Stopped => "report-exit-note.exports",
+        _ => "report-exit-note",
+    };
     Words {
         head: language.text(&id),
         body: lines.join("\n"),
-        note: (view.audio_runs).then(|| language.text("report-exit-note")),
+        note: (view.audio_runs).then(|| language.text(note)),
     }
 }
 
@@ -316,6 +320,28 @@ pub mod tests {
         let [message, action] = Language::English.message(&denied).unwrap();
         assert!(message.starts_with(r"UtaiEditor cannot write {x}\logs (system error 5)."));
         assert!(action.starts_with("Check that the folder exists"));
+    }
+
+    #[test]
+    fn the_note_about_the_exit_names_playback_until_it_has_stopped() {
+        for (stop, note) in [
+            (
+                Stop::Offered,
+                "Exiting also stops playback and cancels exports that are running.",
+            ),
+            (
+                Stop::Failed,
+                "Exiting also stops playback and cancels exports that are running.",
+            ),
+            (Stop::Stopped, "Exiting cancels exports that are running."),
+        ] {
+            let facts = Facts {
+                stop,
+                ..fullest()[0].clone()
+            };
+            let words = words(&state(&facts).unwrap(), Language::English);
+            assert_eq!(words.note, Some(note));
+        }
     }
 
     #[test]
