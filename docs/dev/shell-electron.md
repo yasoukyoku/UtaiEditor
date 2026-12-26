@@ -269,6 +269,10 @@ The section of the same name in `docs/dev/shell.md` holds, with these difference
 - Electron makes a window at once, so only the load of a page has a limit. A window can be closed while another one opens.
 - The engine calls an empty answer with an HTTP status a loaded page, so the shell reads the status of each load. The
   `error` of `page.notLoaded` is that status, or the name and the number of the network error.
+- A load that is broken off is no failure, because another one follows it. Electron reports it as a failed one, with the
+  code -3 and mostly without a name, so the shell looks at the code. It happens when a page stops its load and loads
+  itself again, and when a window loses its renderer while its page is on its way: the shell then loads the page again,
+  but the first load may go on in a new renderer until the second one breaks it off.
 - A preload that throws is no page either. In the main window it ends the shell with `1`; another window is lost at once,
   because the next load would meet the same script.
 - The browser process is the shell itself. When it ends, the guardian starts the shell again.
@@ -378,10 +382,10 @@ python tools/dev/electron_windows.py --electron ZIP --package PACKAGE --build BU
   showing a dialog, and `run_shell_electron.py` runs it.
 - `tools/dev/electron_windows.py` opens windows on a desktop of its own that is never shown, with pages of its own and
   `stand-in-core` as core (`--programs`), and reads in the log what the shell does: the first lines, the accessibility
-  features at the start and at the main window's close, the pages' guards, the network, sound, lost renderers, a lost
-  GPU process and the name of its service, two windows sharing core, a page that sends without a pause, the priority of
-  a page that is not shown yet, a second shell, a logoff, faults (one of them in the link's own code, after which the
-  windows stay), ends during a load (see "The files of a page") and the sandbox.
+  features at the start and at the main window's close, the pages' guards, a load that is broken off, the network,
+  sound, lost renderers, a lost GPU process and the name of its service, two windows sharing core, a page that sends
+  without a pause, the priority of a page that is not shown yet, a second shell, a logoff, faults (one of them in the
+  link's own code, after which the windows stay), ends during a load (see "The files of a page") and the sandbox.
 
 `tools/dev/electron_unmuted.py`, with the options of `electron_checks.py`, starts nothing. It assembles into NEW/electron
 the shell whose windows are not muted, which one control of the drill kit needs (see "Without the mute" in

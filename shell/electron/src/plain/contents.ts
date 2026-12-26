@@ -9,6 +9,8 @@ import type { EventName } from "./log.ts";
 
 const CHANNEL: Channel = "utai";
 const CLOCK_CHANNEL: ClockChannel = "utai-clock";
+/** The network error of a load that was broken off. */
+const ERR_ABORTED = -3;
 
 type Log = (event: EventName, fields: object) => void;
 
@@ -63,8 +65,9 @@ export function setUpContents(contents: Contents, address: string, page: Loads, 
     if (isMissing) page.notLoaded(`HTTP status ${status}`);
   });
   contents.on("did-fail-load", (_event, code, name, _url, isMainFrame) => {
-    // A page that loads itself again breaks off the load before, which is no failure.
-    if (isMainFrame && name !== "ERR_ABORTED") page.notLoaded(`${name} (${code})`);
+    // A page that loads itself again breaks off the load before, which is no failure. Electron gives most of these loads
+    // without a name, so the code tells them.
+    if (isMainFrame && code !== ERR_ABORTED) page.notLoaded(`${name} (${code})`);
   });
   contents.on("did-finish-load", () => {
     if (isMissing) return;

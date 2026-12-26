@@ -462,6 +462,19 @@ class WindowChecks(Checks):
                       and run.wait('window.navigationBlocked', url='about:blank')
                       and run.wait('page.replaced', reason='navigation'))
 
+    def broken_off(self):
+        """Electron calls a load that was broken off a failed one, with the code -3 and mostly without a name. The shell
+        must not take it for one, also when it is the first load of the main window."""
+        page = """if (!sessionStorage.getItem("been")) {
+  sessionStorage.setItem("been", "1");
+  stop();
+  location.reload();
+} else say("again");
+"""
+        with Run(self, self.shell, page) as run:
+            self.case('a page that breaks off its first load and loads itself again gets its window', run,
+                      run.saw('again') and run.shown())
+
     def network(self):
         """No connection and no datagram, whoever the page names. The second assembly has none of our settings."""
         page = """(async () => {
@@ -907,9 +920,9 @@ void (async () => {
 
 def run_parts(args):
     checks = WindowChecks(args)
-    parts = [checks.pages, checks.guards, checks.blank, checks.network, checks.sound, checks.lost_processes,
-             checks.windows_and_core, checks.busy_page, checks.hidden_page, checks.second_shell, checks.signed_out,
-             checks.faults, checks.ends_while_loading, checks.sandbox]
+    parts = [checks.pages, checks.guards, checks.blank, checks.broken_off, checks.network, checks.sound,
+             checks.lost_processes, checks.windows_and_core, checks.busy_page, checks.hidden_page, checks.second_shell,
+             checks.signed_out, checks.faults, checks.ends_while_loading, checks.sandbox]
     for part in parts:
         if args.only is None or part.__name__ in args.only.split(','):
             part()

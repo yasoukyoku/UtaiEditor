@@ -90,8 +90,8 @@ test("a window is shown when its page has loaded for the first time, and one tha
     emit("did-navigate", {}, ADDRESS, 404);
     emit("did-finish-load");
     assert.deepEqual(heard.splice(0), ["ERR_UNEXPECTED (-9)", "HTTP status 404"]);
-    // Neither is the fault of the page.
-    emit("did-fail-load", {}, -3, "ERR_ABORTED", ADDRESS, true);
+    // Neither is the fault of the page. Electron gives a load that was broken off without the name of its error.
+    emit("did-fail-load", {}, -3, "", ADDRESS, true);
     emit("did-fail-load", {}, -2, "ERR_FAILED", "about:blank", false);
     for (let load = 0; load < 2; load++) {
       emit("did-navigate", {}, ADDRESS, load === 0 ? 200 : -1);
