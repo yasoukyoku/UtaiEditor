@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import sys
 import subprocess
-import tempfile
 import unittest
+
+from support import CheckTest
 
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools/ci'))
@@ -14,7 +15,7 @@ sys.path.insert(0,str(ROOT/'protocol/generated/python'))
 import gen_protocol as gen
 from utai_protocol import clock, runtime
 
-class ProtocolTests(unittest.TestCase):
+class ProtocolTests(CheckTest):
     @classmethod
     def setUpClass(cls): cls.schema=gen.load(ROOT/'protocol/schema/protocol.json')
     def test_source_controls(self):
@@ -84,8 +85,7 @@ class ProtocolTests(unittest.TestCase):
     def test_drift_control_and_determinism(self):
         output=gen.generate(self.schema,ROOT)
         self.assertEqual(output,gen.generate(self.schema,ROOT))
-        # Keep scratch evidence; this suite never deletes its temporary trees.
-        scratch=Path(tempfile.mkdtemp(prefix='protocol-drift-'))
+        scratch=self.scratch()
         for p,data in output.items():
             path=scratch/p;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
         schema=copy.deepcopy(self.schema)

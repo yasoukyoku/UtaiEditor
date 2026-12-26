@@ -4,7 +4,6 @@ import json
 import re
 import shutil
 import sys
-import time
 
 from support import CheckTest, FIXTURES, ROOT
 
@@ -233,16 +232,18 @@ class UiWorkFolderTests(CheckTest):
 
     def test_a_step_that_hangs_is_ended_with_its_processes(self):
         import run_ui
-        # The child holds the output pipe open, as a hanging test file does, so ending only the parent would wait on.
-        child = 'import time; time.sleep(60)'
+        started, over = (self.scratch() / name for name in ('started', 'over'))
+        # The child holds the output pipe open, as a hanging test file does, so the step would wait until it is over if
+        # only the parent were ended.
+        child = (f'import pathlib, time; pathlib.Path({str(started)!r}).touch(); time.sleep(60); '
+                 f'pathlib.Path({str(over)!r}).touch()')
         parent = f'import subprocess, sys; print("started", flush=True); subprocess.run([sys.executable, "-c", {child!r}])'
-        start = time.monotonic()
-        with contextlib.redirect_stdout(io.StringIO()) as shown:
-            status, output = run_ui.step('hanging step', [sys.executable, '-c', parent], ROOT, None, limit=3)
-        self.assertLess(time.monotonic() - start, 30)
+        with contextlib.redirect_stdout(io.StringIO()) as shown, self.popen_until(started):
+            status, output = run_ui.step('hanging step', [sys.executable, '-c', parent], ROOT, None, limit=1)
+        self.assertFalse(over.exists())
         self.assertEqual(status, 1)
         self.assertIn('started', output)
-        self.assertIn('hanging step did not end within 3 s', shown.getvalue())
+        self.assertIn('hanging step did not end within 1 s', shown.getvalue())
 
     def test_a_step_reports_its_status_and_its_output(self):
         import run_ui

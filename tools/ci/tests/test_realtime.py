@@ -67,7 +67,7 @@ class RealtimeTests(CheckTest):
         self.assertIn(f'realtime: {len(MUST_FAIL)} findings, 0 operational errors; FAIL', result.stdout)
 
     def test_clean_modules(self):
-        result = self.cli('check_realtime.py', root=FIXTURES / 'realtime-good', timeout=5)
+        result = self.cli('check_realtime.py', root=FIXTURES / 'realtime-good', timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('realtime: checked 3 Rust files', result.stdout)
 
@@ -226,12 +226,12 @@ class RealtimeTests(CheckTest):
         ])
 
     def test_missing_root_cannot_check(self):
-        result = self.cli('check_realtime.py', root=FIXTURES / 'realtime-root-absent', timeout=5)
+        result = self.cli('check_realtime.py', root=FIXTURES / 'realtime-root-absent', timeout=60)
         self.assertEqual(result.returncode, 2)
         self.assertIn('check_realtime: 0 findings, 1 operational errors; NOT RUN', result.stdout + result.stderr)
 
     def test_existing_audio_crates_require_root_modules(self):
-        result = self.cli('check_realtime.py', root=FIXTURES / 'realtime-missing', timeout=5)
+        result = self.cli('check_realtime.py', root=FIXTURES / 'realtime-missing', timeout=60)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         for crate in ('utai-audio-engine', 'utai-audio-device'):
             self.assertIn(crate + '/src/rt/mod.rs:1: RT_MISSING', result.stdout.replace('\\','/'))

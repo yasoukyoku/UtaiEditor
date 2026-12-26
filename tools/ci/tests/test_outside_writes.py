@@ -2,6 +2,7 @@
 import contextlib
 import ctypes
 import io
+import itertools
 import os
 import re
 import subprocess
@@ -194,7 +195,10 @@ class OutsideWriteTests(CheckTest):
                     held.append(handle)
                     return real(path)
             return real(path)
-        with mock.patch.object(outside.os, 'remove', lambda path: remove(path, 5)):
+        # The tool tries for a second and asks the clock at each try. This clock counts the tries, however long they take.
+        clock = itertools.count(step=0.05)
+        with (mock.patch.object(outside.os, 'remove', lambda path: remove(path, 5)),
+              mock.patch.object(outside.time, 'monotonic', lambda: next(clock))):
             code, found, output = self.tool()
         self.assertEqual((code, found, self.left(), len(held)), (0, {}, before, 5), output)
 
@@ -206,8 +210,9 @@ class OutsideWriteTests(CheckTest):
         self.assertEqual(len(self.left()), len(before) + 3, 'the new file and the two held ones; the key is gone')
 
     def test_a_command_that_failed_or_did_not_end_proves_nothing_but_its_writes_count(self):
-        for act, options, reason in [('failure', (), 'exited 3'), ('too long', ('--limit', '2'), 'did not end within 2 s')]:
-            code, found, output = self.tool('new', act, options=options)
+        for act, options, reason in [('failure', (), 'exited 3'), ('too long', ('--limit', '1'), 'did not end within 1 s')]:
+            with self.popen_until(self.profile / 'new.txt'):
+                code, found, output = self.tool('new', act, options=options)
             self.assertEqual((code, found), (2, {'%USERPROFILE%/new.txt': 'new file'}), output)
             self.assertIn(reason, output)
             (self.profile / 'new.txt').unlink()

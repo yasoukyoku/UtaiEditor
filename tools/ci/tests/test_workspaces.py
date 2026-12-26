@@ -74,14 +74,15 @@ class WorkspaceTests(CheckTest):
         # run_tests resolves --root: a short (8.3) or linked TEMP has another form.
         root=self.clean().resolve()
         write(root,'tools/ci/allow/no-tests.txt','fixture-kit\n')
-        (root/'tools/ci/tests').mkdir(parents=True)
+        write(root,'tools/ci/tests/test_one.py','import unittest\n\nclass One(unittest.TestCase):\n    def test_one(self):\n        pass\n')
         def data(directory):
             name='fixture-root' if directory==root else 'fixture-kit'
             return {'workspace_members':[name],'packages':[{'id':name,'name':name,'targets':[{'name':name}]}]}
         log='Running unittests src/lib.rs (target/fixture_root-abcd.exe)\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n'
-        with mock.patch.object(sys,'argv',['run_tests.py','--root',str(root)]), mock.patch.object(run_tests,'metadata',side_effect=data), mock.patch.object(run_tests.subprocess,'run',return_value=subprocess.CompletedProcess([],0,log)), mock.patch('unittest.defaultTestLoader.discover',return_value=__import__('unittest').TestSuite([__import__('unittest').FunctionTestCase(lambda:None)])), contextlib.redirect_stdout(io.StringIO()) as output:
+        with mock.patch.object(sys,'argv',['run_tests.py','--root',str(root)]), mock.patch.object(run_tests,'metadata',side_effect=data), mock.patch.object(run_tests.subprocess,'run',return_value=subprocess.CompletedProcess([],0,log)), contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(run_tests.main(),0)
         self.assertNotIn('TEST_ALLOW_STALE',output.getvalue())
+        self.assertIn('Python: 1 tests',output.getvalue())
 
     def clean(self):
         return tree(self.scratch())

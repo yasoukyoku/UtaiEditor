@@ -56,7 +56,7 @@ are rejected in a checkout; an ignored local editor folder is not a tracked leak
 | `gen_report_texts.py --check` | The checked-in texts of the launcher's report window equal its catalogue, `report.ftl`, and the messages of `errors.ftl` that it can show (`REPORT_TEXTS_STALE`); each of them exists in all three languages (`REPORT_TEXT_MISSING`) and is one line of text with plain variables, without a selector or another expression (`REPORT_TEXT_FORM`) | ADR-0013 item 14a; ADR-0016 item 15 |
 | `check_realtime.py` | List-based tripwire for listed logs, panics, locks, allocation and I/O in audio `src/rt/`; rejects renamed/glob imports (after any attribute), extern crates, owning/locking aliases, path/include escapes (also through `cfg_attr`) and workspace paths that do not enter `rt` directly below a crate root (self/super resolved per file) except per-crate plain data; lexes literals, precise captures and qualified calls; requires engine/device root modules when their crates exist and fails if no real-time file exists | ADR-0008 item 7 |
 | `check_process_end.py` | The code that drives real processes from outside (the folders and files in its `SCOPE`) ends a process only through a handle it holds: calls that end one stand only in the files of `allow/process-end.txt`, ways that name a process by number or name and job handles stand nowhere, comments included, and `OpenProcess` gets its rights by name at the call, none of which can end a process. Two files are exceptions. The one of `allow/process-job.txt` may create a job for a process that it starts, so that this process ends with it; opening or ending a job and putting a running process into one are findings there too. The other is the one file of `allow/process-crash.txt`, which crashes a process from outside: only there may a call start a thread in another process (`CreateRemoteThread`, `CreateRemoteThreadEx`, `NtCreateThreadEx`, `ZwCreateThreadEx`, `RtlCreateUserThread`) and may `OpenProcess` also ask for `PROCESS_CREATE_THREAD`, `PROCESS_VM_OPERATION` and `PROCESS_VM_WRITE`. The names of these calls are searched as well as the rights, because a handle with query rights can be enough for them. It reads text, so it does not see a call that is put together at run time | A pid can belong to another program by the time it is used |
-| `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; Python must execute tests successfully | Baseline test requirement |
+| `run_tests.py` | Every workspace package has attributable Rust results; zero executed tests need review; every Python test file has tests, and they pass | Baseline test requirement |
 | `check_reserved_names.py` | Every listed path segment is a portable Windows name | ADR-0014 item 14 |
 | `gen_protocol.py --check` | Protocol source validation, numeric-array and binary-layout audits, English candidate notes, positive controls and generated-output drift | ADR-0003 items 1, 7a, 7b, 10 |
 | `gen_protocol.py --list-candidates` | Print pending protocol choices and the evidence needed to settle them; informational | Protocol contract 0.18 |
@@ -648,7 +648,7 @@ be made, the result is NOT RUN with the reason (exit 2). The disk is detached an
 program instead of building one, for a machine without Rust.
 
 ```sh
-python -I -B -m unittest discover -s tools/ci/tests -v
+python -I -B tools/ci/run_tests.py --python
 cargo build --locked --offline --workspace
 cargo test --locked --offline --workspace
 cargo fmt --all --check
@@ -690,7 +690,8 @@ entry of `no-tests.txt` belongs to the listed workspace containing that package.
 Root testing knows the other workspaces' package names, so a kit exception is
 not stale at the root. The selected workspace judges its zero-test exception;
 the baseline also runs the kit's tests with this option. Unknown names are
-stale. Without the option, root Rust tests and the Python suite run as before.
+stale. `run_tests.py --python` runs only the Python tests, and without an option
+the root's Rust tests and then the Python tests run.
 
 `run_drill_kit.py --work WORK` checks the format of and lints the kit (all targets and both
 test features), always builds diagnostic guardian/core/audio, test-child and
@@ -707,8 +708,28 @@ step is a finding; a deadline is NOT RUN. Machine tests are never run here.
 `run_tests.py` uses Cargo metadata target names to attribute unit and doc-test
 results to packages, including binary targets whose name differs from their
 package. Missing results fail separately from zero results. Ignored and filtered
-tests are not executed tests. Python discovery must execute at least one test.
+tests are not executed tests.
 A test program that fails does not stop the ones after it, so that one run shows every failure.
+
+The Python tests are the files `test_*.py` in `tools/ci/tests`. Each file runs in a process of its own
+(`_test_file.py`), and `TEMP` and `TMP` name a folder of its own there. Programs that its tests started and left behind
+end with that process. Four files run at the same time. They mostly wait for the programs that they start, so this also
+suits a machine with two processors, and all of them together need less than 1 GB of memory. The output of a file is
+shown in one piece, in the order of the names, below a line that starts with `==` and has the file's name, its counts
+and its time. The findings name the file:
+
+- `TEST_PYTHON`: a test failed, or the file cannot be loaded. The reason is in the output of the file.
+- `TEST_PYTHON_CRASH`: the process of the file ended before its tests were over, or with another exit code than 0.
+- `TEST_PYTHON_LIMIT`: the file ran for 600 seconds. It was ended with the programs that it had started.
+- `TEST_PYTHON_ZERO`: the file has no tests, or no file ran a test. Skipped tests are counted, and they did not run.
+
+A file whose process cannot be started, for example because memory is short, is NOT RUN with its name, and the report
+still has the findings of the others.
+
+Because other files run beside it, a test uses no fixed folder, port or name: it takes a folder from `scratch()` of
+`support.py` and a free port from Windows. How fast the machine is may not decide about a test. One that needs a program
+to exceed its limit of time uses `popen_until()`, which lets the limit count from the moment the program is ready. One
+file alone runs with `python -I -B -m unittest discover -s tools/ci/tests -p test_version.py -v`.
 
 The positive controls are checked-in fixture trees under `tests/fixtures/`,
 isolated workspaces with committed offline locks, and temporary external copies
@@ -716,7 +737,8 @@ for controls that modify files. `tests/prepare_fixtures.py --root DIR` can
 regenerate deterministic fixtures and their offline locks intentionally; normal
 test runs do not regenerate tracked inputs. Fixture builds use a `fixtures`
 folder inside `CARGO_TARGET_DIR`, or `target-fixtures` beside the repository when
-it is unset. Temporary trees go in the configured temporary folder and are removed
+it is unset. Temporary trees go in the configured temporary folder, there in `utai-tests-*`
+if `run_tests.py` runs the tests, and are removed
 after each test; set `UTAI_KEEP_TEST_TMP=1` to keep them for inspection. Reserved device-name tests exercise injected
 listings and actual scratch files and folders, using extended paths on Windows
 to make the names literal. `check_reserved_names.py --tree DIR` checks all file and folder names
