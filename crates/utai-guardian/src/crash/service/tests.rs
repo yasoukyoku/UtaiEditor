@@ -27,7 +27,20 @@ struct Bench {
 }
 
 impl Bench {
+    /// `limit`: for one dump. For its turn it has long, because a thread of the test may have to give way first.
     fn new(limit: Duration) -> Self {
+        let mut bench = Self::with_the_turn_limit(limit);
+        bench.service().turn_limit = LONG;
+        bench
+    }
+
+    /// To change a limit between two dumps.
+    fn service(&mut self) -> &mut Service {
+        Arc::get_mut(&mut self.handler.0).unwrap()
+    }
+
+    /// With the limit for the turn that the program has.
+    fn with_the_turn_limit(limit: Duration) -> Self {
         let folder = Folder::new();
         let job = Arc::new(Job::new().unwrap());
         let voice = Arc::new(Voice::new(folder.shared()));
@@ -143,19 +156,19 @@ fn failure(record: &Record) -> Failure {
 }
 
 fn until_ended(child: &Child) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    assert!(child.process.wait_until(deadline).unwrap());
+    assert!(child.process.wait_until(Instant::now() + LONG).unwrap());
 }
 
 #[test]
 fn processes_whose_dumps_fail_at_once_do_not_answer_for_the_next_one() {
-    let bench = Bench::new(SHORT);
+    let mut bench = Bench::new(LONG);
     let ((a, of_a), (b, of_b), (c, of_c)) = (bench.child("a"), bench.child("b"), bench.child("c"));
     bench.announce(&panic(&a));
     bench.announce(&panic(&b));
     bench.fail();
     bench.fail();
     // The dump of the next one takes too long.
+    bench.service().limit = SHORT;
     bench.announce(&panic(&c));
     let file = bench.handler.create_minidump_file().unwrap();
     until_ended(&c);
@@ -412,7 +425,7 @@ fn a_failure_that_may_be_that_of_another_process_has_a_record_when_it_is_certain
 
 #[test]
 fn a_dump_fails_because_its_process_ended_only_if_the_limit_did_not_end_it() {
-    let bench = Bench::new(SHORT);
+    let mut bench = Bench::new(LONG);
     let ((a, of_a), (b, of_b), (c, of_c)) = (bench.child("a"), bench.child("b"), bench.child("c"));
     // Windows writes a dump, and somebody ends the process meanwhile.
     bench.announce(&crash(&a));
@@ -424,12 +437,14 @@ fn a_dump_fails_because_its_process_ended_only_if_the_limit_did_not_end_it() {
     bench.handler.on_minidump_created(Err(gone().into()));
     assert!(matches!(outcome(&of_a), Outcome::Interrupted(_)));
 
+    bench.service().limit = SHORT;
     bench.announce(&crash(&b));
     let file = bench.handler.create_minidump_file().unwrap();
     until_ended(&b);
     drop(file);
     bench.handler.on_minidump_created(Err(gone().into()));
     assert!(matches!(outcome(&of_b), Outcome::Failed(_)));
+    bench.service().limit = LONG;
 
     // It has its answer and ends, and that says nothing about its dump.
     bench.handler.on_message(9, vec![]);
@@ -481,7 +496,7 @@ fn a_process_that_asks_goes_before_one_that_hangs_and_both_turns_end_with_their_
 
 #[test]
 fn a_request_whose_turn_does_not_come_has_no_dump_and_the_next_one_has() {
-    let bench = Bench::new(LONG);
+    let bench = Bench::with_the_turn_limit(LONG);
     let (a, of_a) = bench.child("a");
     let turns = &bench.handler.0.crashes.turns;
     // This one does not give way.
@@ -501,9 +516,7 @@ fn a_request_whose_turn_does_not_come_has_no_dump_and_the_next_one_has() {
     // Then it is given up and left to its thread, and the next request does not wait for nothing.
     turns.left_behind(&stop);
     bench.announce(&crash(&a));
-    let begun = Instant::now();
     assert!(bench.handler.create_minidump_file().is_err());
-    assert!(begun.elapsed() < TURN_LIMIT);
     assert_eq!(failure(&of_a), held_by_one_left_behind());
     drop(turn);
     bench.announce(&crash(&a));

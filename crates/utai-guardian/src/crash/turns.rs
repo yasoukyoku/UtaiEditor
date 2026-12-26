@@ -305,7 +305,7 @@ mod tests {
         let (told, tells) = mpsc::channel();
         thread::spawn({
             let turns = turns.clone();
-            move || told.send(turns.urgent(LONG).err())
+            move || told.send(turns.urgent(2 * LONG).err())
         });
         assert!(tells.recv_timeout(SHORT).is_err());
         turns.left_behind(&stop);

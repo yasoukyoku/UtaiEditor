@@ -508,7 +508,7 @@ mod tests {
                 requests.finish(&panic(2), written("late"));
             }
         });
-        let taken = requests.take(Instant::now() + Duration::from_secs(20));
+        let taken = requests.take(Instant::now() + Duration::from_secs(60));
         writer.join().unwrap();
         assert_eq!(taken[0].outcome, written("late"));
         // The waiter has been here, and the record is written. So the dump gets no name.
@@ -553,7 +553,7 @@ mod tests {
                 requests.written(&panic(1), 1, || {
                     begins.send(()).unwrap();
                     // A disk that does not answer for a while.
-                    let _ = released.recv_timeout(long);
+                    let _ = released.recv();
                     Ok("late".into())
                 })
             }
@@ -565,7 +565,7 @@ mod tests {
             let requests = requests.clone();
             move || looked.send(requests.outlived(Instant::now()).len())
         });
-        let looked = looks.recv_timeout(Duration::from_secs(10));
+        let looked = looks.recv_timeout(long);
         // The end of the process waits for the name, also when its own deadline is over.
         let (took, taken) = mpsc::channel();
         thread::spawn({

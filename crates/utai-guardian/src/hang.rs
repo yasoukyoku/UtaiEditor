@@ -795,6 +795,23 @@ mod tests {
     }
 
     #[test]
+    fn a_child_has_half_its_limit_to_beat_once_a_debugger_has_let_it_go() {
+        let entry = json!({"role": "core", "instance": "one", "exe": "one.exe"});
+        let mut watched = Watched::new(&serde_json::from_value(entry).unwrap());
+        assert!(watched.may_end(None, LOOK));
+        for _ in 0..2 {
+            assert!(!watched.may_end(Some(Stopped::Debugger), LOOK));
+            // The loop did not run meanwhile.
+            assert!(!watched.may_end(None, LATE + LOOK));
+            let mut looks = 1;
+            while !watched.may_end(None, LOOK) {
+                looks += 1;
+            }
+            assert_eq!(LOOK * looks, watched.limit / 2);
+        }
+    }
+
+    #[test]
     fn a_hang_ends_the_child_after_its_dump_only_under_on_failure() {
         for (restart, action, ends) in [("never", "report", false), ("onFailure", "end", true)] {
             let mut bench = Bench::new(json!({"restart": restart}));
@@ -1075,7 +1092,7 @@ mod tests {
 
         let mut bench = Bench::new(json!({}));
         bench.record.process.terminate(1).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         assert!(bench.record.process.wait_until(deadline).unwrap());
         assert_eq!(bench.look(60), None);
     }

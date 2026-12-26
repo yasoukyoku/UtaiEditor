@@ -28,6 +28,10 @@ use utai_protocol::methods::Method;
 use utai_protocol::{constants::*, types::*};
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
 pub static HEAVY: Mutex<()> = Mutex::new(());
+/// For everything that has to happen, however busy the machine is. Only a test that hangs gets there.
+pub const HANG: Duration = Duration::from_secs(60);
+/// The same for a whole test, which can wait several times. Then its processes are ended.
+pub const TEST_HANG: Duration = HANG.saturating_mul(4);
 type HeldChild = Arc<Mutex<Child>>;
 fn end_child(child: &mut Child) -> Result<(), String> {
     if child
@@ -39,7 +43,7 @@ fn end_child(child: &mut Child) -> Result<(), String> {
             .kill()
             .map_err(|e| format!("TerminateProcess cleanup: {e}"))?;
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while child
         .try_wait()
         .map_err(|e| format!("GetExitCodeProcess after cleanup: {e}"))?
@@ -117,15 +121,14 @@ pub struct Test {
     watchdog: Option<thread::JoinHandle<()>>,
 }
 impl Test {
-    pub fn new(seconds: u64) -> Self {
+    pub fn new() -> Self {
         let registry: Arc<Mutex<Vec<HeldChild>>> = Arc::new(Mutex::new(vec![]));
         let failed = Arc::new(AtomicBool::new(false));
         let (done, rx) = mpsc::channel();
         let registry_copy = registry.clone();
         let failed_copy = failed.clone();
         let watchdog = thread::spawn(move || {
-            if rx.recv_timeout(Duration::from_secs(seconds)) == Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            if rx.recv_timeout(TEST_HANG) == Err(mpsc::RecvTimeoutError::Timeout) {
                 failed_copy.store(true, Ordering::Release);
                 for child in registry_copy
                     .lock()
@@ -197,6 +200,31 @@ impl Drop for Test {
         if self.failed.load(Ordering::Acquire) && !thread::panicking() {
             panic!("test watchdog ended this test's processes");
         }
+    }
+}
+/// Holds all threads of a process of the test until it is dropped.
+pub struct Suspended(OwnedHandle);
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
+    fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
+}
+impl Suspended {
+    pub fn new(pid: u32) -> Self {
+        // SAFETY: The pid is that of a running child of the test, and the handle is owned below.
+        let raw = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+        assert!(!raw.is_null(), "OpenProcess");
+        // SAFETY: A successful open gives a new handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: The handle has the right for this call.
+        assert_eq!(unsafe { NtSuspendProcess(process.as_raw_handle()) }, 0);
+        Self(process)
+    }
+}
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        // SAFETY: As above. The process may have ended.
+        unsafe { NtResumeProcess(self.0.as_raw_handle()) };
     }
 }
 pub fn test_child() -> PathBuf {
@@ -323,7 +351,7 @@ impl App {
         result
     }
     pub fn until(&self, test: &Test, predicate: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-        self.until_within(test, Duration::from_secs(15), predicate)
+        self.until_within(test, HANG, predicate)
     }
     pub fn until_within(
         &self,
@@ -390,7 +418,7 @@ impl App {
         instance: &str,
         predicate: impl Fn(&str) -> bool,
     ) -> String {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + HANG;
         loop {
             test.check();
             let text = self.output(instance);
@@ -426,7 +454,7 @@ impl App {
     }
     pub fn stream(&self, test: &Test) -> pipe::PipeStream {
         let name = PipeName::new(&self.run, PipeSuffix::Guardian);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         loop {
             test.check();
             match pipe::connect(&name, "test", Some("guardian"), Some(deadline)) {
@@ -443,7 +471,7 @@ impl App {
     }
 }
 /// Removes a folder whose programs ended. Job termination is asynchronous, so it retries briefly while children release
-/// files.
+/// files. No test fails for a folder that stays.
 pub fn remove_folder(folder: &Path) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -513,9 +541,7 @@ pub fn creation_time(handle: HANDLE) -> String {
 }
 #[cfg(feature = "diag")]
 pub fn ready(connection: &Connection) {
-    connection
-        .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
-        .unwrap();
+    connection.wait_ready(Some(Instant::now() + HANG)).unwrap();
 }
 #[cfg(feature = "diag")]
 pub fn request<M: Method>(
@@ -531,7 +557,7 @@ pub fn request_or_end<M: Method>(
     connection: &Connection,
     params: &M::Params,
 ) -> Result<Result<M::Result, utai_ipc::RpcError>, utai_ipc::EndReason> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let sender = connection.sender();
     let id = sender.allocate_request_id().unwrap();
     sender
@@ -578,7 +604,7 @@ pub fn end(child: &Value, code: u32) {
     unsafe {
         assert_ne!(TerminateProcess(process.as_raw_handle(), code), 0);
         // Until then Windows can still write a dump of it.
-        let ended = WaitForSingleObject(process.as_raw_handle(), 20_000);
+        let ended = WaitForSingleObject(process.as_raw_handle(), HANG.as_millis() as u32);
         assert_eq!(ended, WAIT_OBJECT_0);
     }
 }

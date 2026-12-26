@@ -29,8 +29,6 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// One look of the loop.
 const LOOK: Duration = Duration::from_millis(500);
 const NONE: [&str; 0] = [];
-/// How long a real dump of the idle child may take for its first byte. It takes well under a second.
-const FIRST_BYTE: Duration = Duration::from_secs(20);
 /// How long a dump that wrote nothing has to end once it is asked to stop, before the test says it went on.
 const STOPS: Duration = Duration::from_secs(10);
 
@@ -268,7 +266,7 @@ impl Asked {
 }
 
 /// Waits for the first byte of a dump in the pipe of `stuck`. A dump that ends before it fails the test at once with what
-/// became of it; one that is still at work after `FIRST_BYTE` fails it with what the test sees of it.
+/// became of it; one that is still at work after `LONG` fails it with what the test sees of it.
 fn first_byte(
     bench: &Bench,
     dump: &mut HangDump,
@@ -291,18 +289,18 @@ fn first_byte(
             let what = format!("the {kind:?} dump ended without a byte after {after:?}");
             panic!("{what}: {:?}", hang.outcome);
         }
-        if started.elapsed() >= FIRST_BYTE {
+        if started.elapsed() >= LONG {
             panic!("{}", nothing_written(bench, dump, kind, asked));
         }
     }
 }
 
 /// What the test sees of a dump that is still at work and wrote nothing in time, and what became of it when its limit
-/// asked it to stop. So a dump that never begins fails the test in well under a minute and says where it was.
+/// asked it to stop. So the failure of a dump that never begins says where it was.
 fn nothing_written(bench: &Bench, dump: &mut HangDump, kind: DumpKind, asked: &Asked) -> String {
     let (times, last) = *asked.0.lock().unwrap_or_else(PoisonError::into_inner);
     let mut what = format!(
-        "the {kind:?} dump wrote nothing in {FIRST_BYTE:?}; in MiniDumpWriteDump: {}; asked {times} times whether to go \
+        "the {kind:?} dump wrote nothing in {LONG:?}; in MiniDumpWriteDump: {}; asked {times} times whether to go \
          on, the last time {:?} ago; the child: {:?}",
         dump.holding().holds(),
         last.map(|at| at.elapsed()),
@@ -621,7 +619,7 @@ fn a_process_that_asks_ends_a_dump_that_waits_for_its_file_before_its_limit() {
     let reader = begun.recv_timeout(LONG).unwrap();
     let (told, tells) = mpsc::channel();
     let turns = bench.crashes.turns.clone();
-    thread::spawn(move || told.send(turns.urgent(TURN_LIMIT)));
+    thread::spawn(move || told.send(turns.urgent(LONG)));
     // No time of the limit passes, so only the request ends it.
     let (mut hang, mut turn) = (None, None);
     let (outside, record) = (&bench.outside, &bench.record);

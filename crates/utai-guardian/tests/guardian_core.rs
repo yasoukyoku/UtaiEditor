@@ -46,7 +46,7 @@ fn on_failure(mut entry: Value) -> Value {
 /// Under `never`, the default of a plan entry, nothing in the log says that a child stays off, but core hears why.
 #[test]
 fn core_hears_why_a_child_under_never_stays_off_also_when_no_process_of_it_ever_ran() {
-    let test = Test::new(60);
+    let test = Test::new();
     let mut core = entry("core", &["connect"], true);
     core["role"] = "core".into();
     let missing = |instance| {
@@ -109,7 +109,7 @@ fn core_hears_why_a_child_under_never_stays_off_also_when_no_process_of_it_ever_
 
 #[test]
 fn core_hears_what_becomes_of_the_others_and_their_state_when_it_is_ready_again() {
-    let test = Test::new(120);
+    let test = Test::new();
     let mut core = on_failure(entry("core", &["connect"], true));
     core["role"] = "core".into();
     let children = vec![
@@ -121,7 +121,7 @@ fn core_hears_what_becomes_of_the_others_and_their_state_when_it_is_ready_again(
     let app = App::start(&test, children, false);
     // `fails` starts after core is ready, and is started again until it stays off.
     let stays_off = |lines: &[Value]| !about(lines, "proc.notRestarted", "fails").is_empty();
-    app.until_within(&test, Duration::from_secs(60), stays_off);
+    app.until(&test, stays_off);
     let last_end = |output: &str| {
         heard(output)
             .iter()
@@ -190,7 +190,7 @@ fn core_hears_what_becomes_of_the_others_and_their_state_when_it_is_ready_again(
     let files = app.output_files("core");
     assert_eq!(files.len(), 2, "{files:?}");
     let second = &files[1];
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + HANG;
     while heard_in(second).len() < 2 {
         test.check();
         assert!(std::time::Instant::now() < deadline, "the state deadline");

@@ -301,7 +301,7 @@ mod tests {
         let record = stem("all", time, 7) + RECORD_SUFFIX;
         let part = files.folder().join(record.clone() + PART_SUFFIX);
         let record = files.folder().join(record);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !fs::read(&part).is_ok_and(|bytes| bytes == b"whole") {
             assert!(Instant::now() < deadline, "the record waits with its bytes");
             thread::sleep(Duration::from_millis(5));

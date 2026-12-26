@@ -181,7 +181,7 @@ fn dump(app: &App, written: &Value) -> DumpFacts {
 }
 
 fn ends_well(app: &App, test: &Test) -> Vec<Value> {
-    assert!(app.process.wait(test, Duration::from_secs(45)).success());
+    assert!(app.process.wait(test, HANG).success());
     let lines = app.logs();
     assert_eq!(lines.last().unwrap()["evt"], "guardian.exiting");
     // The server went in order and took its socket along.
@@ -228,7 +228,7 @@ fn every_crash_that_asks_leaves_a_dump_of_its_thread() {
 }
 
 fn crash_at_once(cases: &[(&str, &str, Option<u32>)]) {
-    let test = Test::new(60);
+    let test = Test::new();
     let role_of = |instance| match instance {
         "shell" => "shell",
         _ => "test",
@@ -328,7 +328,7 @@ fn crash_at_once(cases: &[(&str, &str, Option<u32>)]) {
 
 #[test]
 fn processes_that_ask_at_once_each_get_their_own_dump() {
-    let test = Test::new(60);
+    let test = Test::new();
     let names = ["one", "two", "three", "four"];
     let (app, children) = idling(&test, &names);
     let socket = socket(&app, &test);
@@ -342,7 +342,7 @@ fn processes_that_ask_at_once_each_get_their_own_dump() {
                     let frame = crash_frame(&announcement(child, Trigger::CrashHandler), 0);
                     let connection = Connection::connect(socket.as_os_str()).unwrap();
                     ready.wait();
-                    connection.request(&frame, 20_000)
+                    connection.request(&frame, HANG.as_millis() as u32)
                 })
             })
             .collect();
@@ -371,7 +371,7 @@ fn processes_that_ask_at_once_each_get_their_own_dump() {
 
 #[test]
 fn only_a_process_of_this_guardian_gets_a_dump_and_only_of_itself() {
-    let test = Test::new(60);
+    let test = Test::new();
     // SAFETY: The pseudo-handle is valid for this process and is not owned.
     let own_start = creation_time(unsafe { GetCurrentProcess() });
     let foreign = [
@@ -456,7 +456,7 @@ fn only_a_process_of_this_guardian_gets_a_dump_and_only_of_itself() {
 
 #[test]
 fn a_process_gets_four_dumps_for_panics_and_still_one_for_its_crash() {
-    let test = Test::new(60);
+    let test = Test::new();
     let (app, children) = idling(&test, &["idle"]);
     let child = &children[0];
     let socket = socket(&app, &test);
@@ -516,7 +516,7 @@ fn socket_variable(app: &App) -> Option<String> {
 
 #[test]
 fn the_longest_path_that_a_socket_can_have_works() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = app_with_a_socket_path_of(SOCKET_PATH_MAX_BYTES, &test);
     let lines = ends_well(&app, &test);
     let ready = &events(&lines, "crash.channelReady")[0];
@@ -530,7 +530,7 @@ fn the_longest_path_that_a_socket_can_have_works() {
 
 #[test]
 fn an_app_whose_path_is_too_long_runs_without_dumps() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = app_with_a_socket_path_of(SOCKET_PATH_MAX_BYTES + 1, &test);
     let error = runs_without_dumps(&app, &test);
     assert_eq!(error["code"], "CRASH_CHANNEL_PATH_TOO_LONG");
@@ -546,7 +546,7 @@ fn an_app_whose_path_is_too_long_runs_without_dumps() {
 /// Checks the run of [`app_with_a_socket_path_of`] and gives the error of its dump server.
 fn runs_without_dumps(app: &App, test: &Test) -> Value {
     // The app itself ends as always. The panic is that of a child.
-    assert!(app.process.wait(test, Duration::from_secs(45)).success());
+    assert!(app.process.wait(test, HANG).success());
     let lines = app.logs();
     let failed: Vec<_> = lines
         .iter()
@@ -573,7 +573,7 @@ fn runs_without_dumps(app: &App, test: &Test) -> Value {
 
 #[test]
 fn a_folder_at_the_place_of_the_socket_is_left_alone() {
-    let test = Test::new(60);
+    let test = Test::new();
     let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
     let run = RunId::generate().unwrap();
     let place = root
@@ -596,7 +596,7 @@ fn a_folder_at_the_place_of_the_socket_is_left_alone() {
 
 #[test]
 fn a_path_that_is_not_ascii_works() {
-    let test = Test::new(60);
+    let test = Test::new();
     // U+6B4C, "song": three bytes in the path of the socket.
     let root = new_root(|run| format!("\u{6B4C}{}", &run.as_str()[..2]));
     let run = RunId::generate().unwrap();
@@ -611,7 +611,7 @@ fn a_path_that_is_not_ascii_works() {
 
 #[test]
 fn a_server_that_ended_comes_back_and_writes_dumps() {
-    let test = Test::new(60);
+    let test = Test::new();
     let (app, children) = idling(&test, &["idle"]);
     let child = &children[0];
     let socket = socket(&app, &test);
@@ -633,7 +633,7 @@ fn a_server_that_ended_comes_back_and_writes_dumps() {
 
 #[test]
 fn a_dump_that_fails_is_an_error_with_a_code_and_leaves_no_file() {
-    let test = Test::new(60);
+    let test = Test::new();
     let (app, children) = idling(&test, &["idle"]);
     let child = &children[0];
     let socket = socket(&app, &test);
@@ -690,19 +690,11 @@ fn a_dump_that_fails_is_an_error_with_a_code_and_leaves_no_file() {
 
 #[test]
 fn a_silent_client_does_not_hold_up_the_end_of_the_guardian() {
-    let test = Test::new(60);
-    let app = App::start(
-        &test,
-        vec![entry(
-            "short",
-            &["connect", "--exit-after-ms", "1500"],
-            true,
-        )],
-        false,
-    );
+    let test = Test::new();
+    let (app, children) = idling(&test, &["short"]);
     let socket = socket(&app, &test);
     let silent = Connection::connect(socket.as_os_str()).unwrap();
-    app.until(&test, |lines| !events(lines, "proc.ended").is_empty());
+    end(&children[0], 0);
     let lines = ends_well(&app, &test);
     // The guardian says so if it leaves the server's thread behind.
     assert_eq!(events(&lines, "crash.channelStopped"), [json!(null); 0]);
@@ -712,22 +704,18 @@ fn a_silent_client_does_not_hold_up_the_end_of_the_guardian() {
 
 #[test]
 fn a_child_that_ends_before_its_dump_is_finished_has_crashed_and_its_record_says_so() {
-    let test = Test::new(60);
-    let app = App::start(
-        &test,
-        vec![entry(
-            "short",
-            &["connect", "--exit-after-ms", "1500"],
-            true,
-        )],
-        false,
-    );
-    let child = &app.started(&test, 1)[0];
+    let test = Test::new();
+    let (app, children) = idling(&test, &["short"]);
+    let child = &children[0];
     let socket = socket(&app, &test);
     // The announcement comes, and its request never does.
     let message = announcement_message(&announcement(child, Trigger::CrashHandler), "");
     let connection = Connection::connect(socket.as_os_str()).unwrap();
     assert_eq!(connection.request(&message, 10), DumpOutcome::TimedOut);
+    app.until(&test, |lines| {
+        !events(lines, "crash.dumpRequested").is_empty()
+    });
+    end(child, 0);
     ends_well(&app, &test);
     let record = only_record(&app, "short");
     assert_eq!(record["noDumpReason"], "interrupted");
@@ -740,7 +728,7 @@ fn a_child_that_ends_before_its_dump_is_finished_has_crashed_and_its_record_says
 /// For each reason that a program can give by itself one that does, and next to it one that does nearly the same.
 #[test]
 fn each_reason_comes_from_a_real_end_and_a_close_one_gives_another_answer() {
-    let test = Test::new(60);
+    let test = Test::new();
     let refused = Some(("refused", Some("unknownProcess")));
     let cases = [
         // The same crash with the client and without it.
@@ -830,7 +818,7 @@ fn each_reason_comes_from_a_real_end_and_a_close_one_gives_another_answer() {
 
 #[test]
 fn a_crash_in_a_run_without_a_server_has_a_record() {
-    let test = Test::new(60);
+    let test = Test::new();
     let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
     let run = RunId::generate().unwrap();
     let place = root
@@ -847,7 +835,7 @@ fn a_crash_in_a_run_without_a_server_has_a_record() {
         entry("panic", &["panic"], false),
     ];
     let app = App::start_in(root, run, &test, children, false, &[]);
-    assert!(app.process.wait(&test, Duration::from_secs(45)).success());
+    assert!(app.process.wait(&test, HANG).success());
     for (instance, reason) in [
         ("av", "noChannel"),
         ("fast", "noChannel"),
@@ -864,7 +852,7 @@ fn a_crash_in_a_run_without_a_server_has_a_record() {
 
 #[test]
 fn a_crash_while_the_server_is_down_says_so() {
-    let test = Test::new(60);
+    let test = Test::new();
     let (app, children) = idling(&test, &["before", "during"]);
     let socket = socket(&app, &test);
     end(&children[0], 0xC000_0005);
@@ -888,7 +876,7 @@ fn a_crash_while_the_server_is_down_says_so() {
 
 #[test]
 fn a_dump_that_fails_and_a_process_that_ends_meanwhile_are_told_apart() {
-    let test = Test::new(60);
+    let test = Test::new();
     let names = ["failed", "whole", "cut", "unheard"];
     let (app, children) = idling(&test, &names);
     let [failed, whole, cut, unheard] = children.try_into().unwrap();
@@ -941,7 +929,7 @@ fn a_dump_that_fails_and_a_process_that_ends_meanwhile_are_told_apart() {
 
 #[test]
 fn a_panic_in_a_process_that_lives_on_has_its_record_before_the_end() {
-    let test = Test::new(60);
+    let test = Test::new();
     let (app, children) = idling(&test, &["idle"]);
     let child = &children[0];
     let socket = socket(&app, &test);
@@ -951,7 +939,7 @@ fn a_panic_in_a_process_that_lives_on_has_its_record_before_the_end() {
         NO_POINTERS,
     );
     assert_eq!(send(&socket, &frame), DumpOutcome::Acknowledged);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + HANG;
     while records(&app, "idle").is_empty() {
         assert!(Instant::now() < deadline, "no record of the panic");
         test.check();
@@ -983,7 +971,7 @@ fn a_panic_in_a_process_that_lives_on_has_its_record_before_the_end() {
 
 #[test]
 fn a_process_that_the_guardian_did_not_start_has_a_record_without_an_end() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(
         &test,
         vec![
@@ -1051,7 +1039,7 @@ fn days_ago(days: u64, instance: &str) -> String {
 
 #[test]
 fn the_next_start_finishes_what_the_last_guardian_left() {
-    let test = Test::new(60);
+    let test = Test::new();
     let children = vec![
         entry("av", &["accessViolation"], false),
         entry("panic", &["panic"], false),
@@ -1117,7 +1105,7 @@ fn the_next_start_finishes_what_the_last_guardian_left() {
 
 #[test]
 fn a_second_guardian_removes_nothing_from_the_folder_of_the_first() {
-    let test = Test::new(60);
+    let test = Test::new();
     let (first, _) = idling(&test, &["idle"]);
     socket(&first, &test);
     let crashes = first.root.join("logs").join("crash");
@@ -1136,12 +1124,7 @@ fn a_second_guardian_removes_nothing_from_the_folder_of_the_first() {
         App::start_in(first.root.clone(), run, &test, children, false, &[])
     };
     let second = start();
-    assert!(
-        second
-            .process
-            .wait(&test, Duration::from_secs(45))
-            .success()
-    );
+    assert!(second.process.wait(&test, HANG).success());
     let lines = own_lines(&second);
     assert_eq!(events(&lines, "crash.liveSocket").len(), 1);
     assert_eq!(events(&lines, "crash.folderTrimmed"), [json!(null); 0]);
@@ -1152,7 +1135,7 @@ fn a_second_guardian_removes_nothing_from_the_folder_of_the_first() {
 
     first.stop();
     let third = start();
-    assert!(third.process.wait(&test, Duration::from_secs(45)).success());
+    assert!(third.process.wait(&test, HANG).success());
     let lines = own_lines(&third);
     assert_eq!(events(&lines, "crash.liveSocket"), [json!(null); 0]);
     assert_eq!(events(&lines, "crash.folderTrimmed")[0]["files"], 3);
@@ -1164,7 +1147,7 @@ fn a_second_guardian_removes_nothing_from_the_folder_of_the_first() {
 
 #[test]
 fn a_start_goes_on_when_the_crash_folder_cannot_be_there() {
-    let test = Test::new(60);
+    let test = Test::new();
     let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
     fs::create_dir(root.join("logs")).unwrap();
     fs::write(root.join("logs").join("crash"), b"in the way").unwrap();

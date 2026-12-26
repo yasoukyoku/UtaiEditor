@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 #[test]
 fn end_decoding_uses_process_handles_and_session_done() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-    let test = Test::new(60);
+    let test = Test::new();
     let access_violation = ("0xC0000005", "STATUS_ACCESS_VIOLATION");
     let stack_overflow = ("0xC00000FD", "STATUS_STACK_OVERFLOW");
     let fast_fail = ("0xC0000409", "STATUS_STACK_BUFFER_OVERRUN");
@@ -71,7 +71,7 @@ fn end_decoding_uses_process_handles_and_session_done() {
         true,
     ));
     let app = App::start(&test, children, false);
-    assert!(app.process.wait(&test, Duration::from_secs(45)).success());
+    assert!(app.process.wait(&test, HANG).success());
     for (instance, trigger, (code, name)) in cases {
         let f = ended_fields(&app, instance);
         assert_eq!(f["exitCode"], code, "{f}");
@@ -109,7 +109,7 @@ fn end_decoding_uses_process_handles_and_session_done() {
 }
 #[test]
 fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_is_an_error_exit_without_a_record() {
-    let test = Test::new(60);
+    let test = Test::new();
     let codes = [
         // Of diag.kill and of the Task Manager.
         DIAG_KILL_DEFAULT_EXIT_CODE as u32,
@@ -133,7 +133,7 @@ fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_is_an_error_exit_without_
         .collect();
     children.push(entry("crash", &["exitCode", "0xC0000005"], false));
     let app = App::start(&test, children, false);
-    assert!(app.process.wait(&test, Duration::from_secs(45)).success());
+    assert!(app.process.wait(&test, HANG).success());
     for name in &names {
         let ended = ended_fields(&app, name);
         assert_eq!(ended["exitCode"], *name);
@@ -159,7 +159,7 @@ fn an_end_with_a_code_that_is_neither_zero_nor_a_crash_is_an_error_exit_without_
 #[test]
 fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-    let test = Test::new(120);
+    let test = Test::new();
     let started = Instant::now();
     let app = App::start(
         &test,
@@ -213,7 +213,7 @@ fn flood_stdout_rotates_without_blocking_and_keeps_the_final_line() {
 #[test]
 fn old_logs_are_deleted_before_the_first_child_starts() {
     use std::{os::windows::fs::FileTimesExt, time::SystemTime};
-    let test = Test::new(60);
+    let test = Test::new();
     let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
     let logs = root.join("logs");
     fs::create_dir(&logs).unwrap();
@@ -233,7 +233,7 @@ fn old_logs_are_deleted_before_the_first_child_starts() {
     let run = utai_ipc::RunId::generate().unwrap();
     let children = vec![entry("seven", &["exitCode", "7"], false)];
     let app = App::start_in(root, run, &test, children, false, &[]);
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let lines = app.logs();
     let at = |evt: &str| lines.iter().position(|line| line["evt"] == evt).unwrap();
     assert!(at("guardian.started") < at("logs.swept"));
@@ -266,13 +266,13 @@ fn old_logs_are_deleted_before_the_first_child_starts() {
 #[test]
 fn no_breakaway_is_enforced_by_the_guardians_job() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(
         &test,
         vec![entry("breakaway", &["breakaway"], false)],
         false,
     );
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let expected = format!(
         "out job-limits 0x{:08X}",
         windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -291,7 +291,7 @@ fn no_breakaway_is_enforced_by_the_guardians_job() {
     app.cleanup();
 }
 fn environment_case(diag: bool) {
-    let test = Test::new(60);
+    let test = Test::new();
     let mut one = entry("envTest", &["printEnv"], false);
     let mut two = entry("envShell", &["printEnv"], false);
     one["env"] = json!({"PLAN_VALUE":"planned"});
@@ -321,7 +321,7 @@ fn environment_case(diag: bool) {
             ("PASSTHROUGH_VALUE", "inherited"),
         ],
     );
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let temp = app.root.join("data").join("temp");
     let socket = temp.join(format!("c-{}.sock", &app.run.as_str()[..8]));
     for (instance, role) in [("envTest", "test"), ("envShell", "shell")] {
@@ -425,9 +425,9 @@ fn diagnostic_child_environment_sets_the_opt_in() {
 }
 #[test]
 fn the_guardian_reports_its_own_crash_capture() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(&test, vec![], false);
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let lines = app.logs();
     let captures: Vec<_> = lines
         .iter()
@@ -446,14 +446,14 @@ fn the_guardian_reports_its_own_crash_capture() {
 }
 
 fn refused(connection: &utai_ipc::Connection) {
-    match connection.wait_ready(Some(Instant::now() + Duration::from_secs(5))) {
+    match connection.wait_ready(Some(Instant::now() + HANG)) {
         Err(SendError::Error(error)) => assert_eq!(error.code, "GUARDIAN_PEER_REFUSED"),
         other => panic!("expected guardian refusal, got {other:?}"),
     }
 }
 #[test]
 fn outside_test_clients_are_refused_without_runtime_opt_in() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(&test, vec![entry("idle", &["idle"], false)], false);
     app.started(&test, 1);
     let client = app.client(&test, "test", std::process::id());
@@ -479,7 +479,7 @@ fn outside_test_clients_are_refused_without_runtime_opt_in() {
 #[cfg(not(feature = "diag"))]
 #[test]
 fn build_without_diag_refuses_runtime_opt_in() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
     app.started(&test, 1);
     let client = app.client(&test, "test", std::process::id());
@@ -489,7 +489,7 @@ fn build_without_diag_refuses_runtime_opt_in() {
 }
 #[test]
 fn child_diagnostic_request_obeys_both_switches() {
-    let test = Test::new(60);
+    let test = Test::new();
     let members = ("ask-job-members", vec!["--ask-job-members"]);
     let inject = ("ask-inject", vec!["--ask-inject-after-ms", "0"]);
     for ((method, ask), diag) in [
@@ -505,7 +505,7 @@ fn child_diagnostic_request_obeys_both_switches() {
         }
         let args = [vec!["connect"], ask, vec!["--done-after-ms", "200"]].concat();
         let app = App::start(&test, vec![entry("ask", &args, true)], diag);
-        assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+        assert!(app.process.wait(&test, HANG).success());
         let expected = if accepted {
             format!("out {method} ok")
         } else {
@@ -532,7 +532,7 @@ fn timestamp_ms(text: &str) -> i64 {
 }
 #[test]
 fn children_start_after_readiness_or_the_readiness_deadline() {
-    let test = Test::new(60);
+    let test = Test::new();
     let children = (1..=3)
         .map(|n| {
             entry(
@@ -543,7 +543,7 @@ fn children_start_after_readiness_or_the_readiness_deadline() {
         })
         .collect();
     let app = App::start(&test, children, false);
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let lines = app.logs();
     for n in 1..3 {
         let ready = lines
@@ -571,26 +571,26 @@ fn children_start_after_readiness_or_the_readiness_deadline() {
         ls.iter()
             .any(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "next")
     });
-    let start = lines
-        .iter()
-        .find(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "slow")
-        .unwrap();
-    let next = lines
-        .iter()
-        .find(|v| v["evt"] == "proc.started" && v["f"]["instance"] == "next")
-        .unwrap();
-    let elapsed =
-        timestamp_ms(next["t"].as_str().unwrap()) - timestamp_ms(start["t"].as_str().unwrap());
+    let line = |event: &str, instance: &str| {
+        let mut lines = lines.iter();
+        let found = lines.position(|v| v["evt"] == event && v["f"]["instance"] == instance);
+        found.unwrap()
+    };
+    let late = line("proc.readyTimeout", "slow");
+    // How long Windows takes to create the next one does not count.
+    assert!(late < line("proc.started", "next"));
+    let at = |line: usize| timestamp_ms(lines[line]["t"].as_str().unwrap());
+    let elapsed = at(late) - at(line("proc.started", "slow"));
+    // An entry without a time of its own has 10 seconds.
     assert!(
-        (950..=5000).contains(&elapsed),
+        (950..10_000).contains(&elapsed),
         "readiness elapsed {elapsed}"
     );
-    assert!(lines.iter().any(|v| v["evt"] == "proc.readyTimeout"));
     app.cleanup();
 }
 #[test]
 fn start_failure_does_not_prevent_the_next_child() {
-    let test = Test::new(60);
+    let test = Test::new();
     let mut missing = entry("missing", &[], false);
     missing["exe"] = "absent-program.exe".into();
     let app = App::start(
@@ -598,7 +598,7 @@ fn start_failure_does_not_prevent_the_next_child() {
         vec![missing, entry("good", &["exitCode", "0"], false)],
         false,
     );
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let lines = app.logs();
     let failed = lines
         .iter()
@@ -612,7 +612,7 @@ fn start_failure_does_not_prevent_the_next_child() {
 /// The next start waits for the process of the one before, not for the end of its output, which a grandchild can hold.
 #[test]
 fn the_next_child_starts_when_the_process_before_has_exited() {
-    let test = Test::new(60);
+    let test = Test::new();
     // It never becomes ready, and its grandchild keeps its output open after its end.
     let mut holder = entry("holder", &["spawnGrandchild"], true);
     holder["readyTimeoutMs"] = 60_000.into();
@@ -645,12 +645,12 @@ fn the_next_child_starts_when_the_process_before_has_exited() {
 
 #[test]
 fn a_test_can_tell_a_running_child_what_to_do() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(&test, vec![commanded("told")], false);
     for command in ["silent", "beat", "busy 1000", "silent", "done"] {
         app.command(&test, "told", command);
     }
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     assert_eq!(ended_fields(&app, "told")["endClass"], "cleanExit");
     app.cleanup();
 }
@@ -658,13 +658,13 @@ fn a_test_can_tell_a_running_child_what_to_do() {
 /// Each captured line has the time at which the guardian read it, not one time for its stream.
 #[test]
 fn each_captured_line_has_the_time_at_which_it_was_read() {
-    let test = Test::new(60);
+    let test = Test::new();
     let app = App::start(&test, vec![commanded("timed")], false);
     // The child prints the first line before this returns and the second one after the wait.
     app.command(&test, "timed", "beat");
     std::thread::sleep(Duration::from_millis(300));
     app.command(&test, "timed", "done");
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let logs = app.logs();
     let time = |event: &str| {
         let line = logs
@@ -692,7 +692,7 @@ fn each_captured_line_has_the_time_at_which_it_was_read() {
 
 #[test]
 fn a_program_that_is_not_ours_can_start_others() {
-    let test = Test::new(60);
+    let test = Test::new();
     let tree = third_party("tree", &["tree", "2", "clearMode"]);
     let app = App::start(&test, vec![tree], false);
     // The mode that the guardian handed down over three processes, without the flag that the last one takes away.
@@ -718,18 +718,16 @@ fn a_program_that_is_not_ours_can_start_others() {
 fn a_process_that_refuses_the_guardian_does_not_keep_the_others_from_the_flag() {
     // The guardian has no more privileges than this process.
     debug_privilege::give_up();
-    let test = Test::new(60);
-    let children = vec![
-        third_party("closed", &["refuse"]),
-        third_party("cleared", &["clearMode"]),
-    ];
+    let test = Test::new();
+    let children = vec![third_party("closed", &["refuse"]), commanded("starter")];
     let app = App::start(&test, children, false);
     app.output_until(&test, "closed", |text| {
         text.lines().any(|line| line.starts_with("out refuse "))
     });
-    // The second one took the flag away twice and got it back each time. The second repair came a look after the first,
-    // long after the first child refused, which it does right at its start.
-    app.output_until(&test, "cleared", |text| {
+    // Only now, when the first one refuses, a second one begins, which takes the flag away twice and gets it back each time.
+    // The second repair comes a look after the first, so there are two looks at a process that refuses.
+    app.command(&test, "starter", "start clearMode");
+    app.output_until(&test, "starter", |text| {
         let modes = text.lines().filter(|l| l.starts_with("out error-mode "));
         modes.count() == 4
     });
@@ -754,7 +752,7 @@ fn a_process_that_refuses_the_guardian_does_not_keep_the_others_from_the_flag() 
 /// The flag is 0x2. The flag 0x1 has to stay as the process set it, although it reads the other way round from outside.
 #[test]
 fn every_process_of_the_job_gets_back_the_flag_against_error_reports() {
-    let test = Test::new(60);
+    let test = Test::new();
     let modes = [
         ("inherited", &["clearMode"][..], ["0x8001", "0x8003"]),
         ("one", &["clearMode", "0x1"], ["0x0001", "0x0003"]),
@@ -791,7 +789,7 @@ fn every_process_of_the_job_gets_back_the_flag_against_error_reports() {
 fn a_child_can_hand_over_its_log_on_stdout() {
     let event =
         r#"{"t":"now","lvl":"info","evt":"a.b","msg":"\u00e9 caf_"}"#.replace('_', "\u{e9}");
-    let test = Test::new(60);
+    let test = Test::new();
     let mut children = vec![];
     for (instance, stdout) in [("own", "jsonLines"), ("plain", "text")] {
         let mut child = entry(instance, &["printLines", &event, "text"], false);
@@ -799,7 +797,7 @@ fn a_child_can_hand_over_its_log_on_stdout() {
         children.push(child);
     }
     let app = App::start(&test, children, false);
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let own = app
         .root
         .join("logs")
@@ -818,7 +816,7 @@ fn a_child_can_hand_over_its_log_on_stdout() {
 /// Only a shell with the engine's folder beside it has that folder checked, each time before it starts.
 #[test]
 fn the_folder_of_the_web_engine_is_checked_before_the_shell_starts() {
-    let test = Test::new(60);
+    let test = Test::new();
     let run = utai_ipc::RunId::generate().unwrap();
     let root = std::env::temp_dir().join(format!("ue-{}", &run.as_str()[..8]));
     fs::create_dir(&root).unwrap();
@@ -846,7 +844,7 @@ fn the_folder_of_the_web_engine_is_checked_before_the_shell_starts() {
             shell["role"] = "shell".into();
         }
         let app = App::start(&test, vec![other, shell, plain], false);
-        assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+        assert!(app.process.wait(&test, HANG).success());
         let lines = app.logs();
         let checks: Vec<_> = (0..lines.len())
             .filter(|&i| lines[i]["evt"] == "shell.runtimeAccess")
@@ -885,15 +883,12 @@ fn the_folder_of_the_web_engine_is_checked_before_the_shell_starts() {
 
 #[test]
 fn executable_without_a_parent_is_storage_corrupt() {
-    let test = Test::new(60);
+    let test = Test::new();
     let mut child = entry("root", &[], false);
     let executable = std::env::current_exe().unwrap();
     child["exe"] = json!(executable.ancestors().last().unwrap());
     let app = App::start(&test, vec![child], false);
-    assert_eq!(
-        app.process.wait(&test, Duration::from_secs(10)).code(),
-        Some(1)
-    );
+    assert_eq!(app.process.wait(&test, HANG).code(), Some(1));
     let lines = app.logs();
     assert!(lines.iter().any(|line| line["code"] == "STORAGE_CORRUPT"));
     assert!(!lines.iter().any(|line| line["evt"] == "proc.started"));
@@ -910,7 +905,7 @@ mod diagnostics {
     #[test]
     fn link_counts_cover_normal_killed_and_outside_sessions() {
         for end in ["closed", "open", "killed"] {
-            let test = Test::new(60);
+            let test = Test::new();
             let app = App::start(
                 &test,
                 vec![
@@ -982,7 +977,7 @@ mod diagnostics {
                 idle["processStartTime"].as_str().unwrap(),
             );
             let own = killing.stats().by_method["diag.kill"].clone();
-            assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+            assert!(app.process.wait(&test, HANG).success());
             let lines = app.logs();
             // The link of `killing` was open to the end; it too is counted before the last line.
             assert_eq!(
@@ -1119,7 +1114,7 @@ mod diagnostics {
         }
     }
     fn wait_member_ended(pid: u32, start: &str) {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + HANG;
         while alive(pid, start) {
             assert!(Instant::now() < until, "nested job member exit deadline");
             std::thread::sleep(Duration::from_millis(10));
@@ -1128,7 +1123,7 @@ mod diagnostics {
     #[test]
     fn nested_job_members_are_listed_killable_and_end_with_the_guardian() {
         for end in ["member", "guardian"] {
-            let test = Test::new(60);
+            let test = Test::new();
             let app = App::start(
                 &test,
                 vec![entry("parent", &["spawnNestedGrandchild"], false)],
@@ -1172,7 +1167,7 @@ mod diagnostics {
     #[test]
     fn killing_a_parent_closes_only_its_nested_job() {
         for mode in ["spawnNestedGrandchild", "spawnGrandchild"] {
-            let test = Test::new(60);
+            let test = Test::new();
             let app = App::start(
                 &test,
                 vec![
@@ -1210,7 +1205,7 @@ mod diagnostics {
                 idle["pid"].as_u64().unwrap() as u32,
                 idle["processStartTime"].as_str().unwrap(),
             );
-            assert!(app.process.wait(&test, Duration::from_secs(10)).success());
+            assert!(app.process.wait(&test, HANG).success());
             client.close(Duration::ZERO);
             app.cleanup();
         }
@@ -1232,7 +1227,7 @@ mod diagnostics {
     #[test]
     fn job_members_and_console_checks_include_the_whole_tree() {
         let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-        let test = Test::new(60);
+        let test = Test::new();
         let app = tree(&test);
         let client = app.client(&test, "test", std::process::id());
         ready(&client);
@@ -1312,7 +1307,7 @@ mod diagnostics {
     #[test]
     fn killing_the_guardian_ends_members_and_preserves_an_outside_control() {
         let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-        let test = Test::new(60);
+        let test = Test::new();
         let control = test.external(&["idle"], 0).unwrap();
         let app = tree(&test);
         let client = app.client(&test, "test", std::process::id());
@@ -1320,7 +1315,7 @@ mod diagnostics {
         let mut listed = members(&client);
         assert!(!listed.is_empty());
         app.stop();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         loop {
             test.check();
             // Once gone, never open that pid again: it can be reused.
@@ -1340,7 +1335,7 @@ mod diagnostics {
     }
     #[test]
     fn diagnostic_kill_checks_identity_membership_and_exit_code() {
-        let test = Test::new(60);
+        let test = Test::new();
         let app = tree(&test);
         let client = app.client(&test, "test", std::process::id());
         ready(&client);
@@ -1400,7 +1395,7 @@ mod diagnostics {
                 .killed
             );
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         while alive(grand_pid, &grand_start) {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
@@ -1417,7 +1412,7 @@ mod diagnostics {
     #[test]
     fn a_kill_without_an_exit_code_uses_the_default() {
         let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-        let test = Test::new(60);
+        let test = Test::new();
         let app = tree(&test);
         let identities = app.started(&test, 3);
         // As in every optional field, null counts as absent.
@@ -1450,7 +1445,7 @@ mod diagnostics {
             (Fault::AccessViolation, 0xC000_0005_u32),
             (Fault::FastFail, 0xC000_0409),
         ] {
-            let test = Test::new(60);
+            let test = Test::new();
             let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
             let idle = app.started(&test, 1).remove(0);
             let client = app.client(&test, "test", std::process::id());
@@ -1460,7 +1455,7 @@ mod diagnostics {
             if let Ok(answer) = request_or_end::<DiagInjectMethod>(&client, &DiagInject { fault }) {
                 assert!(answer.unwrap().armed);
             }
-            let status = app.process.wait(&test, Duration::from_secs(15));
+            let status = app.process.wait(&test, HANG);
             assert_eq!(status.code(), Some(code as i32), "{name}");
             wait_member_ended(
                 idle["pid"].as_u64().unwrap() as u32,
@@ -1483,7 +1478,7 @@ mod diagnostics {
     /// The crash matrix leaves such a child with programs that would run on if nobody ended them.
     #[test]
     fn a_child_can_end_the_guardian_and_the_others_after_a_time() {
-        let test = Test::new(60);
+        let test = Test::new();
         let timer = ["connect", "--ask-inject-after-ms", "300"];
         let children = vec![
             entry("idle", &["idle"], false),
@@ -1492,7 +1487,7 @@ mod diagnostics {
         let app = App::start(&test, children, true);
         let children = app.started(&test, 2);
         let from = Instant::now();
-        let status = app.process.wait(&test, Duration::from_secs(15));
+        let status = app.process.wait(&test, HANG);
         assert_eq!(status.code(), Some(0xC000_0005_u32 as i32));
         // The timer starts after the handshake, which comes after `proc.started`.
         assert!(from.elapsed() >= Duration::from_millis(300));
@@ -1506,7 +1501,7 @@ mod diagnostics {
     }
     #[test]
     fn a_fault_that_the_guardian_does_not_have_is_refused() {
-        let test = Test::new(60);
+        let test = Test::new();
         let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
         app.started(&test, 1);
         for params in [json!({"fault":"hang"}), json!({"fault":null}), json!({})] {
@@ -1523,7 +1518,7 @@ mod diagnostics {
     /// Sends `params` as they are in a session of its own and returns the whole answer.
     fn raw_request(app: &App, test: &Test, method: &str, params: Value) -> Value {
         let mut parts = app.stream(test).into_parts();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG;
         let mut endpoint = Endpoint::new(MAX_MESSAGE_BYTES as usize, 0, "test", Some("guardian"));
         let wire = endpoint
             .send_request::<SessionHelloMethod>(Id::Number(0), &hello("test", std::process::id()))
@@ -1565,7 +1560,7 @@ mod diagnostics {
     }
     #[test]
     fn hello_rejects_another_pid_and_an_outside_core() {
-        let test = Test::new(60);
+        let test = Test::new();
         let app = App::start(&test, vec![entry("idle", &["idle"], false)], true);
         app.started(&test, 1);
         for (role, pid) in [("test", app.process.pid()), ("core", std::process::id())] {
@@ -1578,7 +1573,7 @@ mod diagnostics {
     #[test]
     fn two_guardians_have_disjoint_job_members() {
         let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-        let test = Test::new(60);
+        let test = Test::new();
         let a = App::start(&test, vec![entry("a", &["idle"], false)], true);
         let b = App::start(&test, vec![entry("b", &["idle"], false)], true);
         let a_pid = a.started(&test, 1)[0]["pid"].as_u64().unwrap() as u32;

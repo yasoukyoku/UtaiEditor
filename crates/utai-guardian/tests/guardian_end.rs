@@ -3,13 +3,13 @@
 //! "The end of the program").
 mod support;
 use serde_json::Value;
-use std::{
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    time::Duration,
-};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use support::*;
 use utai_ipc::RunId;
-use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::*};
+use windows_sys::Win32::{
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::*,
+};
 
 /// A shell that does what the test tells it, core and audio. `run` makes their names, and so those of their files, differ
 /// from run to run.
@@ -34,7 +34,7 @@ fn count(app: &App, lines: &[Value], event: &str) -> usize {
 
 #[test]
 fn a_second_start_works_while_the_first_one_waits_for_the_web_engine_of_its_shell() {
-    let test = Test::new(80);
+    let test = Test::new();
     let first = App::start(&test, program("a"), false);
     first.command(&test, "shell-a", "ready");
     first.command(&test, "shell-a", "start idle");
@@ -51,6 +51,10 @@ fn a_second_start_works_while_the_first_one_waits_for_the_web_engine_of_its_shel
     first.until(&test, |lines| count(&first, lines, "proc.ready") == 3);
     first.command(&test, "shell-a", "done");
     first.until(&test, |lines| count(&first, lines, "proc.ended") == 3);
+    // It waits only for a while, so it stands still from here on, however long the second start takes.
+    let held = Suspended::new(first.process.pid());
+    // The guardian says this right before it ends what the shell left running.
+    assert_eq!(count(&first, &first.logs(), "job.leftRunning"), 0);
 
     let run = RunId::generate().unwrap();
     let second = App::start_in(first.root.clone(), run, &test, program("b"), false, &[]);
@@ -61,12 +65,17 @@ fn a_second_start_works_while_the_first_one_waits_for_the_web_engine_of_its_shel
     assert_eq!(waited, WAIT_TIMEOUT);
     assert!(first.process.alive());
 
-    // SAFETY: The handle is held and has the right to end the process.
-    assert_ne!(unsafe { TerminateProcess(engine.as_raw_handle(), 0) }, 0);
-    let limit = Duration::from_secs(20);
-    assert!(first.process.wait(&test, limit).success());
+    // SAFETY: The handle is held and has the rights to end the process and to wait.
+    let ended = unsafe {
+        assert_ne!(TerminateProcess(engine.as_raw_handle(), 0), 0);
+        WaitForSingleObject(engine.as_raw_handle(), HANG.as_millis() as u32)
+    };
+    assert_eq!(ended, WAIT_OBJECT_0);
+    // Its time may be over now. It looks for the engine before that.
+    drop(held);
+    assert!(first.process.wait(&test, HANG).success());
     second.command(&test, "shell-b", "done");
-    assert!(second.process.wait(&test, limit).success());
+    assert!(second.process.wait(&test, HANG).success());
     let lines = first.logs();
     for app in [&first, &second] {
         let ends = lines.iter().filter(|line| line["run"] == app.run.as_str());

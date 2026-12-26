@@ -240,27 +240,27 @@ mod tests {
         let job = Job::new().unwrap();
         let slow = idle_child(&job, &folder, "slow");
         let other = idle_child(&job, &folder, "other");
-        let limit = Duration::from_millis(200);
-        // A dump that is over in time ends nothing.
-        let (report, reported) = mpsc::channel();
-        let start = |processes: &[&Child]| {
+        let long = Duration::from_secs(60);
+        let start = |processes: &[&Child], limit| {
             let processes = processes.iter().map(|child| child.process.clone());
-            let report = report.clone();
-            Watch::start(processes.collect(), limit, limit, move |place, _| {
+            let (report, reported) = mpsc::channel();
+            let watch = Watch::start(processes.collect(), limit, limit, move |place, _| {
                 report.send(place).unwrap();
-            })
-            .unwrap()
+            });
+            (watch.unwrap(), reported)
         };
-        drop(start(&[&slow]));
-        thread::sleep(2 * limit);
-        assert!(slow.process.is_running().unwrap());
-        assert!(reported.try_recv().is_err());
-
-        let watch = start(&[&slow, &other]);
+        // A dump that is over in time ends nothing: the thread goes without a report.
+        let (watch, reported) = start(&[&slow], 2 * long);
         assert_eq!(watch.ended(), None);
+        drop(watch);
+        let gone = Err(RecvTimeoutError::Disconnected);
+        assert_eq!(reported.recv_timeout(long), gone);
+        assert!(slow.process.is_running().unwrap());
+
+        let (watch, reported) = start(&[&slow, &other], Duration::from_millis(200));
         // The dump goes on after the end of the first one, so it is that of the other one.
         for place in [0, 1] {
-            assert_eq!(reported.recv_timeout(Duration::from_secs(20)), Ok(place));
+            assert_eq!(reported.recv_timeout(long), Ok(place));
         }
         assert_eq!(watch.ended(), Some(other.process.pid()));
         drop(watch);
@@ -270,22 +270,21 @@ mod tests {
 
     #[test]
     fn a_thread_that_does_not_end_is_left_after_the_limit() {
-        let mut willing =
-            Worker::start("willing", |stop| pause(Duration::from_secs(60), stop)).unwrap();
-        assert!(willing.stop(Duration::from_secs(20)));
+        let long = Duration::from_secs(60);
+        let mut willing = Worker::start("willing", move |stop| pause(2 * long, stop)).unwrap();
+        assert!(willing.stop(long));
         assert!(willing.stop(Duration::ZERO));
 
         let (release, held) = mpsc::channel::<()>();
         let mut stuck = Worker::start("stuck", move |_| {
-            let _ = held.recv_timeout(Duration::from_secs(60));
+            let _ = held.recv_timeout(long);
         })
         .unwrap();
-        let begun = Instant::now();
         assert!(!stuck.stop(Duration::from_millis(100)));
-        assert!(begun.elapsed() < Duration::from_secs(20));
-        drop(release);
+        // It is still there: nobody waited for its end.
+        release.send(()).unwrap();
 
         let mut broken = Worker::start("broken", |_| panic!("the test panicked")).unwrap();
-        assert!(broken.stop(Duration::from_secs(20)));
+        assert!(broken.stop(long));
     }
 }

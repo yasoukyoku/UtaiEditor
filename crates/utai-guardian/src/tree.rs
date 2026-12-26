@@ -97,7 +97,7 @@ mod tests {
     };
 
     fn until_gone(tree: &mut Tree) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !tree.is_gone() {
             assert!(Instant::now() < deadline, "{:?}", tree.running());
             thread::sleep(Duration::from_millis(10));

@@ -31,7 +31,7 @@ fn on_failure(mut entry: Value) -> Value {
 
 #[test]
 fn failures_and_failed_starts_are_started_again_three_times() {
-    let test = Test::new(120);
+    let test = Test::new();
     // Only a child that connects may be started again, also when it ends before it has connected.
     let early = on_failure(entry("early", &["exitCode", "1"], true));
     let mut missing = on_failure(entry("missing", &[], true));
@@ -47,7 +47,7 @@ fn failures_and_failed_starts_are_started_again_three_times() {
         on_failure(entry("later", &later, true)),
     ];
     let app = App::start(&test, children, false);
-    assert!(app.process.wait(&test, Duration::from_secs(60)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let lines = app.logs();
     let count = |event, instance| about(&lines, event, instance).len();
     let events = [
@@ -113,7 +113,7 @@ fn failures_and_failed_starts_are_started_again_three_times() {
 #[test]
 fn a_start_again_writes_above_the_files_of_the_earlier_start() {
     let _heavy = HEAVY.lock().unwrap_or_else(PoisonError::into_inner);
-    let test = Test::new(120);
+    let test = Test::new();
     // Lines of 4 KiB, a little more with the prefix of the guardian, for five files of 16 MiB and part of a sixth: the
     // chain of each start keeps its first file and its last three, and frees the two in between.
     let bytes = (5 * LOG_ROTATION_BYTES + LOG_ROTATION_BYTES / 2).to_string();
@@ -127,8 +127,10 @@ fn a_start_again_writes_above_the_files_of_the_earlier_start() {
         "--exit-code",
         "1",
     ];
-    let children = vec![on_failure(entry("flood", &args, true))];
-    let app = App::start(&test, children, false);
+    let mut child = on_failure(entry("flood", &args, true));
+    // It sends no heartbeat while it writes, which takes seconds on a busy machine.
+    child["heartbeatTimeoutMs"] = 120_000.into();
+    let app = App::start(&test, vec![child], false);
     let ended = |lines: &[Value]| about(lines, "proc.ended", "flood").len() >= 2;
     let lines = app.until_within(&test, Duration::from_secs(90), ended);
     let index = |path: &Path| -> u64 {
@@ -162,7 +164,7 @@ fn a_start_again_writes_above_the_files_of_the_earlier_start() {
 /// another role nothing at all.
 #[test]
 fn a_shell_that_is_started_again_hears_which_windows_were_open() {
-    let test = Test::new(60);
+    let test = Test::new();
     let mut shell = on_failure(commanded("shell"));
     shell["role"] = "shell".into();
     let window = |number, x| {
@@ -218,7 +220,7 @@ fn a_shell_that_is_started_again_hears_which_windows_were_open() {
 
 #[test]
 fn a_child_that_hangs_under_on_failure_is_dumped_ended_and_started_again() {
-    let test = Test::new(120);
+    let test = Test::new();
     // The shell has a job of its own inside that of the guardian, and it never says that it is ready.
     let modes = [
         ("lock", "holdLock"),
@@ -232,12 +234,17 @@ fn a_child_that_hangs_under_on_failure_is_dumped_ended_and_started_again() {
             // As long as the others may be silent. On a busy machine a process can need seconds until it runs.
             entry["readyTimeoutMs"] = 10_000.into();
         }
+        if instance == "loop" {
+            // It uses the processor, so it hangs only after three limits: with this one about as soon as the others.
+            entry["heartbeatTimeoutMs"] = 3000.into();
+        }
         entry
     });
     let app = App::start(&test, children.into(), false);
     let folder = app.root.join("logs").join("crash");
     for (instance, mode) in modes {
-        let lines = app.until_within(&test, Duration::from_secs(60), |lines| {
+        // On a busy machine the guardian itself has no turn for a while, and then each silence begins again.
+        let lines = app.until_within(&test, Duration::from_secs(120), |lines| {
             about(lines, "proc.started", instance).len() >= 2
         });
         let first = about(&lines, "proc.started", instance).remove(0);

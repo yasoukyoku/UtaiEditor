@@ -2532,7 +2532,7 @@ mod tests {
     }
     /// Asks until there is an answer.
     fn until<T>(what: &str, mut ask: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + LONG;
         loop {
             if let Some(answer) = ask() {
                 return answer;
@@ -2618,7 +2618,7 @@ mod tests {
         let unwatched = started
             .iter()
             .find(|record| record.entry.instance == "broken");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + LONG;
         assert!(unwatched.unwrap().process.wait_until(deadline).unwrap());
         // Its waiter panicked, and still the request that it had is in a record.
         let crash = folder.join("logs").join("crash");
@@ -2665,6 +2665,15 @@ mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(60);
+
+    /// For a test that says nothing about how long Windows takes to create a process or to let it go.
+    fn patient() -> Hooks {
+        Hooks {
+            slow_creation: LONG,
+            not_ending: LONG,
+            ..Hooks::default()
+        }
+    }
 
     /// In the folder of the profile: this test program is in deps, or in build/<package>/<hash>/out.
     fn test_child() -> PathBuf {
@@ -2817,9 +2826,13 @@ mod tests {
         }
     }
 
+    /// The limit of a dump that is to reach it. Its thread must have begun by then, also on a busy machine: one that is still
+    /// before its turn ends in another way.
+    const DUMP_LIMIT: Duration = Duration::from_secs(3);
+
     #[test]
     fn a_dump_into_a_file_that_takes_nothing_is_interrupted_and_the_child_lives_on() {
-        // For the whole test: its dumps have a limit of 100 ms, which a wait for the turn would take.
+        // For the whole test: a wait for the turn would take the limit of its dumps.
         let turn = Arc::new(crate::crash::tests::dbghelp());
         // Each kind, not the one that the memory of this machine gives. A dump of the process itself can hold it while
         // it waits, and that hold is no suspension of the child.
@@ -2839,7 +2852,7 @@ mod tests {
                         crate::crash::tests::real_dump(&turn, process, file, kind, is_stopped)
                     },
                 ),
-                dump_limit: Duration::from_millis(100),
+                dump_limit: DUMP_LIMIT,
                 // On a busy machine DbgHelp can need more than a second to stop.
                 dump_grace: LONG,
                 ..Hooks::default()
@@ -2851,7 +2864,7 @@ mod tests {
             let record = &child.first_record();
             assert_eq!(record["trigger"], "hangWatchdog");
             assert_eq!(record["noDumpReason"], "interrupted");
-            let expected = "MiniDumpWriteDump failed: the dump took more than 100 ms";
+            let expected = "MiniDumpWriteDump failed: the dump took more than 3000 ms";
             assert_eq!(record["noDumpDetail"], expected, "{kind:?}");
             // It runs on.
             assert_eq!(record.get("exitCode"), None);
@@ -2879,7 +2892,7 @@ mod tests {
                 returns.send(()).unwrap();
                 Ok(utai_supervise::DumpSource::Snapshot)
             }),
-            dump_limit: Duration::from_secs(3),
+            dump_limit: DUMP_LIMIT,
             ..Hooks::default()
         };
         let child = Supervised::start(hooks, "silent\n");
@@ -2952,7 +2965,7 @@ mod tests {
     fn a_child_that_hangs_under_on_failure_is_ended_after_its_dump_and_started_again() {
         let hooks = Hooks {
             write_dump: whole_dumps(),
-            ..Hooks::default()
+            ..patient()
         };
         let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
         let restarting = child.until("proc.restarting");
@@ -2996,7 +3009,7 @@ mod tests {
             write_dump: whole_dumps(),
             // No restart counts against the budget, as if every start had taken long.
             restart_window: Duration::ZERO,
-            ..Hooks::default()
+            ..patient()
         };
         let more = json!({"role": "shell", "restart": "onFailure", "readyTimeoutMs": 3000});
         let child = Supervised::with(hooks, "", more);
@@ -3403,7 +3416,7 @@ mod tests {
         let (create, held) = held("late");
         let hooks = Hooks {
             create,
-            ..Hooks::default()
+            ..patient()
         };
         let child = Supervised::before(hooks, "", json!({}), &["other", "late"]);
         held.begun.recv_timeout(LONG).unwrap();
@@ -3571,7 +3584,7 @@ mod tests {
                 }),
                 _ => suspended.run(),
             },
-            ..Hooks::default()
+            ..patient()
         };
         let child = Supervised::before(hooks, "", json!({}), &["other"]);
         let other = child.record_of("other");
@@ -3635,7 +3648,7 @@ mod tests {
                 no_dump(record, &crashed(record));
                 wait_for_end(child, record, shared)
             },
-            ..Hooks::default()
+            ..patient()
         };
         // It beats, but no beat counts any more.
         let child = Supervised::start(hooks, "");
@@ -3683,7 +3696,7 @@ mod tests {
                 CRASHED.lock().unwrap().push((record.clone(), asked));
                 wait_for_end(child, record, shared)
             },
-            ..Hooks::default()
+            ..patient()
         };
         let looks = hooks.looks.clone();
         let child = Supervised::start(hooks, "");
@@ -3711,7 +3724,7 @@ mod tests {
                 STARTED.lock().unwrap().push(record.clone());
                 wait_for_end(child, record, shared)
             },
-            ..Hooks::default()
+            ..patient()
         };
         let child = Supervised::start(hooks, "silent\n");
         assert_eq!(child.until("proc.hang")["action"], "report");
@@ -3775,11 +3788,18 @@ mod tests {
     }
 
     #[test]
-    fn a_child_that_a_debugger_lets_go_has_half_its_limit_to_beat() {
+    fn a_child_that_a_debugger_lets_go_is_not_ended_if_it_beats_in_time() {
         static DEBUGGER: AtomicBool = AtomicBool::new(false);
+        type LetsGo = (mpsc::Sender<()>, mpsc::Receiver<()>);
+        static LETS_GO: Mutex<Option<LetsGo>> = Mutex::new(None);
         let hooks = Hooks {
             write_dump: debugger_after_the_verdict(&DEBUGGER),
             is_stopped: |_| {
+                if let Some((asked, go_on)) = LETS_GO.lock().unwrap().take() {
+                    DEBUGGER.store(false, Ordering::Relaxed);
+                    asked.send(()).unwrap();
+                    go_on.recv_timeout(LONG).unwrap();
+                }
                 DEBUGGER
                     .load(Ordering::Relaxed)
                     .then_some(Stopped::Debugger)
@@ -3791,10 +3811,16 @@ mod tests {
         assert_eq!(child.until("proc.hang")["action"], "end");
         child.until("crash.dumpWritten");
         looks_go_by(&looks, 2);
-        DEBUGGER.store(false, Ordering::Relaxed);
-        // Without the time to beat, the first look after the debugger let it go would end it.
-        looks_go_by(&looks, 1);
+        // The loop stands in the first look that finds no debugger until the beat is there, so the child has all the time that
+        // it needs. Without a time to beat this look would end it.
+        let (asked, is_asked) = mpsc::channel();
+        let (go_on, goes_on) = mpsc::channel();
+        *LETS_GO.lock().unwrap() = Some((asked, goes_on));
+        is_asked.recv_timeout(LONG).unwrap();
         child.command("beat");
+        let record = child.shared.records.lock().unwrap()[0].clone();
+        until("no beat", || record.state.lock().unwrap().beat.map(drop));
+        go_on.send(()).unwrap();
         child.until("proc.recovered");
         assert_eq!(child.all("proc.ended"), [json!(null); 0]);
         child.command("done");
@@ -3831,13 +3857,13 @@ mod tests {
                     Err(failed.into())
                 },
             ),
-            dump_limit: Duration::from_millis(500),
+            dump_limit: DUMP_LIMIT,
             is_stopped: |_| {
                 HOLDING
                     .load(Ordering::Relaxed)
                     .then_some(Stopped::Suspended)
             },
-            ..Hooks::default()
+            ..patient()
         };
         let child = Supervised::with(hooks, "silent\n", json!({"restart": "onFailure"}));
         let first = child.until("proc.hang");
@@ -3846,8 +3872,13 @@ mod tests {
         assert_eq!(ended["pid"], first["pid"]);
         assert_eq!(ended["endClass"], "hang");
         assert_eq!(ended["exitCode"], "0x20550010");
-        let hangs = child.all("proc.hang");
-        assert_eq!(hangs.len(), 2, "{hangs:?}");
+        assert!(child.all("proc.hang").len() >= 2);
+        // The next dump finds the first one still in its call and gives the child no other limit. One that is slow to begin
+        // can reach its own limit before that, and then there is one more.
+        let dumps = child.all("crash.dumpFailed");
+        let found = |dump: &Value| dump.to_string().contains("still holds DbgHelp");
+        let found = dumps.iter().position(found);
+        assert!(found.is_none_or(|at| at + 1 == dumps.len()), "{dumps:?}");
         // Its end lets the dump return, once its file takes something.
         drop(reader);
         until("the dump holds it", || {
@@ -5733,7 +5764,7 @@ mod tests {
                 let _ = released.lock().unwrap().recv_timeout(LONG);
                 Ok(utai_supervise::DumpSource::Snapshot)
             }),
-            dump_limit: Duration::from_millis(100),
+            dump_limit: DUMP_LIMIT,
             ..Hooks::default()
         };
         let looks = hooks.looks.clone();

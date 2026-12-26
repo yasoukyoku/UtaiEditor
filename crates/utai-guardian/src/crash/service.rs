@@ -44,6 +44,8 @@ pub struct Service {
     crashes: Arc<Crashes>,
     /// The time for one dump, see [`Watch`].
     limit: Duration,
+    /// [`TURN_LIMIT`], unless a test gives the dump of a process that hangs longer.
+    turn_limit: Duration,
     state: Mutex<State>,
 }
 
@@ -188,6 +190,7 @@ impl Service {
             job,
             crashes,
             limit,
+            turn_limit: TURN_LIMIT,
             state: Mutex::default(),
         }
     }
@@ -400,7 +403,7 @@ impl Service {
             return Err(io::Error::other("no announcement was accepted"));
         };
         let begun = Instant::now();
-        let turn = match self.crashes.turns.urgent(TURN_LIMIT) {
+        let turn = match self.crashes.turns.urgent(self.turn_limit) {
             Ok(turn) => turn,
             Err(no_turn) => {
                 let failure = if no_turn == NoTurn::LeftBehind {
@@ -411,7 +414,7 @@ impl Service {
                         os_error: ERROR_TIMEOUT,
                         detail: format!(
                             "the dump of a process that hangs did not give way within {} ms",
-                            TURN_LIMIT.as_millis()
+                            self.turn_limit.as_millis()
                         ),
                     }
                 };

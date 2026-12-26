@@ -6,31 +6,20 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader},
-    os::windows::{
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
-    },
+    os::windows::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
-    time::Duration,
 };
 use support::*;
 use utai_crash_format::read_dump;
 use utai_ipc::RunId;
-use windows_sys::Win32::{
-    Foundation::{HANDLE, NTSTATUS},
-    System::{
-        Diagnostics::Debug::{
-            DebugActiveProcess, DebugActiveProcessStop, DebugSetProcessKillOnExit,
-        },
-        Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_SUSPEND_RESUME},
-    },
+use windows_sys::Win32::System::{
+    Diagnostics::Debug::{DebugActiveProcess, DebugActiveProcessStop, DebugSetProcessKillOnExit},
+    Threading::CREATE_NO_WINDOW,
 };
 
 /// The shortest limit that beats of one second keep with room to spare.
 const LIMIT_MS: u64 = 3000;
-/// A child that uses the processor now and then is judged after three limits, and the machine can be loaded.
-const JUDGED: Duration = Duration::from_secs(45);
 
 /// A plan entry with this limit.
 fn limited(mut entry: Value) -> Value {
@@ -49,9 +38,7 @@ fn about(lines: &[Value], event: &str, instance: &str) -> Vec<Value> {
 
 /// Waits for the first event of this kind about this child and gives its fields.
 fn first(app: &App, test: &Test, event: &str, instance: &str) -> Value {
-    let lines = app.until_within(test, JUDGED, |lines| {
-        !about(lines, event, instance).is_empty()
-    });
+    let lines = app.until(test, |lines| !about(lines, event, instance).is_empty());
     about(&lines, event, instance).remove(0)
 }
 
@@ -65,7 +52,7 @@ fn ready(app: &App, test: &Test, instances: &[&str]) {
 
 #[test]
 fn a_child_that_falls_silent_is_reported_and_so_is_its_return() {
-    let test = Test::new(120);
+    let test = Test::new();
     let app = App::start(&test, vec![limited(commanded("child"))], false);
     ready(&app, &test, &["child"]);
     app.command(&test, "child", "silent");
@@ -82,7 +69,7 @@ fn a_child_that_falls_silent_is_reported_and_so_is_its_return() {
         assert_eq!(recovered[field], started[field]);
     }
     app.command(&test, "child", "done");
-    assert!(app.process.wait(&test, Duration::from_secs(15)).success());
+    assert!(app.process.wait(&test, HANG).success());
     let lines = app.logs();
     assert_eq!(about(&lines, "proc.started", "child").len(), 1);
     assert_eq!(about(&lines, "proc.hang", "child").len(), 1);
@@ -95,7 +82,7 @@ fn a_child_that_falls_silent_is_reported_and_so_is_its_return() {
 
 #[test]
 fn a_child_that_hangs_is_dumped_from_outside_and_runs_on() {
-    let test = Test::new(120);
+    let test = Test::new();
     let children = [("lock", "holdLock"), ("loop", "busyLoop")]
         .map(|(instance, mode)| limited(entry(instance, &[mode], true)));
     let app = App::start(&test, children.into(), false);
@@ -136,7 +123,7 @@ fn a_child_that_hangs_is_dumped_from_outside_and_runs_on() {
 
 #[test]
 fn a_child_that_never_connects_has_the_time_of_its_start() {
-    let test = Test::new(120);
+    let test = Test::new();
     let mut mute = entry("mute", &["idle"], true);
     mute["readyTimeoutMs"] = LIMIT_MS.into();
     let app = App::start(&test, vec![mute], false);
@@ -149,7 +136,7 @@ fn a_child_that_never_connects_has_the_time_of_its_start() {
 /// that library, so the loader of Windows waits for it as for a slow disk. No window comes up, because nobody asks for one.
 #[test]
 fn a_child_that_windows_still_loads_does_not_hang_and_is_ready_in_the_end() {
-    let test = Test::new(120);
+    let test = Test::new();
     let root = new_root(|run| format!("u{}", &run.as_str()[..4]));
     let [program, library] =
         ["UtaiEditor.exe", "bcrypt.dll"].map(|name| root.join("own").join(name));
@@ -203,32 +190,6 @@ fn a_child_that_windows_still_loads_does_not_hang_and_is_ready_in_the_end() {
     app.cleanup();
 }
 
-/// Holds all threads of a process of the test until it is dropped.
-struct Suspended(OwnedHandle);
-#[link(name = "ntdll", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
-    fn NtResumeProcess(process: HANDLE) -> NTSTATUS;
-}
-impl Suspended {
-    fn new(pid: u32) -> Self {
-        // SAFETY: The pid is that of a running child of the test, and the handle is owned below.
-        let raw = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
-        assert!(!raw.is_null(), "OpenProcess");
-        // SAFETY: A successful open gives a new handle.
-        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-        // SAFETY: The handle has the right for this call.
-        assert_eq!(unsafe { NtSuspendProcess(process.as_raw_handle()) }, 0);
-        Self(process)
-    }
-}
-impl Drop for Suspended {
-    fn drop(&mut self) {
-        // SAFETY: As above. The process may have ended.
-        unsafe { NtResumeProcess(self.0.as_raw_handle()) };
-    }
-}
-
 /// Is the debugger of a process of the test until it is dropped, on the same thread. It takes no event of the process, so the
 /// process stands still from the start.
 struct Debugged(u32);
@@ -251,7 +212,7 @@ impl Drop for Debugged {
 
 #[test]
 fn only_a_silence_without_an_excuse_is_a_hang() {
-    let test = Test::new(120);
+    let test = Test::new();
     let mut children: Vec<_> = ["held", "debugged", "busy", "control"]
         .map(|instance| limited(commanded(instance)))
         .into();

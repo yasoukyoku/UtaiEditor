@@ -40,8 +40,6 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-/// How long a test waits for something that has to happen.
-const LIMIT: Duration = Duration::from_secs(20);
 /// The desktops of these tests begin like this.
 const DESKTOP: &str = "utai-guardian-report-";
 // What the window says about itself, for screen readers and for this test.
@@ -60,7 +58,7 @@ fn checked(result: i32, call: &str) {
     assert_ne!(result, 0, "{call}: {}", io::Error::last_os_error());
 }
 fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Instant::now() + HANG;
     loop {
         if let Some(found) = look() {
             return found;
@@ -132,7 +130,8 @@ fn runs_elsewhere(test: &str) -> bool {
         ];
         let me = std::env::current_exe().unwrap();
         let started = Started::new(&me, &args, &name, None, Some(&job));
-        let code = started.code(Duration::from_secs(90));
+        // Longer than a test has, so that one that hangs ends itself and says why.
+        let code = started.code(TEST_HANG + HANG);
         drop(job);
         CloseDesktop(made);
         assert_eq!(code, 0, "{test} failed on its desktop; its output is above");
@@ -394,7 +393,7 @@ fn a_guardian_that_cannot_start_says_so_and_ends_with_1() {
         let words = report.words();
         assert_eq!(report.buttons(), buttons, "{words}");
         ends(&report);
-        assert_eq!(started.code(LIMIT), 1);
+        assert_eq!(started.code(HANG), 1);
         words
     };
     let exit: fn(&Report) = |report| report.press(EXIT);
@@ -495,7 +494,7 @@ fn a_start_without_arguments_takes_the_version_that_is_current() {
         let words = report.words();
         assert_eq!(report.buttons(), [EXIT], "{words}");
         report.press(EXIT);
-        assert_eq!(started.code(LIMIT), 1);
+        assert_eq!(started.code(HANG), 1);
         assert_eq!(everything(&root), before);
         words
     };
@@ -530,7 +529,7 @@ fn a_start_without_arguments_takes_the_version_that_is_current() {
     ];
     for (program, args) in [(&*program, &[][..]), (elsewhere, &given)] {
         let started = Started::new(program, args, &here, DIAG, None);
-        assert_eq!(started.code(LIMIT), 0);
+        assert_eq!(started.code(HANG), 0);
         let lines = events(&root, "guardian");
         let started = &one(&lines, "guardian.started")["f"];
         assert_eq!(started["planPath"], json!(plan));
@@ -565,7 +564,7 @@ fn a_start_in_a_folder_whose_path_is_no_text_is_refused() {
     let general = ["report-not-started", "report-not-started.detail"].map(|id| text(id, "en"));
     assert_eq!(report.words(), general.join("\n"));
     report.press(EXIT);
-    assert_eq!(started.code(LIMIT), 1);
+    assert_eq!(started.code(HANG), 1);
     assert_eq!(everything(&parent), before);
     remove_folder(&parent);
 }
@@ -573,7 +572,7 @@ fn a_start_in_a_folder_whose_path_is_no_text_is_refused() {
 /// Whoever starts it with streams gets no window, but the reason. There is no log for either.
 #[test]
 fn a_program_that_starts_it_is_told_why_it_could_not_start() {
-    let test = Test::new(60);
+    let test = Test::new();
     let root = new_folder();
     let before = everything(&root);
     let said = |args: &[&str]| {
@@ -584,7 +583,7 @@ fn a_program_that_starts_it_is_told_why_it_could_not_start() {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         let started = test.spawn(&mut command);
-        assert_eq!(started.wait(&test, LIMIT).code(), Some(1));
+        assert_eq!(started.wait(&test, HANG).code(), Some(1));
         let mut stderr = started.0.lock().unwrap().stderr.take().unwrap();
         io::read_to_string(&mut stderr).unwrap()
     };
@@ -627,10 +626,10 @@ fn a_guardian_that_cannot_start_waits_for_nobody_who_is_not_there() {
     };
     // Nobody sees this desktop. The window station has no screen where these tests run in a service.
     let started = Started::new(program, &args, &desktop(), Some(&[]), None);
-    assert_eq!(started.code(LIMIT), 1);
+    assert_eq!(started.code(HANG), 1);
     not_shown(&["desktop", "windowStation"]);
     // A program has started it, and reads its streams.
-    let test = Test::new(60);
+    let test = Test::new();
     let mut command = Command::new(program);
     command.args(args).env("UTAI_DIAG", "1");
     command
@@ -638,7 +637,7 @@ fn a_guardian_that_cannot_start_waits_for_nobody_who_is_not_there() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let started = test.spawn(&mut command);
-    assert_eq!(started.wait(&test, LIMIT).code(), Some(1));
+    assert_eq!(started.wait(&test, HANG).code(), Some(1));
     not_shown(&["streams"]);
     remove_folder(&root);
 }
@@ -667,14 +666,14 @@ fn without_a_desktop_the_window_is_an_error_in_the_log() {
         root.to_str().unwrap(),
     ];
     let started = Started::new(program, &args, nowhere, DIAG, None);
-    assert_eq!(started.code(LIMIT), 1);
+    assert_eq!(started.code(HANG), 1);
     failed(&root, "guardian");
     let environment = environment(&root, &RunId::generate().unwrap());
     let environment: Vec<_> = (environment.iter())
         .map(|(name, value)| (*name, value.as_str()))
         .collect();
     let started = Started::new(program, &["--report"], nowhere, Some(&environment), None);
-    assert_eq!(started.code(LIMIT), 1);
+    assert_eq!(started.code(HANG), 1);
     failed(&root, "report");
     remove_folder(&root);
 }
@@ -715,7 +714,7 @@ impl Reporting {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let process = test.spawn(&mut command);
-        let stream = listener.accept(Some(Instant::now() + LIMIT)).unwrap();
+        let stream = listener.accept(Some(Instant::now() + HANG)).unwrap();
         let guardian = Connection::server(
             stream.expect("the report process does not connect"),
             hello("guardian", process::id()),
@@ -746,13 +745,13 @@ impl Reporting {
     /// Sends a notification with these parameters.
     fn tells<M: Method>(&self, params: Value) {
         let params = serde_json::from_value(params).unwrap();
-        let until = SendWait::Until(Instant::now() + LIMIT);
+        let until = SendWait::Until(Instant::now() + HANG);
         let sender = self.guardian.sender();
         sender.send_notification::<M>(&params, until).unwrap();
     }
     /// Waits for the next notification with this method.
     fn hears(&self, wanted: &str) -> Value {
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + HANG;
         loop {
             match self.guardian.next_event(Some(deadline)) {
                 Some(ConnectionEvent::Event(Event::Message(Envelope::Notification {
@@ -766,7 +765,7 @@ impl Reporting {
         }
     }
     fn ends_with(&self, test: &Test, code: i32) -> Vec<Value> {
-        assert_eq!(self.process.wait(test, LIMIT).code(), Some(code));
+        assert_eq!(self.process.wait(test, HANG).code(), Some(code));
         let lines = events(&self.root, "report");
         assert_eq!(
             one(&lines, "report.exiting")["f"],
@@ -781,7 +780,7 @@ fn the_report_process_lives_as_long_as_the_guardian_wants() {
     if runs_elsewhere("the_report_process_lives_as_long_as_the_guardian_wants") {
         return;
     }
-    let test = Test::new(60);
+    let test = Test::new();
     let reporting = Reporting::start(&test);
     let window = reporting.window();
     // Without a report nothing is on the screen, and it beats all the same.
@@ -910,7 +909,7 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
     // The close box of a report that stays is an exit.
     end(&shell, 7);
     window.shown().close();
-    assert_eq!(guardian.code(LIMIT), 0);
+    assert_eq!(guardian.code(HANG), 0);
     let lines = events(&root, "guardian");
     let asked = json!({"stops": 1, "told": "audio"});
     assert_eq!(one(&lines, "stop.asked")["f"], asked);
@@ -940,7 +939,7 @@ fn a_user_starts_the_interface_again_and_exits_in_the_report_window() {
 /// A user who has started it by hand gets nothing, and it does not stay.
 #[test]
 fn the_report_process_does_not_run_without_a_guardian() {
-    let test = Test::new(60);
+    let test = Test::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_UtaiEditor"));
     command.arg("--report").env_clear();
     command.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
@@ -949,7 +948,7 @@ fn the_report_process_does_not_run_without_a_guardian() {
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let started = test.spawn(&mut command);
-    assert_eq!(started.wait(&test, LIMIT).code(), Some(1));
+    assert_eq!(started.wait(&test, HANG).code(), Some(1));
     let mut stderr = started.0.lock().unwrap().stderr.take().unwrap();
     let said = io::read_to_string(&mut stderr).unwrap();
     assert_eq!(said, "UTAI_ROLE is required\n");
@@ -1021,7 +1020,7 @@ mod reader {
         }
         /// The next text that is told, and how.
         pub fn hears(&self, facts: &Value) -> (String, i32) {
-            let heard = self.heard.recv_timeout(LIMIT);
+            let heard = self.heard.recv_timeout(HANG);
             heard.unwrap_or_else(|_| panic!("the text about {facts} was not told"))
         }
         /// Every name in the window and what kind of thing has it.
@@ -1057,7 +1056,7 @@ fn a_screen_reader_hears_every_new_text() {
     if runs_elsewhere("a_screen_reader_hears_every_new_text") {
         return;
     }
-    let test = Test::new(60);
+    let test = Test::new();
     let reporting = Reporting::start(&test);
     let window = reporting.window();
     let reader = reader::Reader::of(&window);
