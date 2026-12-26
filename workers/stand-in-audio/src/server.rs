@@ -27,6 +27,9 @@ use windows_sys::Win32::{
     },
 };
 
+/// How long the stand-in waits for its core. No test is about this time, however busy the machine is.
+const LONG: Duration = Duration::from_secs(90);
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub epoch: u32,
@@ -36,6 +39,8 @@ pub struct Options {
     pub hold_transport: bool,
     /// A load, and every request behind it, waits as long as this is on.
     pub hold_loads: bool,
+    /// An export stands before its last step as long as this is on, and tells its progress again and again.
+    pub hold_exports: bool,
     pub export_steps: u64,
     pub export_interval: Duration,
     /// What `engine.describe` answers instead of the state of the stand-in.
@@ -52,6 +57,7 @@ impl Default for Options {
             fail_load_project: false,
             hold_transport: false,
             hold_loads: false,
+            hold_exports: false,
             export_steps: DEFAULT_EXPORT_STEPS,
             export_interval: Duration::from_millis(DEFAULT_EXPORT_STEP_MS),
             describe: None,
@@ -431,7 +437,7 @@ impl State {
     }
 }
 fn wait() -> SendWait {
-    SendWait::Until(Instant::now() + Duration::from_secs(5))
+    SendWait::Until(Instant::now() + LONG)
 }
 #[derive(Default)]
 struct Exports {
@@ -642,10 +648,14 @@ fn export(
             .end_frame
             .saturating_sub(run.range_frames.start_frame)
             .max(0) as u64;
-        for step in 1..=options.export_steps {
+        let mut step = 0;
+        while step < options.export_steps {
             if cancel.pause(options.export_interval, &shared.stopped) {
                 outcome = Outcome::Cancelled;
                 return Ok(());
+            }
+            if step + 1 < options.export_steps || !shared.options.lock().unwrap().hold_exports {
+                step += 1;
             }
             let progress = ExportProgress {
                 task_id: run.task_id.clone(),

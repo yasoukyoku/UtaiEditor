@@ -16,24 +16,8 @@ struct Wire {
     seen: u64,
 }
 impl Wire {
-    /// A link that is ready. On a busy machine a handshake can take longer than its two ends allow. No test here is about
-    /// that, so the next link has to do then.
+    /// A link that is ready.
     fn new(run: &RunId, role: &str) -> Self {
-        let until = Instant::now() + DEADLINE;
-        'link: loop {
-            let mut wire = Self::begin(run, role);
-            for end in [&*wire.core, &wire.peer] {
-                let event = end.next_event(Some(until)).unwrap();
-                if !matches!(event, ConnectionEvent::Ready(_)) {
-                    assert!(Instant::now() < until, "{event:?}");
-                    continue 'link;
-                }
-            }
-            wire.seen = wire.core.counters().queued_frames;
-            return wire;
-        }
-    }
-    fn begin(run: &RunId, role: &str) -> Self {
         let hello = |role: &str| Hello {
             role: Role(role.into()),
             ..platform::hello(role).unwrap()
@@ -54,11 +38,12 @@ impl Wire {
         .unwrap();
         let core = Connection::client(near, hello("core"), [], Some(role), Some(run), options());
         let core = Arc::new(core.unwrap());
-        Self {
-            core,
-            peer,
-            seen: 0,
+        for end in [&*core, &peer] {
+            let event = end.next_event(Some(Instant::now() + DEADLINE)).unwrap();
+            assert!(matches!(event, ConnectionEvent::Ready(_)), "{event:?}");
         }
+        let seen = core.counters().queued_frames;
+        Self { core, peer, seen }
     }
     /// What core has sent since the last call.
     fn sent(&mut self) -> Vec<Envelope> {
@@ -123,6 +108,7 @@ fn begun(
         jobs: TaskTable::default(),
         exports: BTreeMap::new(),
         records,
+        export_grace: Duration::ZERO,
         line: Line::default(),
         pending: BTreeMap::new(),
         forwarded: 0,
@@ -390,14 +376,19 @@ impl Alone {
     }
     /// The window asks for the sound that stays off. The answer has an id that is no number, and `StartAgain` names it.
     pub fn asks_to_start_again(&mut self) {
+        self.asks_for::<EngineStartAgainMethod>(&Empty {});
+    }
+    /// The window asks for this. The id is no number.
+    pub fn asks_for<M: Method>(&mut self, params: &M::Params) -> Id {
         let id = Id::String(platform::uuid());
         let sender = self.window.peer.sender();
         sender
-            .send_request::<EngineStartAgainMethod>(id, &Empty {}, SendWait::NoWait)
+            .send_request::<M>(id.clone(), params, SendWait::NoWait)
             .unwrap();
         let until = Some(Instant::now() + DEADLINE);
         let request = self.window.core.next_event(until).unwrap();
         self.event(Source::Session(WINDOW), request);
+        id
     }
     /// The guardian answers the first request of core for another start of audio, and has got no other since.
     pub fn guardian_starts_audio(&mut self, answer: Result<(), ErrorObject>) {

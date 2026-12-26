@@ -74,7 +74,7 @@ fn tells(client: &mut Client, expected: &[(&str, TaskState, &str)]) {
         (task.to_string(), of_it)
     });
     let expected = expected.collect();
-    peers::wait_until(|| states(client) == expected, 15);
+    peers::wait_until(|| states(client) == expected);
 }
 fn exports_of(core: &Running) -> usize {
     let asked = core.asked_of_audio();
@@ -88,12 +88,12 @@ fn no_time_for_the_record() -> (String, Value) {
 fn begin_a_long_one(core: &Running, client: &mut Client) -> String {
     core.audio.set_options(slow).unwrap();
     let export = core.export(client);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     task.task_id
 }
 /// Ends core and gives its data root to the next one.
 fn leave(core: Running) -> Root {
-    leave_in(core, 3000)
+    leave_in(core, IN_TIME)
 }
 fn leave_in(mut core: Running, milliseconds: u32) -> Root {
     send_shutdown(&core.guardian.connection, milliseconds);
@@ -102,8 +102,13 @@ fn leave_in(mut core: Running, milliseconds: u32) -> Root {
 }
 /// A core beside this audio that is just before its records.
 fn before_the_records(audio: Options, root: Root) -> (Running, mpsc::Sender<()>) {
+    patient(Duration::ZERO, audio, root)
+}
+/// The same, with this time on top of the limits of an export.
+fn patient(export_grace: Duration, audio: Options, root: Root) -> (Running, mpsc::Sender<()>) {
     let mut gate = None;
-    let core = Running::beside(audio, root, |script| gate = Some(opening_waits(script)));
+    let gated = |script: &mut Script| gate = Some(opening_waits(script));
+    let core = Running::patient(export_grace, audio, root, gated);
     let (stands, open) = gate.unwrap();
     stands.recv_timeout(DEADLINE).unwrap();
     (core, open)
@@ -122,7 +127,7 @@ fn audio_is_asked_for_an_export_only_when_its_record_is_on_the_disk() {
     assert!(!told(&client), "{:?}", client.saved);
     assert_eq!(exports_of(&core), 0);
     drop(open);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     let run = asked_for(&core);
     assert_eq!(run.task_id, task.task_id);
     let record = fs::read(record_of(&core.root, &task.task_id)).unwrap();
@@ -167,16 +172,13 @@ fn an_export_without_a_record_is_not_begun_and_the_page_hears_why() {
     let export = core.export(&client);
     stands.recv_timeout(DEADLINE).unwrap();
     core.heartbeats(2);
-    assert_eq!(
-        refusal_within(&mut client, &export, 15),
-        no_time_for_the_record()
-    );
+    assert_eq!(refusal(&mut client, &export), no_time_for_the_record());
     core.heartbeats(2);
     drop(open);
     // A record that comes all the same goes again.
     until(|| folder.is_dir() && core.records().is_empty());
     let export = core.export(&client);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     let ended = client.terminal(&task.task_id);
     assert_eq!(ended.state, TaskState::Completed);
     assert_eq!(tasks(&mut client), [ended]);
@@ -206,7 +208,7 @@ fn an_export_whose_record_is_being_written_goes_with_its_document_with_audio_and
             }
             "no audio" => {
                 core.audio.stop();
-                while client.notice::<EngineStatusMethod>(5).state != EngineState::Restarting {}
+                while client.notice::<EngineStatusMethod>().state != EngineState::Restarting {}
                 drop(open);
                 assert_eq!(refusal(&mut client, &export), gone());
             }
@@ -224,7 +226,7 @@ fn an_export_whose_record_is_being_written_goes_with_its_document_with_audio_and
                 assert_eq!(refusal(&mut client, &export), gone());
             }
             _ => {
-                send_shutdown(&core.guardian.connection, 30_000);
+                send_shutdown(&core.guardian.connection, IN_TIME);
                 assert_eq!(refusal(&mut client, &export), ending());
                 // Core waits until the disk has no word of it any more.
                 core.heartbeats(1);
@@ -272,7 +274,7 @@ fn a_new_core_tells_how_the_exports_of_the_core_before_ended_and_tidies_up() {
         let (core, open) = before_the_records(audio, root);
         let mut client = Client::connect(&core.run, "shell", None).unwrap();
         if audio_first {
-            while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+            while client.notice::<EngineStatusMethod>().state != EngineState::Running {}
             let expected = [
                 (RUNS, TaskState::Running, ""),
                 (DONE, TaskState::Completed, ""),
@@ -300,7 +302,7 @@ fn a_new_core_tells_how_the_exports_of_the_core_before_ended_and_tidies_up() {
                 matches!(message, Envelope::Notification { method, params }
                 if method == TASK_UPDATED && params["task"]["taskId"] == task && params["task"]["state"] != "running")
             };
-            let Envelope::Notification { params, .. } = client.find(10, of_it) else {
+            let Envelope::Notification { params, .. } = client.find(of_it) else {
                 unreachable!()
             };
             let update: TaskUpdated = decode(params);
@@ -360,7 +362,8 @@ fn the_next_core_knows_whose_cancel_audio_had_accepted() {
         if !audio_first {
             audio.unanswered = vec![ENGINE_DESCRIBE];
         }
-        let (core, open) = before_the_records(audio, root);
+        // Core waits 10 s for the end of a cancel that audio has accepted. A busy machine needs longer for this test.
+        let (core, open) = patient(HANG, audio, root);
         let mut client = Client::connect(&core.run, "shell", None).unwrap();
         let running = |task| (task, TaskState::Running, "");
         if audio_first {
@@ -447,7 +450,7 @@ fn a_second_program_without_the_lock_leaves_the_exports_of_the_first_one_alone()
     second.heartbeats(2);
     assert_eq!(tasks(&mut window), []);
     assert_eq!(stage_of(&core.root, &task), "open");
-    send_shutdown(&second.guardian.connection, 3000);
+    send_shutdown(&second.guardian.connection, IN_TIME);
     second.ended();
     assert_eq!(core.records(), [task.as_str()]);
     let cancel = cancel(&client, &task);
@@ -500,17 +503,17 @@ fn a_folder_that_never_answers_holds_up_nothing_but_the_end_of_its_export() {
     stands.recv_timeout(DEADLINE).unwrap();
     for command in commands() {
         let id = send(&client, &command);
-        client.result::<DocApplyMethod>(&id, 5).unwrap();
+        client.result::<DocApplyMethod>(&id).unwrap();
     }
     core.heartbeats(2);
     assert_eq!(state(&mut client, BROKEN), Some(TaskState::Running));
     // The records of other exports do not wait for it.
     let export = core.export(&client);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     assert_eq!(client.terminal(&task.task_id).state, TaskState::Completed);
 
     let lost = || state(&mut client, BROKEN) == Some(TaskState::Lost);
-    peers::wait_until(lost, 15);
+    peers::wait_until(lost);
     until(|| core.records() == [BROKEN]);
     // It answers after all, and nobody has to hear of that.
     drop(open);
@@ -529,7 +532,7 @@ fn a_quit_ends_the_exports_and_the_next_core_tells_that_once() {
         let interrupted = (task.as_str(), TaskState::Failed, "EXPORT_INTERRUPTED");
         let mut expected = interrupted.clone();
         let mut stage = json!({"cancelled":"quit"});
-        let mut time = 30_000;
+        let mut time = IN_TIME;
         match way {
             // The guardian tells both at the same time.
             "audio first" => {
@@ -573,7 +576,7 @@ fn a_quit_waits_for_a_look_that_is_on_its_way_and_the_next_core_tells_what_it_fo
     drop(open_journal);
     stands.recv_timeout(DEADLINE).unwrap();
     drop(client);
-    send_shutdown(&core.guardian.connection, 30_000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     core.audio.stop();
     until(|| !core.root.logged("core.audioDown").is_empty());
     core.heartbeats(2);
@@ -603,7 +606,7 @@ fn a_record_that_somebody_holds_at_the_end_of_an_export_goes_before_core_does() 
     core.audio.notify::<ExportFinishedMethod>(&completed(&task));
     assert_eq!(client.terminal(&task).state, TaskState::Completed);
     until(|| !core.root.logged("core.exportFile").is_empty());
-    send_shutdown(&core.guardian.connection, 30_000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     core.heartbeats(2);
     assert_eq!(core.records(), [task]);
     drop(holder);

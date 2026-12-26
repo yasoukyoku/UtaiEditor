@@ -515,7 +515,7 @@ fn the_whole_core_keeps_a_project_back_that_ends_audio_twice() {
     let (mut core, mut client) = Running::with(&[set_format(), add_track(), add_clip(CLIP, 10)]);
     // The stand-in answers in order, so after this the first audio has answered to its loads too.
     let pause = audio::ask(&client, Pause);
-    client.result::<TransportCommandMethod>(&pause, 5).unwrap();
+    client.result::<TransportCommandMethod>(&pause).unwrap();
     for epoch in 2..=4 {
         core.audio.stop();
         let options = Options {
@@ -555,12 +555,12 @@ fn the_whole_core_brings_the_sound_back() {
         frame: 1400,
     };
     core.audio.notify::<TransportPositionMethod>(&position);
-    while client.notice::<TransportStateChangedMethod>(5).state != Playing {}
+    while client.notice::<TransportStateChangedMethod>().state != Playing {}
     core.audio.stop();
-    let status = client.notice::<EngineStatusMethod>(5);
+    let status = client.notice::<EngineStatusMethod>();
     assert_eq!(status.state, EngineState::Restarting);
     let transport = |client: &mut Client| {
-        let told = client.notice::<TransportStateChangedMethod>(5);
+        let told = client.notice::<TransportStateChangedMethod>();
         (told.state, told.frame, told.epoch)
     };
     assert_eq!(transport(&mut client), (Paused, 1400, 1));
@@ -569,7 +569,7 @@ fn the_whole_core_brings_the_sound_back() {
         ..Options::default()
     };
     core.audio = utai_stand_in_audio::start(core.run.clone(), options).unwrap();
-    let status = client.notice::<EngineStatusMethod>(5);
+    let status = client.notice::<EngineStatusMethod>();
     assert_eq!(
         (status.state, status.epoch),
         (EngineState::Running, Some(2))

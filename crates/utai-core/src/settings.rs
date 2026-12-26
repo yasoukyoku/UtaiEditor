@@ -119,12 +119,15 @@ impl Settings {
 
     /// Changes one key.
     pub fn set(&mut self, key: &str, value: &Value) -> Result<(), Refused> {
+        self.set_by(key, value, self.deadline())
+    }
+    /// All its steps together wait until then for a file that somebody holds.
+    fn set_by(&mut self, key: &str, value: &Value, until: Instant) -> Result<(), Refused> {
         // Otherwise the next read would find a bad file. The decoder of the request has checked all the rest.
         if !nests_at_most(MAX_NESTING, value) {
             let detail = format!("A setting has at most {MAX_NESTING} nested containers.");
             return Err(utai_ipc::malformed("core", detail).into());
         }
-        let until = self.deadline();
         loop {
             let (mut content, slot) = self.read(until)?;
             let setting = Setting {
@@ -386,6 +389,13 @@ fn nests_at_most(limit: usize, value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal::tests::thread::{DEADLINE, Root, until};
+    use std::{
+        fs::{File, OpenOptions},
+        os::windows::fs::OpenOptionsExt,
+        path::Path,
+        thread,
+    };
 
     fn reason(text: &str) -> String {
         match parse(text.as_bytes()) {
@@ -460,5 +470,142 @@ mod tests {
         ] {
             assert!(matches!(parse(text.as_bytes()), Ok(Parsed::Newer(2))));
         }
+    }
+
+    /// FILE_SHARE_READ and FILE_SHARE_WRITE: others may read and change the file, but not rename or replace it.
+    const NO_DELETE: u32 = 0x1 | 0x2;
+
+    /// Settings whose file has this content and is held.
+    fn held(root: &Root, content: &str, share: u32) -> (Settings, PathBuf, File) {
+        let log = Logger::new(&root.0.join("logs"), "core", "core", &"0".repeat(32)).unwrap();
+        let settings = Settings::new(root.0.clone(), Arc::new(log));
+        let path = settings.path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        let mut options = OpenOptions::new();
+        let file = options.read(true).share_mode(share).open(&path).unwrap();
+        (settings, path, file)
+    }
+    /// No step waits as long as this in a test that goes well, unlike one second on a busy machine.
+    fn long() -> Instant {
+        Instant::now() + DEADLINE
+    }
+    /// An edit while the other thread tries again and again: it has the file open for a moment each time.
+    fn edit(path: &Path, content: &str) {
+        let (written, _) = utai_storage::retry(long(), || fs::write(path, content));
+        written.unwrap();
+    }
+    fn all(settings: &mut Settings) -> Value {
+        json!(settings.get(None).unwrap())
+    }
+
+    #[test]
+    fn an_edit_while_a_write_waits_is_kept_with_the_new_value() {
+        let root = Root::new();
+        let content = r#"{"format":1,"values":{"mine":"old"}}"#;
+        let (mut settings, path, file) = held(&root, content, NO_DELETE);
+        let partial = path.with_file_name("settings.json.utai-partial");
+        let waits_with = |value: &str| {
+            until(|| fs::read_to_string(&partial).is_ok_and(|text| text.contains(value)));
+        };
+        thread::scope(|scope| {
+            let writes = scope.spawn(|| settings.set_by("a", &json!(1), long()));
+            waits_with("old");
+            edit(&path, r#"{"format":1,"values":{"mine":"edited"}}"#);
+            waits_with("edited");
+            drop(file);
+            assert!(writes.join().unwrap().is_ok());
+        });
+        let expected = json!({"values":{"a":1,"mine":"edited"}});
+        assert_eq!(all(&mut settings), expected);
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn a_bad_file_that_is_repaired_while_core_waits_to_set_it_aside_is_used() {
+        let root = Root::new();
+        let (mut settings, path, _file) = held(&root, "{", NO_DELETE);
+        let kept = path.with_file_name("settings.json.corrupt-1");
+        thread::scope(|scope| {
+            let reads = scope.spawn(|| settings.read(long()).map(drop));
+            // The bad file was read, and the name for it is there already.
+            until(|| kept.exists());
+            edit(&path, r#"{"format":1,"values":{"mine":"repaired"}}"#);
+            reads.join().unwrap().unwrap();
+        });
+        let expected = json!({"values":{"mine":"repaired"}});
+        assert_eq!(all(&mut settings), expected);
+        assert!(!kept.exists());
+    }
+
+    /// How long files are held on the machines of users is only known from this line.
+    #[test]
+    fn a_write_that_had_to_wait_is_in_the_log_also_when_it_succeeds() {
+        let root = Root::new();
+        let content = r#"{"format":1,"values":{}}"#;
+        let (mut settings, path, file) = held(&root, content, NO_DELETE);
+        let partial = path.with_file_name("settings.json.utai-partial");
+        thread::scope(|scope| {
+            let writes = scope.spawn(|| settings.set_by("a", &json!(1), long()));
+            until(|| partial.exists());
+            // Nothing outside shows its first try, which it makes right after that.
+            thread::sleep(Duration::from_secs(2));
+            drop(file);
+            assert!(writes.join().unwrap().is_ok());
+        });
+        let lines = root.logged("storage.held");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["ok"], true);
+    }
+
+    #[test]
+    fn the_read_and_the_write_of_one_request_have_one_time_together() {
+        for (share, code) in [
+            (0, ErrorCode::StorageCannotRead),
+            (NO_DELETE, ErrorCode::StorageCannotWrite),
+        ] {
+            let root = Root::new();
+            let content = r#"{"format":1,"values":{}}"#;
+            let (mut settings, _, _file) = held(&root, content, share);
+            // It is over already, so each step tries once. One with a time of its own would wait, and the log would say so.
+            let refused = settings.set_by("a", &json!(1), Instant::now());
+            assert_eq!(refused.err().unwrap().error.code, code.as_str());
+            assert_eq!(root.logged("storage.held"), [Value::Null; 0]);
+        }
+    }
+
+    /// Core answers everything on one thread, so no window gets an answer while a request waits.
+    #[test]
+    fn a_request_waits_one_second_for_the_file_and_after_one_in_vain_none_waits_for_five() {
+        let root = Root::new();
+        let (mut settings, path, _file) = held(&root, "{}", 0);
+        let seconds = Duration::from_secs;
+        let waits = |settings: &Settings, time: Duration| {
+            let before = Instant::now();
+            let end = settings.deadline();
+            assert!((before + time..=Instant::now() + time).contains(&end));
+        };
+        waits(&settings, seconds(1));
+
+        let waited = Some(Waited {
+            tries: 2,
+            time: seconds(1),
+            os_error: ERROR_SHARING_VIOLATION as i32,
+        });
+        let failure = Failure {
+            path,
+            os_error: ERROR_SHARING_VIOLATION as i32,
+            waited,
+            replaced: false,
+        };
+        let before = Instant::now();
+        settings.failed(ErrorCode::StorageCannotRead, &failure);
+        let until = settings.no_wait_until.unwrap();
+        assert!((before + seconds(5)..=Instant::now() + seconds(5)).contains(&until));
+
+        settings.no_wait_until = Some(long());
+        waits(&settings, Duration::ZERO);
+        settings.no_wait_until = Some(Instant::now());
+        waits(&settings, seconds(1));
     }
 }

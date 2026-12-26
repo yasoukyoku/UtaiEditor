@@ -29,8 +29,9 @@ const OTHER_RUN: &str = "ffffffffffffffffffffffffffffffff";
 const OPEN: Job = Job::Open { again: false };
 pub(crate) const DISK_FULL: i32 = 112;
 const MAPPED: i32 = 1224;
-/// Much longer than any step takes, and much shorter than the limit of a test run.
-pub(crate) const DEADLINE: Duration = Duration::from_secs(20);
+/// Much longer than any step takes, also on a busy machine, and much shorter than the limit of a test run. It is there
+/// for a hang and decides nothing else (docs/dev/ci.md).
+pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
 
 /// A data root of its own for each test, with the log of the thread in it.
 pub(crate) struct Root(pub PathBuf);
@@ -145,6 +146,9 @@ impl Root {
     }
     /// The document that a core of another run finds.
     pub fn document(&self) -> Document {
+        // A core that has ended can still have a journal thread with the lock, for longer than another core waits for it.
+        let until = Instant::now() + DEADLINE;
+        drop(utai_storage::claim(&self.0, r"recovery\lock", until).unwrap());
         let thread = self.start(OTHER_RUN);
         let document = thread.open().unwrap();
         thread.end();
@@ -423,8 +427,8 @@ impl Store for Disk {
     fn begin_mark(&mut self) -> std::io::Result<File> {
         self.0.begin_mark()
     }
-    fn remove_mark(&mut self) -> std::io::Result<()> {
-        self.0.remove_mark()
+    fn remove_mark(&mut self, until: Instant) -> std::io::Result<()> {
+        self.0.remove_mark(until)
     }
 }
 
@@ -1926,19 +1930,25 @@ fn a_mark_that_another_program_reads_goes_when_that_one_has_done_or_stays_and_is
     let thread = root.start(RUN);
     thread.open().unwrap();
     let held = reader(&root.mark());
+    let asked = Instant::now();
     let answer = thread.ask(Job::Settled);
     assert!(matches!(answer.outcome, Outcome::Settled));
+    assert!(asked.elapsed() >= PATIENCE);
     let failed = [json!({"os_error":32})];
     assert_eq!(root.logged("journal.markFailed"), failed);
     assert_eq!(root.marked(RUN), Some((1, LAST)));
 
-    thread.jobs.send(Job::Settled).unwrap();
+    // This one waits for the same mark longer than the thread does, so that the machine may be slow.
+    let mut files = Files::new(root.0.clone());
+    thread.end();
+    files.claim(Instant::now() + DEADLINE).unwrap();
+    let removes = std::thread::spawn(move || files.remove_mark(Instant::now() + DEADLINE));
     std::thread::sleep(PATIENCE / 4);
+    assert!(!removes.is_finished());
     drop(held);
-    thread.answer();
+    removes.join().unwrap().unwrap();
     assert_eq!(root.marked(RUN), None);
     assert_eq!(root.logged("journal.markFailed"), failed);
-    thread.end();
 }
 
 #[test]

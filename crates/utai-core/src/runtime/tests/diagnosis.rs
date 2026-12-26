@@ -33,7 +33,7 @@ fn an_export_that_ends_with_its_audio_process_tells_how_that_ended() {
         };
         core.audio.set_options(slow).unwrap();
         let export = core.export(&client);
-        let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+        let task = client.result::<ExportStartMethod>(&export).unwrap();
         let run = asked_for(&core);
         assert_eq!(run.task_id, task.task_id);
 

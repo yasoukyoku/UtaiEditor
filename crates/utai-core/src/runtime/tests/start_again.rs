@@ -202,7 +202,7 @@ fn the_whole_core_looks_for_audio_again_after_the_user_has_asked_for_it() {
     let (mut core, mut client) = Running::with(&[set_format()]);
     // The stand-in answers in order, so after this it has answered to its load too.
     let pause = audio::ask(&client, Pause);
-    client.result::<TransportCommandMethod>(&pause, 5).unwrap();
+    client.result::<TransportCommandMethod>(&pause).unwrap();
     core.audio.stop();
     let mut ended = stays_off();
     ended["role"] = json!("audio");
@@ -213,7 +213,7 @@ fn the_whole_core_looks_for_audio_again_after_the_user_has_asked_for_it() {
     sender
         .send_notification::<ProcEndedMethod>(&decode(ended), SendWait::NoWait)
         .unwrap();
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Down {}
+    while client.notice::<EngineStatusMethod>().state != EngineState::Down {}
     let start = client.send::<EngineStartAgainMethod>(&Empty {});
     let asked = loop {
         let event = core.guardian.events.recv_timeout(DEADLINE).unwrap();
@@ -228,7 +228,7 @@ fn the_whole_core_looks_for_audio_again_after_the_user_has_asked_for_it() {
     sender
         .send_response::<ProcStartAgainMethod>(asked, &Empty {}, SendWait::NoWait)
         .unwrap();
-    client.result::<EngineStartAgainMethod>(&start, 5).unwrap();
+    client.result::<EngineStartAgainMethod>(&start).unwrap();
     let options = Options {
         epoch: 2,
         ..Options::default()

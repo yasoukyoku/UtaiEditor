@@ -23,10 +23,8 @@ use windows_sys::Win32::{Foundation::*, Storage::FileSystem::LockFile, System::T
 pub type HeldChild = Arc<Mutex<Child>>;
 pub struct Guard(pub HeldChild);
 impl Guard {
-    pub fn wait(&self, seconds: u64) -> ExitStatus {
-        self.wait_until(Instant::now() + Duration::from_secs(seconds))
-    }
-    pub fn wait_until(&self, until: Instant) -> ExitStatus {
+    pub fn wait(&self) -> ExitStatus {
+        let until = Instant::now() + HANG;
         loop {
             if let Some(status) = self.0.lock().unwrap().try_wait().unwrap() {
                 return status;
@@ -61,7 +59,7 @@ fn end_child(child: &mut Child) -> Result<(), String> {
             .kill()
             .map_err(|e| format!("TerminateProcess cleanup: {e}"))?;
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while child
         .try_wait()
         .map_err(|e| format!("GetExitCodeProcess after cleanup: {e}"))?
@@ -115,8 +113,8 @@ impl Watchdog {
         let watching = registry.clone();
         let failed = fired.clone();
         let thread = thread::spawn(move || {
-            if receive.recv_timeout(Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            // For all the waits of a test together.
+            if receive.recv_timeout(HANG * 2) == Err(mpsc::RecvTimeoutError::Timeout) {
                 failed.store(true, Ordering::Release);
                 for child in watching.lock().unwrap().iter() {
                     if let Err(error) =
@@ -293,7 +291,7 @@ pub fn stands_at(recovery: &Path, run: &RunId, place: u64, last: Option<SystemTi
         starts = number.map(|number| number.parse().unwrap());
         starts.is_some()
     };
-    wait_until(stands, 10);
+    wait_until(stands);
     starts.unwrap()
 }
 
@@ -317,7 +315,6 @@ pub struct Fixture {
     pub guardian: Arc<Connection>,
     pub guardian_events: mpsc::Receiver<ConnectionEvent>,
     pub core_hello: Hello,
-    pub guardian_ready_at: Instant,
     pub audio: Option<Handle>,
     pub folder: Folder,
     pub watchdog: Watchdog,
@@ -347,7 +344,6 @@ impl Fixture {
             guardian: guardian.connection,
             guardian_events: guardian.events,
             core_hello: guardian.core_hello,
-            guardian_ready_at: Instant::now(),
             audio,
             folder,
             watchdog,
@@ -369,11 +365,8 @@ impl Fixture {
             .unwrap_or_else(|e| panic!("client {role} refused: {e:?}"))
     }
     pub fn running(&self, client: &mut Client) -> EngineStatus {
-        self.running_until(client, Instant::now() + Duration::from_secs(5))
-    }
-    pub fn running_until(&self, client: &mut Client, until: Instant) -> EngineStatus {
         loop {
-            let status = client.notice_until::<EngineStatusMethod>(until);
+            let status = client.notice::<EngineStatusMethod>();
             if status.state == EngineState::Running {
                 return status;
             }
@@ -416,7 +409,7 @@ impl Fixture {
         assert_eq!(applied.revision, 3);
         let mut clip = String::new();
         while clip.is_empty() {
-            let changed = client.notice::<DocChangedMethod>(5);
+            let changed = client.notice::<DocChangedMethod>();
             if let Some(changes) = changed.changes
                 && changes[0].op == "clip.add"
             {
@@ -440,18 +433,11 @@ impl Fixture {
             include_metronome: false,
         }
     }
+    /// Shuts core down, which must say that it is done.
     pub fn shutdown(&self) {
-        self.shutdown_with(0);
-    }
-    /// Shuts core down, which must say that it is done and end with this code.
-    pub fn shutdown_with(&self, code: i32) {
-        let until = Instant::now() + Duration::from_secs(4);
-        send_shutdown(&self.guardian, 3000);
-        assert!(
-            is_done(&self.guardian_events, until),
-            "session.done deadline"
-        );
-        assert_eq!(self.core.wait_until(until).code(), Some(code));
+        send_shutdown(&self.guardian, IN_TIME);
+        assert!(is_done(&self.guardian_events), "session.done deadline");
+        assert_eq!(self.core.wait().code(), Some(0));
     }
 }
 impl Drop for Fixture {

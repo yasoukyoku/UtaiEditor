@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     sync::mpsc,
-    thread,
     time::{Duration, Instant},
 };
 use support::*;
@@ -24,24 +23,15 @@ fn link_lines(test: &Fixture) -> Vec<serde_json::Value> {
 }
 
 fn wait_for_link(test: &Fixture, peer: &str) {
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let found = link_lines(test)
-            .iter()
-            .any(|line| line["f"]["peer"] == peer && line["f"]["peerPid"] == std::process::id());
+    wait_until(|| {
         assert!(
             test.core.0.lock().unwrap().try_wait().unwrap().is_none(),
             "core exited before live link.stats for {peer}"
         );
-        if found {
-            return;
-        }
-        assert!(
-            Instant::now() < until,
-            "live core link.stats deadline for {peer}"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+        link_lines(test)
+            .iter()
+            .any(|line| line["f"]["peer"] == peer && line["f"]["peerPid"] == std::process::id())
+    });
 }
 
 fn check_link_fields(line: &serde_json::Value, peer: &str, pid: u32) {
@@ -84,7 +74,7 @@ fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
                 command: command("track.add", None, json!({"name":"Track","kind":"audio"})),
             })
             .unwrap();
-        client.notice::<DocChangedMethod>(5);
+        client.notice::<DocChangedMethod>();
         client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
         let own = client.connection.stats().by_method["doc.apply"].clone();
         assert!(
@@ -117,10 +107,7 @@ fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
             }
             "audio" => {
                 test.audio.as_mut().unwrap().stop();
-                let until = Instant::now() + Duration::from_secs(5);
-                while client.notice_until::<EngineStatusMethod>(until).state
-                    != EngineState::Restarting
-                {}
+                while client.notice::<EngineStatusMethod>().state != EngineState::Restarting {}
             }
             "guardian" => {
                 test.guardian.close(Duration::ZERO);
@@ -128,7 +115,7 @@ fn ended_links_report_once_on_client_audio_shutdown_and_guardian_loss() {
             _ => {}
         }
         if end == "guardian" {
-            assert_eq!(test.core.wait(5).code(), Some(1));
+            assert_eq!(test.core.wait().code(), Some(1));
         } else {
             test.shutdown();
         }
@@ -190,7 +177,7 @@ fn every_audio_connection_reports_across_reconnection_and_shutdown() {
     test.running(&mut client);
     test.audio.as_ref().unwrap().end_connection();
     assert_eq!(
-        client.notice::<EngineStatusMethod>(5).state,
+        client.notice::<EngineStatusMethod>().state,
         EngineState::Restarting
     );
     test.running(&mut client);
@@ -222,20 +209,36 @@ fn start_hello_pipe_and_heartbeats() {
         test.core.creation_time()
     );
     let _client = test.client("shell");
-    let until = test.guardian_ready_at + Duration::from_secs(3);
-    let mut seqs = vec![];
-    while seqs.len() < 2 {
+    let until = Instant::now() + HANG;
+    let mut beats: Vec<Heartbeat> = vec![];
+    loop {
+        let sent = beats
+            .windows(2)
+            .map(|two| two[1].sent_qpc - two[0].sent_qpc);
+        let apart_ms: Vec<_> = sent
+            .map(|ticks| ticks * 1000 / test.core_hello.qpc_frequency)
+            .collect();
+        // A busy machine can hold a beat up, but not every one.
+        if apart_ms
+            .iter()
+            .any(|ms| *ms < 2 * HEARTBEAT_INTERVAL_MS as i64)
+        {
+            break;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        let event = test
+            .guardian_events
+            .recv_timeout(left)
+            .unwrap_or_else(|error| panic!("{error}; the beats were {apart_ms:?} ms apart"));
         if let ConnectionEvent::Event(Event::Message(message @ Envelope::Notification { .. })) =
-            test.guardian_events
-                .recv_timeout(until.saturating_duration_since(Instant::now()))
-                .unwrap()
+            event
             && let Ok(beat) = envelope::typed_params::<SessionHeartbeatMethod>(&message, "guardian")
         {
-            seqs.push(beat.seq);
+            beats.push(beat);
         }
     }
-    assert_eq!(seqs[0], 1);
-    assert!(seqs[1] > seqs[0]);
+    assert_eq!(beats[0].seq, 1);
+    assert!(beats[1].seq > beats[0].seq);
     test.shutdown();
 }
 
@@ -262,16 +265,13 @@ fn session_admission_checks_role_pid_and_the_atomic_limit() {
     }
     clients.pop();
     let mut replacement = None;
-    wait_until(
-        || match Client::connect(&test.run, "shell", None) {
-            Ok(client) => {
-                replacement = Some(client);
-                true
-            }
-            Err(_) => false,
-        },
-        3,
-    );
+    wait_until(|| match Client::connect(&test.run, "shell", None) {
+        Ok(client) => {
+            replacement = Some(client);
+            true
+        }
+        Err(_) => false,
+    });
     assert!(replacement.is_some());
     test.shutdown();
 }
@@ -307,31 +307,25 @@ fn diagnostics_admit_test_clients_and_build_deterministic_projects() {
     };
     let a = client.call::<DocNewTestProjectMethod>(&request).unwrap();
     assert_eq!(a.revision, 3);
-    assert_eq!(client.notice::<DocChangedMethod>(5).refetch, Some(true));
-    wait_until(
-        || {
-            test.audio
-                .as_ref()
-                .unwrap()
-                .received()
-                .iter()
-                .any(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
-        },
-        3,
-    );
+    assert_eq!(client.notice::<DocChangedMethod>().refetch, Some(true));
+    wait_until(|| {
+        test.audio
+            .as_ref()
+            .unwrap()
+            .received()
+            .iter()
+            .any(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
+    });
     let b = client.call::<DocNewTestProjectMethod>(&request).unwrap();
     assert_eq!(b.revision, 6);
-    wait_until(
-        || {
-            test.audio
-                .as_ref()
-                .unwrap()
-                .received()
-                .iter()
-                .any(|r| matches!(r,Received::LoadProject(p) if p.revision==6))
-        },
-        3,
-    );
+    wait_until(|| {
+        test.audio
+            .as_ref()
+            .unwrap()
+            .received()
+            .iter()
+            .any(|r| matches!(r,Received::LoadProject(p) if p.revision==6))
+    });
     let projects: Vec<_> = test
         .audio
         .as_ref()
@@ -388,7 +382,7 @@ fn commands_snapshots_fanout_graph_and_rejections() {
     observer.settle();
     let (track, clip) = test.project(&mut client);
     for revision in 1..=3 {
-        let changed = observer.notice::<DocChangedMethod>(5);
+        let changed = observer.notice::<DocChangedMethod>();
         assert_eq!(changed.revision, revision);
         let resolved = &changed.changes.unwrap()[0];
         if revision == 2 {
@@ -399,17 +393,14 @@ fn commands_snapshots_fanout_graph_and_rejections() {
             assert_eq!(resolved.fields["gainDb"], 0.0);
         }
     }
-    wait_until(
-        || {
-            test.audio
-                .as_ref()
-                .unwrap()
-                .received()
-                .iter()
-                .any(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
-        },
-        3,
-    );
+    wait_until(|| {
+        test.audio
+            .as_ref()
+            .unwrap()
+            .received()
+            .iter()
+            .any(|r| matches!(r,Received::LoadProject(p) if p.revision==3))
+    });
     let project = test
         .audio
         .as_ref()
@@ -551,8 +542,7 @@ fn transport_sequences_are_shared_and_fanout_excludes_probe() {
             _ => &mut probe,
         };
         let result =
-            envelope::typed_result::<TransportCommandMethod>(&client.answer(id, 5), "shell")
-                .unwrap();
+            envelope::typed_result::<TransportCommandMethod>(&client.answer(id), "shell").unwrap();
         answers.push((*frame, result));
     }
     let records: Vec<_> = test
@@ -585,8 +575,8 @@ fn transport_sequences_are_shared_and_fanout_excludes_probe() {
     let mut last_state = None;
     // The first one is what audio told when the link was there.
     for n in 0..=sent.len() as u64 {
-        let x = a.notice::<TransportStateChangedMethod>(5);
-        let y = b.notice::<TransportStateChangedMethod>(5);
+        let x = a.notice::<TransportStateChangedMethod>();
+        let y = b.notice::<TransportStateChangedMethod>();
         assert_eq!(x, y);
         assert_eq!(x.seq, n);
         last_state = Some(x);
@@ -603,8 +593,8 @@ fn transport_sequences_are_shared_and_fanout_excludes_probe() {
             .is_err()
     );
     let mut later = test.client("shell");
-    let engine = later.find(5, |_| true);
-    let last = later.find(5, |_| true);
+    let engine = later.find(|_| true);
+    let last = later.find(|_| true);
     assert_eq!(
         envelope::typed_params::<EngineStatusMethod>(&engine, "shell")
             .unwrap()
@@ -623,6 +613,7 @@ fn export_completes_with_throttled_progress_and_a_retained_task() {
     let test = Fixture::new(
         false,
         Some(Options {
+            hold_exports: true,
             export_steps: 200,
             export_interval: Duration::from_millis(5),
             ..Default::default()
@@ -636,11 +627,8 @@ fn export_completes_with_throttled_progress_and_a_retained_task() {
     let task = client.call::<ExportStartMethod>(&request).unwrap();
     let mut running = 0;
     let mut partial = 0;
-    let update_deadline = started + Duration::from_secs(10);
     loop {
-        let update = client
-            .notice_until::<TaskUpdatedMethod>(update_deadline)
-            .task;
+        let update = client.notice::<TaskUpdatedMethod>().task;
         if update.task_id != task.task_id {
             continue;
         }
@@ -651,6 +639,10 @@ fn export_completes_with_throttled_progress_and_a_retained_task() {
         running += 1;
         if update.progress.done > 0 && Some(update.progress.done) < update.progress.total {
             partial += 1;
+        }
+        if partial == 3 {
+            let audio = test.audio.as_ref().unwrap();
+            audio.set_options(|o| o.hold_exports = false).unwrap();
         }
     }
     assert!((running as f64) <= 10.0 * started.elapsed().as_secs_f64() + 2.0);
@@ -687,7 +679,7 @@ fn export_cancel_is_cooperative_and_terminal_tasks_cannot_be_cancelled() {
     let test = Fixture::new(
         false,
         Some(Options {
-            export_steps: 50,
+            hold_exports: true,
             ..Default::default()
         }),
     );
@@ -696,17 +688,14 @@ fn export_cancel_is_cooperative_and_terminal_tasks_cannot_be_cancelled() {
     test.project(&mut client);
     let request = test.export();
     let task = client.call::<ExportStartMethod>(&request).unwrap();
-    wait_until(
-        || {
-            test.audio
-                .as_ref()
-                .unwrap()
-                .received()
-                .iter()
-                .any(|r| matches!(r, Received::Export(_)))
-        },
-        3,
-    );
+    wait_until(|| {
+        test.audio
+            .as_ref()
+            .unwrap()
+            .received()
+            .iter()
+            .any(|r| matches!(r, Received::Export(_)))
+    });
     let cancel = TaskCancel {
         task_id: task.task_id.clone(),
     };
@@ -751,11 +740,10 @@ fn export_cancel_is_cooperative_and_terminal_tasks_cannot_be_cancelled() {
 #[test]
 fn a_core_that_is_killed_in_an_export_leaves_it_to_the_next_one_to_tell_how_it_ended() {
     for audio_lives in [true, false] {
-        // The export takes four seconds, or longer than the test.
         let mut test = Fixture::new(
             false,
             Some(Options {
-                export_steps: if audio_lives { 40 } else { 10_000 },
+                hold_exports: true,
                 ..Default::default()
             }),
         );
@@ -780,13 +768,19 @@ fn a_core_that_is_killed_in_an_export_leaves_it_to_the_next_one_to_tell_how_it_e
             test.audio = Some(audio.unwrap());
         }
         let mut client = test.client("shell");
+        if audio_lives {
+            // The next core has taken the export over before it ends.
+            test.running(&mut client);
+            let audio = test.audio.as_ref().unwrap();
+            audio.set_options(|o| o.hold_exports = false).unwrap();
+        }
         let mut ended = None;
         let has_ended = || {
             let tasks = client.call::<TaskListMethod>(&Empty {}).unwrap().tasks;
             ended = tasks.into_iter().find(|t| t.state != TaskState::Running);
             ended.is_some()
         };
-        wait_until(has_ended, 10);
+        wait_until(has_ended);
         let ended = ended.unwrap();
         assert_eq!(ended.task_id, task);
         let code = ended.error.map(|error| error.code);
@@ -800,7 +794,7 @@ fn a_core_that_is_killed_in_an_export_leaves_it_to_the_next_one_to_tell_how_it_e
             assert!(!output);
         }
         assert!(!fs::exists(&partial).unwrap());
-        wait_until(|| fs::read_dir(&records).unwrap().count() == 0, 5);
+        wait_until(|| fs::read_dir(&records).unwrap().count() == 0);
         test.shutdown();
     }
 }
@@ -952,10 +946,10 @@ fn an_export_of_a_project_that_cannot_be_sent_fails_with_that_error() {
         })
     };
     let (first, second) = (add(&client, 4), add(&client, 5));
-    client.answer(&first, 5);
-    client.answer(&second, 5);
+    client.answer(&first);
+    client.answer(&second);
     let clip = loop {
-        let changed = client.notice::<DocChangedMethod>(5);
+        let changed = client.notice::<DocChangedMethod>();
         if changed.revision == 5 {
             break changed.changes.unwrap()[0].target_id.clone().unwrap();
         }
@@ -983,7 +977,7 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     let mut test = Fixture::new(false, None);
     let mut client = test.client("shell");
     assert_eq!(
-        client.notice::<EngineStatusMethod>(5).state,
+        client.notice::<EngineStatusMethod>().state,
         EngineState::Down
     );
     let command = TransportCommand {
@@ -1000,7 +994,7 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     // Audio may still come, and core lets them wait so long.
     let late = json!({"component":"audio","timeout_ms":CORE_AWAY_MS});
     for id in waiting {
-        let Envelope::Error { error, .. } = client.answer(&id, 10) else {
+        let Envelope::Error { error, .. } = client.answer(&id) else {
             panic!("audio is not there");
         };
         assert_eq!(
@@ -1021,7 +1015,7 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
             test.run.clone(),
             Options {
                 hold_transport: true,
-                export_steps: 20,
+                hold_exports: true,
                 ..Default::default()
             },
         )
@@ -1039,36 +1033,29 @@ fn missing_lost_and_reconnected_audio_finish_waiters_and_reload_the_project() {
     };
     assert!(!audio.received().iter().any(sent_before));
     let held = client.send::<TransportCommandMethod>(&command);
-    wait_until(
-        || {
-            test.audio
-                .as_ref()
-                .unwrap()
-                .received()
-                .iter()
-                .any(|r| matches!(r, Received::Transport(_)))
-        },
-        3,
-    );
+    wait_until(|| {
+        test.audio
+            .as_ref()
+            .unwrap()
+            .received()
+            .iter()
+            .any(|r| matches!(r, Received::Transport(_)))
+    });
     test.audio.as_ref().unwrap().end_connection();
-    let reconnect_deadline = Instant::now() + Duration::from_secs(3);
-    let error = client.answer(&held, 3);
+    let error = client.answer(&held);
     assert!(matches!(error,Envelope::Error{error,..} if error.data.code==IPC_PEER_GONE));
     assert_eq!(
-        client.notice::<EngineStatusMethod>(3).state,
+        client.notice::<EngineStatusMethod>().state,
         EngineState::Restarting
     );
-    let status = test.running_until(&mut client, reconnect_deadline);
+    let status = test.running(&mut client);
     assert_eq!(status.epoch, Some(1));
-    assert!(Instant::now() < reconnect_deadline);
     let audio = test.audio.as_ref().unwrap();
     let is_load =
         |received: &Received| matches!(received, Received::LoadProject(p) if p.revision == 3);
-    wait_until(
-        || audio.received().into_iter().filter(|r| is_load(r)).count() == 2,
-        5,
-    );
+    wait_until(|| audio.received().into_iter().filter(|r| is_load(r)).count() == 2);
     // The export went on without the link, and core hears its end over the next one.
+    audio.set_options(|o| o.hold_exports = false).unwrap();
     let ended = client.terminal(&task.task_id);
     assert_eq!((ended.state, ended.error), (TaskState::Completed, None));
     test.shutdown();
@@ -1093,19 +1080,19 @@ fn without_audio_the_transport_stands_until_audio_tells_its_state_again() {
             .accepted
     );
     for state in [TransportState::Stopped, TransportState::Playing] {
-        let changed = original.notice::<TransportStateChangedMethod>(5);
+        let changed = original.notice::<TransportStateChangedMethod>();
         assert_eq!(changed.state, state);
     }
     test.audio.take().unwrap().stop();
     let mut while_away = test.client("shell");
     for client in [&mut original, &mut while_away] {
-        let status = client.notice::<EngineStatusMethod>(5);
+        let status = client.notice::<EngineStatusMethod>();
         let code = status.error.map(|error| error.code);
         assert_eq!(
             (status.state, code.as_deref()),
             (EngineState::Restarting, Some("AUDIO_RESTARTING"))
         );
-        let stands = client.notice::<TransportStateChangedMethod>(5);
+        let stands = client.notice::<TransportStateChangedMethod>();
         assert_eq!((stands.seq, stands.state), (1, TransportState::Paused));
     }
 
@@ -1115,7 +1102,7 @@ fn without_audio_the_transport_stands_until_audio_tells_its_state_again() {
     let mut after_reconnect = test.client("shell");
     test.running(&mut after_reconnect);
     for client in [&mut original, &mut while_away, &mut after_reconnect] {
-        let told = client.notice::<TransportStateChangedMethod>(5);
+        let told = client.notice::<TransportStateChangedMethod>();
         assert_eq!((told.seq, told.state), (0, TransportState::Stopped));
     }
     let answered = after_reconnect
@@ -1124,13 +1111,13 @@ fn without_audio_the_transport_stands_until_audio_tells_its_state_again() {
     assert!(answered.accepted);
     // Core goes on counting where it was, also with an audio process that is new.
     assert_eq!(answered.seq, 2);
-    let fresh = after_reconnect.notice::<TransportStateChangedMethod>(5);
+    let fresh = after_reconnect.notice::<TransportStateChangedMethod>();
     assert_eq!(fresh.seq, answered.seq);
     assert_eq!(fresh.state, TransportState::Playing);
-    assert_eq!(while_away.notice::<TransportStateChangedMethod>(5), fresh);
+    assert_eq!(while_away.notice::<TransportStateChangedMethod>(), fresh);
     let mut later = test.client("shell");
     test.running(&mut later);
-    assert_eq!(later.notice::<TransportStateChangedMethod>(5), fresh);
+    assert_eq!(later.notice::<TransportStateChangedMethod>(), fresh);
     test.shutdown();
 }
 
@@ -1146,68 +1133,51 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
     );
     let mut client = test.client("shell");
     test.running(&mut client);
-    assert_eq!(client.notice::<TransportStateChangedMethod>(5).seq, 0);
+    assert_eq!(client.notice::<TransportStateChangedMethod>().seq, 0);
     let sender = client.connection.sender();
-    let (sent, ids) = mpsc::channel();
-    let sending = thread::spawn(move || {
-        for n in 0..1100 {
-            let id = sender.allocate_request_id().unwrap();
-            // Taken before the request is queued: core starts its 10 s timer only after
-            // that, so this instant is a sound start for the lower bound.
-            let before = Instant::now();
-            sender
-                .send_request::<TransportCommandMethod>(
-                    id.clone(),
-                    &TransportCommand {
-                        seq: 9000,
-                        op: TransportOp::Seek,
-                        frame: Some(n),
-                        r#loop: None,
-                        stops: None,
-                    },
-                    SendWait::Until(Instant::now() + Duration::from_secs(5)),
-                )
-                .unwrap();
-            // Taken once the request is queued, so that a send that waited for room does not
-            // widen the upper bound of an immediate answer.
-            let queued = Instant::now();
-            sent.send((id, (before, queued))).unwrap();
-        }
-    });
-    let sent_at: BTreeMap<_, _> = (0..1100)
-        .map(|_| {
-            ids.recv_timeout(Duration::from_secs(5))
-                .expect("send request deadline")
-        })
-        .collect();
+    let mut sent_at = BTreeMap::new();
+    for n in 0..1100 {
+        let id = sender.allocate_request_id().unwrap();
+        // Taken before the request is queued: core starts its 10 s timer only after
+        // that, so this instant is a sound start for the lower bound.
+        sent_at.insert(id.clone(), Instant::now());
+        sender
+            .send_request::<TransportCommandMethod>(
+                id,
+                &TransportCommand {
+                    seq: 9000,
+                    op: TransportOp::Seek,
+                    frame: Some(n),
+                    r#loop: None,
+                    stops: None,
+                },
+                SendWait::Until(Instant::now() + HANG),
+            )
+            .unwrap();
+    }
     assert_eq!(sent_at.len(), 1100);
-    let answer_deadline = Instant::now() + Duration::from_secs(15);
+    let is_answer = |m: &Envelope| matches!(m, Envelope::Response { .. } | Envelope::Error { .. });
+    // Core answers in order, so by now it has refused each one for which there was no place. On a slow machine the time
+    // of others is over as well, and they made places.
+    client.call::<TaskListMethod>(&Empty {}).unwrap();
+    let answered = client.saved.iter().filter(|m| is_answer(m)).count();
+    assert!(answered >= 76, "{answered}");
     let mut immediate = 0;
     let mut delayed = 0;
     let mut seen = BTreeSet::new();
     for _ in 0..1100 {
-        let answer = client.find_until(answer_deadline, |m| {
-            matches!(m, Envelope::Response { .. } | Envelope::Error { .. })
-        });
+        let answer = client.find(is_answer);
         match answer {
             Envelope::Error {
                 id: Some(id),
                 error,
             } => {
                 assert!(seen.insert(id.clone()), "duplicate answer");
-                let (before, queued) = sent_at[&id];
                 assert_eq!(error.data.code, IPC_TIMEOUT);
                 match error.data.params["timeout_ms"].as_u64().unwrap() {
-                    0 => {
-                        let elapsed = queued.elapsed();
-                        assert!(
-                            elapsed < Duration::from_secs(5),
-                            "immediate timeout took {elapsed:?}"
-                        );
-                        immediate += 1;
-                    }
+                    0 => immediate += 1,
                     10000 => {
-                        let elapsed = before.elapsed();
+                        let elapsed = sent_at[&id].elapsed();
                         assert!(
                             elapsed >= Duration::from_secs(10),
                             "audio timeout arrived after {elapsed:?}"
@@ -1220,8 +1190,6 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
             other => panic!("held command succeeded: {other:?}"),
         }
     }
-    sending.join().unwrap();
-    assert!(immediate >= 76);
     assert_eq!(immediate + delayed, 1100);
     let audio = test.audio.as_ref().unwrap();
     let count = audio
@@ -1231,10 +1199,10 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
         .count();
     audio.set_options(|o| o.hold_transport = false).unwrap();
     audio.release_held_answers();
-    wait_until(|| audio.held_answers_sent() as usize == count, 5);
+    wait_until(|| audio.held_answers_sent() as usize == count);
     let mut frames = BTreeSet::new();
     for _ in 0..count {
-        frames.insert(client.notice::<TransportStateChangedMethod>(5).frame);
+        frames.insert(client.notice::<TransportStateChangedMethod>().frame);
     }
     assert_eq!(frames.len(), count);
     let result = client
@@ -1254,12 +1222,53 @@ fn forwarding_limits_time_out_once_and_drop_every_late_answer() {
             .any(|m| matches!(m, Envelope::Response { .. } | Envelope::Error { .. })),
         "late answers were forwarded"
     );
-    assert_eq!(client.notice::<TransportStateChangedMethod>(5).frame, 2000);
+    assert_eq!(client.notice::<TransportStateChangedMethod>().frame, 2000);
     test.shutdown();
     eprintln!(
         "timing forwarding_limits_time_out_once_and_drop_every_late_answer: {:.3}s",
         started.elapsed().as_secs_f64()
     );
+}
+
+#[test]
+fn an_export_that_audio_does_not_answer_has_the_limit_of_every_request() {
+    let test = Fixture::new(
+        false,
+        Some(Options {
+            hold_transport: true,
+            unanswered: vec![EXPORT_RUN],
+            ..Default::default()
+        }),
+    );
+    let mut client = test.client("shell");
+    test.running(&mut client);
+    test.project(&mut client);
+    let export = client.send::<ExportStartMethod>(&test.export());
+    let audio = test.audio.as_ref().unwrap();
+    let is_export = |received: &Received| matches!(received, Received::Export(_));
+    wait_until(|| audio.received().iter().any(is_export));
+    // It is asked later and has 10 seconds, so its end cannot come before that of the export, however slow the machine is.
+    let command = client.send::<TransportCommandMethod>(&TransportCommand {
+        seq: 0,
+        op: TransportOp::Play,
+        frame: None,
+        r#loop: None,
+        stops: None,
+    });
+    let late = json!({"component":"audio","timeout_ms":10000});
+    for asked in [export, command] {
+        let answer =
+            client.find(|m| matches!(m, Envelope::Response { .. } | Envelope::Error { .. }));
+        let Envelope::Error { id, error } = answer else {
+            panic!("audio did not answer: {answer:?}");
+        };
+        assert_eq!(id, Some(asked));
+        assert_eq!(
+            (error.data.code.as_str(), json!(error.data.params)),
+            (IPC_TIMEOUT, late.clone())
+        );
+    }
+    test.shutdown();
 }
 
 #[test]
@@ -1292,21 +1301,13 @@ fn shutdown_ends_sessions_and_guardian_loss_exits_with_failure() {
     let test = Fixture::new(false, None);
     let client = test.client("shell");
     test.shutdown();
-    let until = Instant::now() + Duration::from_secs(3);
-    loop {
-        if matches!(
-            client
-                .events
-                .recv_timeout(until.saturating_duration_since(Instant::now()))
-                .unwrap(),
-            ConnectionEvent::Ended(_)
-        ) {
-            break;
-        }
-    }
+    while !matches!(
+        client.events.recv_timeout(HANG).unwrap(),
+        ConnectionEvent::Ended(_)
+    ) {}
     let test = Fixture::new(false, None);
     test.guardian.close(Duration::ZERO);
-    assert_eq!(test.core.wait(3).code(), Some(1));
+    assert_eq!(test.core.wait().code(), Some(1));
 }
 
 #[test]

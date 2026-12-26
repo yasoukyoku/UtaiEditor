@@ -51,3 +51,23 @@ pub(crate) fn start(
         .map_err(links::thread_error)?;
     Ok(jobs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_session_can_ask_while_the_thread_is_held_up() {
+        // Nobody takes the first answer, so the thread goes no further.
+        let (answers, _nobody) = mpsc::sync_channel(0);
+        let jobs = start(PathBuf::new(), String::new(), answers).unwrap();
+        for session in 0..links::SESSION_LIMIT as u64 {
+            let job = Job {
+                session,
+                id: Id::Number(1),
+                work: Work::Sources,
+            };
+            assert!(jobs.try_send(job).is_ok(), "session {session}");
+        }
+    }
+}

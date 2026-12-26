@@ -14,14 +14,15 @@ use std::{
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use utai_crash_format::{
     ANNOUNCEMENT_MESSAGE_KIND, Announcement, DUMP_SUFFIX, SOCKET_PATH_MAX_BYTES, stem,
 };
 
-/// Whatever a test waits for ends within this time, or the test fails.
-pub const DEADLINE: Duration = Duration::from_secs(30);
+/// Whatever a test waits for ends within this time, or the test fails. It is for a hang and decides nothing else, however
+/// busy the machine is (docs/dev/ci.md).
+pub const DEADLINE: Duration = Duration::from_secs(90);
 
 /// Does the work on a thread of its own. Work that hangs fails the test and not the whole run.
 #[track_caller]
@@ -68,6 +69,8 @@ pub enum Answer {
     NoDump,
     /// The same after some time.
     NoDumpAfter(Duration),
+    /// The same as soon as the test sets this.
+    NoDumpOnce(&'static AtomicBool),
     /// Ends without an answer, and a new server takes its place.
     Restart,
 }
@@ -186,6 +189,13 @@ impl ServerHandler for Handler {
             }
             Some(Answer::NoDump) => {}
             Some(Answer::NoDumpAfter(time)) => thread::sleep(*time),
+            Some(Answer::NoDumpOnce(told)) => {
+                // A client waits for some seconds only.
+                let begun = Instant::now();
+                while !told.load(Ordering::Acquire) && begun.elapsed() < DEADLINE {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
             Some(Answer::Restart) => {
                 // In the middle of its work, and not in the moment in which the client begins to wait: Windows now and
                 // then does not wake a wait that began just then (docs/dev/crash-capture.md).

@@ -325,7 +325,7 @@ fn an_audio_that_stays_off_gets_no_stop_when_the_user_starts_it_again() {
 fn the_whole_core_answers_the_guardian_and_tells_its_windows() {
     let (mut core, mut client) = Running::with(&[set_format()]);
     core.audio.stop();
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Restarting {}
+    while client.notice::<EngineStatusMethod>().state != EngineState::Restarting {}
     client.saved.clear();
     let sender = core.guardian.connection.sender();
     for (stops, stopped) in [(1, true), (1, false)] {
@@ -347,10 +347,9 @@ fn the_whole_core_answers_the_guardian_and_tells_its_windows() {
         let said = envelope::typed_result::<TransportStopAllMethod>(&answer, "guardian").unwrap();
         assert_eq!(said.stopped, stopped);
     }
-    let until = Instant::now() + DEADLINE;
     let told = loop {
         // The first one tells that audio has ended.
-        let told = client.notice_until::<TransportStateChangedMethod>(until);
+        let told = client.notice::<TransportStateChangedMethod>();
         if told.stops > 0 {
             break (told.state, told.frame, told.stops);
         }

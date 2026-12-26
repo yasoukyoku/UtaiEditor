@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     exports::tests::{on_a_drive, run_to},
-    journal::tests::thread::Root,
+    journal::tests::thread::{DEADLINE, Root},
 };
 use std::{
     fs::{File, OpenOptions},
@@ -20,8 +20,6 @@ const FIRST: &str = "11111111-0000-4000-8000-000000000001";
 const SECOND: &str = "22222222-0000-4000-8000-000000000002";
 /// The privilege that a link needs on most machines is missing.
 const NO_PRIVILEGE: i32 = 1314;
-/// Much longer than any step takes, and much shorter than the limit of a test run.
-const DEADLINE: Duration = Duration::from_secs(20);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn files(root: &Root) -> Files {

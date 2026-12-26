@@ -19,12 +19,13 @@ mod away;
 mod back;
 mod diagnosis;
 mod export_records;
+mod log_requests;
 mod orders;
 #[path = "../../tests/support/peers.rs"]
 mod peers;
 mod start_again;
 mod stop_all;
-use peers::{Client, Guardian, is_done, send_shutdown};
+use peers::{Client, Guardian, HANG, IN_TIME, is_done, send_shutdown};
 
 const CLIP: &str = "00000000-0000-4000-8000-0000000000c1";
 const OTHER_CLIP: &str = "00000000-0000-4000-8000-0000000000c2";
@@ -87,6 +88,15 @@ impl Running {
     }
     /// Audio is there before core.
     fn beside(audio: Options, root: Root, change: impl FnOnce(&mut Script)) -> Self {
+        Self::patient(Duration::ZERO, audio, root, change)
+    }
+    /// The same, with this time on top of the limits of an export.
+    fn patient(
+        export_grace: Duration,
+        audio: Options,
+        root: Root,
+        change: impl FnOnce(&mut Script),
+    ) -> Self {
         let run = RunId::generate().unwrap();
         let (disk, script) = Disk::new(&root);
         change(&mut script.lock().unwrap());
@@ -108,7 +118,9 @@ impl Running {
         };
         let listener = Guardian::listen(&run);
         let audio = utai_stand_in_audio::start(run.clone(), audio).unwrap();
-        let core = thread::spawn(move || serve(config, log, disk, files));
+        // What a request does that waits too long is in `away.rs`, with the clock of the test.
+        let line = Line::new(HANG);
+        let core = thread::spawn(move || serve(config, log, disk, files, line, export_grace));
         Self {
             guardian: Guardian::accept(listener, &run),
             root,
@@ -132,13 +144,13 @@ impl Running {
     /// A window, once core has admitted it and has audio.
     fn client(&self) -> Client {
         let mut client = Client::connect(&self.run, "shell", None).unwrap();
-        while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+        while client.notice::<EngineStatusMethod>().state != EngineState::Running {}
         client
     }
     /// What core says of audio now.
     fn engine_status(&self) -> EngineStatus {
         let mut client = Client::connect(&self.run, "shell", None).unwrap();
-        client.notice::<EngineStatusMethod>(5)
+        client.notice::<EngineStatusMethod>()
     }
     fn script(&self, change: impl FnOnce(&mut Script)) {
         change(&mut self.script.lock().unwrap());
@@ -218,12 +230,12 @@ impl Running {
     }
     /// Waits until core has ended as the guardian asked it to.
     fn ended(&mut self) {
-        assert!(is_done(&self.guardian.events, Instant::now() + DEADLINE));
+        assert!(is_done(&self.guardian.events));
         assert_eq!(self.core.take().unwrap().join().unwrap(), 0);
     }
     /// Ends core and returns what the next one finds.
     fn end(mut self) -> Document {
-        send_shutdown(&self.guardian.connection, 3000);
+        send_shutdown(&self.guardian.connection, IN_TIME);
         self.ended();
         self.root.document()
     }
@@ -259,9 +271,9 @@ fn send(client: &Client, command: &DocCommand) -> Id {
 /// Makes a change and takes what core tells of it from what the client got.
 fn apply(client: &mut Client, command: &DocCommand) -> u64 {
     let id = send(client, command);
-    let applied = client.result::<DocApplyMethod>(&id, 5).unwrap();
+    let applied = client.result::<DocApplyMethod>(&id).unwrap();
     assert!(applied.committed);
-    let changed = client.notice::<DocChangedMethod>(5);
+    let changed = client.notice::<DocChangedMethod>();
     assert_eq!(
         (changed.revision, changed.refetch),
         (applied.revision, None)
@@ -273,7 +285,7 @@ fn snapshot(client: &mut Client) -> DocSnapshot {
 }
 /// Waits until core tells that what a snapshot answers is another thing now, and returns the revision that it names.
 fn refetched(client: &mut Client) -> u64 {
-    let changed = client.notice::<DocChangedMethod>(15);
+    let changed = client.notice::<DocChangedMethod>();
     assert_eq!((changed.refetch, changed.changes), (Some(true), None));
     changed.revision
 }
@@ -293,10 +305,7 @@ fn told(client: &Client) -> bool {
     })
 }
 fn refusal(client: &mut Client, id: &Id) -> (String, Value) {
-    refusal_within(client, id, 5)
-}
-fn refusal_within(client: &mut Client, id: &Id, seconds: u64) -> (String, Value) {
-    match client.answer(id, seconds) {
+    match client.answer(id) {
         Envelope::Error { error, .. } => (error.data.code, json!(error.data.params)),
         other => panic!("{other:?}"),
     }
@@ -367,7 +376,7 @@ fn nobody_hears_of_a_change_before_it_is_recorded_and_those_that_wait_share_a_re
     let mut others = VecDeque::new();
     let mut task = None;
     while heard.len() < 12 || task.is_none() {
-        match client.find(5, |_| true) {
+        match client.find(|_| true) {
             Envelope::Response { id, result } => {
                 let name = asked.iter().find(|(asked, _)| *asked == id).unwrap().1;
                 if let Some(revision) = result["revision"].as_u64() {
@@ -460,13 +469,13 @@ fn an_export_that_waits_too_long_for_the_disk_is_not_begun_and_the_change_before
     let change = send(&client, &gain(-1.0));
     stands.recv_timeout(DEADLINE).unwrap();
     let export = core.export(&client);
-    assert_eq!(refusal_within(&mut client, &export, 15), too_late());
+    assert_eq!(refusal(&mut client, &export), too_late());
     drop(open);
-    let applied = client.result::<DocApplyMethod>(&change, 5).unwrap();
+    let applied = client.result::<DocApplyMethod>(&change).unwrap();
     assert_eq!(applied.revision, 4);
     // This one goes to audio behind everything that came before it.
     let export = core.export(&client);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     assert_eq!(client.terminal(&task.task_id).state, TaskState::Completed);
     let sent = core.sent_to_audio();
     let exports: Vec<_> = sent.iter().filter(|(what, ..)| *what == "export").collect();
@@ -512,7 +521,7 @@ fn a_record_that_another_core_wrote_stays_and_every_window_fetches_that_document
     let detail = "The journal has another document, at revision 5.";
     let aside = core.root.aside(DocSetAsideReason::Replaced, true, detail);
     for window in [&mut client, &mut second] {
-        let changed = window.notice::<DocChangedMethod>(5);
+        let changed = window.notice::<DocChangedMethod>();
         assert_eq!((changed.revision, changed.refetch), (5, Some(true)));
         assert_eq!(changed.changes, None);
         let seen = snapshot(window);
@@ -549,7 +558,7 @@ fn another_document_never_passes_as_the_one_before_whatever_its_revision_is() {
         let next = send(&client, &gain(-3.0));
         assert_eq!(refusal(&mut client, &next), not_recorded(&core.root));
         let revision = document.revision();
-        let changed = client.notice::<DocChangedMethod>(5);
+        let changed = client.notice::<DocChangedMethod>();
         assert_eq!((changed.revision, changed.refetch), (revision, Some(true)));
 
         let export = core.export(&client);
@@ -557,7 +566,7 @@ fn another_document_never_passes_as_the_one_before_whatever_its_revision_is() {
         let mut sent = vec![("load", 0, vec![])];
         if document.sample_rate_hz().is_some() {
             sent.push(("load", revision, clips));
-            let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+            let task = client.result::<ExportStartMethod>(&export).unwrap();
             assert_eq!(client.terminal(&task.task_id).state, TaskState::Completed);
             sent.push(("export", revision, vec![]));
         } else {
@@ -609,11 +618,11 @@ fn while_the_journal_is_opened_only_what_needs_the_document_waits() {
     assert!(core.sent_to_audio().is_empty());
 
     drop(open);
-    let seen = client.result::<DocGetSnapshotMethod>(&seen, 5).unwrap();
+    let seen = client.result::<DocGetSnapshotMethod>(&seen).unwrap();
     assert_eq!((seen.revision, seen.tracks.len()), (3, 1));
-    let applied = client.result::<DocApplyMethod>(&changed, 5).unwrap();
+    let applied = client.result::<DocApplyMethod>(&changed).unwrap();
     assert_eq!(applied.revision, 4);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     assert_eq!(client.terminal(&task.task_id).state, TaskState::Completed);
     let clip = vec![CLIP.to_owned()];
     let sent = [
@@ -631,24 +640,10 @@ fn an_opening_that_does_not_end_keeps_no_request_waiting_and_not_the_end_of_core
     let (mut core, open) = opening(&journal_of(OTHER_DOCUMENT, &made_by(&[set_format()])));
     let mut client = core.client();
     let waits = client.send::<DocGetSnapshotMethod>(&Empty {});
-    let ask = |client: &Client, op: &str| {
-        let params = json!({"seq":0,"op":op});
-        client.send::<TransportCommandMethod>(&decode(params))
-    };
-    // Audio has nothing to play before there is a document, and nobody wants it to begin long after the user asked.
-    let early = ask(&client, "play");
-    let late = json!({"component":"audio","timeout_ms":CORE_AWAY_MS});
-    assert_eq!(
-        refusal_within(&mut client, &early, 15),
-        (IPC_TIMEOUT.into(), late)
-    );
-    let now = ask(&client, "play");
-    let opening = json!({"component":"core","timeout_ms":0});
-    assert_eq!(refusal(&mut client, &now), (IPC_TIMEOUT.into(), opening));
-    let stop = ask(&client, "stop");
-    client.result::<TransportCommandMethod>(&stop, 5).unwrap();
+    let stop = client.send::<TransportCommandMethod>(&decode(json!({"seq":0,"op":"stop"})));
+    client.result::<TransportCommandMethod>(&stop).unwrap();
     core.asks(&["describe", "Stop 1"]);
-    assert_eq!(refusal_within(&mut client, &waits, 15), too_late());
+    assert_eq!(refusal(&mut client, &waits), too_late());
     let asked = [
         client.send::<DocGetSnapshotMethod>(&Empty {}),
         send(&client, &gain(-1.0)),
@@ -656,7 +651,7 @@ fn an_opening_that_does_not_end_keeps_no_request_waiting_and_not_the_end_of_core
         recover(&client, DocRecoverChoice::New),
     ];
     client.call::<TaskListMethod>(&Empty {}).unwrap();
-    send_shutdown(&core.guardian.connection, 3000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     for id in &asked {
         assert_eq!(refusal(&mut client, id), ending());
     }
@@ -728,7 +723,7 @@ fn a_window_that_comes_later_is_told_once_to_fetch_what_core_has() {
         assert_eq!(no_document(window), corrupt);
         assert!(!told(window), "{:?}", window.saved);
     }
-    send_shutdown(&core.guardian.connection, 3000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     core.ended();
 }
 
@@ -749,7 +744,7 @@ fn without_a_document_the_user_can_begin_a_new_one_and_the_old_file_stays() {
     assert_eq!(refusal(&mut client, &again), corrupt);
     // Core has not ended at any record of it.
     let before = recover(&client, DocRecoverChoice::Before);
-    let refused = client.result::<DocRecoverMethod>(&before, 5).unwrap_err();
+    let refused = client.result::<DocRecoverMethod>(&before).unwrap_err();
     assert_eq!(refused.code, INVALID_PARAMS);
 
     // Without a place for the old file there is no new document.
@@ -781,12 +776,12 @@ fn without_a_document_the_user_can_begin_a_new_one_and_the_old_file_stays() {
         assert_eq!(refetched(window), 0);
     }
     for id in [&new, &again] {
-        let begun = client.result::<DocRecoverMethod>(id, 5).unwrap();
+        let begun = client.result::<DocRecoverMethod>(id).unwrap();
         assert_eq!(begun.revision, 0);
     }
-    let applied = client.result::<DocApplyMethod>(&change, 5).unwrap();
+    let applied = client.result::<DocApplyMethod>(&change).unwrap();
     assert_eq!(applied.revision, 1);
-    let refused = second.result::<DocRecoverMethod>(&other, 5).unwrap_err();
+    let refused = second.result::<DocRecoverMethod>(&other).unwrap_err();
     assert_eq!(refused.code, INVALID_PARAMS);
     for window in [&mut client, &mut second] {
         let detail = "The user began a new document.";
@@ -858,7 +853,7 @@ fn a_shutdown_waits_for_what_is_on_its_way_to_the_disk_and_core_goes_on_taking_i
     asked.push(send(&client, &gain(-2.0)));
     let export = core.export(&client);
     snapshot(&mut client);
-    send_shutdown(&core.guardian.connection, 30_000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     until(|| !core.root.logged("core.shutdown").is_empty());
     // More than the input channel of core holds, so core has to go on taking them.
     let sender = client.connection.sender();
@@ -873,7 +868,7 @@ fn a_shutdown_waits_for_what_is_on_its_way_to_the_disk_and_core_goes_on_taking_i
     core.heartbeats(1);
     drop(open);
     for (n, id) in asked.iter().enumerate() {
-        match (n, client.answer(id, 10)) {
+        match (n, client.answer(id)) {
             (0 | 1, Envelope::Response { result, .. }) => assert_eq!(result["revision"], n + 3),
             (2.., Envelope::Response { .. }) => {}
             other => panic!("{other:?}"),
@@ -910,7 +905,7 @@ fn a_change_that_was_refused_does_not_come_back_with_the_next_core_after_a_shutd
     let (mut core, mut client) = Running::with(&ours);
     in_doubt(&core, &mut client, |_| {});
     let refused_too = core.root.read();
-    send_shutdown(&core.guardian.connection, 30_000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     core.ended();
     assert!(core.root.read().len() < refused_too.len());
     assert!(core.root.logged("core.journalNotDone").is_empty());
@@ -920,7 +915,7 @@ fn a_change_that_was_refused_does_not_come_back_with_the_next_core_after_a_shutd
     let (mut core, mut client) = Running::with(&ours);
     in_doubt(&core, &mut client, |_| {});
     core.script(|script| script.meanwhile = None);
-    send_shutdown(&core.guardian.connection, 30_000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     core.ended();
     let logged = core.root.logged("core.journalNotDone");
     let error = json!({"code":"JOURNAL_WRITE_FAILED","params":{"path":core.root.journal(),"os_error":1224},
@@ -983,7 +978,7 @@ fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
             client.send::<DocGetSnapshotMethod>(&Empty {}),
         ];
         client.call::<TaskListMethod>(&Empty {}).unwrap();
-        let deadline = if in_time { 30_000 } else { 1 };
+        let deadline = if in_time { IN_TIME } else { 1 };
         send_shutdown(&core.guardian.connection, deadline);
         for id in &others {
             assert_eq!(refusal(&mut client, id), ending());
@@ -993,7 +988,7 @@ fn a_shutdown_waits_for_a_new_document_and_never_says_that_it_was_not_begun() {
             assert!(!told(&client), "{:?}", client.saved);
             drop(open);
             for id in [&new, &again] {
-                let begun = client.result::<DocRecoverMethod>(id, 5).unwrap();
+                let begun = client.result::<DocRecoverMethod>(id).unwrap();
                 assert_eq!(begun.revision, wanted.revision());
             }
             core.ended();
@@ -1030,7 +1025,7 @@ fn a_test_project_is_recorded_as_one_and_an_edited_document_is_not() {
     let project = json!({"template":"wavPlayback","seed":1,"params":params});
     let made = client.call::<DocNewTestProjectMethod>(&decode(project));
     let revision = made.unwrap().revision;
-    let changed = client.notice::<DocChangedMethod>(5);
+    let changed = client.notice::<DocChangedMethod>();
     assert_eq!((changed.revision, changed.refetch), (revision, Some(true)));
     let header = core.root.header();
     assert_eq!(

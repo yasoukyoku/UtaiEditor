@@ -8,11 +8,14 @@ mod fixture;
 mod support;
 
 use children::{MODE, assert_error_mode, child_command, sockets};
-use fixture::{Fixture, core_command, log_lines, log_path, wait_until};
+use fixture::{
+    Fixture, IN_TIME, core_command, is_done, log_lines, log_path, send_shutdown, wait_until,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
     process::{self, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
@@ -189,14 +192,19 @@ fn a_panic_is_logged_then_dumped_and_ends_core() {
 /// lost and core must not look like one that ended in order.
 #[test]
 fn a_shutdown_during_the_dump_of_a_panic_does_not_hide_it() {
-    let slow = Answer::NoDumpAfter(Duration::from_secs(2));
-    let server = TestServer::start(sockets(), &[slow]);
+    static ANSWERS: AtomicBool = AtomicBool::new(false);
+    let server = TestServer::start(sockets(), &[Answer::NoDumpOnce(&ANSWERS)]);
     let test = Fixture::with_command(false, None, |command, _| {
         *command = panicking(command, "core.guardianReady");
         command.env(SOCKET_VARIABLE, &server.path);
     });
-    wait_until(|| server.seen().requests == 1, 5);
-    test.shutdown_with(101);
+    wait_until(|| server.seen().requests == 1);
+    send_shutdown(&test.guardian, IN_TIME);
+    assert!(is_done(&test.guardian_events));
+    // A core that does not wait for the dump has time to end now.
+    thread::sleep(Duration::from_millis(500));
+    ANSWERS.store(true, Ordering::Release);
+    assert_eq!(test.core.wait().code(), Some(101));
 
     let mut lines = log_lines(&test.run, &test.folder.0);
     // A level that Windows refuses is a warning, and core goes on.

@@ -468,7 +468,7 @@ impl<S: Store> Journal<S> {
         }
     }
     fn unmark(&mut self) {
-        if let Err(error) = self.store.remove_mark() {
+        if let Err(error) = self.store.remove_mark(Instant::now() + PATIENCE) {
             self.log_mark(&error);
         }
     }

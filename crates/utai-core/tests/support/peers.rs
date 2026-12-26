@@ -15,6 +15,16 @@ use utai_ipc::{
 };
 use utai_protocol::{methods::*, types::*};
 
+/// How long a test waits for something that has to come. It is there for a hang and decides nothing else, however busy
+/// the machine is (docs/dev/ci.md).
+pub const HANG: Duration = Duration::from_secs(90);
+/// The time that a core gets for its end when no test is about that time.
+pub const IN_TIME: u32 = 60_000;
+
+fn hang() -> Instant {
+    Instant::now() + HANG
+}
+
 pub struct Guardian {
     pub connection: Arc<Connection>,
     pub events: mpsc::Receiver<ConnectionEvent>,
@@ -28,7 +38,7 @@ impl Guardian {
     /// Takes the connection of a core that was started.
     pub fn accept(mut listener: PipeListener, run: &RunId) -> Self {
         let stream = listener
-            .accept(Some(Instant::now() + Duration::from_secs(5)))
+            .accept(Some(hang()))
             .unwrap()
             .expect("core guardian connect deadline");
         let mut hello = utai_core::platform::hello("guardian").unwrap();
@@ -50,9 +60,7 @@ impl Guardian {
             )
             .unwrap(),
         );
-        connection
-            .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
-            .unwrap();
+        connection.wait_ready(Some(hang())).unwrap();
         let core_hello = captured.lock().unwrap().clone().unwrap();
         Self {
             events: events_of(&connection),
@@ -71,7 +79,8 @@ pub fn send_shutdown(guardian: &Connection, deadline_ms: u32) {
     sent.unwrap();
 }
 /// Whether core says that it is done before its connection ends.
-pub fn is_done(guardian_events: &mpsc::Receiver<ConnectionEvent>, until: Instant) -> bool {
+pub fn is_done(guardian_events: &mpsc::Receiver<ConnectionEvent>) -> bool {
+    let until = hang();
     let left = || until.saturating_duration_since(Instant::now());
     while let Ok(event) = guardian_events.recv_timeout(left()) {
         match event {
@@ -127,7 +136,7 @@ impl Client {
             &PipeName::new(run, PipeSuffix::Core),
             role,
             Some("core"),
-            Some(Instant::now() + Duration::from_secs(5)),
+            Some(hang()),
         )
         .unwrap();
         let mut hello = utai_core::platform::hello("client").unwrap();
@@ -144,7 +153,7 @@ impl Client {
             )
             .unwrap(),
         );
-        if let Err(error) = connection.wait_ready(Some(Instant::now() + Duration::from_secs(6))) {
+        if let Err(error) = connection.wait_ready(Some(hang())) {
             connection.close(Duration::from_secs(1));
             return Err(error);
         }
@@ -162,11 +171,11 @@ impl Client {
             .unwrap();
         id
     }
-    pub fn answer(&mut self, id: &Id, seconds: u64) -> Envelope {
-        self.find(seconds,|m|matches!(m,Envelope::Response{id:reply,..}|Envelope::Error{id:Some(reply),..} if reply==id))
+    pub fn answer(&mut self, id: &Id) -> Envelope {
+        self.find(|m|matches!(m,Envelope::Response{id:reply,..}|Envelope::Error{id:Some(reply),..} if reply==id))
     }
-    pub fn result<M: Method>(&mut self, id: &Id, seconds: u64) -> Result<M::Result, RpcError> {
-        let answer = self.answer(id, seconds);
+    pub fn result<M: Method>(&mut self, id: &Id) -> Result<M::Result, RpcError> {
+        let answer = self.answer(id);
         match answer {
             Envelope::Error { error, .. } => Err(error),
             _ => Ok(envelope::typed_result::<M>(&answer, "shell").unwrap()),
@@ -174,29 +183,17 @@ impl Client {
     }
     pub fn call<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, RpcError> {
         let id = self.send::<M>(params);
-        self.result::<M>(&id, 5)
+        self.result::<M>(&id)
     }
-    pub fn notice<M: Method>(&mut self, seconds: u64) -> M::Params {
-        self.notice_until::<M>(Instant::now() + Duration::from_secs(seconds))
-    }
-    pub fn notice_until<M: Method>(&mut self, until: Instant) -> M::Params {
+    pub fn notice<M: Method>(&mut self) -> M::Params {
         envelope::typed_params::<M>(
-            &self.find_until(
-                until,
-                |m| matches!(m,Envelope::Notification{method,..} if method==M::NAME),
-            ),
+            &self.find(|m| matches!(m,Envelope::Notification{method,..} if method==M::NAME)),
             "shell",
         )
         .unwrap()
     }
-    pub fn find(&mut self, seconds: u64, predicate: impl Fn(&Envelope) -> bool) -> Envelope {
-        self.find_until(Instant::now() + Duration::from_secs(seconds), predicate)
-    }
-    pub fn find_until(
-        &mut self,
-        until: Instant,
-        predicate: impl Fn(&Envelope) -> bool,
-    ) -> Envelope {
+    pub fn find(&mut self, predicate: impl Fn(&Envelope) -> bool) -> Envelope {
+        let until = hang();
         loop {
             assert!(Instant::now() < until, "client overall deadline");
             if let Some(index) = self.saved.iter().position(&predicate) {
@@ -224,9 +221,11 @@ impl Client {
         self.saved.clear();
     }
     pub fn terminal(&mut self, task: &str) -> Task {
-        let until = Instant::now() + Duration::from_secs(10);
+        // Its progress comes again and again, so each notice alone says nothing of a task that hangs.
+        let until = hang();
         loop {
-            let updated = self.notice_until::<TaskUpdatedMethod>(until);
+            assert!(Instant::now() < until, "the task does not end");
+            let updated = self.notice::<TaskUpdatedMethod>();
             if updated.task.task_id == task && updated.task.state != TaskState::Running {
                 return updated.task;
             }
@@ -239,8 +238,8 @@ impl Drop for Client {
     }
 }
 
-pub fn wait_until(mut predicate: impl FnMut() -> bool, seconds: u64) {
-    let until = Instant::now() + Duration::from_secs(seconds);
+pub fn wait_until(mut predicate: impl FnMut() -> bool) {
+    let until = hang();
     while !predicate() {
         assert!(Instant::now() < until, "condition deadline");
         thread::sleep(Duration::from_millis(10));

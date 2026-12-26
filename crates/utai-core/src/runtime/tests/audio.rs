@@ -31,7 +31,7 @@ pub(super) fn ask(client: &Client, op: TransportOp) -> Id {
 }
 /// The number that core gave a request for transport that audio took.
 fn taken(client: &mut Client, id: &Id) -> u64 {
-    let answer = client.result::<TransportCommandMethod>(id, 5).unwrap();
+    let answer = client.result::<TransportCommandMethod>(id).unwrap();
     assert!(answer.accepted);
     answer.seq
 }
@@ -49,13 +49,13 @@ fn plays_at_last(client: &mut Client) -> u64 {
     let mut number = 0;
     let taken = || {
         let play = ask(client, TransportOp::Play);
-        let Envelope::Response { result, .. } = client.answer(&play, 5) else {
+        let Envelope::Response { result, .. } = client.answer(&play) else {
             return false;
         };
         number = decode::<TransportResult>(result).seq;
         true
     };
-    peers::wait_until(taken, 10);
+    peers::wait_until(taken);
     number
 }
 
@@ -83,12 +83,12 @@ fn audio_tells_first_then_what_waited_goes_on_and_then_it_gets_the_document() {
     core.audio.end_connection();
     assert_eq!(taken(&mut client, &seek), 42);
     assert_eq!(refusal(&mut client, &play), another_document());
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
     assert_eq!(client.terminal(&task.task_id).state, TaskState::Completed);
     core.asks(&[
         "describe", "describe", "Seek 42", "Stop 43", "load 0", "load 3", "export 3",
     ]);
-    let first = client.notice::<TransportStateChangedMethod>(5);
+    let first = client.notice::<TransportStateChangedMethod>();
     assert_eq!((first.seq, first.state), (41, TransportState::Playing));
     // Now audio has the document of core.
     let play = ask(&client, TransportOp::Play);
@@ -143,7 +143,7 @@ fn core_keeps_the_place_of_a_playing_audio_until_the_link_ends_and_no_window_get
         }
         // Audio refuses a loop that is none, and the answer comes after what it said.
         let refused = ask(&client, TransportOp::SetLoop);
-        let refused = client.result::<TransportCommandMethod>(&refused, 5);
+        let refused = client.result::<TransportCommandMethod>(&refused);
         assert!(!refused.unwrap().accepted);
         core.audio.end_connection();
         until(|| core.root.logged("core.audioDown").len() > index);
@@ -152,7 +152,7 @@ fn core_keeps_the_place_of_a_playing_audio_until_the_link_ends_and_no_window_get
             (&down["state"], &down["frame"]),
             (&json!(state), &json!(frame))
         );
-        while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+        while client.notice::<EngineStatusMethod>().state != EngineState::Running {}
     }
     let is_position = |message: &Envelope| matches!(message, Envelope::Notification { method, .. } if method == TRANSPORT_POSITION);
     assert!(!client.saved.iter().any(is_position));
@@ -229,7 +229,7 @@ fn core_with_a_long_journal() {
         std::process::exit(0)
     });
     script.lock().unwrap().meanwhile = Some(Box::new(move |_| until(|| open.exists())));
-    serve(config, log, disk, files);
+    serve(config, log, disk, files, Line::default(), Duration::ZERO);
 }
 
 #[test]
@@ -249,7 +249,8 @@ fn a_long_opening_is_no_hang_for_the_guardian_and_keeps_no_stop_from_audio() {
     let journal = journal_of(OTHER_DOCUMENT, &ours);
     fs::write(recovery.join("document.utai-journal"), journal).unwrap();
 
-    let limit = 3000;
+    // Core says that it lives each second, so a slow machine has some seconds left.
+    let limit = 10_000;
     let this = std::env::current_exe().unwrap();
     let name = "runtime::tests::audio::core_with_a_long_journal";
     let child = json!({"role":"core","instance":"core","exe":this,"args":["--exact",name,"--ignored"],
@@ -290,7 +291,7 @@ fn a_long_opening_is_no_hang_for_the_guardian_and_keeps_no_stop_from_audio() {
     until(|| says("proc.ready").is_some());
     let over = Instant::now() + Duration::from_millis(limit + 1000);
     let mut client = Client::connect(&run, "shell", None).unwrap();
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+    while client.notice::<EngineStatusMethod>().state != EngineState::Running {}
     thread::sleep(over.saturating_duration_since(Instant::now()));
     let stop = ask(&client, TransportOp::Stop);
     assert_eq!(taken(&mut client, &stop), 42);
@@ -302,7 +303,7 @@ fn a_long_opening_is_no_hang_for_the_guardian_and_keeps_no_stop_from_audio() {
     assert_eq!(snapshot(&mut client), ours.snapshot());
     fs::write(root.0.join("end"), "").unwrap();
     let ended = || guardian.0.try_wait().unwrap().is_some();
-    peers::wait_until(ended, 10);
+    peers::wait_until(ended);
     assert!(says("proc.hang").is_none());
     let end = says("proc.ended").unwrap();
     let silent = end["f"]["longestSilenceMs"].as_u64().unwrap();
@@ -339,10 +340,10 @@ fn without_a_document_audio_is_silent_and_play_says_why() {
 
     // A new document has nothing to play, and that is no error once audio has said that it let the old one go.
     let new = recover(&client, DocRecoverChoice::New);
-    client.result::<DocRecoverMethod>(&new, 5).unwrap();
+    client.result::<DocRecoverMethod>(&new).unwrap();
     assert_eq!(plays_at_last(&mut client), 44);
     let format = send(&client, &set_format());
-    client.result::<DocApplyMethod>(&format, 5).unwrap();
+    client.result::<DocApplyMethod>(&format).unwrap();
     core.asks(&[
         "describe", "Play 42", "Stop 43", "load 0", "Play 44", "load 1",
     ]);
@@ -482,10 +483,10 @@ fn a_project_of_the_core_before_that_is_still_on_its_way_in_audio_is_taken_away_
     drop(open);
     core.asks(&["describe", "Stop 42", "load 0"]);
     let new = recover(&client, DocRecoverChoice::New);
-    client.result::<DocRecoverMethod>(&new, 5).unwrap();
+    client.result::<DocRecoverMethod>(&new).unwrap();
     for command in [add_track(), set_format()] {
         let id = send(&client, &command);
-        client.result::<DocApplyMethod>(&id, 5).unwrap();
+        client.result::<DocApplyMethod>(&id).unwrap();
     }
     core.asks(&["describe", "Stop 42", "load 0", "load 2"]);
     core.end();
@@ -505,11 +506,11 @@ fn a_new_document_that_the_user_began_is_never_the_one_that_audio_has() {
     let mut client = Client::connect(&core.run, "shell", None).unwrap();
     no_document(&mut client);
     let new = recover(&client, DocRecoverChoice::New);
-    client.result::<DocRecoverMethod>(&new, 5).unwrap();
+    client.result::<DocRecoverMethod>(&new).unwrap();
     // It gets more changes than the old one had.
     for command in [set_format(), add_track(), add_clip(CLIP, 10)] {
         let id = send(&client, &command);
-        client.result::<DocApplyMethod>(&id, 5).unwrap();
+        client.result::<DocApplyMethod>(&id).unwrap();
     }
     core.asks(&["describe"]);
     let answers = |options: &mut Options| options.unanswered.clear();
@@ -529,7 +530,7 @@ fn a_load_that_takes_too_long_is_an_error_only_until_audio_has_the_project() {
     let (core, open) = opening_beside(audio, &journal_of(OTHER_DOCUMENT, &ours));
     let mut client = core.client();
     drop(open);
-    let status = client.notice::<EngineStatusMethod>(15);
+    let status = client.notice::<EngineStatusMethod>();
     let limit = json!({"component":"audio","timeout_ms":AUDIO_REQUEST_TIMEOUT_MS});
     let error = status.error.unwrap();
     assert_eq!(
@@ -544,7 +545,7 @@ fn a_load_that_takes_too_long_is_an_error_only_until_audio_has_the_project() {
 
     let loads = |options: &mut Options| options.hold_loads = false;
     core.audio.set_options(loads).unwrap();
-    let status = client.notice::<EngineStatusMethod>(5);
+    let status = client.notice::<EngineStatusMethod>();
     assert_eq!((status.state, status.error), (EngineState::Running, None));
     let play = ask(&client, TransportOp::Play);
     assert_eq!(taken(&mut client, &play), 1);
@@ -575,12 +576,12 @@ fn what_waits_for_audio_goes_with_its_document_and_with_core() {
     for id in [&next, &export] {
         assert_eq!(refusal(&mut client, id), not_recorded(&core.root));
     }
-    let taken_back = client.result::<TransportCommandMethod>(&play, 5).unwrap();
+    let taken_back = client.result::<TransportCommandMethod>(&play).unwrap();
     assert!(!taken_back.accepted);
     let (play, export) = (ask(&client, TransportOp::Play), core.export(&client));
     client.call::<TaskListMethod>(&Empty {}).unwrap();
     core.asks(&["describe"]);
-    send_shutdown(&core.guardian.connection, 3000);
+    send_shutdown(&core.guardian.connection, IN_TIME);
     for id in [&play, &export] {
         assert_eq!(refusal(&mut client, id), ending());
     }
@@ -606,7 +607,7 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
     };
     let begin = |core: &Running, client: &mut Client| {
         let id = core.export(client);
-        client.result::<ExportStartMethod>(&id, 5).unwrap().task_id
+        client.result::<ExportStartMethod>(&id).unwrap().task_id
     };
     let runs = |core: &Running, task: &str| {
         let run = |received| match received {
@@ -625,7 +626,7 @@ fn the_end_of_a_link_ends_no_export_and_the_end_of_audio_loses_those_that_it_did
         |options: &mut Options| options.describe = told(3, TransportState::Stopped, exports);
     core.audio.set_options(tells).unwrap();
     core.audio.end_connection();
-    let update = client.find(5, |message| matches!(message, Envelope::Notification { params, .. } if params["task"]["progress"]["done"] == 7));
+    let update = client.find(|message| matches!(message, Envelope::Notification { params, .. } if params["task"]["progress"]["done"] == 7));
     let Envelope::Notification { params, .. } = update else {
         unreachable!()
     };
@@ -699,7 +700,7 @@ pub(super) fn cancel(client: &Client, task: &str) -> Id {
     client.send::<TaskCancelMethod>(&TaskCancel { task_id })
 }
 pub(super) fn is_accepted(client: &mut Client, cancel: &Id) -> bool {
-    let answer = client.result::<TaskCancelMethod>(cancel, 5).unwrap();
+    let answer = client.result::<TaskCancelMethod>(cancel).unwrap();
     answer.accepted
 }
 pub(super) fn gone() -> (String, Value) {
@@ -739,7 +740,7 @@ fn windows_that_cancel_an_export_share_one_request_and_can_ask_again_after_a_los
     };
     core.audio.set_options(slow).unwrap();
     let export = core.export(&client);
-    let started = client.result::<ExportStartMethod>(&export, 5).unwrap();
+    let started = client.result::<ExportStartMethod>(&export).unwrap();
     let run = asked_for(&core);
     assert_eq!(run.task_id, started.task_id);
     let task = run.task_id.as_str();
@@ -761,7 +762,7 @@ fn windows_that_cancel_an_export_share_one_request_and_can_ask_again_after_a_los
     assert_eq!(refusal(&mut client, &first), gone());
     assert_eq!(refusal(&mut other, &second), gone());
     assert_eq!(cancels(), 1);
-    while client.notice::<EngineStatusMethod>(5).state != EngineState::Running {}
+    while client.notice::<EngineStatusMethod>().state != EngineState::Running {}
     // The export went on without the link.
     let again = cancel(&client, task);
     assert!(is_accepted(&mut client, &again));
@@ -782,8 +783,8 @@ fn a_core_that_is_asked_to_end_ends_the_sound_and_the_exports_too() {
     let play = ask(&client, TransportOp::Play);
     taken(&mut client, &play);
     let export = core.export(&client);
-    let task = client.result::<ExportStartMethod>(&export, 5).unwrap();
-    send_shutdown(&core.guardian.connection, 30_000);
+    let task = client.result::<ExportStartMethod>(&export).unwrap();
+    send_shutdown(&core.guardian.connection, IN_TIME);
     // The sound does not wait for the export, and does not begin again.
     let asked = [
         "describe", "load 1", "load 2", "load 3", "Play 1", "export 3", "Stop 2", "cancel",
@@ -833,7 +834,7 @@ fn core_cancels_an_export_that_audio_does_not_answer_in_time_and_hears_its_end()
     let task = run.task_id.as_str();
     let limit = json!({"component":"audio","timeout_ms":AUDIO_REQUEST_TIMEOUT_MS});
     let late = (IPC_TIMEOUT.into(), limit);
-    assert_eq!(refusal_within(&mut client, &export, 15), late);
+    assert_eq!(refusal(&mut client, &export), late);
     // Audio does not accept the cancel of core, and core does not send that of a window after it.
     let mut other = core.client();
     let too_late = cancel(&other, task);

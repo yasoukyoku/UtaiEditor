@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod support;
-use std::{io::Read, process::Stdio, sync::mpsc, thread, time::Duration};
+use std::{io::Read, process::Stdio, sync::mpsc, thread};
 use support::*;
 use utai_ipc::RunId;
 use utai_protocol::constants::*;
@@ -40,10 +40,8 @@ fn invalid_configuration_names_the_variable_on_one_stderr_line() {
             let result = stderr.read_to_string(&mut text);
             let _ = send.send((result, text));
         });
-        assert_eq!(child.wait(5).code(), Some(1));
-        let (result, text) = receive
-            .recv_timeout(Duration::from_secs(5))
-            .expect("stderr drain deadline");
+        assert_eq!(child.wait().code(), Some(1));
+        let (result, text) = receive.recv_timeout(HANG).expect("stderr drain deadline");
         result.unwrap();
         draining.join().unwrap();
         assert_eq!(text.lines().count(), 1);
@@ -57,5 +55,5 @@ fn valid_configuration_without_a_guardian_exits_with_failure() {
     let run = RunId::generate().unwrap();
     let folder = Folder::new(&run, &watchdog);
     let child = watchdog.spawn(&mut core_command(&run, &folder.0, false));
-    assert_eq!(child.wait(15).code(), Some(1));
+    assert_eq!(child.wait().code(), Some(1));
 }

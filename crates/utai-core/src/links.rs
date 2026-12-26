@@ -481,18 +481,24 @@ pub fn audio(
                     write_log(&log, Level::Warn, "core.forwardFailed", json!({"component":"audio","error":error,"repeats":repeats}), Some(&error.code));
                 }
             }
-            if up_at.is_some_and(|at| at.elapsed() >= AUDIO_STABLE) {
-                failures = 0;
-            }
-            let pause = if is_permanent {
-                AUDIO_REFUSED_RETRY
-            } else {
-                AUDIO_RETRY_STEPS[failures.min(AUDIO_RETRY_STEPS.len() - 1)]
-            };
-            failures = failures.saturating_add(1);
-            sleep(&control, pause);
+            let up = up_at.map(|at: Instant| at.elapsed());
+            sleep(&control, audio_pause(&mut failures, up, is_permanent));
         }
     }).map(|_| ()).map_err(thread_error)
+}
+/// The pause before core looks for audio again. `failures` are those in a row before this one, and `up` is how long this link
+/// was ready.
+fn audio_pause(failures: &mut usize, up: Option<Duration>, is_permanent: bool) -> Duration {
+    if up.is_some_and(|up| up >= AUDIO_STABLE) {
+        *failures = 0;
+    }
+    let step = AUDIO_RETRY_STEPS[(*failures).min(AUDIO_RETRY_STEPS.len() - 1)];
+    *failures = failures.saturating_add(1);
+    if is_permanent {
+        AUDIO_REFUSED_RETRY
+    } else {
+        step
+    }
 }
 
 #[cfg(test)]
@@ -506,5 +512,20 @@ mod tests {
         let opened = registry.open(true, || panic!("a sealed registry must not make a link"));
         assert!(opened.is_err());
         assert!(registry.seal().is_empty());
+    }
+
+    #[test]
+    fn core_looks_for_audio_soon_and_less_often_only_while_it_fails() {
+        let ms = Duration::from_millis;
+        let mut failures = 0;
+        let mut pause = |up, is_permanent| audio_pause(&mut failures, up, is_permanent);
+        for step in [100, 250, 500, 1000, 1000] {
+            assert_eq!(pause(None, false), ms(step));
+        }
+        // A link that was ready for a shorter time is one more failure.
+        assert_eq!(pause(Some(ms(4999)), false), ms(1000));
+        assert_eq!(pause(Some(ms(5000)), false), ms(100));
+        assert_eq!(pause(None, true), ms(5000));
+        assert_eq!(pause(None, false), ms(500));
     }
 }

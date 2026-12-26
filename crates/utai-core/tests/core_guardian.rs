@@ -13,6 +13,11 @@ use utai_ipc::RunId;
 use utai_protocol::{methods::*, types::*};
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
 
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> NTSTATUS;
+}
+
 fn sibling(name: &str) -> std::path::PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_utai-core"))
         .parent()
@@ -94,30 +99,18 @@ fn real_guardian_starts_core_and_audio_and_owns_their_lifetimes() {
         .0
         .join("logs")
         .join(format!("guardian.{}.0.jsonl", &run.as_str()[..8]));
-    wait_until(
-        || {
-            assert!(
-                guardian.0.lock().unwrap().try_wait().unwrap().is_none(),
-                "guardian exited before core was ready"
-            );
-            lines(&log)
-                .iter()
-                .any(|l| l["evt"] == "proc.ready" && l["f"]["role"] == "core")
-        },
-        10,
-    );
+    wait_until(|| {
+        assert!(
+            guardian.0.lock().unwrap().try_wait().unwrap().is_none(),
+            "guardian exited before core was ready"
+        );
+        lines(&log)
+            .iter()
+            .any(|l| l["evt"] == "proc.ready" && l["f"]["role"] == "core")
+    });
     let mut client = Client::connect(&run, "shell", None)
         .unwrap_or_else(|error| panic!("core connect failed: {error:?}"));
-    let running_deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if client
-            .notice_until::<EngineStatusMethod>(running_deadline)
-            .state
-            == EngineState::Running
-        {
-            break;
-        }
-    }
+    while client.notice::<EngineStatusMethod>().state != EngineState::Running {}
     for (seq, cmd) in [
         command_doc("project.setFormat", json!({"sampleRateHz":48000,"bpm":120})),
         command_doc("track.add", json!({"name":"Audio 1","kind":"audio"})),
@@ -180,12 +173,8 @@ fn real_guardian_starts_core_and_audio_and_owns_their_lifetimes() {
         let mut child = guardian.0.lock().unwrap();
         child.kill().expect("TerminateProcess guardian");
     }
-    let gone_deadline = Instant::now() + Duration::from_secs(10);
-    while identities.iter().any(|(pid, time)| alive(*pid, time)) {
-        assert!(Instant::now() < gone_deadline, "job children gone deadline");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(guardian.wait_until(gone_deadline).code().is_some());
+    wait_until(|| !identities.iter().any(|(pid, time)| alive(*pid, time)));
+    assert!(guardian.wait().code().is_some());
     assert!(
         folder
             .0
@@ -244,7 +233,7 @@ fn a_core_that_the_guardian_starts_again_after_two_ends_in_the_replay_leaves_the
         fields.map(|mut line| line["f"].take()).collect()
     };
     let started = |number: usize| {
-        wait_until(|| logged("proc.started").len() >= number, 15);
+        wait_until(|| logged("proc.started").len() >= number);
         let process = &logged("proc.started")[number - 1];
         let time = process["processStartTime"].as_str().unwrap().to_owned();
         (process["pid"].as_u64().unwrap() as u32, time)
@@ -261,7 +250,7 @@ fn a_core_that_the_guardian_starts_again_after_two_ends_in_the_replay_leaves_the
     }
     drop(lock);
     let last = started(openings + 1);
-    wait_until(|| logged("proc.ready").len() == openings + 1, 15);
+    wait_until(|| logged("proc.ready").len() == openings + 1);
     let mut client = Client::connect(&run, "shell", None).unwrap();
     let refused = client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap_err();
     assert_eq!(refused.data.code, "JOURNAL_NOT_REPLAYED");
@@ -276,7 +265,7 @@ fn a_core_that_the_guardian_starts_again_after_two_ends_in_the_replay_leaves_the
     assert_eq!(logged("proc.started").len(), openings + 1);
     drop(client);
     guardian.kill().unwrap();
-    wait_until(|| !alive(last.0, &last.1), 10);
+    wait_until(|| !alive(last.0, &last.1));
     // Let the streams of the processes close before the folder is removed.
     thread::sleep(Duration::from_millis(20));
 }
@@ -301,7 +290,7 @@ fn a_second_start_has_the_document_while_the_first_one_waits_for_the_web_engine_
     let ready = |run: &RunId| {
         let log = format!("logs/guardian.{}.0.jsonl", &run.as_str()[..8]);
         let is_ready = |line: &Value| line["evt"] == "proc.ready" && line["f"]["role"] == "core";
-        wait_until(|| lines(&folder.0.join(&log)).iter().any(is_ready), 20);
+        wait_until(|| lines(&folder.0.join(&log)).iter().any(is_ready));
         folder.0.join(log)
     };
     let core = json!({"role":"core","instance":"core","exe":env!("CARGO_BIN_EXE_utai-core")});
@@ -326,8 +315,15 @@ fn a_second_start_has_the_document_while_the_first_one_waits_for_the_web_engine_
         ends.map(|line| line["f"]["endClass"].clone())
             .collect::<Vec<_>>()
     };
-    wait_until(|| ends().len() == 2, 10);
+    wait_until(|| ends().len() == 2);
     assert_eq!(ends(), ["cleanExit"; 2]);
+    // It waits only for a while, so it stands still from here on, however long the second start takes.
+    // SAFETY: The handle is that of a child of the test, with every right, and lives as long as the guard.
+    let held = unsafe { NtSuspendProcess(first.0.lock().unwrap().as_raw_handle()) };
+    assert_eq!(held, 0, "NtSuspendProcess");
+    // The guardian says this right before it ends what the shell left running.
+    let ends_them = |line: &Value| line["evt"] == "job.leftRunning";
+    assert!(!lines(&log).iter().any(ends_them));
 
     let second = start(&runs[1], json!([core]));
     ready(&runs[1]);
@@ -335,9 +331,6 @@ fn a_second_start_has_the_document_while_the_first_one_waits_for_the_web_engine_
     let document = client.call::<DocGetSnapshotMethod>(&Empty {}).unwrap();
     assert_eq!((document.revision, document.tracks.len()), (revision, 1));
     assert!(first.0.lock().unwrap().try_wait().unwrap().is_none());
-    // The guardian says this right before it ends what the shell left running.
-    let ends_them = |line: &Value| line["evt"] == "job.leftRunning";
-    assert!(!lines(&log).iter().any(ends_them));
     drop(client);
     for guardian in [first, second] {
         guardian.kill().unwrap();
@@ -367,15 +360,12 @@ fn audio_that_the_guardian_gave_up_is_let_go_although_its_link_is_still_open() {
     };
     let held = client.send::<TransportCommandMethod>(&play);
     let audio = test.audio.as_ref().unwrap();
-    wait_until(
-        || {
-            audio
-                .received()
-                .iter()
-                .any(|received| matches!(received, utai_stand_in_audio::Received::Transport(_)))
-        },
-        5,
-    );
+    wait_until(|| {
+        audio
+            .received()
+            .iter()
+            .any(|received| matches!(received, utai_stand_in_audio::Received::Transport(_)))
+    });
     // The guardian could not end audio and gave it up. Its process, and so its link, is still there.
     let error = ErrorObject {
         code: "PROC_NOT_ENDING".into(),
@@ -397,20 +387,18 @@ fn audio_that_the_guardian_gave_up_is_let_go_although_its_link_is_still_open() {
         task_id: None,
         error: Some(error),
     };
-    let wait = utai_ipc::SendWait::Until(Instant::now() + Duration::from_secs(5));
     test.guardian
         .sender()
-        .send_notification::<ProcEndedMethod>(&ended, wait)
+        .send_notification::<ProcEndedMethod>(&ended, utai_ipc::SendWait::NoWait)
         .unwrap();
     // What was sent may have been carried out.
-    let answer = client.answer(&held, 5);
+    let answer = client.answer(&held);
     assert!(
         matches!(&answer, utai_ipc::Envelope::Error { error, .. } if error.data.code == "IPC_PEER_GONE"),
         "{answer:?}"
     );
-    let until = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        let status = client.notice_until::<EngineStatusMethod>(until);
+        let status = client.notice::<EngineStatusMethod>();
         if status.state == EngineState::Down {
             break status;
         }
@@ -445,10 +433,9 @@ fn audio_of_which_no_process_ever_ran_stays_off_with_the_error_of_its_start() {
         "error": {"code": "PROC_START_FAILED", "englishDetail": "CreateProcessW failed.",
             "params": {"role": "audio", "call": "CreateProcessW", "os_error": 2}}});
     let ended: ProcEnded = serde_json::from_value(ended).unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
     test.guardian
         .sender()
-        .send_notification::<ProcEndedMethod>(&ended, utai_ipc::SendWait::Until(until))
+        .send_notification::<ProcEndedMethod>(&ended, utai_ipc::SendWait::NoWait)
         .unwrap();
     // The first status is the one from before core heard it, or already this one.
     let failed = |status: EngineStatus| {
@@ -457,7 +444,7 @@ fn audio_of_which_no_process_ever_ran_stays_off_with_the_error_of_its_start() {
                 .error
                 .is_some_and(|error| error.code == "PROC_START_FAILED")
     };
-    while !failed(client.notice_until::<EngineStatusMethod>(until)) {}
+    while !failed(client.notice::<EngineStatusMethod>()) {}
     let play = TransportCommand {
         seq: 0,
         op: TransportOp::Play,
@@ -496,16 +483,13 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
     let core_log = logs.join(format!("core.{}.0.jsonl", &run.as_str()[..8]));
     let stays_off =
         |line: &Value| line["evt"] == "proc.ended" && line["code"] == "PROC_NEVER_READY";
-    wait_until(
-        || {
-            assert!(
-                guardian.0.lock().unwrap().try_wait().unwrap().is_none(),
-                "guardian exited before audio stayed off"
-            );
-            lines(&core_log).iter().any(stays_off)
-        },
-        30,
-    );
+    wait_until(|| {
+        assert!(
+            guardian.0.lock().unwrap().try_wait().unwrap().is_none(),
+            "guardian exited before audio stayed off"
+        );
+        lines(&core_log).iter().any(stays_off)
+    });
     // Core heard every start, end and restart of audio, and the last end says why it stays off.
     let heard: Vec<_> = lines(&core_log)
         .into_iter()
@@ -535,7 +519,7 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
     // A client hears it in the engine status, and a request for audio gets it instead of a wait for a restart.
     let mut client = Client::connect(&run, "shell", None)
         .unwrap_or_else(|error| panic!("core connect failed: {error:?}"));
-    let status = client.notice::<EngineStatusMethod>(5);
+    let status = client.notice::<EngineStatusMethod>();
     assert_eq!(status.state, EngineState::Down);
     assert_eq!(status.error.unwrap().code, "PROC_NEVER_READY");
     let play = TransportCommand {
@@ -573,12 +557,8 @@ fn audio_that_stays_off_gives_the_error_of_its_end_to_requests_and_to_the_engine
         let mut child = guardian.0.lock().unwrap();
         child.kill().expect("TerminateProcess guardian");
     }
-    let gone_deadline = Instant::now() + Duration::from_secs(10);
-    while started.iter().any(|(pid, time)| alive(*pid, time)) {
-        assert!(Instant::now() < gone_deadline, "job children gone deadline");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(guardian.wait_until(gone_deadline).code().is_some());
+    wait_until(|| !started.iter().any(|(pid, time)| alive(*pid, time)));
+    assert!(guardian.wait().code().is_some());
     drop(client);
     // Let the ended-process streams close before removing the marked test folder.
     thread::sleep(Duration::from_millis(20));

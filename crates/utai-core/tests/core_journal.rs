@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use support::*;
 use utai_ipc::{ConnectionEvent, Envelope, Event, SendWait};
@@ -29,7 +29,6 @@ const TRACK: &str = "00000000-0000-4000-8000-000000000001";
 const CLIP: &str = "00000000-0000-4000-8000-0000000000c1";
 const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
 const SHARE_EVERYTHING: u32 = 0x7;
-const LONG: Duration = Duration::from_secs(20);
 
 /// Another core with the data root of this one.
 fn next(home: &Fixture) -> Fixture {
@@ -63,8 +62,7 @@ fn apply(client: &mut Client, command: DocCommand) -> Result<u64, (String, Value
         client_seq: 0,
         command,
     };
-    let id = client.send::<DocApplyMethod>(&request);
-    let applied = client.result::<DocApplyMethod>(&id, 10);
+    let applied = client.call::<DocApplyMethod>(&request);
     // Nobody looks at the notices, and some are large.
     client.saved.clear();
     let applied = applied.map_err(|error| (error.data.code, json!(error.data.params)))?;
@@ -108,7 +106,7 @@ fn end_in_a_burst(test: &Fixture) -> u64 {
         };
         loop {
             let id = sender.allocate_request_id().unwrap();
-            let wait = SendWait::Until(Instant::now() + LONG);
+            let wait = SendWait::Until(Instant::now() + HANG);
             if sender
                 .send_request::<DocApplyMethod>(id, &request, wait)
                 .is_err()
@@ -119,7 +117,7 @@ fn end_in_a_burst(test: &Fixture) -> u64 {
     });
     let (mut last, mut confirmed) = (0, 0);
     loop {
-        match client.events.recv_timeout(LONG).expect("core answers") {
+        match client.events.recv_timeout(HANG).expect("core answers") {
             ConnectionEvent::Event(Event::Message(Envelope::Response { result, .. })) => {
                 let revision = result["revision"].as_u64().unwrap();
                 assert!(revision > last);
@@ -281,7 +279,7 @@ fn a_second_core_gets_no_document_while_the_first_one_starts_its_journal_anew_an
     other.saved.clear();
     home.shutdown();
     // It opens the journal by itself, and only that is news.
-    let changed = other.notice::<DocChangedMethod>(15);
+    let changed = other.notice::<DocChangedMethod>();
     assert_eq!((changed.revision, changed.refetch), (revision, Some(true)));
     let seen = snapshot(&mut other).unwrap();
     assert_eq!((seen.revision, seen.tracks.len()), (revision, 1));

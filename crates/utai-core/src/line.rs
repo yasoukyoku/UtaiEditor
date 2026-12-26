@@ -41,44 +41,56 @@ impl Waiting {
 }
 
 /// The requests in the order in which they came, each with the end of its time.
-#[derive(Default)]
-pub(crate) struct Line(Vec<(Duration, Waiting)>);
+pub(crate) struct Line {
+    waiting: Vec<(Duration, Waiting)>,
+    patience: Duration,
+}
+impl Default for Line {
+    fn default() -> Self {
+        Self::new(PATIENCE)
+    }
+}
 impl Line {
+    /// Only a test of the whole core gives another time than `PATIENCE`.
+    pub fn new(patience: Duration) -> Self {
+        let waiting = Vec::new();
+        Self { waiting, patience }
+    }
     /// Until when a request waits that comes now. The shells keep one for a core that is away no longer either, so one that
     /// comes to a young core can have waited there already.
-    pub fn until(now: Duration) -> Duration {
-        if now < PATIENCE {
-            PATIENCE
+    pub fn until(&self, now: Duration) -> Duration {
+        if now < self.patience {
+            self.patience
         } else {
-            now + PATIENCE
+            now + self.patience
         }
     }
     /// Gives the request back if there is no room.
     pub fn add(&mut self, until: Duration, request: Waiting) -> Result<(), Waiting> {
-        if self.0.len() >= FORWARD_LIMIT {
+        if self.waiting.len() >= FORWARD_LIMIT {
             return Err(request);
         }
-        self.0.push((until, request));
+        self.waiting.push((until, request));
         Ok(())
     }
     /// Keeps a `stop` or a `pause` that has its answer until some audio takes it, however long that is: the one that was
     /// there can live on. It takes the place of one before it that it makes needless.
     pub fn keep(&mut self, command: TransportCommand) {
         let stops = command.op == TransportOp::Stop;
-        self.0.retain(|(_, waiting)| {
+        self.waiting.retain(|(_, waiting)| {
             !matches!(waiting, Waiting::Transport(None, before) if stops || before.op == command.op)
         });
         let kept = Waiting::Transport(None, command);
-        self.0.push((Duration::MAX, kept));
+        self.waiting.push((Duration::MAX, kept));
     }
     /// The same for one that was lost on its way to audio. It came before all that waits.
     pub fn keep_again(&mut self, command: TransportCommand) {
         let kept = Waiting::Transport(None, command);
-        self.0.insert(0, (Duration::MAX, kept));
+        self.waiting.insert(0, (Duration::MAX, kept));
     }
     /// Audio tells a new core the count of the Stops, which a Play before that can lack.
     pub fn know_stops(&mut self, stops: u32) {
-        for (_, waiting) in &mut self.0 {
+        for (_, waiting) in &mut self.waiting {
             if let Waiting::Transport(_, command) = waiting {
                 command.stops.get_or_insert(stops);
             }
@@ -102,11 +114,11 @@ impl Line {
     }
     /// Everything, with the times.
     pub fn take(&mut self) -> Vec<(Duration, Waiting)> {
-        std::mem::take(&mut self.0)
+        std::mem::take(&mut self.waiting)
     }
     fn take_if(&mut self, goes: impl Fn(Duration, &Waiting) -> bool) -> Vec<Waiting> {
         let gone = self
-            .0
+            .waiting
             .extract_if(.., |(until, waiting)| goes(*until, waiting));
         gone.map(|(_, waiting)| waiting).collect()
     }
@@ -224,12 +236,12 @@ mod tests {
             (5000, 10_000),
             (7000, 12_000),
         ] {
-            assert_eq!(Line::until(ms(now)), ms(until), "{now}");
+            assert_eq!(Line::default().until(ms(now)), ms(until), "{now}");
         }
         let mut line = Line::default();
         for (session, now) in [(1, 4000), (2, 5000)] {
             let play = request(session, TransportOp::Play);
-            assert!(line.add(Line::until(ms(now)), play).is_ok());
+            assert!(line.add(line.until(ms(now)), play).is_ok());
         }
         assert_eq!(says(line.take_late(ms(4999))), [""; 0]);
         assert_eq!(says(line.take_late(ms(5000))), ["Play 1"]);

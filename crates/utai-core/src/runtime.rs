@@ -245,6 +245,8 @@ struct Core {
     /// The exports that have not ended, by their task ids.
     exports: BTreeMap<String, Exporting>,
     records: Records,
+    /// What an export may take on top of its limits.
+    export_grace: Duration,
     line: Line,
     pending: BTreeMap<Id, Pending>,
     forwarded: usize,
@@ -310,15 +312,18 @@ pub fn run(config: Config, capture: &StartReport, shutdown: ShutdownLevel) -> i3
         config.run.as_str(),
         log.clone(),
     );
-    serve(config, log, store, files)
+    serve(config, log, store, files, Line::default(), Duration::ZERO)
 }
 
-/// All of core behind its log. A test calls it with disks of its own.
+/// All of core behind its log. A test calls it with disks of its own, and with more time for the requests in the line and for
+/// the exports, because its machine can be busy.
 fn serve(
     config: Config,
     log: Arc<Logger>,
     store: impl journal::Store,
     files: impl records::Disk,
+    line: Line,
+    export_grace: Duration,
 ) -> i32 {
     let registry = Arc::new(links::Registry::default());
     let start = (|| -> Result<_, ErrorObject> {
@@ -443,7 +448,8 @@ fn serve(
         jobs: TaskTable::default(),
         exports: BTreeMap::new(),
         records,
-        line: Line::default(),
+        export_grace,
+        line,
         pending: BTreeMap::new(),
         forwarded: 0,
         logs,
@@ -1946,7 +1952,7 @@ impl Core {
     }
     /// Carries a request for audio out, or lets it wait until there is audio that can take it.
     fn ask_audio(&mut self, request: Waiting) {
-        self.ask_until(Line::until(self.now()), request);
+        self.ask_until(self.line.until(self.now()), request);
     }
     fn ask_until(&mut self, until: Duration, request: Waiting) {
         let project = self.described.then_some(self.audio_plays);
@@ -2361,6 +2367,7 @@ impl Core {
     }
     fn tick(&mut self) {
         for (task, time) in self.exports_since() {
+            let time = time.saturating_sub(self.export_grace);
             self.export_event(&task, Happened::Waited(time));
         }
         let of_an_export =

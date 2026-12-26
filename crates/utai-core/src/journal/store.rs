@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use utai_storage::{Failure, Held, PATIENCE, Waited, retry};
+use utai_storage::{Failure, Held, Waited, retry};
 
 const LOCK: &str = r"recovery\lock";
 const JOURNAL: &str = r"recovery\document.utai-journal";
@@ -52,7 +52,7 @@ pub(crate) trait Store: Send + 'static {
     fn mark(&self) -> Option<Vec<u8>>;
     /// Begins a new one, which is empty.
     fn begin_mark(&mut self) -> io::Result<File>;
-    fn remove_mark(&mut self) -> io::Result<()>;
+    fn remove_mark(&mut self, until: Instant) -> io::Result<()>;
 }
 
 pub(crate) struct Files {
@@ -148,13 +148,13 @@ impl Store for Files {
     fn begin_mark(&mut self) -> io::Result<File> {
         File::create(self.root.join(MARK))
     }
-    fn remove_mark(&mut self) -> io::Result<()> {
+    fn remove_mark(&mut self, until: Instant) -> io::Result<()> {
         // Without the lock it can be that of another core.
         if !self.has_lock() {
             return Ok(());
         }
         let mark = self.root.join(MARK);
-        match retry(Instant::now() + PATIENCE, || fs::remove_file(&mark)).0 {
+        match retry(until, || fs::remove_file(&mark)).0 {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             removed => removed,
         }

@@ -1219,9 +1219,10 @@ Requests waiting in the answer channel at disconnect remain in `received()`
 in arrival order and are not answered. `set_options` validates timing as
 `start` does (positive steps and a representable interval), returns an error
 without changing options when invalid, and changes export refusal, failure after the first
-step without an error, load-project error, transport holding, load holding, export timing,
+step without an error, load-project error, transport holding, load holding, export holding, export timing,
 what `engine.describe` answers instead of the state of the stand-in, and the methods that get
-no answer. A load that is held keeps every request behind it waiting, too. `notify` sends
+no answer. A load that is held keeps every request behind it waiting, too. An export that is held stands before its last
+step, tells its progress again and again, and can still be cancelled. `notify` sends
 a notice of the caller's choice. `release_held_answers`,
 `end_connection` and `stop` control lifetime; stopping
 joins the server and export threads. A release covers only commands received
@@ -1258,7 +1259,7 @@ answer. Cancellation is decided under the exports lock. Before its final
 cancellation check, export marks itself committing under that lock; cancellation
 then returns accepted false, as it does for missing entries. Completed exports
 send exactly the configured number of progress notices and finish at the total, if a core is
-connected all the time. Stopping the stand-in cancels the exports that run and removes their
+connected all the time and nothing held them. Stopping the stand-in cancels the exports that run and removes their
 temporary files. Unknown requests use the protocol's
 method-not-found response.
 
@@ -1318,9 +1319,10 @@ counted, and `core.sessionEnded` does not carry the end reason. A closing
 summary line when a run, its code or a session ends is the candidate follow-up
 under ADR-0013's rule that nothing may disappear silently.
 
-Integration tests use overall deadlines for engine readiness, task completion,
-shutdown and process disappearance. Transport tests keep several requests in
-flight across shell and probe clients, match answers by frame, and measure each
+The tests wait for engine readiness, task completion, shutdown and the end of a process until it is there; the one long
+deadline of `tests/support/peers.rs` is for a hang ([ci.md](ci.md)), and a handshake has as long in a debug build
+([protocol.md](protocol.md)). A test of a wait for a file gives the wait its end itself. Transport tests keep
+several requests in flight across shell and probe clients, match answers by frame, and measure each
 timeout from its send. Process cleanup returns errors; guards panic only when
 not already unwinding and otherwise print. Fired watchdogs preserve marked test
 folders and are reported without a second panic during unwinding.

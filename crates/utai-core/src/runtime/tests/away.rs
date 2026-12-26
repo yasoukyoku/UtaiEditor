@@ -373,6 +373,33 @@ fn a_play_waits_for_the_opening_but_not_that_of_a_window_that_is_gone_and_a_seek
     assert_eq!(core.asked_for(), ["Play", "load 1"]);
 }
 
+/// Audio has nothing to play before there is a document, and nobody wants it to begin long after the user asked.
+#[test]
+fn a_play_gets_an_error_when_the_opening_takes_too_long_and_another_one_after_that_at_once() {
+    let mut core = Alone::new(&[]);
+    core.begins_to_open();
+    core.links(Stopped, 0, 1);
+    core.told();
+    let refused = |core: &mut Alone| -> Vec<Value> {
+        let errors = core.window_hears().map(|(_, message)| match message {
+            Envelope::Error { error, .. } if error.data.code == IPC_TIMEOUT => {
+                json!(error.data.params)
+            }
+            other => panic!("{other:?}"),
+        });
+        errors.collect()
+    };
+    core.asks(Play);
+    core.pass(Duration::from_millis(CORE_AWAY_MS - 1));
+    assert_eq!(refused(&mut core), [Value::Null; 0]);
+    core.pass(SECOND);
+    let late = json!({"component":"audio","timeout_ms":CORE_AWAY_MS});
+    assert_eq!(refused(&mut core), [late]);
+    core.asks(Play);
+    let opening = json!({"component":"core","timeout_ms":0});
+    assert_eq!(refused(&mut core), [opening]);
+}
+
 #[test]
 fn a_play_that_waits_keeps_the_count_of_the_stops_that_were_known_when_it_came() {
     let play = |core: &mut Alone, stops| core.asks_with(Play, None, stops);
