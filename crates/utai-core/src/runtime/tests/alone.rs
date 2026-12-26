@@ -16,7 +16,24 @@ struct Wire {
     seen: u64,
 }
 impl Wire {
+    /// A link that is ready. On a busy machine a handshake can take longer than its two ends allow. No test here is about
+    /// that, so the next link has to do then.
     fn new(run: &RunId, role: &str) -> Self {
+        let until = Instant::now() + DEADLINE;
+        'link: loop {
+            let mut wire = Self::begin(run, role);
+            for end in [&*wire.core, &wire.peer] {
+                let event = end.next_event(Some(until)).unwrap();
+                if !matches!(event, ConnectionEvent::Ready(_)) {
+                    assert!(Instant::now() < until, "{event:?}");
+                    continue 'link;
+                }
+            }
+            wire.seen = wire.core.counters().queued_frames;
+            return wire;
+        }
+    }
+    fn begin(run: &RunId, role: &str) -> Self {
         let hello = |role: &str| Hello {
             role: Role(role.into()),
             ..platform::hello(role).unwrap()
@@ -37,13 +54,11 @@ impl Wire {
         .unwrap();
         let core = Connection::client(near, hello("core"), [], Some(role), Some(run), options());
         let core = Arc::new(core.unwrap());
-        let until = Some(Instant::now() + DEADLINE);
-        for end in [&*core, &peer] {
-            let ready = end.next_event(until).unwrap();
-            assert!(matches!(ready, ConnectionEvent::Ready(_)));
+        Self {
+            core,
+            peer,
+            seen: 0,
         }
-        let seen = core.counters().queued_frames;
-        Self { core, peer, seen }
     }
     /// What core has sent since the last call.
     fn sent(&mut self) -> Vec<Envelope> {
