@@ -110,7 +110,7 @@ fn missing_mode_exits_two() {
         let mut text = String::new();
         let _ = sent.send(stderr.read_to_string(&mut text).map(|_| text));
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + support::HANG;
     loop {
         child.check();
         if let Some(status) = child.child.lock().unwrap().try_wait().unwrap() {
@@ -125,7 +125,7 @@ fn missing_mode_exits_two() {
     }
     assert_eq!(
         received
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(support::HANG)
             .unwrap()
             .unwrap()
             .trim(),

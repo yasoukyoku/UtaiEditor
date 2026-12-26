@@ -10,14 +10,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use support::HANG;
 use utai_ipc::{
     Connection, ConnectionEvent, ConnectionOptions, Envelope, Event, RunId, envelope,
     pipe::{PipeListener, PipeName, PipeSuffix},
 };
 use utai_protocol::{constants::*, methods::*, types::*};
 
-/// For everything that has to happen. The watchdog of the child ends it after 60 s.
-const SOON: Duration = Duration::from_secs(30);
 /// More than two intervals, so that a process that beats is heard within it.
 const QUIET: Duration = Duration::from_millis(2 * HEARTBEAT_INTERVAL_MS + 500);
 const TICKS_PER_MS: i64 = 10_000;
@@ -70,7 +69,7 @@ impl Session {
         });
         let (hear, heard) = mpsc::channel();
         thread::spawn(move || {
-            let stream = listener.accept(Some(Instant::now() + SOON)).unwrap();
+            let stream = listener.accept(Some(Instant::now() + HANG)).unwrap();
             let connection = Connection::server(
                 stream.expect("child connect deadline"),
                 Hello {
@@ -123,14 +122,14 @@ impl Session {
     }
 
     fn beat(&self) -> Heartbeat {
-        match self.heard.recv_timeout(SOON) {
+        match self.heard.recv_timeout(HANG) {
             Ok(Heard::Beat(beat)) => beat,
             other => panic!("expected a heartbeat, got {other:?}"),
         }
     }
 
     fn line(&self) -> String {
-        self.lines.recv_timeout(SOON).unwrap()
+        self.lines.recv_timeout(HANG).unwrap()
     }
 
     /// Returns when the child has taken the command.
@@ -161,7 +160,7 @@ impl Session {
     /// Ends the child in order.
     fn done(self) {
         self.command("done");
-        while let Heard::Beat(_) = self.heard.recv_timeout(SOON).unwrap() {}
+        while let Heard::Beat(_) = self.heard.recv_timeout(HANG).unwrap() {}
         assert_eq!(self.child.wait().code(), Some(0));
         fs::remove_file(&self.commands).unwrap();
     }

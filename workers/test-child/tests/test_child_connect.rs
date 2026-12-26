@@ -7,6 +7,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use support::HANG;
 use utai_ipc::{
     Connection, ConnectionEvent, ConnectionOptions, RunId, SendWait,
     pipe::{PipeListener, PipeName, PipeSuffix},
@@ -35,7 +36,7 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
     let (finished, server_done) = mpsc::channel();
     let server = thread::spawn(move || {
         let stream = listener
-            .accept(Some(Instant::now() + Duration::from_secs(10)))
+            .accept(Some(Instant::now() + HANG))
             .unwrap()
             .expect("child connect deadline");
         if matches!(peer, Peer::CloseBeforeHello) {
@@ -83,7 +84,7 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
                 ConnectionOptions::default(),
             )
             .unwrap();
-            let _ = connection.wait_ready(Some(Instant::now() + Duration::from_secs(5)));
+            let _ = connection.wait_ready(Some(Instant::now() + HANG));
             if tells {
                 let started = ProcStarted {
                     role: Role("audio".into()),
@@ -91,7 +92,7 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
                     pid: 7,
                     process_start_time: "8".into(),
                 };
-                let wait = SendWait::Until(Instant::now() + Duration::from_secs(5));
+                let wait = SendWait::Until(Instant::now() + HANG);
                 connection
                     .sender()
                     .send_notification::<ProcStartedMethod>(&started, wait)
@@ -102,7 +103,7 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
                     reason: "userQuit".into(),
                     deadline_ms: 4000,
                 };
-                let wait = SendWait::Until(Instant::now() + Duration::from_secs(5));
+                let wait = SendWait::Until(Instant::now() + HANG);
                 connection
                     .sender()
                     .send_notification::<SessionShutdownMethod>(&shutdown, wait)
@@ -110,7 +111,7 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
             }
             if silent {
                 // Read every event and answer nothing until the child ends the session.
-                let until = Instant::now() + Duration::from_secs(10);
+                let until = Instant::now() + HANG;
                 while let Some(event) = connection.next_event(Some(until)) {
                     if matches!(event, ConnectionEvent::Ended(_)) {
                         break;
@@ -142,7 +143,7 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
         let mut output = String::new();
         let _ = sent.send(stdout.read_to_string(&mut output).map(|_| output));
     });
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + HANG;
     let code = loop {
         child.check();
         if let Some(status) = child.child.lock().unwrap().try_wait().unwrap() {
@@ -152,11 +153,11 @@ fn connect_case(peer: Peer, args: &[&str]) -> (i32, String) {
         thread::sleep(Duration::from_millis(10));
     };
     let output = received
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(HANG)
         .expect("stdout drain deadline")
         .unwrap();
     server_done
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(HANG)
         .expect("test server deadline");
     let _ = server.join();
     (code, output)

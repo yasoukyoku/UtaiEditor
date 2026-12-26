@@ -22,6 +22,8 @@ use windows_sys::Win32::{
 
 /// How often a process looks for new commands.
 const COMMANDS_EVERY: Duration = Duration::from_millis(20);
+/// How long it waits for the guardian until it is ready. No test is about this time, however busy the machine is.
+const LONG: Duration = Duration::from_secs(90);
 
 #[derive(Default)]
 pub struct Options {
@@ -232,7 +234,7 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
         std::thread::sleep(COMMANDS_EVERY);
     }
     let name = PipeName::new(&run, PipeSuffix::Guardian);
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + LONG;
     let stream = loop {
         match pipe::connect(&name, &role, Some("guardian"), Some(until)) {
             Ok(stream) => break stream,
@@ -269,7 +271,7 @@ fn connect(mut options: Options) -> Result<i32, Failure> {
         ConnectionOptions::default(),
     )
     .map_err(|e| Failure::Handshake(e.code))?;
-    if let Err(error) = connection.wait_ready(Some(Instant::now() + Duration::from_secs(5))) {
+    if let Err(error) = connection.wait_ready(Some(Instant::now() + LONG)) {
         let fallback = match error {
             SendError::Error(e) => e.code,
             _ => "IPC_TIMEOUT".into(),

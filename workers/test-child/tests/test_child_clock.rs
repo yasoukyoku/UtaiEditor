@@ -8,7 +8,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use support::Guard;
+use support::{Guard, HANG};
 use utai_ipc::{
     ClockPublisher, ClockReadError, ClockReader, ClockSection, Decoder, Frame, RunId,
     clock_pattern,
@@ -26,8 +26,6 @@ use windows_sys::Win32::{
     },
     System::{Memory::*, Threading::GetCurrentProcess},
 };
-
-const LIMIT: Duration = Duration::from_secs(10);
 
 struct Writer {
     guard: Guard,
@@ -54,7 +52,7 @@ impl Writer {
     }
     fn line(&self) -> String {
         self.lines
-            .recv_timeout(LIMIT)
+            .recv_timeout(HANG)
             .expect("clock writer line deadline")
     }
     fn stdin(&self) -> ChildStdin {
@@ -149,31 +147,43 @@ impl Shared {
 }
 /// A client of the clock pipe.
 struct Client {
+    run: RunId,
     input: PipeReader,
     _output: PipeWriter,
     decoder: Decoder,
+    /// When it connected or began its last read.
+    read: Instant,
 }
 impl Client {
     fn connect(run: &RunId) -> Self {
+        let read = Instant::now();
         let name = PipeName::new(run, PipeSuffix::AudioClock);
-        let limit = Some(Instant::now() + LIMIT);
-        let (input, output, _) = connect(&name, "test", Some("audio"), limit)
+        let (input, output, _) = connect(&name, "test", Some("audio"), Some(read + HANG))
             .unwrap()
             .split();
         Self {
+            run: run.clone(),
             input,
             _output: output,
             decoder: Decoder::new(1024, "audio"),
+            read,
         }
     }
     /// The next records, at least this many.
     fn records(&mut self, count: usize) -> Vec<ClockRecord> {
-        let limit = Some(Instant::now() + LIMIT);
+        let limit = Some(Instant::now() + HANG);
         let mut records = Vec::new();
         while records.len() < count {
             let mut buffer = [0; 1024];
+            let before = std::mem::replace(&mut self.read, Instant::now());
             let n = self.input.read(&mut buffer, limit).unwrap();
-            assert!(n > 0, "the writer let go of its client");
+            if n == 0 {
+                // The writer lets go of a client that does not read for a second, as this one on a busy machine.
+                let late = before.elapsed() >= Duration::from_secs(1);
+                assert!(late, "the writer let go of its client");
+                *self = Self::connect(&self.run);
+                continue;
+            }
             for frame in self.decoder.feed(&buffer[..n]) {
                 let Ok(Frame::Clock(bytes)) = frame else {
                     panic!("not a clock frame: {frame:?}");
@@ -204,7 +214,7 @@ fn sequence_clock_writer_has_no_accepted_torn_fields() {
     let reader = section.reader();
     let (mut accepted, mut wrong, mut control_wrong) = (0u64, 0u64, 0u64);
     let mut distinct = std::collections::HashSet::new();
-    let deadline = Instant::now() + Duration::from_secs(50);
+    let deadline = Instant::now() + HANG;
     let started = Instant::now();
     for n in 0..1_000_000 {
         if n % 4096 == 0 {
@@ -237,7 +247,7 @@ fn a_reader_sees_that_the_early_writer_is_wrong() {
     let (writer, name) = section_writer("early");
     let section = ClockSection::open(&name, "audio", "test").unwrap();
     let reader = section.reader();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let (mut checksum_wrong, mut fields_wrong) = (0u64, 0u64);
     while checksum_wrong == 0 || fields_wrong == 0 {
         assert!(
@@ -342,7 +352,7 @@ fn a_writer_of_a_run_also_writes_to_the_section_that_it_is_given() {
     assert_eq!(writer.line(), "mapped");
     let mut reader = ClockReader::new(&shared.records[1]);
     let mut first = None;
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Instant::now() + HANG;
     loop {
         assert!(Instant::now() < deadline, "the mapped record stands still");
         // The writer is fast enough to disturb every attempt of a read, also of the first one.

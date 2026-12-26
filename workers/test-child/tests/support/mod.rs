@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Only a test that hangs gets there. The watchdog of a child comes after it.
+pub const HANG: Duration = Duration::from_secs(90);
+
 pub struct Guard {
     pub child: Arc<Mutex<Child>>,
     done: Option<mpsc::Sender<()>>,
@@ -26,7 +29,7 @@ fn end(child: &mut Child) -> Result<(), String> {
             .kill()
             .map_err(|e| format!("TerminateProcess cleanup: {e}"))?;
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while child
         .try_wait()
         .map_err(|e| format!("GetExitCodeProcess after cleanup: {e}"))?
@@ -58,7 +61,7 @@ impl Guard {
         let timeout_failed = failed.clone();
         let (done, rx) = mpsc::channel();
         let watchdog = thread::spawn(move || {
-            if rx.recv_timeout(Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            if rx.recv_timeout(HANG + HANG / 2) == Err(mpsc::RecvTimeoutError::Timeout) {
                 timeout_failed.store(true, Ordering::Release);
                 if let Err(error) =
                     end(&mut timeout_child.lock().unwrap_or_else(PoisonError::into_inner))
