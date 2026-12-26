@@ -1,42 +1,22 @@
+import contextlib
+import io
 import json
 import os
+from pathlib import Path
 import re
+import subprocess
 import sys
 from unittest import mock
 
 from support import CheckTest
+from _common import run
+import electron_stand_in
+import run_shell_electron
 
-# Stands in for node, npm and the scripts of tools/dev: writes down how it was called (with the folder of the programs,
-# when the variable is set), does what the runner relies on, and answers with the [status, output] of the first entry of
-# answers.json whose name is part of the command.
-STAND_IN = '''
-import json, os, sys
-from pathlib import Path
-here = Path(__file__).parent
-command = ' '.join(sys.argv[1:])
-programs = os.environ.get('UTAI_TEST_PROGRAMS')
-with (here / 'calls.txt').open('a', encoding='utf-8') as calls:
-    calls.write(command + (f' | programs {programs}' if programs else '') + '\\n')
-answers = json.loads((here / 'answers.json').read_text(encoding='utf-8'))
-status, output = next((answer for name, answer in answers.items() if name in command), (0, ''))
-if sys.argv[1:3] == ['npm', 'ci']:
-    Path('node_modules').mkdir()
-if '--output-file' in sys.argv:
-    checked = json.loads((here / 'eslint.json').read_text(encoding='utf-8'))
-    found = [{'filePath': os.path.abspath(path), 'messages': messages} for path, messages in checked.items()]
-    if found:
-        Path(sys.argv[sys.argv.index('--output-file') + 1]).write_text(json.dumps(found), encoding='utf-8')
-if '--outDir' in sys.argv and status == 0:
-    build = Path(sys.argv[sys.argv.index('--outDir') + 1])
-    build.mkdir()
-    (build / 'main.cjs').write_text('', encoding='utf-8')
-print(output)
-sys.exit(status)
-'''
 # A script of tools/dev in the tree under check, which hands over to the stand-in under its own name.
 DEV_SCRIPT = '''
 import runpy, sys
-sys.argv[1:1] = [{name!r}]
+sys.argv[1:1] = [{answers!r}, {name!r}]
 runpy.run_path({stand_in!r}, run_name='__main__')
 '''
 
@@ -59,8 +39,28 @@ def summary(tests, **counts):
 FILE_LINE = 'v tests/a.test.ts (1.2ms)\n'
 
 
+class Answered:
+    """What the runner uses of subprocess.Popen, for a program that has already answered."""
+
+    def __init__(self, args, status, output):
+        self.args, self.returncode, self.output = args, status, output
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def communicate(self, input=None, timeout=None):
+        return self.output, ''
+
+    def poll(self):
+        return self.returncode
+
+
 class ShellElectronTests(CheckTest):
-    """run_shell_electron.py with stand-ins for node, npm and the scripts of tools/dev on a small tree."""
+    """run_shell_electron.py with stand-ins for node, npm and the scripts of tools/dev on a small tree. Starting all of
+    them takes seconds, so most cases run the runner in this process, where the stand-in answers as a function."""
 
     def setUp(self):
         self.root, self.work, self.bin = self.scratch(), self.scratch(), self.scratch()
@@ -71,20 +71,18 @@ class ShellElectronTests(CheckTest):
                            'shell/tauri/icons/icon.ico': '', 'docs/a.md': ''}.items():
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text, encoding='utf-8')
-        script = self.bin / 'stand_in.py'
-        script.write_text(STAND_IN, encoding='utf-8')
+        script = electron_stand_in.__file__
         for name in ('node', 'npm'):
+            command = f'"{sys.executable}" -I -B "{script}" "{self.bin}" {name}'
             if os.name == 'nt':
-                (self.bin / f'{name}.cmd').write_text(f'@"{sys.executable}" -I -B "{script}" {name} %*\n',
-                                                      encoding='utf-8')
+                (self.bin / f'{name}.cmd').write_text(f'@{command} %*\n', encoding='utf-8')
             else:
-                (self.bin / name).write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "{script}" {name} "$@"\n',
-                                             encoding='utf-8')
+                (self.bin / name).write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding='utf-8')
                 (self.bin / name).chmod(0o755)
         (self.root / 'tools/dev').mkdir(parents=True)
         for name in (ASSEMBLY, CHECKS):
-            (self.root / 'tools/dev' / name).write_text(DEV_SCRIPT.format(name=name, stand_in=str(script)),
-                                                         encoding='utf-8')
+            (self.root / 'tools/dev' / name).write_text(
+                DEV_SCRIPT.format(answers=str(self.bin), name=name, stand_in=script), encoding='utf-8')
         for name in PROGRAMS:
             (self.programs / name).write_bytes(b'')
         self.archive = inputs / ARCHIVE
@@ -102,21 +100,60 @@ class ShellElectronTests(CheckTest):
             CHECKS: (0, 'ok: variable TZ\nelectron checks: 20 cases, 0 failed'),
         }
 
-    def check(self, *options):
-        """Run the check; returns its exit code, its findings as (path, line, code) and the commands it started."""
+    def check(self, *options, start=False):
+        """Run the check; returns its exit code, its findings as (path, line, code) and the commands it started. Only with
+        start are the runner and what it starts programs."""
         (self.bin / 'answers.json').write_text(json.dumps(self.answers), encoding='utf-8')
         (self.bin / 'eslint.json').write_text(json.dumps(self.checked), encoding='utf-8')
         (self.bin / 'calls.txt').write_text('', encoding='utf-8')
         options = options or ('--programs', str(self.programs), '--electron', str(self.archive))
+        options = ('--work', str(self.work), *options)
         # Only the runner may set the variable of the programs.
         env = {name: value for name, value in os.environ.items() if name.upper() != 'UTAI_TEST_PROGRAMS'}
         env['PATH'] = str(self.bin) + os.pathsep + os.environ['PATH']
         with mock.patch.dict(os.environ, env, clear=True):
-            result = self.cli('run_shell_electron.py', '--work', str(self.work), *options, root=self.root)
+            if start:
+                result = self.cli('run_shell_electron.py', *options, root=self.root)
+            else:
+                result = self.run_here('run_shell_electron.py', '--root', str(self.root), *options)
         self.shown = result.stdout + result.stderr
         found = re.findall(r'^(\S+?):(\d+): ([A-Z_]+) ', result.stdout, re.MULTILINE)
         calls = (self.bin / 'calls.txt').read_text(encoding='utf-8').splitlines()
         return result.returncode, found, calls[1:]
+
+    def run_here(self, *command):
+        """The same as cli(), with the runner in this process."""
+        printed = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+        with (mock.patch.object(sys, 'argv', command), mock.patch.object(subprocess, 'Popen', self.answer),
+              contextlib.redirect_stdout(printed)):
+            status = run(run_shell_electron.main)
+        printed.seek(0)
+        return subprocess.CompletedProcess(command, status, printed.read(), '')
+
+    def answer(self, args, cwd=None, env=None, **_):
+        """Takes the place of subprocess.Popen, for the programs of this test and for git, which finds no repository."""
+        program = Path(args[0])
+        if program.parent == self.bin and program.stem in ('node', 'npm'):
+            command = [program.stem, *args[1:]]
+        elif args[0] == sys.executable:
+            script = next(index for index, argument in enumerate(args) if argument.endswith('.py'))
+            self.assertEqual(Path(args[script]).parent, self.root.resolve() / 'tools/dev')
+            command = [Path(args[script]).name, *args[script + 1:]]
+        else:
+            self.assertEqual(args[0], 'git')
+            return Answered(args, 128, '')
+        directory = Path.cwd() if cwd is None else Path(cwd)
+        return Answered(args, *electron_stand_in.stand_in(self.bin, command, directory, os.environ if env is None else env))
+
+    def check_started(self):
+        """A check that starts real programs. The same check in this process has to find, show and start the same, because
+        the other cases rely on that."""
+        seen = []
+        for self.work, start in ((self.scratch(), False), (self.work, True)):
+            status, found, calls = self.check(start=start)
+            seen.append([text.replace(str(self.work.resolve()), 'WORK') for text in (str(status), self.shown, *calls)])
+        self.assertEqual(*seen)
+        return status, found, calls
 
     def assert_order(self, calls, expected):
         self.assertEqual(len(calls), len(expected), self.shown)
@@ -124,7 +161,7 @@ class ShellElectronTests(CheckTest):
             self.assertIn(name, call, self.shown)
 
     def test_a_clean_run_passes_and_goes_through_every_step(self):
-        status, found, calls = self.check()
+        status, found, calls = self.check_started()
         self.assertEqual((status, found), (0, []), self.shown)
         self.assert_order(calls, EVERY_STEP)
         self.assertIn('--ignore-scripts', calls[0])
@@ -160,14 +197,14 @@ class ShellElectronTests(CheckTest):
                 self.assertIn(f'lacks {name}', self.shown)
                 (self.programs / name).write_bytes(b'')
         self.archive.unlink()
-        status, found, calls = self.check()
+        status, found, calls = self.check_started()
         self.assertEqual((status, found, calls), (2, [('run_shell_electron', '0', 'NOT_RUN')], []), self.shown)
         self.assertIn(ARCHIVE, self.shown)
         self.assertFalse((self.work / 'tree').exists())
         # Without the options at all.
         for options in (('--programs', str(self.programs)), ('--electron', str(self.archive))):
             with self.subTest(options[0]):
-                self.assertEqual(self.check(*options)[0], 2, self.shown)
+                self.assertEqual(self.check(*options, start=True)[0], 2, self.shown)
 
     def test_a_deleted_source_is_gone_in_the_next_run(self):
         self.check()
@@ -187,7 +224,7 @@ class ShellElectronTests(CheckTest):
         self.checked = {}
         self.answers.update({CONTROLS: (1, ''), TYPES: (2, ''), TESTS: (1, ''), TEST_CONTROL: (1, ''), PIPES: (1, ''),
                              ASSEMBLY: (1, ''), CHECKS: (1, '')})
-        status, found, calls = self.check()
+        status, found, calls = self.check_started()
         self.assertEqual(status, 1, self.shown)
         self.assert_order(calls, EVERY_STEP)
         self.assertEqual([code for _, _, code in found], [
@@ -209,14 +246,14 @@ class ShellElectronTests(CheckTest):
 
     def test_a_failed_install_ends_the_run(self):
         self.answers[INSTALL] = (1, '')
-        status, found, calls = self.check()
+        status, found, calls = self.check_started()
         self.assertEqual((status, found),
                          (1, [('shell/electron/package-lock.json', '1', 'SHELL_ELECTRON_INSTALL')]), self.shown)
         self.assert_order(calls, [INSTALL])
 
     def test_another_version_of_node_ends_the_run(self):
         self.answers['node --version'] = (0, 'v1.2.4')
-        status, found, calls = self.check()
+        status, found, calls = self.check_started()
         self.assertEqual((status, found), (1, [('.node-version', '1', 'SHELL_ELECTRON_NODE_VERSION')]), self.shown)
         self.assertEqual(calls, [])
 

@@ -246,9 +246,12 @@ class UiWorkFolderTests(CheckTest):
 
     def test_a_step_reports_its_status_and_its_output(self):
         import run_ui
-        with contextlib.redirect_stdout(io.StringIO()):
-            result = run_ui.step('step', [sys.executable, '-c', 'import sys; print("out"); sys.exit(3)'], ROOT, None)
-        self.assertEqual(result, (3, 'out\n'))
+        program = 'import sys; print("out", flush=True); print("err", file=sys.stderr); sys.exit(3)'
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            result = run_ui.step('step', [sys.executable, '-c', program], ROOT, None)
+        self.assertEqual(result, (3, 'out\nerr\n'))
+        # The findings refer to the output above them.
+        self.assertTrue(shown.getvalue().endswith('\nout\nerr\n'), shown.getvalue())
 
     def test_cmd_special_characters_are_refused_on_windows(self):
         # cmd.exe would cut "R&D" at the & and hand npm another folder.
