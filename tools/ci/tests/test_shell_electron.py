@@ -131,17 +131,14 @@ class ShellElectronTests(CheckTest):
         return subprocess.CompletedProcess(command, status, printed.read(), '')
 
     def answer(self, args, cwd=None, env=None, **_):
-        """Takes the place of subprocess.Popen, for the programs of this test and for git, which finds no repository."""
-        program = Path(args[0])
-        if program.parent == self.bin and program.stem in ('node', 'npm'):
-            command = [program.stem, *args[1:]]
-        elif args[0] == sys.executable:
+        """Takes the place of subprocess.Popen, for the programs of this test."""
+        if args[0] == sys.executable:
             script = next(index for index, argument in enumerate(args) if argument.endswith('.py'))
             self.assertEqual(Path(args[script]).parent, self.root.resolve() / 'tools/dev')
             command = [Path(args[script]).name, *args[script + 1:]]
         else:
-            self.assertEqual(args[0], 'git')
-            return Answered(args, 128, '')
+            self.assertEqual(Path(args[0]).parent, self.bin)
+            command = [Path(args[0]).stem, *args[1:]]
         directory = Path.cwd() if cwd is None else Path(cwd)
         return Answered(args, *electron_stand_in.stand_in(self.bin, command, directory, os.environ if env is None else env))
 

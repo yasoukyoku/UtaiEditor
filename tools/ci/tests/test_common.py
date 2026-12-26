@@ -25,4 +25,5 @@ class CommonTests(CheckTest):
         (root / 'build/ignored.txt').write_text('fixture')
         (root / 'source.txt').write_text('fixture')
         (root / '.gitignore').write_text('/build/\n')
-        self.assertEqual(files(root), [Path('.gitignore'), Path('source.txt')])
+        with patch('subprocess.run', side_effect=AssertionError('a tree without a repository needs no program')):
+            self.assertEqual(files(root), [Path('.gitignore'), Path('source.txt')])

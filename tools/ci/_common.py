@@ -103,8 +103,9 @@ def exempt_test(path):
 
 def files(root):
     root = root.resolve()
-    probe = command(['git', 'rev-parse', '--show-toplevel'], root, ok=tuple(range(256)))
-    if probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == root:
+    # The top folder of a repository has .git. A tree without it, like most trees of the tests, needs no program.
+    probe = command(['git', 'rev-parse', '--show-toplevel'], root, ok=tuple(range(256))) if (root / '.git').exists() else None
+    if probe and probe.returncode == 0 and Path(probe.stdout.strip()).resolve() == root:
         result = subprocess.run(['git', 'ls-files', '-z'], cwd=root, capture_output=True)
         if result.returncode:
             raise CouldNotRun('git ls-files failed')
