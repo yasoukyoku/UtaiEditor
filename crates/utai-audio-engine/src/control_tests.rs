@@ -10,6 +10,8 @@ use utai_audio_device::{
     Opened,
     rt::{DeviceStats, RealtimeOutput, WaitResult},
 };
+/// For whatever has to come: a guard against a hang, never a judgement.
+const HANG: Duration = Duration::from_secs(60);
 struct Folder(PathBuf);
 impl Folder {
     fn new() -> Self {
@@ -51,7 +53,8 @@ impl Drop for Folder {
 struct Scenario {
     events: Vec<&'static str>,
     open_errors: VecDeque<Option<OpenError>>,
-    delay: Duration,
+    /// The first open waits until the test sends something here.
+    held: Option<mpsc::Receiver<()>>,
     starts: usize,
     start_error_at: Option<usize>,
     fail_after: Option<usize>,
@@ -154,14 +157,17 @@ impl RealtimeOutput for FakeRealtime {
 impl OutputControl for FakeOutput {
     type Realtime = FakeRealtime;
     fn open(&mut self, format: OutputFormat) -> Result<Opened<Self::Realtime>, OpenError> {
-        let (delay, error, fail_after) = {
+        let (held, error, fail_after) = {
             let mut s = scenario_lock(&self.scenario);
             s.control_thread("open");
             s.events.push("open");
             s.partial = true;
-            (s.delay, s.open_errors.pop_front().flatten(), s.fail_after)
+            let error = s.open_errors.pop_front().flatten();
+            (s.held.take(), error, s.fail_after)
         };
-        thread::sleep(delay);
+        if let Some(held) = held {
+            let _ = held.recv_timeout(HANG);
+        }
         if let Some(error) = error {
             return Err(error);
         }
@@ -243,13 +249,14 @@ fn start_fake(
         shared.clone(),
         folder.logger(),
         path,
+        HANG,
     )
     .unwrap();
     assert_eq!(spec, None);
     (control, shared)
 }
 fn await_condition(mut condition: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     while !condition() {
         assert!(Instant::now() < until, "control test deadline");
         thread::sleep(Duration::from_millis(2));
@@ -357,7 +364,7 @@ fn lazy_start_is_deferred_and_open_is_idempotent() {
             .count(),
         1
     );
-    control.shutdown_until(Instant::now() + Duration::from_secs(2));
+    control.shutdown_until(Instant::now() + HANG);
     let events = &scenario.lock().unwrap().events;
     let drop_at = events.iter().position(|e| *e == "drop").unwrap();
     let close_at = events.iter().position(|e| *e == "close").unwrap();
@@ -397,7 +404,7 @@ fn failed_open_and_start_close_and_next_open_retries() {
             .ends_with(&["open", "close"])
     );
     assert!(matches!(control.open(), Opening::Opened(_)));
-    control.shutdown_until(Instant::now() + Duration::from_secs(2));
+    control.shutdown_until(Instant::now() + HANG);
     let folder = Folder::new();
     let scenario = checks.scenario(Scenario {
         start_error_at: Some(1),
@@ -419,17 +426,29 @@ fn failed_open_and_start_close_and_next_open_retries() {
             .ends_with(&["drop", "close"])
     );
     assert!(matches!(control.open(), Opening::Opened(_)));
-    control.shutdown_until(Instant::now() + Duration::from_secs(2));
+    control.shutdown_until(Instant::now() + HANG);
+}
+#[test]
+fn a_request_of_the_program_waits_three_seconds() {
+    let folder = Folder::new();
+    let (_, consumer) = crate::render::ring();
+    let shared = Arc::new(rt::Shared::default());
+    let (mut control, _) =
+        Control::start(OutputKind::Null, consumer, shared, folder.logger(), None).unwrap();
+    assert_eq!(control.limit, Duration::from_secs(3));
+    control.shutdown_until(Instant::now() + HANG);
 }
 #[test]
 fn an_open_timeout_closes_its_late_success() {
     let mut checks = ScenarioChecks::default();
     let folder = Folder::new();
+    let (release, held) = mpsc::channel();
     let scenario = checks.scenario(Scenario {
-        delay: Duration::from_secs(4),
+        held: Some(held),
         ..Scenario::default()
     });
     let (mut control, _) = start_fake(scenario.clone(), &folder, false);
+    control.limit = Duration::from_millis(300);
     let started = Instant::now();
     assert_eq!(
         control.open(),
@@ -438,7 +457,9 @@ fn an_open_timeout_closes_its_late_success() {
             hresult: TIMEOUT
         }
     );
-    assert!(started.elapsed() >= CONTROL_LIMIT && started.elapsed() < Duration::from_secs(4));
+    assert!(started.elapsed() >= control.limit);
+    // The output opens only now, after the request has given up.
+    release.send(()).unwrap();
     await_condition(|| folder.lines().iter().any(|v| v["evt"] == "stream.closed"));
     assert!(!scenario.lock().unwrap().open);
     let lines = folder.lines();
@@ -449,7 +470,7 @@ fn an_open_timeout_closes_its_late_success() {
     assert!(lines.iter().any(|v| v["evt"] == "stream.closed"
         && v["f"]["reason"] == "late"
         && v["f"]["serial"] == 1));
-    control.shutdown_until(Instant::now() + Duration::from_secs(2));
+    control.shutdown_until(Instant::now() + HANG);
 }
 #[test]
 fn ended_thread_is_joined_dropped_closed_and_logged_with_hresult() {
@@ -473,7 +494,7 @@ fn ended_thread_is_joined_dropped_closed_and_logged_with_hresult() {
     let close_at = s.events.iter().position(|e| *e == "close").unwrap();
     assert!(drop_at < close_at);
     drop(s);
-    control.shutdown_until(Instant::now() + Duration::from_secs(2));
+    control.shutdown_until(Instant::now() + HANG);
 }
 #[test]
 fn failed_tap_relaunch_closes_the_output_and_preserves_failure() {
@@ -489,7 +510,7 @@ fn failed_tap_relaunch_closes_the_output_and_preserves_failure() {
     assert_eq!(shared.failure.load(Ordering::Acquire), 0x80070005);
     assert!(!scenario.lock().unwrap().open);
     assert!(!shared.tap_active.load(Ordering::Acquire));
-    control.shutdown_until(Instant::now() + Duration::from_secs(2));
+    control.shutdown_until(Instant::now() + HANG);
 }
 #[test]
 fn failure_while_tapping_is_logged_and_never_relaunched() {

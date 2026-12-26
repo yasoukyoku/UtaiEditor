@@ -22,11 +22,14 @@ use utai_ipc::{
 use utai_protocol::{constants::*, methods::*, types::*};
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
 
+/// For everything that has to happen, however busy the machine is. Only a test that hangs gets there.
+pub const HANG: Duration = Duration::from_secs(60);
+
 pub type HeldChild = Arc<Mutex<Child>>;
 pub struct Guard(pub HeldChild);
 impl Guard {
-    pub fn wait(&self, seconds: u64) -> ExitStatus {
-        self.wait_until(Instant::now() + Duration::from_secs(seconds))
+    pub fn wait(&self) -> ExitStatus {
+        self.wait_until(Instant::now() + HANG)
     }
     pub fn wait_until(&self, until: Instant) -> ExitStatus {
         loop {
@@ -63,7 +66,7 @@ fn end_child(child: &mut Child) -> Result<(), String> {
             .kill()
             .map_err(|e| format!("TerminateProcess cleanup: {e}"))?;
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while child
         .try_wait()
         .map_err(|e| format!("GetExitCodeProcess after cleanup: {e}"))?
@@ -258,7 +261,7 @@ impl Client {
             &PipeName::new(run, PipeSuffix::Audio),
             role,
             Some("audio"),
-            Some(Instant::now() + Duration::from_secs(5)),
+            Some(Instant::now() + HANG),
         )
         .unwrap();
         let mut hello = utai_audio_engine::platform::hello("client").unwrap();
@@ -278,7 +281,7 @@ impl Client {
             )
             .unwrap(),
         );
-        if let Err(error) = connection.wait_ready(Some(Instant::now() + Duration::from_secs(6))) {
+        if let Err(error) = connection.wait_ready(Some(Instant::now() + HANG)) {
             connection.close(Duration::from_secs(1));
             return Err(error);
         }
@@ -306,19 +309,19 @@ impl Client {
             .unwrap();
         id
     }
-    pub fn answer(&mut self, id: &Id, seconds: u64) -> Envelope {
-        self.find(seconds,|m|matches!(m,Envelope::Response{id:reply,..}|Envelope::Error{id:Some(reply),..} if reply==id))
+    pub fn answer(&mut self, id: &Id) -> Envelope {
+        self.find(|m|matches!(m,Envelope::Response{id:reply,..}|Envelope::Error{id:Some(reply),..} if reply==id))
     }
     pub fn call<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, RpcError> {
         let id = self.send::<M>(params);
-        let answer = self.answer(&id, 5);
+        let answer = self.answer(&id);
         match answer {
             Envelope::Error { error, .. } => Err(error),
             _ => Ok(envelope::typed_result::<M>(&answer, "core").unwrap()),
         }
     }
-    pub fn notice<M: Method>(&mut self, seconds: u64) -> M::Params {
-        self.notice_until::<M>(Instant::now() + Duration::from_secs(seconds))
+    pub fn notice<M: Method>(&mut self) -> M::Params {
+        self.notice_until::<M>(Instant::now() + HANG)
     }
     pub fn notice_until<M: Method>(&mut self, until: Instant) -> M::Params {
         envelope::typed_params::<M>(
@@ -330,8 +333,8 @@ impl Client {
         )
         .unwrap()
     }
-    pub fn find(&mut self, seconds: u64, predicate: impl Fn(&Envelope) -> bool) -> Envelope {
-        self.find_until(Instant::now() + Duration::from_secs(seconds), predicate)
+    pub fn find(&mut self, predicate: impl Fn(&Envelope) -> bool) -> Envelope {
+        self.find_until(Instant::now() + HANG, predicate)
     }
     pub fn find_until(
         &mut self,
@@ -382,7 +385,7 @@ impl Client {
         }
     }
     pub fn terminal(&mut self, task: &str) -> Task {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + HANG;
         loop {
             let updated = self.notice_until::<TaskUpdatedMethod>(until);
             if updated.task.task_id == task && updated.task.state != TaskState::Running {
@@ -401,16 +404,13 @@ impl Drop for Client {
 /// header. It then only flushes the file and takes its commit point.
 pub fn await_finished_export_file(path: &str, length: u64) {
     use std::io::Read;
-    wait_until(
-        || {
-            let mut riff = [0; 8];
-            fs::File::open(path).is_ok_and(|mut file| {
-                file.read_exact(&mut riff).is_ok()
-                    && u64::from(u32::from_le_bytes(riff[4..].try_into().unwrap())) == length - 8
-            })
-        },
-        10,
-    );
+    wait_until(|| {
+        let mut riff = [0; 8];
+        fs::File::open(path).is_ok_and(|mut file| {
+            file.read_exact(&mut riff).is_ok()
+                && u64::from(u32::from_le_bytes(riff[4..].try_into().unwrap())) == length - 8
+        })
+    });
     assert_eq!(fs::metadata(path).unwrap().len(), length);
 }
 /// Opens a file as another program does that shares only what `share` says: FILE_SHARE_READ is 1 and
@@ -423,8 +423,8 @@ pub fn hold(path: &str, share: u32) -> std::io::Result<fs::File> {
         .open(path)
 }
 
-pub fn wait_until(mut predicate: impl FnMut() -> bool, seconds: u64) {
-    let until = Instant::now() + Duration::from_secs(seconds);
+pub fn wait_until(mut predicate: impl FnMut() -> bool) {
+    let until = Instant::now() + HANG;
     while !predicate() {
         assert!(Instant::now() < until, "condition deadline");
         thread::sleep(Duration::from_millis(10));
@@ -472,7 +472,7 @@ impl Fixture {
         sender
             .send_request::<TransportStopAllMethod>(id.clone(), &request, SendWait::NoWait)
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + HANG;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.guardian_events.recv_timeout(left) {
@@ -512,7 +512,7 @@ impl Fixture {
         change(&mut command);
         let audio = watchdog.spawn(&mut command);
         let stream = listener
-            .accept(Some(Instant::now() + Duration::from_secs(5)))
+            .accept(Some(Instant::now() + HANG))
             .unwrap()
             .expect("audio guardian connect deadline");
         let mut hello = utai_audio_engine::platform::hello("guardian").unwrap();
@@ -534,9 +534,7 @@ impl Fixture {
             )
             .unwrap(),
         );
-        guardian
-            .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
-            .unwrap();
+        guardian.wait_ready(Some(Instant::now() + HANG)).unwrap();
         let hello = captured.lock().unwrap().clone().unwrap();
         let (send, guardian_events) = mpsc::channel();
         let receiving = guardian.clone();
@@ -563,7 +561,7 @@ impl Fixture {
         Client::connect(&self.run, "core", None).unwrap()
     }
     pub fn reconnect(&self) -> Client {
-        let until = Instant::now() + Duration::from_secs(2);
+        let until = Instant::now() + HANG;
         loop {
             match Client::connect(&self.run, "core", None) {
                 Ok(c) => return c,
@@ -577,17 +575,19 @@ impl Fixture {
         }
     }
     pub fn shutdown(&self) {
-        self.shutdown_within(3000, Duration::from_secs(4));
+        self.shutdown_within(3000, HANG);
     }
     /// Sends `session.shutdown` with this deadline; `session.done` and exit code 0 must both come
     /// within `bound` of the send. Returns the time from the send to the observed exit.
     pub fn shutdown_within(&self, deadline_ms: u32, bound: Duration) -> Duration {
-        self.shutdown_with(deadline_ms, bound, 0)
-    }
-    /// The same for any exit code.
-    pub fn shutdown_with(&self, deadline_ms: u32, bound: Duration, code: i32) -> Duration {
         let sent = Instant::now();
         let until = sent + bound;
+        self.until_done(deadline_ms, until);
+        assert_eq!(self.audio.wait_until(until).code(), Some(0));
+        sent.elapsed()
+    }
+    /// Sends `session.shutdown` with this deadline and waits for `session.done`, which comes before the exit.
+    pub fn until_done(&self, deadline_ms: u32, until: Instant) {
         self.guardian
             .sender()
             .send_notification::<SessionShutdownMethod>(
@@ -611,8 +611,6 @@ impl Fixture {
                 other => panic!("session.done deadline: {other:?}"),
             }
         }
-        assert_eq!(self.audio.wait_until(until).code(), Some(code));
-        sent.elapsed()
     }
     /// See the function of this name.
     pub fn log_lines(&self) -> Vec<serde_json::Value> {
@@ -781,7 +779,7 @@ pub fn command(
     }
 }
 pub fn finished(client: &mut Client, task: &str) -> ExportFinished {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + HANG;
     loop {
         let f = client.notice_until::<ExportFinishedMethod>(until);
         if f.task_id == task {

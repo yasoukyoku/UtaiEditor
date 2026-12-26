@@ -29,7 +29,7 @@ fn leaked_numbers_match_source_bits_at_the_final_reported_position() {
                 .unwrap()
                 .accepted
         );
-        let notice = client.notice::<TransportStateChangedMethod>(5);
+        let notice = client.notice::<TransportStateChangedMethod>();
         assert_eq!(notice.seq, seq);
         if let Some(target) = target {
             assert_eq!(notice.frame, target);

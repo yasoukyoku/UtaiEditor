@@ -15,6 +15,9 @@ use utai_audio_engine::{
     render::{self, RenderState},
     rt::{self, Shared},
 };
+/// For everything that has to happen, however busy the machine is. Only a test that hangs gets there.
+const HANG: Duration = Duration::from_secs(60);
+
 thread_local! {static FLAG:Cell<bool>=const{Cell::new(false)};}
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
 static FREES: AtomicU64 = AtomicU64::new(0);
@@ -279,7 +282,7 @@ fn wait_for_block<'a>(
     state: &'a Mutex<RenderState>,
     shared: &Shared,
 ) -> std::sync::MutexGuard<'a, RenderState> {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     loop {
         let snapshot = state.lock().unwrap();
         if ring_fill(shared) >= rt::BLOCK_FRAMES as u64 {
@@ -296,7 +299,7 @@ fn wait_for_block<'a>(
 }
 
 fn join_deadline<T>(thread: &thread::JoinHandle<T>, name: &str) {
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + HANG;
     while !thread.is_finished() && Instant::now() < until {
         thread::sleep(Duration::from_millis(2));
     }

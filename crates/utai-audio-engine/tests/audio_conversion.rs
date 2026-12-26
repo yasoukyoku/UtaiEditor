@@ -23,10 +23,9 @@ fn tap_equals_export_at_three_output_rates() {
             .unwrap();
         c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
             .unwrap();
-        wait_until(
-            || fs::metadata(f.folder.0.join("tap.wav")).is_ok_and(|m| m.len() >= 56 + 48000 * 8),
-            60,
-        );
+        wait_until(|| {
+            fs::metadata(f.folder.0.join("tap.wav")).is_ok_and(|m| m.len() >= 56 + 48000 * 8)
+        });
         c.call::<TransportCommandMethod>(&command(3, TransportOp::Stop, None, None))
             .unwrap();
         let tap = utai_audio_decode::decode_file(f.folder.0.join("tap.wav")).unwrap();
@@ -62,9 +61,9 @@ fn diagnostic_loss_holds_reports_and_does_not_reopen() {
         .unwrap();
     c.call::<TransportCommandMethod>(&command(17, TransportOp::Play, None, None))
         .unwrap();
-    let mut held = c.notice::<TransportStateChangedMethod>(5);
+    let mut held = c.notice::<TransportStateChangedMethod>();
     while held.state != TransportState::Held {
-        held = c.notice::<TransportStateChangedMethod>(5);
+        held = c.notice::<TransportStateChangedMethod>();
     }
     assert_eq!(held.seq, 17);
     let hold = held.hold.clone().unwrap();
@@ -77,7 +76,7 @@ fn diagnostic_loss_holds_reports_and_does_not_reopen() {
         .call::<TransportCommandMethod>(&command(18, TransportOp::Seek, Some(0), None))
         .unwrap();
     assert_eq!(seek.state, TransportState::Held);
-    let moved = c.notice::<TransportStateChangedMethod>(2);
+    let moved = c.notice::<TransportStateChangedMethod>();
     assert_eq!(moved.state, TransportState::Held);
     assert_eq!(moved.hold, Some(hold));
     assert_eq!(moved.frame, 0);

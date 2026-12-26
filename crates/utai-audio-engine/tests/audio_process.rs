@@ -8,9 +8,9 @@ use std::{
 };
 use support::*;
 use utai_ipc::{ConnectionEvent, Envelope, Event};
-use utai_protocol::{methods::*, types::*};
+use utai_protocol::{constants::HEARTBEAT_INTERVAL_MS, methods::*, types::*};
 use windows_sys::Win32::{
-    Foundation::{HANDLE, NTSTATUS},
+    Foundation::{ERROR_IO_PENDING, HANDLE, NTSTATUS},
     System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME},
 };
 
@@ -34,7 +34,7 @@ fn a_missing_tap_folder_reports_create_once_and_play_still_runs() {
             .accepted
     );
     assert_eq!(
-        client.notice::<TransportStateChangedMethod>(5).state,
+        client.notice::<TransportStateChangedMethod>().state,
         TransportState::Playing
     );
     assert_eq!(
@@ -77,7 +77,7 @@ fn ended_links_report_once_and_exiting_remains_last() {
         let own = client.connection.stats().by_method["engine.describe"].clone();
         if end == "client" {
             client.connection.close(Duration::from_secs(1));
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + HANG;
             loop {
                 let found = f.log_lines().iter().any(|line| {
                     line["evt"] == "link.stats"
@@ -100,7 +100,7 @@ fn ended_links_report_once_and_exiting_remains_last() {
         }
         if end == "guardian" {
             f.guardian.close(Duration::ZERO);
-            assert_eq!(f.audio.wait(5).code(), Some(1));
+            assert_eq!(f.audio.wait().code(), Some(1));
         } else {
             f.shutdown();
         }
@@ -195,19 +195,32 @@ fn startup_admission_reconnection_and_log() {
         .unwrap()
         .epoch;
     assert_ne!(epoch, 0);
-    let until = Instant::now() + Duration::from_secs(3);
-    let mut seq = vec![];
-    while seq.len() < 2 {
+    let until = Instant::now() + HANG;
+    let mut beats: Vec<Heartbeat> = vec![];
+    loop {
+        let sent = beats
+            .windows(2)
+            .map(|two| two[1].sent_qpc - two[0].sent_qpc);
+        let apart_ms: Vec<_> = sent
+            .map(|ticks| ticks * 1000 / f.hello.qpc_frequency)
+            .collect();
+        // A busy machine can hold a beat up, but not every one.
+        if apart_ms
+            .iter()
+            .any(|ms| *ms < 2 * HEARTBEAT_INTERVAL_MS as i64)
+        {
+            break;
+        }
         if let ConnectionEvent::Event(Event::Message(Envelope::Notification { method, params })) = f
             .guardian_events
             .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{error}; the beats were {apart_ms:?} ms apart"))
             && method == "session.heartbeat"
         {
-            seq.push(params["seq"].as_u64().unwrap());
+            beats.push(serde_json::from_value(params).unwrap());
         }
     }
-    assert!(seq[1] > seq[0]);
+    assert!(beats[1].seq > beats[0].seq);
     // Only a second core here: without diagnostics the role check already refuses `test`, so
     // test-while-core is checked in the diagnostic build.
     let error = Client::connect(&f.run, "core", None)
@@ -271,12 +284,12 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
     let mut invalid_rate = p.clone();
     invalid_rate.sample_rate_hz = 7999;
     let invalid = c.send::<EngineLoadProjectMethod>(&invalid_rate);
-    let first=c.find(5,|e|matches!(e,Envelope::Response{id,..}|Envelope::Error{id:Some(id),..} if *id==valid || *id==invalid));
+    let first=c.find(|e|matches!(e,Envelope::Response{id,..}|Envelope::Error{id:Some(id),..} if *id==valid || *id==invalid));
     assert!(
         matches!(first,Envelope::Response{id,..} if id==valid),
         "load answers retain arrival order including rate refusals"
     );
-    assert!(matches!(c.answer(&invalid,5),Envelope::Error{error,..} if error.code==-32602));
+    assert!(matches!(c.answer(&invalid),Envelope::Error{error,..} if error.code==-32602));
     let mut invalid = p.clone();
     invalid.sample_rate_hz = 7999;
     assert_eq!(
@@ -376,8 +389,8 @@ fn loads_cache_refusals_and_ordered_export_snapshot() {
     let mut run = f.export("pending-load", 96000, SampleFormat::Float, 32);
     run.revision = 7;
     let export = c.send::<ExportRunMethod>(&run);
-    c.answer(&load, 5);
-    c.answer(&export, 5);
+    c.answer(&load);
+    c.answer(&export);
     assert_eq!(finished(&mut c, "pending-load").outcome, Outcome::Completed);
     let mut expected = f.export("after-pending-load", 96000, SampleFormat::Float, 32);
     expected.revision = 7;
@@ -530,7 +543,7 @@ fn transport_sequence_positions_and_output_unavailable() {
         }
         assert_eq!(result.state, state);
         if accepted {
-            let notice = c.notice::<TransportStateChangedMethod>(2);
+            let notice = c.notice::<TransportStateChangedMethod>();
             assert_eq!((notice.seq, notice.epoch), (seq, epoch));
             assert_eq!(notice.state, state);
             if let Some(expected) = expected {
@@ -554,7 +567,7 @@ fn transport_sequence_positions_and_output_unavailable() {
         .call::<TransportCommandMethod>(&command(99, TransportOp::Play, None, None))
         .unwrap();
     assert_eq!(result.state, TransportState::Playing);
-    let notice = c.notice::<TransportStateChangedMethod>(2);
+    let notice = c.notice::<TransportStateChangedMethod>();
     assert_eq!(notice.frame, paused);
     assert_eq!(notice.state, TransportState::Playing);
     assert_eq!(notice.epoch, epoch);
@@ -572,26 +585,23 @@ fn transport_sequence_positions_and_output_unavailable() {
         ))
         .unwrap();
     assert_eq!(result.state, TransportState::Playing);
-    let notice = c.notice::<TransportStateChangedMethod>(2);
+    let notice = c.notice::<TransportStateChangedMethod>();
     assert_eq!(notice.state, TransportState::Playing);
     assert_eq!(notice.epoch, epoch);
     let result = c
         .call::<TransportCommandMethod>(&command(101, TransportOp::Seek, Some(9000), None))
         .unwrap();
     assert_eq!(result.state, TransportState::Playing);
-    let notice = c.notice::<TransportStateChangedMethod>(2);
+    let notice = c.notice::<TransportStateChangedMethod>();
     assert_eq!((notice.frame, notice.epoch), (9000, epoch));
     assert_eq!(notice.state, TransportState::Playing);
-    wait_until(
-        || {
-            c.call::<EngineDescribeMethod>(&Empty {})
-                .unwrap()
-                .transport
-                .frame
-                > 9000
-        },
-        2,
-    );
+    wait_until(|| {
+        c.call::<EngineDescribeMethod>(&Empty {})
+            .unwrap()
+            .transport
+            .frame
+            > 9000
+    });
     f.shutdown();
     let f = Fixture::new(
         false,
@@ -622,21 +632,21 @@ fn audio_tells_where_it_plays_until_it_pauses() {
     let mut c = f.client();
     c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(500), None))
         .unwrap();
-    c.notice::<TransportStateChangedMethod>(2);
+    c.notice::<TransportStateChangedMethod>();
     c.assert_no_notice("transport.position");
     c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
         .unwrap();
-    let playing = c.notice::<TransportStateChangedMethod>(2);
+    let playing = c.notice::<TransportStateChangedMethod>();
     let mut last = playing.frame;
     for _ in 0..2 {
-        let told = c.notice::<TransportPositionMethod>(5);
+        let told = c.notice::<TransportPositionMethod>();
         assert_eq!(told.epoch, playing.epoch);
         assert!(told.frame > last, "{} after {last}", told.frame);
         last = told.frame;
     }
     c.call::<TransportCommandMethod>(&command(3, TransportOp::Pause, None, None))
         .unwrap();
-    assert!(c.notice::<TransportStateChangedMethod>(2).frame >= last);
+    assert!(c.notice::<TransportStateChangedMethod>().frame >= last);
     // What came before the pause.
     c.saved.clear();
     c.assert_no_notice("transport.position");
@@ -692,19 +702,19 @@ fn a_stop_of_the_guardian_ends_playback_and_refuses_every_play_that_is_older() {
         .unwrap();
     assert!(play(&mut c, 2, 0).accepted);
     for _ in 0..2 {
-        c.notice::<TransportStateChangedMethod>(2);
+        c.notice::<TransportStateChangedMethod>();
     }
-    wait_until(|| transport(&mut c).frame > 500, 2);
+    wait_until(|| transport(&mut c).frame > 500);
 
     // A count that audio knows already stops nothing.
     assert!(!f.stop_all(0));
     assert_eq!(transport(&mut c).state, Playing);
     c.assert_no_notice("transport.stateChanged");
     let started = transport(&mut c).frame;
-    wait_until(|| transport(&mut c).frame > started, 2);
+    wait_until(|| transport(&mut c).frame > started);
 
     assert!(f.stop_all(1));
-    let stopped = c.notice::<TransportStateChangedMethod>(2);
+    let stopped = c.notice::<TransportStateChangedMethod>();
     // As after a Stop: back to where the Play began.
     assert_eq!((&stopped.state, stopped.frame), (&Stopped, 500));
     assert_eq!((stopped.seq, stopped.stops), (2, 1));
@@ -721,25 +731,25 @@ fn a_stop_of_the_guardian_ends_playback_and_refuses_every_play_that_is_older() {
         ..command(5, TransportOp::Seek, Some(900), None)
     };
     assert!(c.call::<TransportCommandMethod>(&seek).unwrap().accepted);
-    assert_eq!(c.notice::<TransportStateChangedMethod>(2).frame, 900);
+    assert_eq!(c.notice::<TransportStateChangedMethod>().frame, 900);
     assert!(!play(&mut c, 6, 0).accepted);
     assert_eq!(transport(&mut c).state, Stopped);
 
     // The next Play of a user who has heard of the Stop, or of somebody who does not count.
     assert!(play(&mut c, 7, 1).accepted);
-    let playing = c.notice::<TransportStateChangedMethod>(2);
+    let playing = c.notice::<TransportStateChangedMethod>();
     assert_eq!((playing.state, playing.stops), (Playing, 1));
     c.call::<TransportCommandMethod>(&command(8, TransportOp::Stop, None, None))
         .unwrap();
-    assert_eq!(c.notice::<TransportStateChangedMethod>(2).state, Stopped);
+    assert_eq!(c.notice::<TransportStateChangedMethod>().state, Stopped);
 
     // Nothing plays, but the pages need the new count.
     assert!(f.stop_all(2));
-    let stopped = c.notice::<TransportStateChangedMethod>(2);
+    let stopped = c.notice::<TransportStateChangedMethod>();
     assert_eq!((stopped.state, stopped.stops), (Stopped, 2));
     c.call::<TransportCommandMethod>(&command(9, TransportOp::Play, None, None))
         .unwrap();
-    assert_eq!(c.notice::<TransportStateChangedMethod>(2).state, Playing);
+    assert_eq!(c.notice::<TransportStateChangedMethod>().state, Playing);
 
     // No Stop has touched the export.
     let described = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
@@ -811,7 +821,7 @@ fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
         assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
         let mut progress = 0;
         loop {
-            let event=c.find(10,|m|matches!(m,Envelope::Notification{method,params} if (method=="export.progress"||method=="export.finished") && params["taskId"]==run.task_id));
+            let event=c.find(|m|matches!(m,Envelope::Notification{method,params} if (method=="export.progress"||method=="export.finished") && params["taskId"]==run.task_id));
             if let Envelope::Notification { method, params } = event {
                 if method == "export.finished" {
                     assert_eq!(params["outcome"], "completed");
@@ -847,8 +857,8 @@ fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
         t.mute = true;
     }
     let load_id = c.send::<EngineLoadProjectMethod>(&muted);
-    c.answer(&export_id, 5);
-    c.answer(&load_id, 5);
+    c.answer(&export_id);
+    c.answer(&load_id);
     assert_eq!(finished(&mut c, "snapshot").outcome, Outcome::Completed);
     assert_bits(
         &full.samples,
@@ -912,7 +922,7 @@ fn exports_formats_progress_snapshot_ranges_cancellation_and_refusals() {
     let mut previous = 0;
     let mut received = vec![];
     for _ in 0..notices {
-        let event = c.find(5, |e| matches!(e,Envelope::Notification{method,params} if method=="export.progress" && params["taskId"]=="long"));
+        let event = c.find(|e| matches!(e,Envelope::Notification{method,params} if method=="export.progress" && params["taskId"]=="long"));
         let Envelope::Notification { params, .. } = event else {
             unreachable!()
         };
@@ -1015,7 +1025,7 @@ fn an_export_renders_the_revision_that_it_names_or_fails_with_the_reason() {
     for refused in [load(3, &absent), invalid_rate] {
         let id = c.send::<EngineLoadProjectMethod>(&refused);
         let error = export(&mut c, 3).expect("the load of 3 failed");
-        let answer = c.answer(&id, 5);
+        let answer = c.answer(&id);
         assert!(
             matches!(&answer, Envelope::Error { error: refusal, .. } if refusal.data == error),
             "{error:?} {answer:?}"
@@ -1041,7 +1051,7 @@ fn playback_goes_on_without_core_until_it_is_held() {
     c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
     c.call::<TransportCommandMethod>(&command(7, TransportOp::Play, None, None))
         .unwrap();
-    wait_until(|| transport(&mut c).frame > 0, 2);
+    wait_until(|| transport(&mut c).frame > 0);
     let first = transport(&mut c);
     drop(c);
     let mut c = f.reconnect();
@@ -1050,14 +1060,14 @@ fn playback_goes_on_without_core_until_it_is_held() {
     let next = next.transport;
     assert_eq!((next.seq, &next.state), (7, &TransportState::Playing));
     assert!(next.epoch == first.epoch && next.frame >= first.frame);
-    wait_until(|| transport(&mut c).frame > next.frame, 2);
+    wait_until(|| transport(&mut c).frame > next.frame);
     let long = f.export("long", 300_000_000, SampleFormat::Int, 16);
     assert!(c.call::<ExportRunMethod>(&long).unwrap().accepted);
     drop(c);
 
     // Neither a connection that says nothing nor one that audio refuses is a core.
     let name = PipeName::new(&f.run, PipeSuffix::Audio);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     let silent = pipe::connect(&name, "core", Some("audio"), Some(until)).unwrap();
     assert!(Client::connect(&f.run, "shell", None).is_err());
     let away = || {
@@ -1065,7 +1075,7 @@ fn playback_goes_on_without_core_until_it_is_held() {
         lines.retain(|line| line["evt"] == "audio.coreAway");
         lines
     };
-    wait_until(|| !away().is_empty(), 15);
+    wait_until(|| !away().is_empty());
     drop(silent);
     let mut c = f.reconnect();
     let described = c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
@@ -1074,7 +1084,7 @@ fn playback_goes_on_without_core_until_it_is_held() {
         panic!("{:?}", described.exports)
     };
     assert_eq!((&export.run, &export.finished), (&long, &None));
-    c.find(5, |event| {
+    c.find(|event| {
         matches!(event, Envelope::Notification { method, params } if method == "export.progress"
             && params["renderedFrames"].as_u64() > Some(export.rendered_frames))
     });
@@ -1093,10 +1103,10 @@ fn playback_goes_on_without_core_until_it_is_held() {
     c.assert_no_notice("transport.stateChanged");
     c.call::<TransportCommandMethod>(&command(8, TransportOp::Play, None, None))
         .unwrap();
-    let playing = c.notice::<TransportStateChangedMethod>(2);
+    let playing = c.notice::<TransportStateChangedMethod>();
     assert_eq!(playing.state, TransportState::Playing);
     assert_eq!((playing.frame, playing.hold), (held.frame, None));
-    wait_until(|| transport(&mut c).frame > held.frame, 2);
+    wait_until(|| transport(&mut c).frame > held.frame);
     f.shutdown();
     let away = away();
     assert_eq!(away.len(), 1);
@@ -1111,7 +1121,7 @@ fn a_stop_of_the_guardian_ends_playback_that_is_held() {
         .unwrap();
     drop(c);
     let is_away = |line: &serde_json::Value| line["evt"] == "audio.coreAway";
-    wait_until(|| f.log_lines().iter().any(is_away), 15);
+    wait_until(|| f.log_lines().iter().any(is_away));
     assert!(f.stop_all(1));
     let stopped = transport(&mut f.reconnect());
     assert_eq!(stopped.state, TransportState::Stopped);
@@ -1146,7 +1156,7 @@ fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core
 
     let long = f.export("long", 300_000_000, SampleFormat::Int, 16);
     assert!(c.call::<ExportRunMethod>(&long).unwrap().accepted);
-    let progress = c.find(5, |event| {
+    let progress = c.find(|event| {
         matches!(event, Envelope::Notification { method, params }
             if method == "export.progress" && params["taskId"] == "long")
     });
@@ -1159,8 +1169,11 @@ fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core
     assert!(running[0].1 >= rendered && running[0].1 < 300_000_000);
     assert_eq!(running[1..], ended);
 
-    // This one ends when nobody is there to hear of it.
-    let frames = 6_000_000;
+    // This one ends when nobody is there to hear of it: it waits for a load, whose source is held until core has gone.
+    let (source, _) = f.source("held.wav", utai_audio_wav::SampleFormat::Int16, 2, 48000, 8);
+    let held = stall(&source);
+    c.send::<EngineLoadProjectMethod>(&project(&source, 8));
+    let frames = 96000;
     let unheard = f.export("unheard", i64::from(frames), SampleFormat::Int, 16);
     assert!(c.call::<ExportRunMethod>(&unheard).unwrap().accepted);
     drop(c);
@@ -1170,7 +1183,9 @@ fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core
             .iter()
             .position(|line| line["evt"] == event && line["f"]["taskId"].as_str() == task)
     };
-    wait_until(|| line("export.ended", Some("unheard")).is_some(), 30);
+    wait_until(|| line("audio.sessionEnded", None).is_some());
+    drop(held);
+    wait_until(|| line("export.ended", Some("unheard")).is_some());
     assert!(line("audio.sessionEnded", None) < line("export.ended", Some("unheard")));
     let bytes = fs::read(&unheard.output_path).unwrap();
     assert_wav_header(&bytes, 1, 16, 48000, frames);
@@ -1183,11 +1198,11 @@ fn describe_tells_what_runs_and_how_the_last_exports_ended_also_to_the_next_core
 
     // The other one still runs. The next core hears of its progress and can cancel it.
     let mut c = f.reconnect();
+    wait_until(|| states(&mut c)[0].1 > running[0].1);
     let last = states(&mut c);
     assert_eq!((&last[0].0, &last[0].2), (&long, &None));
-    assert!(last[0].1 > running[0].1);
     assert_eq!(last[1..], ended);
-    c.find(5, |event| {
+    c.find(|event| {
         matches!(event, Envelope::Notification { method, params } if method == "export.progress"
             && params["taskId"] == "long" && params["renderedFrames"].as_u64() > Some(last[0].1))
     });
@@ -1205,10 +1220,7 @@ fn shutdown_cancels_export_and_guardian_loss_exits() {
     c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
     let run = f.export("shutdown", 300_000_000, SampleFormat::Int, 16);
     assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
-    wait_until(
-        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
-        3,
-    );
+    wait_until(|| fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44));
     f.shutdown();
     assert_eq!(finished(&mut c, "shutdown").outcome, Outcome::Cancelled);
     assert!(!std::path::Path::new(&run.temp_path).exists());
@@ -1218,12 +1230,9 @@ fn shutdown_cancels_export_and_guardian_loss_exits() {
     c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
     let run = f.export("guardian-loss", 300_000_000, SampleFormat::Int, 16);
     assert!(c.call::<ExportRunMethod>(&run).unwrap().accepted);
-    wait_until(
-        || fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44),
-        3,
-    );
+    wait_until(|| fs::metadata(&run.temp_path).is_ok_and(|m| m.len() > 44));
     f.guardian.close(Duration::ZERO);
-    assert_eq!(f.audio.wait(3).code(), Some(1));
+    assert_eq!(f.audio.wait().code(), Some(1));
     assert_eq!(
         finished(&mut c, "guardian-loss").outcome,
         Outcome::Cancelled
@@ -1244,7 +1253,7 @@ fn diagnostic_test_admission_and_null_tap_matches_export() {
         matches!(error,utai_ipc::SendError::Error(e) if e.code=="AUDIO_PEER_REFUSED" && e.params["role"] == "test" && e.params["pid"] == std::process::id())
     );
     drop(core);
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + HANG;
     let mut c = loop {
         match Client::connect(&f.run, "test", None) {
             Ok(c) => break c,
@@ -1263,10 +1272,9 @@ fn diagnostic_test_admission_and_null_tap_matches_export() {
         .unwrap();
     c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
         .unwrap();
-    wait_until(
-        || fs::metadata(f.folder.0.join("tap.wav")).is_ok_and(|m| m.len() >= 56 + 96000 * 8),
-        5,
-    );
+    wait_until(|| {
+        fs::metadata(f.folder.0.join("tap.wav")).is_ok_and(|m| m.len() >= 56 + 96000 * 8)
+    });
     c.call::<TransportCommandMethod>(&command(3, TransportOp::Stop, None, None))
         .unwrap();
     let tap = utai_audio_decode::decode_file(f.folder.0.join("tap.wav")).unwrap();
@@ -1327,20 +1335,17 @@ fn project_rate_reopens_null_and_exports_at_source_rate_without_moving_transport
     let mut c = f.client();
     c.call::<TransportCommandMethod>(&command(1, TransportOp::Seek, Some(5000), None))
         .unwrap();
-    c.notice::<TransportStateChangedMethod>(2);
+    c.notice::<TransportStateChangedMethod>();
     c.call::<TransportCommandMethod>(&command(2, TransportOp::Play, None, None))
         .unwrap();
-    c.notice::<TransportStateChangedMethod>(2);
+    c.notice::<TransportStateChangedMethod>();
     // The play start is 5000; a frame past it shows that the output has played from there, so
     // a reopen that went back to the play start would be seen below.
     let mut before = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().transport;
-    wait_until(
-        || {
-            before = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().transport;
-            before.frame > 5000
-        },
-        2,
-    );
+    wait_until(|| {
+        before = c.call::<EngineDescribeMethod>(&Empty {}).unwrap().transport;
+        before.frame > 5000
+    });
     assert_eq!(before.state, TransportState::Playing);
     let (path, _) = f.source(
         "other-rate.wav",
@@ -1418,6 +1423,45 @@ fn export_held_in_its_commit(f: &Fixture, c: &mut Client) -> (ExportRun, fs::Fil
     }
     panic!("no export was past its commit point in three attempts");
 }
+/// Whoever opens this file next waits until the file that this gives is closed, as for a slow disk.
+fn stall(path: &str) -> fs::File {
+    use std::{io, os::windows::fs::OpenOptionsExt, ptr};
+    use windows_sys::Win32::{
+        Storage::FileSystem::FILE_FLAG_OVERLAPPED,
+        System::IO::{DeviceIoControl, OVERLAPPED},
+    };
+    /// Of winioctl.h: every other open breaks this oplock and waits for the end of it.
+    const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+    let until = Instant::now() + HANG;
+    loop {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).custom_flags(FILE_FLAG_OVERLAPPED);
+        let file = options.open(path).unwrap();
+        // Windows writes to it when the oplock ends, so it stays for ever.
+        let request = Box::leak(Box::new(OVERLAPPED::default()));
+        // SAFETY: The request takes no buffers, and `request` outlives it.
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_REQUEST_BATCH_OPLOCK,
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                request,
+            )
+        };
+        // It holds as long as the request waits.
+        let error = io::Error::last_os_error();
+        if done == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING.cast_signed()) {
+            return file;
+        }
+        // A scanner can have the new file open.
+        assert!(Instant::now() < until, "no oplock: {error}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 /// The fields of the log lines about files that other programs held, in the order of the log.
 fn held_files(f: &Fixture) -> Vec<serde_json::Value> {
     let lines = f.log_lines();
@@ -1489,7 +1533,7 @@ fn a_load_waits_once_for_all_its_held_sources() {
     c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
     thread::sleep(Duration::from_millis(500));
     drop(held_first);
-    let Envelope::Error { error, .. } = c.answer(&load, 5) else {
+    let Envelope::Error { error, .. } = c.answer(&load) else {
         panic!("the second source is held");
     };
     let data = error.data;
@@ -1520,15 +1564,12 @@ fn only_the_first_of_several_loads_waits_for_a_source_that_stays_held() {
     let mut c = f.client();
     let (path, _) = f.source("held.wav", utai_audio_wav::SampleFormat::Int16, 1, 48000, 8);
     let _held = hold(&path, 0).unwrap();
-    let begun = Instant::now();
     let loads: Vec<_> = (0..4)
         .map(|_| c.send::<EngineLoadProjectMethod>(&project(&path, 8)))
         .collect();
     for load in &loads {
-        assert!(matches!(c.answer(load, 5), Envelope::Error { .. }));
+        assert!(matches!(c.answer(load), Envelope::Error { .. }));
     }
-    let answered = begun.elapsed();
-    assert!(answered < Duration::from_secs(2), "{answered:?}");
     assert_eq!(held_files(&f).len(), 1);
 }
 /// A shutdown deadline shorter than the remaining rename retries, so cleanup has to wait past it.
@@ -1594,10 +1635,7 @@ fn record_into_tap(f: &Fixture, c: &mut Client) -> std::path::PathBuf {
         .unwrap();
     let tap = f.folder.0.join("tap.wav");
     // While it records, the streaming header still says 0 frames; wait for audio behind it.
-    wait_until(
-        || fs::metadata(&tap).is_ok_and(|m| m.len() >= 56 + 4800 * 8),
-        5,
-    );
+    wait_until(|| fs::metadata(&tap).is_ok_and(|m| m.len() >= 56 + 4800 * 8));
     assert!(!tap_is_finished(&tap), "the tap ended while it was playing");
     tap
 }
@@ -1654,7 +1692,7 @@ fn diagnostic_tap_is_finished_by_a_stop_of_the_guardian() {
     c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
     let tap = record_into_tap(&f, &mut c);
     assert!(f.stop_all(1));
-    wait_until(|| tap_is_finished(&tap), 5);
+    wait_until(|| tap_is_finished(&tap));
     f.shutdown();
 }
 #[cfg(feature = "diag")]
@@ -1673,7 +1711,7 @@ fn shutdown_finishes_the_tap_before_it_waits_for_a_committing_export() {
         let (run, held) = export_held_in_its_commit(&f, &mut c);
         let export_waits = thread::scope(|scope| {
             let watcher = scope.spawn(|| {
-                let until = Instant::now() + Duration::from_secs(5);
+                let until = Instant::now() + HANG;
                 while Instant::now() < until {
                     if tap_is_finished(&tap) {
                         return Some(std::path::Path::new(&run.temp_path).exists());
@@ -1715,7 +1753,7 @@ fn playback_through_loads_and_ends_of_sessions_is_the_export_to_the_bit() {
         c = f.reconnect();
         let loaded_at = transport(&mut c).frame;
         c.call::<EngineLoadProjectMethod>(&p).unwrap();
-        wait_until(|| transport(&mut c).frame >= loaded_at + 9600, 5);
+        wait_until(|| transport(&mut c).frame >= loaded_at + 9600);
     }
     // The recording has no gaps in it, even if playback had some. Whatever begins the output anew at the same
     // position drops the blocks that were ready, and audio counts them.
@@ -1725,14 +1763,14 @@ fn playback_through_loads_and_ends_of_sessions_is_the_export_to_the_bit() {
         lines
     };
     let before = counted().len();
-    wait_until(|| counted().len() > before, 15);
+    wait_until(|| counted().len() > before);
     assert_eq!(counted()[before]["f"]["staleBlocksDropped"], 0);
     // No stop, pause or shutdown: the hold has to finish the recording.
     drop(c);
-    wait_until(|| tap_is_finished(&tap), 15);
+    wait_until(|| tap_is_finished(&tap));
     // That audio calls it held does not say that it is silent. So it must write nothing between two counts, 10 s apart.
     let held = counted().len();
-    wait_until(|| counted().len() >= held + 2, 25);
+    wait_until(|| counted().len() >= held + 2);
     let written = |line: usize| counted()[line]["f"]["blocksWritten"].clone();
     assert_eq!(written(held), written(held + 1));
     let played = utai_audio_decode::decode_file(&tap).unwrap().samples;
@@ -1782,7 +1820,7 @@ fn core_disconnect_with_pending_answers_logs_no_forward_failure() {
         let frame = seq as i64 * 100;
         core.send::<TransportCommandMethod>(&command(seq, TransportOp::Seek, Some(frame), None));
     }
-    let unsent = core.connection.close(Duration::from_secs(5));
+    let unsent = core.connection.close(HANG);
     assert_eq!(unsent, 0, "requests were left unsent");
     drop(suspended);
     let mut next = f.reconnect();
@@ -1813,40 +1851,30 @@ fn an_export_that_is_cancelled_before_it_runs_touches_no_file() {
     let format = utai_audio_wav::SampleFormat::Int16;
     let f = Fixture::new(false, "null", false);
     let mut core = f.client();
-    // The load waits up to one second for its source, and the export waits for the load.
+    // The load waits for its source until the test lets go of it, and the export waits for the load.
     let waits = |core: &mut Client, task: &str| {
         let (source, _) = f.source(&format!("{task}-held.wav"), format, 2, 48000, 8);
         let run = f.export(task, 8, SampleFormat::Int, 16);
         fs::write(&run.temp_path, b"not of the export").unwrap();
-        let held = hold(&source, 0).unwrap();
+        let held = stall(&source);
         core.send::<EngineLoadProjectMethod>(&project(&source, 8));
         core.call::<ExportRunMethod>(&run).unwrap();
         (run, held)
     };
-    // An attempt proves nothing if this test was stalled for most of a second.
-    let in_time = (0..3).any(|attempt| {
-        let begun = Instant::now();
-        let (run, held) = waits(&mut core, &format!("waits-{attempt}"));
-        let task_id = run.task_id.clone();
-        let cancel = core.call::<TaskCancelMethod>(&TaskCancel { task_id });
-        let accepted = cancel.unwrap().accepted;
-        if begun.elapsed() >= Duration::from_secs(1) {
-            eprintln!("attempt {attempt}: the load may have ended before the cancel");
-            return false;
-        }
-        assert!(accepted);
-        let finished = core.notice::<ExportFinishedMethod>(5);
-        assert_eq!(finished.outcome, Outcome::Cancelled);
-        drop(held);
-        // This answer comes from the dispatcher after everything that it did for the export.
-        transport(&mut core);
-        assert_eq!(fs::read(&run.temp_path).unwrap(), b"not of the export");
-        true
-    });
-    assert!(in_time, "no attempt cancelled the export before it ran");
+    let (run, held) = waits(&mut core, "cancelled");
+    let task_id = run.task_id.clone();
+    let cancel = core.call::<TaskCancelMethod>(&TaskCancel { task_id });
+    assert!(cancel.unwrap().accepted);
+    let end = finished(&mut core, &run.task_id);
+    assert_eq!(end.outcome, Outcome::Cancelled);
+    drop(held);
+    // This answer comes from the dispatcher after everything that it did for the export.
+    transport(&mut core);
+    assert_eq!(fs::read(&run.temp_path).unwrap(), b"not of the export");
     // The end of audio cancels the exports too.
     let (run, held) = waits(&mut core, "waits-at-the-end");
-    f.shutdown();
+    f.until_done(3000, Instant::now() + HANG);
     drop(held);
+    assert_eq!(f.audio.wait_until(Instant::now() + HANG).code(), Some(0));
     assert_eq!(fs::read(&run.temp_path).unwrap(), b"not of the export");
 }

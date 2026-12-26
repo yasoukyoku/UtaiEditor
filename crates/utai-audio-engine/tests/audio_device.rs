@@ -66,7 +66,7 @@ fn live_lines(f: &Fixture) -> Vec<serde_json::Value> {
         .collect()
 }
 fn open_line(f: &Fixture) -> serde_json::Value {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     loop {
         if let Some(line) = live_lines(f)
             .into_iter()
@@ -167,13 +167,10 @@ fn device_tap_equals_export() {
     assert!(!live_lines(&f).iter().any(|v| v["evt"] == "stream.open"));
     c.call::<TransportCommandMethod>(&command(1, TransportOp::Play, None, None))
         .unwrap();
-    wait_until(
-        || {
-            fs::metadata(f.folder.0.join("tap.wav"))
-                .is_ok_and(|m| m.len() >= 56 + u64::from(source) * 8)
-        },
-        60,
-    );
+    wait_until(|| {
+        fs::metadata(f.folder.0.join("tap.wav"))
+            .is_ok_and(|m| m.len() >= 56 + u64::from(source) * 8)
+    });
     c.call::<TransportCommandMethod>(&command(2, TransportOp::Stop, None, None))
         .unwrap();
     let tap = utai_audio_decode::decode_file(f.folder.0.join("tap.wav")).unwrap();
@@ -249,17 +246,14 @@ fn device_loss_holds_and_reports() {
         .unwrap();
     c.call::<TransportCommandMethod>(&command(17, TransportOp::Play, None, None))
         .unwrap();
-    c.notice::<TransportStateChangedMethod>(2);
+    c.notice::<TransportStateChangedMethod>();
     eprintln!("unplug the output device now, or disable it in Device Manager");
     let held = wait_for_held(&mut c);
     let noticed = timestamp_millis(&utai_log::timestamp().unwrap());
     assert_eq!(held.state, TransportState::Held);
     assert_eq!(held.seq, 17);
     assert_eq!(held.hold.as_ref().unwrap().error.code, "AUDIO_OUTPUT_LOST");
-    wait_until(
-        || live_lines(&f).iter().any(|v| v["evt"] == "stream.failed"),
-        5,
-    );
+    wait_until(|| live_lines(&f).iter().any(|v| v["evt"] == "stream.failed"));
     let lines = live_lines(&f);
     let failed = lines.iter().find(|v| v["evt"] == "stream.failed").unwrap();
     let difference = noticed.abs_diff(timestamp_millis(failed["t"].as_str().unwrap()));
@@ -292,7 +286,7 @@ fn device_loss_holds_and_reports() {
             assert!(Instant::now() <= until);
             assert!(result.accepted);
             assert_eq!(result.state, TransportState::Playing);
-            let resumed = c.notice::<TransportStateChangedMethod>(2);
+            let resumed = c.notice::<TransportStateChangedMethod>();
             assert_eq!(resumed.seq, seq);
             assert_eq!(resumed.frame, held.frame);
             assert!(resumed.hold.is_none());

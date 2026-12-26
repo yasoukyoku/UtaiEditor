@@ -8,13 +8,14 @@ mod fixture;
 mod support;
 
 use children::{MODE, assert_error_mode, child_command, sockets};
-use fixture::{Fixture, audio_command, log_lines, log_path, wait_until};
+use fixture::{Fixture, HANG, audio_command, log_lines, log_path, wait_until};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
     process::{self, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use support::{Answer, TestServer, socket_path};
 use utai_audio_engine::{
@@ -231,16 +232,21 @@ fn only_the_panic_that_ends_audio_is_dumped() {
 /// lost, and audio must not look like one that ended in order if the panic is one that ends it.
 #[test]
 fn a_shutdown_waits_for_the_dump_of_a_panic() {
-    for (place, code) in [("outer", 101), ("thread", 0)] {
-        let slow = Answer::NoDumpAfter(Duration::from_secs(2));
-        let server = TestServer::start(sockets(), &[slow]);
+    static OUTER: AtomicBool = AtomicBool::new(false);
+    static THREAD: AtomicBool = AtomicBool::new(false);
+    for (place, code, answers) in [("outer", 101, &OUTER), ("thread", 0, &THREAD)] {
+        let server = TestServer::start(sockets(), &[Answer::NoDumpOnce(answers)]);
         let test = Fixture::with_command(|command| {
             *command = panicking(command, place, "audio.sessionAccepted");
             command.env(SOCKET_VARIABLE, &server.path);
         });
         let _core = test.client();
-        wait_until(|| server.seen().requests == 1, 5);
-        test.shutdown_with(3000, Duration::from_secs(4), code);
+        wait_until(|| server.seen().requests == 1);
+        test.until_done(3000, Instant::now() + HANG);
+        // An audio that does not wait for the dump has time to end now.
+        thread::sleep(Duration::from_millis(500));
+        answers.store(true, Ordering::Release);
+        assert_eq!(test.audio.wait().code(), Some(code));
 
         let lines = test.log_lines();
         // A level that Windows refuses is a warning, and audio goes on.

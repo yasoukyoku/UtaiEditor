@@ -65,6 +65,8 @@ pub struct Control {
     serial: AtomicU64,
     endpoint: &'static str,
     log: Arc<Logger>,
+    /// How long a request waits for the thread: `CONTROL_LIMIT`, or what a test beside this file gives.
+    limit: Duration,
 }
 impl Control {
     pub fn start(
@@ -74,6 +76,7 @@ impl Control {
         log: Arc<Logger>,
         tap: Option<PathBuf>,
     ) -> std::io::Result<(Self, Option<StreamSpec>)> {
+        let limit = CONTROL_LIMIT;
         match kind {
             OutputKind::Null => Self::start_with(
                 NullOutput::default,
@@ -82,6 +85,7 @@ impl Control {
                 shared,
                 log,
                 tap,
+                limit,
             ),
             OutputKind::Default => {
                 let stats = shared.device.clone();
@@ -92,6 +96,7 @@ impl Control {
                     shared,
                     log,
                     tap,
+                    limit,
                 )
             }
             OutputKind::Id(id) => {
@@ -103,6 +108,7 @@ impl Control {
                     shared,
                     log,
                     tap,
+                    limit,
                 )
             }
             OutputKind::NullFixed {
@@ -129,12 +135,21 @@ impl Control {
                         shared,
                         log,
                         tap,
+                        limit,
                     )
                 }
                 #[cfg(not(feature = "diag"))]
                 {
                     let _ = fail_after;
-                    Self::start_with(NullOutput::default, policy, consumer, shared, log, tap)
+                    Self::start_with(
+                        NullOutput::default,
+                        policy,
+                        consumer,
+                        shared,
+                        log,
+                        tap,
+                        limit,
+                    )
                 }
             }
         }
@@ -146,6 +161,7 @@ impl Control {
         shared: Arc<rt::Shared>,
         log: Arc<Logger>,
         tap: Option<PathBuf>,
+        limit: Duration,
     ) -> std::io::Result<(Self, Option<StreamSpec>)>
     where
         O: OutputControl + 'static,
@@ -247,7 +263,7 @@ impl Control {
                     host.close_resources();
                 })
             })?;
-        let answer = wait.recv_timeout(CONTROL_LIMIT);
+        let answer = wait.recv_timeout(limit);
         drop(wait);
         let spec = match answer {
             Ok(spec) => spec,
@@ -263,6 +279,7 @@ impl Control {
                 serial: AtomicU64::new(0),
                 endpoint,
                 log: control_log,
+                limit,
             },
             spec,
         ))
@@ -271,7 +288,7 @@ impl Control {
         let serial = self.serial.fetch_add(1, Ordering::Relaxed) + 1;
         let (s, r) = mpsc::channel();
         let _ = self.send.send(Command::Open(serial, s));
-        let answer = r.recv_timeout(CONTROL_LIMIT);
+        let answer = r.recv_timeout(self.limit);
         drop(r);
         answer.unwrap_or_else(|_| {
             open_failed(&self.log, self.endpoint, serial, "timeout", TIMEOUT);
@@ -284,15 +301,15 @@ impl Control {
     pub fn rate(&self, rate: u32) -> Option<StreamSpec> {
         let (s, r) = mpsc::channel();
         let _ = self.send.send(Command::Rate(rate, s));
-        r.recv_timeout(CONTROL_LIMIT).unwrap_or(None)
+        r.recv_timeout(self.limit).unwrap_or(None)
     }
     pub fn start_tap(&self, rate: u32) -> bool {
         let (s, r) = mpsc::channel();
         let _ = self.send.send(Command::StartTap(rate, s));
-        r.recv_timeout(CONTROL_LIMIT).unwrap_or(false)
+        r.recv_timeout(self.limit).unwrap_or(false)
     }
     pub fn finish_tap(&self) {
-        self.finish_tap_within(CONTROL_LIMIT);
+        self.finish_tap_within(self.limit);
     }
     pub fn finish_tap_within(&self, limit: Duration) {
         let (s, r) = mpsc::channel();

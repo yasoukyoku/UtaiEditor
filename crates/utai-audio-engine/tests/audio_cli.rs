@@ -15,7 +15,7 @@ fn end_child(child: &mut Child) -> Result<(), String> {
     {
         child.kill().map_err(|e| format!("TerminateProcess: {e}"))?;
     }
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     while child
         .try_wait()
         .map_err(|e| format!("GetExitCodeProcess cleanup: {e}"))?
@@ -71,7 +71,7 @@ fn missing_environment_exits_with_the_configuration_code() {
         }
         true
     });
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     let status = loop {
         if let Some(status) = guard.0.lock().unwrap().try_wait().unwrap() {
             break status;
