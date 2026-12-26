@@ -228,6 +228,33 @@ window open, and every window is muted (`UI_AUDIO_EMITTED` if a page plays sound
 `disable_non_proxied_udp`, because the two switches do not cover UDP. `app.enableSandbox()` sandboxes a window even if
 it forgets to ask. When the GPU process ends, the page goes on.
 
+## The files of a page
+
+Main answers the request of a page for a file with the response of `net.fetch` itself (`serve` in
+`src/plain/files.ts`). It only puts our headers in place of all that the engine's file loader has set. The body stays
+the stream that it was: main neither reads it nor makes a new `Response` of it.
+
+That is a way round a fault of Electron, and not a matter of style. `protocol.handle` passes the bytes of an untouched
+response of `net.fetch` on in native code. Those of any other response go through JavaScript, and a thread of the engine
+copies them out of the buffers there, although nothing keeps these for it once the process ends. If the shell ends while
+that thread still has something to copy, it crashes with `0xC0000005` after its last line, whatever its exit code was to
+be ([electron/electron#55988](https://github.com/electron/electron/issues/55988), closed without a fix). The guardian
+takes that for a crash, also after the user has closed the main window, and then it ends the engine's processes at once
+instead of waiting for them.
+
+The files need not be large for that; the thread only has to wait for its turn. With files of the interface's sizes and the
+whole shell on one processor, 34 of 187 ends during a load were such crashes, and none of 176 with the untouched
+response. On all processors of the same machine none of 250 ends was one without it either, not with files of 32 MiB
+nor beside four busy threads, so a test that does not make the thread wait shows nothing.
+
+The way round costs memory. Of each load Electron keeps a part in main until V8 next collects garbage, and V8 does not
+count that memory, so nothing makes it hurry. It was about 3 MiB of a file of 32 MiB and all of one of 300 KB. For the
+files of the interface, about 300 KB together, that is little. A page that loaded large files again and again without a
+pause made main grow to more than 3 GiB within ten seconds, so a page that needs large files often needs another way.
+
+The way round can go once `NodeStreamLoader` of Electron (`shell/browser/net/node_stream_loader.cc`) copies the bytes
+before it hands them to the thread, or keeps them until the thread is done.
+
 ## A window without its page
 
 The section of the same name in `docs/dev/shell.md` holds, with these differences:

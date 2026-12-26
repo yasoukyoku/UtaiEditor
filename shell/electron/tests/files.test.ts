@@ -149,3 +149,31 @@ test("a file is served with its type and a missing one is not found", async () =
   for (const method of ["HEAD", "POST"]) assert.equal(await status(method, "app/assets/a.js"), 405);
   assert.deepEqual(asked, []);
 });
+
+test("a page gets the response of the file itself, with our headers alone", async () => {
+  // Electron passes on in native code only a response of net.fetch whose body is the stream that it had, neither read nor
+  // locked. Those below are the headers of its file loader, and some that it could have.
+  const theirs = {
+    "content-type": "text/plain",
+    "content-length": "1",
+    "last-modified": "Thu, 01 Jan 1970 00:00:00 GMT",
+    "access-control-allow-origin": "*",
+    "cache-control": "max-age=60",
+    "set-cookie": "a=b",
+  };
+  const file = new Response("1", { headers: theirs });
+  file.headers.append("set-cookie", "c=d");
+  const { body } = file;
+  const found = await serve("GET", "utai-ui://app/a.js", () => Promise.resolve(file));
+  assert.equal(found, file);
+  assert.equal(found.body, body);
+  assert.deepEqual([found.bodyUsed, found.body?.locked], [false, false]);
+  assert.deepEqual(
+    [...found.headers],
+    [
+      ["cache-control", "no-store"],
+      ["content-type", "text/javascript; charset=utf-8"],
+      ["x-content-type-options", "nosniff"],
+    ],
+  );
+});

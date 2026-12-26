@@ -66,7 +66,15 @@ export function locate(path: string): { name: string; type: string } | null {
   return type === undefined ? null : { name, type };
 }
 
-/** Answers a request of a page. `read` fetches a file of the UI by its name and rejects when there is none. */
+/**
+ * Answers a request of a page. `read` fetches a file of the UI by its name, as Electron's `net.fetch` does, and rejects
+ * when there is none.
+ *
+ * A file is answered with the response of `read` itself, untouched but for its headers, all of which are ours. Electron
+ * passes the bytes of such a response on in native code. The body of any other one goes through JavaScript, and a thread of
+ * the engine copies its buffers while they may already be freed at the end of the process, which then crashes instead of
+ * ending with its own code (electron/electron#55988).
+ */
 export async function serve(
   method: string,
   address: string,
@@ -76,12 +84,11 @@ export async function serve(
   const file = locate(ours(address)?.pathname ?? "");
   const found = file && (await read(file.name).catch(() => null));
   if (!file || !found?.ok) return new Response(null, { status: 404 });
-  return new Response(found.body, {
-    headers: {
-      "content-type": file.type,
-      "x-content-type-options": "nosniff",
-      // The files change with the program version only, but the address stays the same.
-      "cache-control": "no-store",
-    },
-  });
+  const { headers } = found;
+  for (const name of [...headers.keys()]) headers.delete(name);
+  headers.set("content-type", file.type);
+  headers.set("x-content-type-options", "nosniff");
+  // The files change with the program version only, but the address stays the same.
+  headers.set("cache-control", "no-store");
+  return found;
 }
