@@ -221,18 +221,27 @@ fn notices_kept_during_call_keep_arrival_order_and_pre_wait_timestamps() {
 fn a_notice_that_arrives_while_nobody_waits_keeps_its_arrival_stamp() {
     let wait = Deadline::after("client test", "unread notice", Duration::from_secs(5));
     let (mut client, server) = connected("core", &wait);
-    let q0 = qpc(&wait).unwrap();
+    let (send, arrived) = mpsc::channel();
+    client
+        .set_notice_observer(
+            Some(std::sync::Arc::new(move |_| {
+                let _ = send.send(());
+            })),
+            &wait,
+        )
+        .unwrap();
+    let before = qpc(&wait).unwrap();
     server
         .sender()
         .send_notification::<EngineStatusMethod>(&running(1), SendWait::Until(wait.until()))
         .unwrap();
-    thread::sleep(Duration::from_millis(200));
-    let q2 = qpc(&wait).unwrap();
+    arrived.recv_timeout(wait.remaining()).unwrap();
+    let after = qpc(&wait).unwrap();
     let notice = client.notice::<EngineStatusMethod>(&wait).unwrap();
-    // A stamp taken when the wait finds the notice would lie after q2.
+    // A stamp taken when the wait finds the notice would lie after both.
     assert!(
-        q0 <= notice.qpc && notice.qpc < q0 + (q2 - q0) / 2,
-        "stamp {} outside the first half of {q0}..{q2}",
+        before <= notice.qpc && notice.qpc <= after,
+        "stamp {} outside {before}..{after}",
         notice.qpc
     );
     client.close(&wait).unwrap();
