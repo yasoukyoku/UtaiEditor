@@ -520,7 +520,7 @@ fn an_answer_comes_after_the_append_and_before_the_journal_is_started_anew() {
     stands.recv_timeout(DEADLINE).unwrap();
     drop(open);
     thread.end();
-    assert!(root.read().len() < 1000);
+    assert!(root.read().len() < GROUP_BYTES / 2);
     assert_eq!(root.document(), editor.0);
 }
 
@@ -574,7 +574,7 @@ fn the_growth_of_a_journal_counts_from_its_base_for_the_next_core_too() {
         grow(&thread, &mut editor);
     }
     thread.end();
-    assert!(root.read().len() < 1000);
+    assert!(root.read().len() < GROUP_BYTES / 2);
     assert_eq!(root.document(), editor.0);
 }
 
@@ -1649,7 +1649,7 @@ fn a_long_journal_in_doubt_is_not_started_anew_before_it_was_read_again() {
     assert!(root.read() == long, "the journal was started anew");
     thread.recorded(&mut editor, &[gain(-3.0)]);
     thread.end();
-    assert!(root.read().len() < 1000);
+    assert!(root.read().len() < GROUP_BYTES / 2);
     assert_eq!(root.document(), editor.0);
 
     // The only copy of a damaged part would be gone.
@@ -1727,7 +1727,7 @@ fn a_new_journal_that_is_there_but_cannot_be_opened_yet_is_told_as_it_is() {
     assert_eq!(root.logged("journal.notStartedAnew")[0]["replaced"], true);
     drop(other);
     thread.recorded(&mut editor, &[gain(-5.0)]);
-    assert!(root.read().len() < 1000);
+    assert!(root.read().len() < GROUP_BYTES / 2);
 
     // The document of the old file is gone, and core must not go on showing it.
     let other = root.deleter();
