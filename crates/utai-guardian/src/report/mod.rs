@@ -30,8 +30,8 @@ use std::{
 use texts::Language;
 use utai_crash::{AfterPanic, DumpOutcome, PanicEvent, StartReport, shutdown::ShutdownLevel};
 use utai_ipc::{
-    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event as Incoming, PeerHello, RunId,
-    SendWait, envelope,
+    Connection, ConnectionEvent, ConnectionOptions, Envelope, Event as Incoming, HANDSHAKE_LIMIT,
+    PeerHello, RunId, SendWait, envelope,
     pipe::{self, PipeName, PipeSuffix},
 };
 use utai_log::{Level, Logger};
@@ -378,7 +378,7 @@ fn connect(config: &Config) -> Result<Connection, ErrorObject> {
     };
     let options = ConnectionOptions::default();
     let link = Connection::client(stream, hello, [], peer, Some(config.run.clone()), options)?;
-    let until = Instant::now() + Duration::from_millis(HANDSHAKE_TIMEOUT_MS);
+    let until = Instant::now() + HANDSHAKE_LIMIT;
     match link.wait_ready(Some(until)) {
         Ok(_) => Ok(link),
         Err(utai_ipc::SendError::Error(error)) => Err(error),

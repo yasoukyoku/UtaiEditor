@@ -11,7 +11,7 @@ mod rules;
 #[path = "support/runner.rs"]
 mod suite;
 mod support;
-use rules::{Peer, heartbeat_seq, join_within, pairs, served, until};
+use rules::{Pair, Peer, heartbeat_seq, join_within, pairs, served, until};
 use serde_json::json;
 use std::{
     sync::{Arc, Mutex, MutexGuard},
@@ -474,10 +474,12 @@ fn a_second_close_waits_for_the_first_and_agrees() {
     }
 }
 
-/// A server whose check outlasts the 5-second handshake deadline; returns its final reason.
+/// A server whose check takes longer than the 5 seconds of the handshake limit; returns its final reason, or none if it is
+/// ready then.
 fn outlast_the_deadline(
     parts: (transport::TransportParts, transport::TransportParts),
-) -> EndReason {
+    options: ConnectionOptions,
+) -> Option<EndReason> {
     let (client_end, server_end) = parts;
     let server = Connection::server(
         server_end,
@@ -490,14 +492,15 @@ fn outlast_the_deadline(
             thread::sleep(Duration::from_millis(wait));
             Ok(())
         },
-        Default::default(),
+        options,
     )
     .unwrap();
     let endpoint = Endpoint::new(4096, 0, "test", Some("guardian"));
     let mut peer = Peer::new(client_end, endpoint);
     let bytes = peer.hello_bytes(4096);
     peer.write(&bytes);
-    let reason = suite::ended(&server);
+    let is_ready = server.wait_ready(None).is_ok();
+    let reason = (!is_ready).then(|| suite::ended(&server));
     server.close(Duration::ZERO);
     reason
 }
@@ -506,21 +509,31 @@ fn deadline_passing_during_the_check_is_a_timeout() {
     // A time limit is asserted, so the test runs alone among the timing tests of this binary.
     let _serial = serial();
     let _guard = support::Watchdog::new("deadline during the check", Duration::from_secs(30));
-    // Both transports at once, as each takes more than five seconds.
+    // Both transports at once, as each takes more than five seconds, and beside them the same with a longer limit.
+    let longer = ConnectionOptions {
+        handshake_timeout: Duration::from_secs(60),
+        ..Default::default()
+    };
+    let run = |pair: Pair, options| {
+        let parts = pair();
+        thread::spawn(move || outlast_the_deadline(parts, options))
+    };
     let runs: Vec<_> = pairs()
         .into_iter()
         .map(|(name, pair)| {
-            let parts = pair();
-            (name, thread::spawn(move || outlast_the_deadline(parts)))
+            let limited = run(pair, suite::five_seconds());
+            (name, limited, run(pair, longer.clone()))
         })
         .collect();
-    for (name, run) in runs {
-        let reason = run.join().unwrap();
+    for (name, limited, longer) in runs {
+        let reason = limited.join().unwrap();
         let timed_out = matches!(
             &reason,
-            EndReason::Timeout(error) if error.code == constants::IPC_TIMEOUT
+            Some(EndReason::Timeout(error)) if error.code == constants::IPC_TIMEOUT
         );
         assert!(timed_out, "{name}: {reason:?}");
+        let reason = longer.join().unwrap();
+        assert!(reason.is_none(), "{name}: {reason:?}");
     }
 }
 
@@ -528,7 +541,7 @@ fn deadline_passing_during_the_check_is_a_timeout() {
 fn idle_past_the_handshake_deadline(
     parts: (transport::TransportParts, transport::TransportParts),
 ) -> Result<(), String> {
-    let (client, server) = suite::connections(parts, 4096, Default::default());
+    let (client, server) = suite::connections(parts, 4096, suite::five_seconds());
     suite::ready(&client);
     suite::ready(&server);
     thread::sleep(Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS + 500));

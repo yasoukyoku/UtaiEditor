@@ -16,11 +16,11 @@ use std::{
 };
 use utai_errors::ErrorCode;
 use utai_ipc::{
-    Connection, ConnectionEvent, ConnectionOptions, PeerHello, RunId,
+    Connection, ConnectionEvent, ConnectionOptions, HANDSHAKE_LIMIT, PeerHello, RunId,
     pipe::{self, PipeListener, PipeName, PipeSuffix},
 };
 use utai_log::{Level, Logger};
-use utai_protocol::{constants::*, types::*};
+use utai_protocol::types::*;
 
 pub const SESSION_LIMIT: usize = 1;
 pub const GUARDIAN_RETRY: Duration = Duration::from_millis(20);
@@ -130,9 +130,7 @@ pub fn guardian(
             ConnectionOptions::default(),
         )
     })?;
-    match connection.wait_ready(Some(
-        Instant::now() + Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
-    )) {
+    match connection.wait_ready(Some(Instant::now() + HANDSHAKE_LIMIT)) {
         Ok(ready) if peer_role(&ready.peer) == "guardian" => {
             let pid = match &ready.peer {
                 PeerHello::Client(h) => h.pid,

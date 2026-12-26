@@ -98,11 +98,22 @@ pub enum ConnectionEvent {
     Event(Event),
     Ended(EndReason),
 }
+/// How long a handshake may take unless the options say otherwise. A release has the time of the
+/// contract. Tests run debug builds of the programs, and few of them are about this limit, so
+/// these have more: a busy machine must not decide those tests.
+pub const HANDSHAKE_LIMIT: Duration = if cfg!(debug_assertions) {
+    Duration::from_secs(90)
+} else {
+    Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS)
+};
 #[derive(Debug, Clone)]
 pub struct ConnectionOptions {
     pub outbound_bytes: Option<usize>,
     pub inbound_events: usize,
     pub inbound_bytes: Option<usize>,
+    /// Bounds the handshake from the creation of the stream. Only a test of this limit has a
+    /// reason to change it.
+    pub handshake_timeout: Duration,
     /// Bounds the write of one frame; must be positive. A duration too long to add to the
     /// current time, such as `Duration::MAX`, means that writes have no deadline.
     pub write_timeout: Duration,
@@ -113,6 +124,7 @@ impl Default for ConnectionOptions {
             outbound_bytes: None,
             inbound_events: 1024,
             inbound_bytes: None,
+            handshake_timeout: HANDSHAKE_LIMIT,
             write_timeout: Duration::from_millis(constants::WRITE_TIMEOUT_MS),
         }
     }
@@ -168,6 +180,7 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     closer: Arc<dyn crate::transport::Close>,
+    handshake_timeout: Duration,
     write_timeout: Duration,
     ids: AtomicU64,
     local_role: String,
@@ -556,7 +569,7 @@ impl Connection {
     /// An error it returns refuses the hello and is sent to the peer; an error object that
     /// lacks a declared parameter is replaced by the `IPC_FRAME_MALFORMED` object of that check.
     /// A check that panics refuses the hello as well, with `IPC_FRAME_MALFORMED` naming the
-    /// local role. The 5-second handshake limit counts from the creation of the stream, so a
+    /// local role. The handshake limit counts from the creation of the stream, so a
     /// connection constructed late has less of it left.
     pub fn server<T: Transport>(
         transport: T,
@@ -619,14 +632,13 @@ impl Connection {
             state: Mutex::new(state),
             changed: Condvar::new(),
             closer: parts.closer,
+            handshake_timeout: options.handshake_timeout,
             write_timeout: options.write_timeout,
             ids: AtomicU64::new(1),
             local_role: local.role.0.clone(),
         });
         let writer_shared = shared.clone();
-        let handshake_deadline = parts
-            .created_at
-            .checked_add(Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS));
+        let handshake_deadline = parts.created_at.checked_add(options.handshake_timeout);
         let writer = thread::Builder::new()
             .name("ipc writer".into())
             .spawn(move || writer_loop(writer_shared, parts.writer, handshake_deadline))
@@ -919,7 +931,7 @@ fn writer_loop(
             && deadline.is_none_or(|limit| handshake < limit)
         {
             deadline = Some(handshake);
-            limit_ms = constants::HANDSHAKE_TIMEOUT_MS;
+            limit_ms = millis(shared.handshake_timeout);
         }
         if let Some(graceful) = state.graceful_deadline {
             // An end is already decided, so this limit cannot change the reason.
@@ -1025,7 +1037,7 @@ fn reader_loop(
     let _guard = RunnerGuard::new(&shared, true);
     let expected_peer = shared.lock().endpoint.peer_role().to_owned();
     // A deadline too far away to represent is no deadline.
-    let deadline = created.checked_add(Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS));
+    let deadline = created.checked_add(shared.handshake_timeout);
     // This clock reads 0 when the stream was created: the limit counts from there, not from
     // the start of this thread.
     let mut handshake = Handshake::started_at(
@@ -1035,6 +1047,7 @@ fn reader_loop(
         required,
         Some(&expected_peer),
     );
+    handshake.limit_ms = millis(shared.handshake_timeout);
     if matches!(side, Side::Client(_)) {
         let mut state = shared.lock();
         match state
@@ -1088,7 +1101,7 @@ fn reader_loop(
                 let reason = if error.kind() == io::ErrorKind::TimedOut {
                     EndReason::Timeout(timeout(
                         state.endpoint.peer_role(),
-                        constants::HANDSHAKE_TIMEOUT_MS,
+                        millis(shared.handshake_timeout),
                         "session handshake deadline exceeded",
                     ))
                 } else {

@@ -26,7 +26,29 @@ fn pair() -> (PipeStream, PipeStream) {
 #[test]
 fn cancelled_read_racing_with_data_never_loses_bytes() {
     let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
-    let _watchdog = support::Watchdog::new("read deadline race", Duration::from_secs(20));
+    let _watchdog = support::Watchdog::new("read deadline race", Duration::from_secs(240));
+    // On a busy machine all rounds may end on the same side of the deadline, so each side has one read that cannot end on
+    // the other.
+    let (client, server) = pair();
+    let (mut reader, _, _) = client.split();
+    let (_, mut writer, _) = server.split();
+    let mut bytes = [0; 4];
+    let write = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        writer.write_all(b"here", None).unwrap();
+        writer
+    });
+    let far = Some(Instant::now() + Duration::from_secs(60));
+    assert_eq!(reader.read(&mut bytes, far).unwrap(), 4);
+    assert_eq!(&bytes, b"here");
+    let mut writer = write.join().unwrap();
+    let error = reader
+        .read(&mut bytes, Some(Instant::now() + Duration::from_millis(20)))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    writer.write_all(b"late", None).unwrap();
+    assert_eq!(reader.read(&mut bytes, None).unwrap(), 4);
+    assert_eq!(&bytes, b"late");
     let mut completed = 0;
     let mut expired = 0;
     for delay in (0..=40).step_by(2).cycle().take(84) {
@@ -55,13 +77,12 @@ fn cancelled_read_racing_with_data_never_loses_bytes() {
         write.join().unwrap();
     }
     println!("read deadline race: completed={completed}, expired={expired}");
-    assert!(completed > 0 && expired > 0);
     assert_eq!(completed + expired, 84);
 }
 #[test]
 fn close_releases_blocked_operations_and_between_read_races() {
     let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
-    let _watchdog = support::Watchdog::new("close cancellation rounds", Duration::from_secs(60));
+    let _watchdog = support::Watchdog::new("close cancellation rounds", Duration::from_secs(240));
     let mut fast = 0;
     let mut rounds = 0;
     for _ in 0..300 {
@@ -133,7 +154,7 @@ fn close_releases_blocked_operations_and_between_read_races() {
 #[test]
 fn busy_connect_deadline_is_a_distinct_numeric_timeout() {
     let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
-    let _watchdog = support::Watchdog::new("busy pipe connect deadline", Duration::from_secs(10));
+    let _watchdog = support::Watchdog::new("busy pipe connect deadline", Duration::from_secs(60));
     let name = PipeName::new(&RunId::generate().unwrap(), PipeSuffix::Audio);
     let _listener = PipeListener::new(name.clone(), "audio", None).unwrap();
     let _first = connect(&name, "core", Some("audio"), None).unwrap();

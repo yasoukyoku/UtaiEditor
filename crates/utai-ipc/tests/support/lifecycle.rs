@@ -12,6 +12,11 @@ use utai_ipc::{
     *,
 };
 
+/// The limit of a wait that only a hang reaches.
+pub const HANG: Duration = Duration::from_secs(60);
+/// The limit of a whole test, which waits several times.
+pub const TEST_HANG: Duration = HANG.saturating_mul(4);
+
 pub type Pair = fn() -> (TransportParts, TransportParts);
 pub fn memory() -> (TransportParts, TransportParts) {
     let (a, b) = MemoryTransport::pair();

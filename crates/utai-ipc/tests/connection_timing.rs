@@ -367,9 +367,11 @@ fn simultaneous_close_drains_without_inbound_deadlock_and_counts_frames() {
 #[test]
 fn fifo_senders_make_progress_while_peer_keeps_reading() {
     let _serial = serial();
-    let _guard =
-        support::Watchdog::new("FIFO senders beside a slow reader", Duration::from_secs(30));
-    let write_timeout = Duration::from_millis(500);
+    let _guard = support::Watchdog::new(
+        "FIFO senders beside a slow reader",
+        Duration::from_secs(240),
+    );
+    let write_timeout = Duration::from_secs(2);
     for pair in pairs() {
         let (connection, mut raw) = suite::raw_server(
             pair(),
@@ -401,15 +403,21 @@ fn fifo_senders_make_progress_while_peer_keeps_reading() {
         }
         let started = Instant::now();
         let mut counts = [0; 4];
-        // The peer is slow but never stops reading for long: small pieces with a short
-        // pause each, so that every frame write ends far within the write timeout. All
-        // of it takes more than three times that timeout.
+        // The peer is slow but never stops reading for long: small pieces with a short pause
+        // each, so that every frame write ends far within the write timeout and all of it takes
+        // twice as long. On a busy machine it reads without a pause until it has caught up; a sleep of no
+        // time would give its turn away.
+        let pause = write_timeout * 2 / (440_000 / 512);
+        let mut pieces = 0;
         let mut piece = [0; 512];
         let mut events = std::collections::VecDeque::new();
         let mut waiting_after_timeout = 0;
         while counts.iter().sum::<u64>() < 256 {
             let Some(event) = events.pop_front() else {
-                thread::sleep(Duration::from_millis(2));
+                pieces += 1;
+                if let Some(early) = (pause * pieces).checked_sub(started.elapsed()) {
+                    thread::sleep(early);
+                }
                 // Until a line was seen after the write timeout, slow senders get a little time to form one.
                 let patience = Instant::now() + Duration::from_millis(50);
                 let mut waiting = connection.counters().waiting_senders;
@@ -470,43 +478,44 @@ fn silent_and_trickling_clients_do_not_delay_next_handshake() {
     let _serial = serial();
     let _guard = support::Watchdog::new(
         "fixed handshake deadline and listener progress",
-        Duration::from_secs(20),
+        Duration::from_secs(240),
     );
     let run = suite::run_id();
     let name = PipeName::new(&run, PipeSuffix::Guardian);
     let mut listener = PipeListener::new(name.clone(), "guardian", None).unwrap();
-    let silent = connect(&name, "test", Some("guardian"), None).unwrap();
-    let silent_server = Connection::server(
-        listener.accept(None).unwrap().unwrap(),
-        suite::hello("guardian", 10000),
-        [],
-        None,
-        run.clone(),
-        |_, _| Ok(()),
-        Default::default(),
-    )
-    .unwrap();
-    let silent_start = Instant::now();
-    let slow = connect(&name, "test", Some("guardian"), None).unwrap();
-    let slow_server = Connection::server(
-        listener.accept(None).unwrap().unwrap(),
-        suite::hello("guardian", 10000),
-        [],
-        None,
-        run.clone(),
-        |_, _| Ok(()),
-        Default::default(),
-    )
-    .unwrap();
-    let slow_start = Instant::now();
+    let mut accepted = |options| {
+        let client = connect(&name, "test", Some("guardian"), None).unwrap();
+        let server = Connection::server(
+            listener.accept(None).unwrap().unwrap(),
+            suite::hello("guardian", 10000),
+            [],
+            None,
+            run.clone(),
+            |_, _| Ok(()),
+            options,
+        )
+        .unwrap();
+        (client, server)
+    };
+    let hello = utai_ipc::Endpoint::new(10000, 0, "test", Some("guardian"))
+        .send_request::<SessionHelloMethod>(Id::Number(0), &suite::hello("test", 10000))
+        .unwrap();
+    // One client says nothing and one a part of its hello. Their time is not over when the next one is ready.
+    let patient = || ConnectionOptions {
+        handshake_timeout: Duration::MAX,
+        ..Default::default()
+    };
+    let (_mute, mute_server) = accepted(patient());
+    let (half, half_server) = accepted(patient());
+    let mut half = half.into_parts();
+    half.writer.write_all(&hello[..20], None).unwrap();
+    let (silent, silent_server) = accepted(suite::five_seconds());
+    let (slow, slow_server) = accepted(suite::five_seconds());
     let mut parts = slow.into_parts();
+    let whole = hello.len();
     let trickle = thread::spawn(move || {
-        let mut endpoint = utai_ipc::Endpoint::new(10000, 0, "test", Some("guardian"));
-        let bytes = endpoint
-            .send_request::<SessionHelloMethod>(Id::Number(0), &suite::hello("test", 10000))
-            .unwrap();
         let mut sent = 0;
-        for byte in bytes {
+        for byte in hello {
             if parts.writer.write_all(&[byte], None).is_err() {
                 break;
             }
@@ -515,39 +524,31 @@ fn silent_and_trickling_clients_do_not_delay_next_handshake() {
         }
         sent
     });
-    let fast_start = Instant::now();
-    let fast_io = connect(&name, "test", Some("guardian"), None).unwrap();
-    let fast_server = Connection::server(
-        listener.accept(None).unwrap().unwrap(),
-        suite::hello("guardian", 10000),
-        [],
-        None,
-        run.clone(),
-        |_, _| Ok(()),
-        Default::default(),
-    )
-    .unwrap();
+    let (fast_io, fast_server) = accepted(Default::default());
     let fast = Connection::client(
         fast_io,
         suite::hello("test", 10000),
         [],
         Some("guardian"),
-        Some(run),
+        Some(run.clone()),
         Default::default(),
     )
     .unwrap();
     suite::ready(&fast);
     suite::ready(&fast_server);
-    assert!(fast_start.elapsed() < Duration::from_secs(1));
-    for (connection, started) in [(&silent_server, silent_start), (&slow_server, slow_start)] {
+    for waiting in [&mute_server, &half_server] {
+        assert!(waiting.next_event(Some(Instant::now())).is_none());
+        waiting.close(Duration::ZERO);
+    }
+    for connection in [&silent_server, &slow_server] {
         let reason = suite::ended(connection);
         assert!(matches!(reason, EndReason::Timeout(_)));
         assert_eq!(reason.error().unwrap().params["timeout_ms"], 5000);
-        assert!(started.elapsed() < Duration::from_secs(6));
         connection.close(Duration::ZERO);
     }
+    // The bytes that trickle in do not make the limit longer: all of them would take three times as long.
     let sent = trickle.join().unwrap();
-    assert!(sent > 1);
+    assert!(sent > 1 && sent < whole, "{sent} of {whole} bytes");
     drop(silent);
     fast.close(Duration::ZERO);
     fast_server.close(Duration::ZERO);

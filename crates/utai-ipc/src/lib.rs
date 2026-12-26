@@ -5,8 +5,8 @@ pub mod connection;
 pub mod envelope;
 pub mod names;
 pub use connection::{
-    Connection, ConnectionEvent, ConnectionOptions, EndReason, PeerHello, Ready, SendError,
-    SendWait, Sender,
+    Connection, ConnectionEvent, ConnectionOptions, EndReason, HANDSHAKE_LIMIT, PeerHello, Ready,
+    SendError, SendWait, Sender,
 };
 pub use names::RunId;
 #[doc(hidden)]

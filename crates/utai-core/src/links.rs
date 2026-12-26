@@ -16,7 +16,7 @@ use std::{
 };
 use utai_errors::ErrorCode;
 use utai_ipc::{
-    Connection, ConnectionEvent, ConnectionOptions, PeerHello, RunId,
+    Connection, ConnectionEvent, ConnectionOptions, HANDSHAKE_LIMIT, PeerHello, RunId,
     pipe::{self, PipeListener, PipeName, PipeSuffix},
 };
 use utai_log::{Level, Logger};
@@ -142,9 +142,7 @@ pub fn guardian(
             ConnectionOptions::default(),
         )
     })?;
-    match connection.wait_ready(Some(
-        Instant::now() + Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
-    )) {
+    match connection.wait_ready(Some(Instant::now() + HANDSHAKE_LIMIT)) {
         Ok(ready) if peer_role(&ready.peer) == "guardian" => Ok(connection),
         Ok(_) => {
             connection.close(Duration::ZERO);

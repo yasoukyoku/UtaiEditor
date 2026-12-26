@@ -31,6 +31,8 @@ pub struct Negotiated {
 pub struct Handshake<C: Clock> {
     clock: C,
     started: u64,
+    /// The 5 seconds, unless a connection has other options.
+    pub(crate) limit_ms: u64,
     local: Hello,
     required: BTreeSet<String>,
     peer_role: String,
@@ -61,6 +63,7 @@ impl<C: Clock> Handshake<C> {
         Self {
             clock,
             started,
+            limit_ms: constants::HANDSHAKE_TIMEOUT_MS,
             local,
             required: required.into_iter().collect(),
             peer_role: expected_peer.unwrap_or("unknown").into(),
@@ -69,19 +72,19 @@ impl<C: Clock> Handshake<C> {
     }
     pub fn poll(&mut self) -> Result<(), ErrorObject> {
         if self.state == HandshakeState::Waiting
-            && self.clock.now_ms().saturating_sub(self.started) >= constants::HANDSHAKE_TIMEOUT_MS
+            && self.clock.now_ms().saturating_sub(self.started) >= self.limit_ms
         {
             self.state = HandshakeState::TimedOut;
             return Err(timeout(
                 &self.peer_role,
-                constants::HANDSHAKE_TIMEOUT_MS,
+                self.limit_ms,
                 "session handshake deadline exceeded",
             ));
         }
         if self.state == HandshakeState::TimedOut {
             return Err(timeout(
                 &self.peer_role,
-                constants::HANDSHAKE_TIMEOUT_MS,
+                self.limit_ms,
                 "session handshake timed out",
             ));
         }

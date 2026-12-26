@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use utai_ipc::{Endpoint, transport::TransportParts, *};
-use utai_protocol::{methods::*, types::*};
+use utai_protocol::{constants, methods::*, types::*};
 
 pub fn hello(role: &str, max: u32) -> Hello {
     Hello {
@@ -39,6 +39,13 @@ pub fn heartbeat(seq: u64, size: usize) -> Heartbeat {
             reason: "x".repeat(size),
             until_qpc: seq as i64,
         }),
+    }
+}
+/// The options for the tests of the handshake limit: the one of a release.
+pub fn five_seconds() -> ConnectionOptions {
+    ConnectionOptions {
+        handshake_timeout: Duration::from_millis(constants::HANDSHAKE_TIMEOUT_MS),
+        ..Default::default()
     }
 }
 pub fn connections(

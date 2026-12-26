@@ -252,7 +252,9 @@ after the hello result is therefore retained, including in the same read.
 Connection starts the handshake on its reader thread, outside the listener's accept
 loop. Its single 5-second monotonic deadline starts when the stream exists, for
 the reads, the writes and the final check alike; a trickling peer cannot extend
-it, and a connection constructed late has only the rest of it. The server validates params, checks the major
+it, and a connection constructed late has only the rest of it. A debug build has
+90 seconds (`HANDSHAKE_LIMIT`), because the tests run one and a busy machine must not
+decide them; a test of this limit sets it in `ConnectionOptions`. The server validates params, checks the major
 version, runs the host's check function with the complete hello and transport pid,
 checks the deadline again and answers. The check cannot be interrupted and must
 return promptly; close waits for it even beyond the usual close limit. A check
