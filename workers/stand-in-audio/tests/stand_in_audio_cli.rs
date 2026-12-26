@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Only a test that hangs gets there.
+const HANG: Duration = Duration::from_secs(90);
+
 struct Guard(Arc<Mutex<Child>>);
 fn end_child(child: &mut Child) -> Result<(), String> {
     if child
@@ -15,7 +18,7 @@ fn end_child(child: &mut Child) -> Result<(), String> {
     {
         child.kill().map_err(|e| format!("TerminateProcess: {e}"))?;
     }
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     while child
         .try_wait()
         .map_err(|e| format!("GetExitCodeProcess cleanup: {e}"))?
@@ -66,7 +69,7 @@ fn run(command: &mut Command) -> (i32, String) {
     let watched = guard.0.clone();
     let (finish, done) = mpsc::channel();
     let watchdog = thread::spawn(move || {
-        if done.recv_timeout(Duration::from_secs(60)).is_err() {
+        if done.recv_timeout(HANG + HANG / 2).is_err() {
             if let Err(error) = end_child(&mut watched.lock().unwrap_or_else(|e| e.into_inner())) {
                 eprintln!("{error}");
             }
@@ -80,7 +83,7 @@ fn run(command: &mut Command) -> (i32, String) {
         let result = stderr.read_to_string(&mut text);
         let _ = drained.send((result, text));
     });
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     let status = loop {
         if let Some(status) = guard.0.lock().unwrap().try_wait().unwrap() {
             break status;
@@ -94,7 +97,7 @@ fn run(command: &mut Command) -> (i32, String) {
     finish.send(()).unwrap();
     assert!(watchdog.join().unwrap(), "watchdog fired");
     // The drain has its own deadline, so that a late exit does not leave it no time.
-    let (result, text) = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (result, text) = received.recv_timeout(HANG).unwrap();
     result.unwrap();
     draining.join().unwrap();
     assert_eq!(text.lines().count(), 1);

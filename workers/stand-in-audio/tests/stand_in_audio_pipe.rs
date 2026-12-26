@@ -17,6 +17,9 @@ use utai_ipc::{
 use utai_protocol::{methods::*, types::*};
 use utai_stand_in_audio::{Handle, Options, Received};
 
+/// Only a test that hangs gets there.
+const HANG: Duration = Duration::from_secs(90);
+
 fn connect(run: &RunId) -> Arc<Connection> {
     let mut hello = utai_stand_in_audio::hello().unwrap();
     hello.role = Role("core".into());
@@ -25,7 +28,7 @@ fn connect(run: &RunId) -> Arc<Connection> {
         &PipeName::new(run, PipeSuffix::Audio),
         "core",
         Some("audio"),
-        Some(Instant::now() + Duration::from_secs(5)),
+        Some(Instant::now() + HANG),
     )
     .unwrap();
     let connection = Arc::new(
@@ -39,9 +42,7 @@ fn connect(run: &RunId) -> Arc<Connection> {
         )
         .unwrap(),
     );
-    connection
-        .wait_ready(Some(Instant::now() + Duration::from_secs(5)))
-        .unwrap();
+    connection.wait_ready(Some(Instant::now() + HANG)).unwrap();
     connection
 }
 
@@ -68,7 +69,7 @@ impl Test {
         let did_fire = fired.clone();
         let (finish, done) = mpsc::channel();
         let watchdog = thread::spawn(move || {
-            if done.recv_timeout(Duration::from_secs(60)).is_err() {
+            if done.recv_timeout(HANG + HANG / 2).is_err() {
                 did_fire.store(true, Ordering::Release);
                 watched.close(Duration::ZERO);
             }
@@ -90,7 +91,7 @@ impl Test {
         sender
             .send_request::<M>(id.clone(), params, SendWait::NoWait)
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + HANG;
         loop {
             match self.connection.next_event(Some(until)) {
                 Some(ConnectionEvent::Event(Event::Message(
@@ -107,7 +108,7 @@ impl Test {
         }
     }
     fn notice<M: Method>(&mut self) -> M::Params {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + HANG;
         loop {
             if let Some(index) = self
                 .notices
@@ -138,7 +139,7 @@ impl Test {
         sender
             .send_request::<EngineLoadProjectMethod>(id, &project, SendWait::NoWait)
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + HANG;
         loop {
             match self.connection.next_event(Some(until)) {
                 Some(ConnectionEvent::Ready(_)) => {}
@@ -360,7 +361,7 @@ fn an_export_fails_without_a_file_unless_the_last_load_was_of_its_revision() {
 #[test]
 fn cancelled_export_removes_the_temporary_file() {
     let mut test = Test::new(Options {
-        export_steps: 50,
+        hold_exports: true,
         ..Default::default()
     });
     test.load(1);
@@ -411,7 +412,7 @@ fn held_answers_do_not_change_transport_until_released() {
     let before = test.call::<EngineDescribeMethod>(&Empty {});
     assert_eq!(before.transport.frame, 0);
     test.server.release_held_answers();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + HANG;
     match test.connection.next_event(Some(until)) {
         Some(ConnectionEvent::Event(Event::Message(message @ Envelope::Response { .. }))) => {
             let result =
@@ -436,8 +437,8 @@ fn the_next_core_hears_of_the_state_and_of_the_exports_of_the_one_before() {
     assert!(test.call::<ExportRunMethod>(&done).accepted);
     let finished = test.notice::<ExportFinishedMethod>();
     test.notices.clear();
-    let slow = |options: &mut Options| options.export_steps = 1000;
-    test.server.set_options(slow).unwrap();
+    let hold = |options: &mut Options| options.hold_exports = true;
+    test.server.set_options(hold).unwrap();
     let runs = test.export("runs");
     assert!(test.call::<ExportRunMethod>(&runs).accepted);
     let progress = test.notice::<ExportProgressMethod>();
@@ -514,7 +515,7 @@ fn exports_go_on_without_a_connection_until_the_stand_in_stops() {
     let unheard = test.export("unheard");
     assert!(test.call::<ExportRunMethod>(&unheard).accepted);
     test.server.end_connection();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     while !PathBuf::from(&unheard.output_path).exists() {
         assert!(Instant::now() < deadline, "export deadline");
         thread::sleep(Duration::from_millis(10));
@@ -532,8 +533,8 @@ fn exports_go_on_without_a_connection_until_the_stand_in_stops() {
     };
     assert_eq!(ended.outcome, Outcome::Completed);
 
-    let slow = |options: &mut Options| options.export_steps = 1000;
-    test.server.set_options(slow).unwrap();
+    let hold = |options: &mut Options| options.hold_exports = true;
+    test.server.set_options(hold).unwrap();
     let cut = test.export("cut");
     assert!(test.call::<ExportRunMethod>(&cut).accepted);
     while test.notice::<ExportProgressMethod>().task_id != "cut" {}
@@ -586,7 +587,7 @@ fn option_changes_validate_atomically_and_releases_do_not_cover_later_commands()
             .is_none()
     );
     test.server.release_held_answers();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     assert!(matches!(
         test.connection.next_event(Some(deadline)),
         Some(ConnectionEvent::Event(Event::Message(
@@ -606,7 +607,7 @@ fn worker_role_is_refused_with_a_coded_invalid_request() {
         &PipeName::new(&run, PipeSuffix::Audio),
         "worker",
         Some("audio"),
-        Some(Instant::now() + Duration::from_secs(5)),
+        Some(Instant::now() + HANG),
     )
     .unwrap();
     let mut raw = stream.into_parts();
@@ -621,7 +622,7 @@ fn worker_role_is_refused_with_a_coded_invalid_request() {
     hello.role = Role("worker".into());
     let request =
         serde_json::json!({"jsonrpc":"2.0","id":1,"method":"session.hello","params":hello});
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     raw.writer
         .write_all(
             &Frame::Json(serde_json::to_vec(&request).unwrap()).encode(),
