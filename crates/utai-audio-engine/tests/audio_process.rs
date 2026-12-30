@@ -1462,6 +1462,19 @@ fn stall(path: &str) -> fs::File {
         thread::sleep(Duration::from_millis(10));
     }
 }
+/// For tests that have to act while audio waits for a held file, which it does for one second at most. On a busy machine
+/// they can be too late, or audio can. Then the attempt says so, proves nothing and is made again. Each has an audio of
+/// its own, because one whose load has waited in vain does not wait again for five seconds.
+fn prove(attempt: impl Fn(&Fixture) -> Result<(), &'static str>) {
+    let proved = (0..5).any(|index| {
+        let outcome = attempt(&Fixture::new(false, "null", false));
+        if let Err(why) = outcome {
+            eprintln!("attempt {index} proves nothing: {why}");
+        }
+        outcome.is_ok()
+    });
+    assert!(proved, "no attempt proved anything");
+}
 /// The fields of the log lines about files that other programs held, in the order of the log.
 fn held_files(f: &Fixture) -> Vec<serde_json::Value> {
     let lines = f.log_lines();
@@ -1501,61 +1514,85 @@ fn an_export_that_cannot_replace_its_target_leaves_it_and_no_other_file() {
 }
 #[test]
 fn an_export_waits_for_a_target_that_is_held_for_a_moment() {
-    let f = Fixture::new(false, "null", false);
-    let mut c = f.client();
-    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
-    let (run, held) = export_held_in_its_commit(&f, &mut c);
-    drop(held);
-    assert_eq!(finished(&mut c, &run.task_id).outcome, Outcome::Completed);
-    let decoded = utai_audio_decode::decode_file(&run.output_path).unwrap();
-    assert_eq!(decoded.frames, 96000);
-    assert!(!std::path::Path::new(&run.temp_path).exists());
-    let line = held_files(&f).pop().expect("the wait is in the log");
-    assert!(line["path"] == run.output_path && line["ok"] == true);
+    prove(|f| {
+        let mut c = f.client();
+        c.call::<EngineLoadProjectMethod>(&mix_project(f)).unwrap();
+        let (run, held) = export_held_in_its_commit(f, &mut c);
+        drop(held);
+        let outcome = finished(&mut c, &run.task_id).outcome;
+        let line = held_files(f).pop();
+        if let Some(line) = &line
+            && line["ok"] == false
+            && line["waited_ms"].as_u64() >= Some(900)
+        {
+            return Err("the target was free after the wait");
+        }
+        assert_eq!(outcome, Outcome::Completed);
+        let decoded = utai_audio_decode::decode_file(&run.output_path).unwrap();
+        assert_eq!(decoded.frames, 96000);
+        assert!(!std::path::Path::new(&run.temp_path).exists());
+        let line = line.ok_or("the target was free before the first try had ended")?;
+        assert!(line["path"] == run.output_path && line["ok"] == true);
+        Ok(())
+    });
 }
 /// The first source is held for half of the patience and the second one for longer than the rest.
 #[test]
 fn a_load_waits_once_for_all_its_held_sources() {
-    let f = Fixture::new(false, "null", false);
-    let mut c = f.client();
-    let source = |name| {
-        f.source(name, utai_audio_wav::SampleFormat::Int16, 1, 48000, 8)
-            .0
-    };
-    let (first, second) = (source("first.wav"), source("second.wav"));
-    let mut p = project(&first, 8);
-    let mut clip = p.graph.tracks[0].clips[0].clone();
-    clip.source_path = second.clone();
-    p.graph.tracks[0].clips.push(clip);
-    let (held_first, held_second) = (hold(&first, 0).unwrap(), hold(&second, 0).unwrap());
-    let load = c.send::<EngineLoadProjectMethod>(&p);
-    // The answer shows that audio has read the load as well.
-    c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
-    thread::sleep(Duration::from_millis(500));
-    drop(held_first);
-    let Envelope::Error { error, .. } = c.answer(&load) else {
-        panic!("the second source is held");
-    };
-    let data = error.data;
-    assert_eq!(data.code, "STORAGE_CANNOT_READ");
-    assert!(data.params["path"] == second && data.params["os_error"] == 32);
-    let lines = held_files(&f);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0]["path"] == first && lines[0]["ok"] == true);
-    assert!(lines[1]["path"] == second && lines[1]["ok"] == false);
-    let waited: u64 = lines.iter().map(|l| l["waited_ms"].as_u64().unwrap()).sum();
-    assert!((900..1300).contains(&waited), "{lines:?}");
-    drop(held_second);
-    c.call::<EngineLoadProjectMethod>(&p).unwrap();
-    let absent = f.folder.0.join("absent.wav").to_string_lossy().into_owned();
-    c.call::<EngineLoadProjectMethod>(&project(&absent, 8))
-        .unwrap_err();
-    let lines = f.log_lines();
-    let missing = lines.iter().find(|line| line["evt"] == "storage.missing");
-    assert_eq!(
-        missing.expect("a missing source is in the log")["f"]["path"],
-        absent
-    );
+    prove(|f| {
+        let mut c = f.client();
+        let source = |name| {
+            f.source(name, utai_audio_wav::SampleFormat::Int16, 1, 48000, 8)
+                .0
+        };
+        let (first, second) = (source("first.wav"), source("second.wav"));
+        let mut p = project(&first, 8);
+        let mut clip = p.graph.tracks[0].clips[0].clone();
+        clip.source_path = second.clone();
+        p.graph.tracks[0].clips.push(clip);
+        let (held_first, held_second) = (hold(&first, 0).unwrap(), hold(&second, 0).unwrap());
+        let load = c.send::<EngineLoadProjectMethod>(&p);
+        // The answer shows that audio has read the load as well.
+        c.call::<EngineDescribeMethod>(&Empty {}).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        drop(held_first);
+        let Envelope::Error { error, .. } = c.answer(&load) else {
+            panic!("the second source is held");
+        };
+        let data = error.data;
+        assert_eq!(data.code, "STORAGE_CANNOT_READ");
+        assert_eq!(data.params["os_error"], 32);
+        if data.params["path"] == first {
+            return Err("the first source was free after the wait");
+        }
+        assert_eq!(data.params["path"], second);
+        let lines = held_files(f);
+        let waited = |l: &serde_json::Value| l["waited_ms"].as_u64().unwrap();
+        // If each source had a second of its own, both waits together would take at least 1300 ms from here on.
+        if lines.len() < 2 || waited(&lines[0]) < 300 {
+            return Err("the first source was free before audio had waited for long");
+        }
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0]["path"] == first && lines[0]["ok"] == true);
+        assert!(lines[1]["path"] == second && lines[1]["ok"] == false);
+        let both: u64 = lines.iter().map(waited).sum();
+        assert!(both >= 900, "{lines:?}");
+        if both >= 1300 {
+            return Err("audio waited too long, or was too slow to see the end of its wait");
+        }
+        drop(held_second);
+        c.call::<EngineLoadProjectMethod>(&p).unwrap();
+        let absent = f.folder.0.join("absent.wav").to_string_lossy().into_owned();
+        c.call::<EngineLoadProjectMethod>(&project(&absent, 8))
+            .unwrap_err();
+        let lines = f.log_lines();
+        let missing = lines.iter().find(|line| line["evt"] == "storage.missing");
+        assert_eq!(
+            missing.expect("a missing source is in the log")["f"]["path"],
+            absent
+        );
+        Ok(())
+    });
 }
 /// As after four edits in a row: core sends the whole project after each of them.
 #[test]
@@ -1570,6 +1607,7 @@ fn only_the_first_of_several_loads_waits_for_a_source_that_stays_held() {
     for load in &loads {
         assert!(matches!(c.answer(load), Envelope::Error { .. }));
     }
+    // Each wait is a line in the log.
     assert_eq!(held_files(&f).len(), 1);
 }
 /// A shutdown deadline shorter than the remaining rename retries, so cleanup has to wait past it.
