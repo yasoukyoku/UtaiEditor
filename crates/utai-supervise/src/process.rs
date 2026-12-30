@@ -1051,6 +1051,8 @@ mod tests {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         MiniDumpWithPrivateReadWriteMemory, MiniDumpWriteDump,
     };
+    /// A limit only against a hang: a busy machine can take tens of seconds to create a process or to let it go.
+    const HANG: Duration = Duration::from_secs(60);
     #[test]
     fn a_member_that_cannot_be_queried_is_recorded_as_skipped() {
         let refused = Error {
@@ -1114,7 +1116,7 @@ mod tests {
         });
         // Held only once it has started, so that it cannot hold the lock of the heap or of the loader, which the snapshot
         // needs.
-        running.recv_timeout(Duration::from_secs(20)).unwrap();
+        running.recv_timeout(HANG).unwrap();
         // SAFETY: The join handle keeps the thread's handle, which has every right.
         assert_eq!(unsafe { SuspendThread(thread.as_raw_handle()) }, 0);
         let stopped = this.stopped();
@@ -1137,7 +1139,8 @@ mod tests {
     #[test]
     #[ignore = "the program that the next test starts"]
     fn waits_as_a_child() {
-        std::thread::sleep(Duration::from_secs(60));
+        // Longer than each of them waits for anything. The job of the test ends it.
+        std::thread::sleep(10 * HANG);
     }
     /// `write_dump` must not run twice at the same time, and the tests of this program run side by side.
     static DUMPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1199,7 +1202,7 @@ mod tests {
                 events_on_stdout: false,
             })
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         while child.last_log_lines().is_empty() {
             assert!(Instant::now() < deadline, "the child does not run");
             std::thread::sleep(Duration::from_millis(10));
@@ -1220,7 +1223,7 @@ mod tests {
                 let bytes = std::fs::read(&path).unwrap();
                 (written, seen.into_inner().unwrap(), bytes)
             });
-            told.recv_timeout(Duration::from_secs(20)).unwrap()
+            told.recv_timeout(HANG).unwrap()
         };
         let dump =
             |process: &Arc<Process>, cancel: bool| dump_as(process, DumpKind::Snapshot, cancel);
@@ -1232,7 +1235,7 @@ mod tests {
         assert!(bytes.starts_with(b"MDMP") && bytes.len() > 10_000);
         // The snapshot goes with the dump. Windows ends its process by itself, which can take a moment.
         let without_a_clone = || {
-            let deadline = Instant::now() + Duration::from_secs(20);
+            let deadline = Instant::now() + HANG;
             while job.ids().unwrap().len() != members {
                 assert!(Instant::now() < deadline, "the snapshot stays");
                 std::thread::sleep(Duration::from_millis(10));
@@ -1256,7 +1259,7 @@ mod tests {
             });
             (written, pass.into_inner())
         });
-        let (written, pass) = told.recv_timeout(Duration::from_secs(20)).unwrap();
+        let (written, pass) = told.recv_timeout(HANG).unwrap();
         assert_eq!(written, Ok(DumpSource::Snapshot));
         let pass = pass.unwrap();
         assert!(pass.failed.is_empty(), "{pass:?}");
@@ -1316,7 +1319,7 @@ mod tests {
             assert_eq!(without_snapshot, without);
         }
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         assert!(child.process.wait_until(deadline).unwrap());
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);
@@ -1347,7 +1350,7 @@ mod tests {
                 events_on_stdout: false,
             })
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         let has_said = |lines: Vec<String>| lines.iter().any(|seen| seen.contains(line));
         while !has_said(child.last_log_lines()) {
             assert!(Instant::now() < deadline, "the child does not say {line}");
@@ -1420,12 +1423,12 @@ mod tests {
                 (memory, read("memory.dmp")),
             )
         });
-        let written = told.recv_timeout(Duration::from_secs(20));
+        let written = told.recv_timeout(HANG);
         // Its end also ends a dump that waits.
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         let _ = child.process.wait_until(deadline);
-        let _ = told.recv_timeout(Duration::from_secs(20));
+        let _ = told.recv_timeout(HANG);
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);
         let ((snapshot, in_snapshot), (of_itself, of_itself_bytes), (memory, in_memory)) =
@@ -1511,7 +1514,7 @@ mod tests {
             })
         });
         // Well before the parent stops waiting for the line.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG / 2;
         while !readers
             .iter()
             .all(|reader| waits_in_a_read(reader.as_raw_handle()))
@@ -1523,7 +1526,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         println!("reading");
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(10 * HANG);
     }
     /// Whether the thread stands in the call of the kernel in `NtReadFile`, in which a synchronous `ReadFile` waits. Its
     /// registers say so; the thread is held for the moment in which they are read.
@@ -1578,12 +1581,12 @@ mod tests {
         let file = File::create(folder.join("child.dmp")).unwrap();
         let process = child.process.clone();
         let told = aside(move || process.write_dump(&file, kind, &|| false));
-        let written = told.recv_timeout(Duration::from_secs(20)).ok();
+        let written = told.recv_timeout(HANG).ok();
         // Its end also ends a dump that waits.
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         let _ = child.process.wait_until(deadline);
-        let _ = told.recv_timeout(Duration::from_secs(20));
+        let _ = told.recv_timeout(HANG);
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);
         written
@@ -1607,7 +1610,7 @@ mod tests {
         let child = test_as_a_child(&job, &folder, test, &[], Environment::default(), "running");
         let choice = child.process.dump_choice();
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         assert!(child.process.wait_until(deadline).unwrap());
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);
@@ -1632,15 +1635,12 @@ mod tests {
         };
         assert!(waiting.recv_timeout(Duration::from_millis(300)).is_err());
         child.give_up().unwrap();
-        assert_eq!(
-            waiting.recv_timeout(Duration::from_secs(20)).unwrap(),
-            Err(GIVEN_UP)
-        );
+        assert_eq!(waiting.recv_timeout(HANG).unwrap(), Err(GIVEN_UP));
         assert_eq!(child.wait_exit(), Err(GIVEN_UP));
         assert!(child.process.is_running().unwrap());
         // Once it has ended, its end counts.
         child.process.terminate(7).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         assert!(child.process.wait_until(deadline).unwrap());
         assert_eq!(child.wait_exit(), Ok(7));
         drop((child, job));
@@ -1673,7 +1673,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("supervise create {}", std::process::id()));
         let spec = waiting_child(&folder);
         let job = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         let (child, suspended) = job.create(&spec, None).unwrap();
         assert!(job.ids().unwrap().contains(&child.process.pid));
         assert_eq!(child.process.stopped(), Ok(Some(Stopped::Suspended)));
@@ -1711,10 +1711,10 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tell.send(io::Read::read(&mut File::from(read), &mut [0]).ok());
         });
-        let end = told.recv_timeout(Duration::from_secs(20));
+        let end = told.recv_timeout(HANG);
         let runs = child.process.is_running();
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         assert!(child.process.wait_until(deadline).unwrap());
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);
@@ -1741,7 +1741,7 @@ mod tests {
         let (child, suspended) = created.unwrap();
         let mode = error_mode(&child.process.handle);
         drop(suspended);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         assert!(child.process.wait_until(deadline).unwrap());
         drop(child);
         let _ = std::fs::remove_dir_all(&folder);

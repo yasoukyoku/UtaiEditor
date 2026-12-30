@@ -14,6 +14,11 @@ use utai_supervise::{
     Child, EndReport, Job, Process, Spawn, Stopped, TargetError, environment::Environment,
 };
 
+/// Limits only against a hang, for one step and for a whole test: a busy machine can take tens of seconds to create a process
+/// or to let it go.
+const HANG: Duration = Duration::from_secs(60);
+const TEST_HANG: Duration = Duration::from_secs(240);
+
 /// Captured text without the time at which each line was read.
 fn untimed(text: &str) -> String {
     text.split_inclusive('\n')
@@ -79,14 +84,12 @@ impl Run {
         let timed_out = failed.clone();
         let (finished, until_finished) = mpsc::channel();
         let watchdog = thread::spawn(move || {
-            if until_finished.recv_timeout(Duration::from_secs(60))
-                == Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            if until_finished.recv_timeout(TEST_HANG) == Err(mpsc::RecvTimeoutError::Timeout) {
                 timed_out.store(true, Ordering::Release);
                 if let Err(error) = watched.terminate(1) {
                     eprintln!("{error}");
                 }
-                if let Err(error) = watched.wait_until(Instant::now() + Duration::from_secs(5)) {
+                if let Err(error) = watched.wait_until(Instant::now() + HANG) {
                     eprintln!("{error}");
                 }
             }
@@ -108,7 +111,7 @@ impl Run {
             let _ = ended.send(child.wait(|_| false));
         });
         let report = reports
-            .recv_timeout(Duration::from_secs(55))
+            .recv_timeout(HANG)
             .expect("process waiter deadline")
             .unwrap();
         let _ = waiter.join();
@@ -134,10 +137,7 @@ impl Drop for Run {
         {
             cleanup_error(&error.to_string());
         }
-        match self
-            .process
-            .wait_until(Instant::now() + Duration::from_secs(5))
-        {
+        match self.process.wait_until(Instant::now() + HANG) {
             Ok(true) => {}
             Ok(false) => cleanup_error("supervised process cleanup deadline"),
             Err(error) => cleanup_error(&error.to_string()),
@@ -195,7 +195,7 @@ fn first_check_captures_both_streams_and_ends_before_the_grace() {
         && member.process_start_time == run.process.process_start_time()
         && member.in_our_job));
     let path = run.folder.join("child.01234567.stdio.0.log");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG;
     loop {
         let output = untimed(&fs::read_to_string(&path).unwrap());
         if output.contains("out console-window none\n") && output.contains("err idle ready\n") {
@@ -204,15 +204,19 @@ fn first_check_captures_both_streams_and_ends_before_the_grace() {
         assert!(Instant::now() < deadline, "both output streams deadline");
         thread::sleep(Duration::from_millis(10));
     }
-    let started = Instant::now();
     run.process
         .terminate(7)
         .expect("TerminateProcess held child");
-    let report = run.wait();
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "end report used the drain grace"
-    );
+    // The session is asked once the output is over or the grace for it is.
+    let mut is_early = false;
+    let child = run.child.take().unwrap();
+    let report = child.wait(|grace| {
+        is_early = Instant::now() < grace;
+        false
+    });
+    let report = report.unwrap();
+    assert!(is_early, "end report used the drain grace");
+    assert!(report.output_error.is_none(), "{:?}", report.output_error);
     assert_eq!(report.exit_code, 7);
     for line in ["out console-window none", "err idle ready"] {
         let mut kept = report.last_log_lines.iter();
@@ -230,7 +234,7 @@ fn closing_the_job_ends_its_members() {
     ));
     assert!(
         run.process
-            .wait_until(Instant::now() + Duration::from_secs(10))
+            .wait_until(Instant::now() + HANG)
             .expect("WaitForSingleObject member"),
         "member outlived its closed job"
     );
@@ -242,11 +246,11 @@ fn closing_the_job_ends_its_members() {
 fn a_job_inside_another_one_ends_alone_and_what_its_processes_held_is_free_once_they_have_ended() {
     use std::os::windows::fs::OpenOptionsExt;
     let mut run = Run::start(&["idle"]);
-    let deadline = Instant::now() + Duration::from_secs(50);
     let held = run.folder.join("held");
     let folder = run.folder.join("inner");
     // Not once only, because the order in which Windows takes a process apart is what counts.
     for _ in 0..10 {
+        let deadline = Instant::now() + HANG;
         let inner = Job::new().expect("CreateJobObjectW and SetInformationJobObject");
         assert!(inner.is_empty().unwrap());
         fs::create_dir_all(&folder).unwrap();
@@ -321,7 +325,7 @@ fn a_member_gets_the_missing_flag_of_its_error_mode_and_nothing_else() {
     let mut run = Run::start_program("test-third-party.exe", &["clearMode", "0x1"]);
     let path = run.folder.join("child.01234567.stdio.0.log");
     let said = |expected: &[&str]| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + HANG;
         loop {
             let output = untimed(&fs::read_to_string(&path).unwrap());
             let modes: Vec<_> = output
@@ -418,7 +422,7 @@ fn a_process_is_loading_until_its_own_code_runs() {
     fs::copy(test_child(), &library).unwrap();
     let mut holder = Run::start(&["holdFile", library.to_str().unwrap()]);
     let until_it_says = |line: &str| {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HANG;
         let said = |lines: Vec<String>| {
             lines
                 .iter()
@@ -454,7 +458,7 @@ fn a_process_is_loading_until_its_own_code_runs() {
 
     process.terminate(1).unwrap();
     holder.process.terminate(1).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + HANG;
     assert!(process.wait_until(deadline).unwrap());
     process
         .is_loading()
@@ -543,7 +547,7 @@ fn more_than_thirty_two_live_members_keep_every_creation_time() {
         }
         process.terminate(0).expect("TerminateProcess held member");
     }
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + HANG;
     for child in children {
         assert!(
             child
@@ -594,7 +598,7 @@ fn private_bytes_are_private_usage_rather_than_working_set() {
     );
     // SAFETY: OpenProcess returned a newly owned handle.
     let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + HANG;
     loop {
         let before = read(&handle);
         let members = run
