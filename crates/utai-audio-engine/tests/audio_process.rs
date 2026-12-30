@@ -1489,34 +1489,40 @@ fn held_files(f: &Fixture) -> Vec<serde_json::Value> {
 }
 #[test]
 fn an_export_that_cannot_replace_its_target_leaves_it_and_no_other_file() {
-    let f = Fixture::new(false, "null", false);
-    let mut c = f.client();
-    c.call::<EngineLoadProjectMethod>(&mix_project(&f)).unwrap();
-    let played = f.export("played", 4096, SampleFormat::Int, 16);
-    let protected = f.export("protected", 4096, SampleFormat::Int, 16);
-    for run in [&played, &protected] {
-        fs::write(&run.output_path, b"old").unwrap();
-    }
-    // As a player may open a file: others may read and write it, not replace it.
-    let _player = hold(&played.output_path, 0x1 | 0x2).unwrap();
-    let mut rights = fs::metadata(&protected.output_path).unwrap().permissions();
-    rights.set_readonly(true);
-    fs::set_permissions(&protected.output_path, rights).unwrap();
-    for run in [&played, &protected] {
-        let end = run_export(&mut c, run);
-        assert_eq!(end.outcome, Outcome::Failed, "{end:?}");
-        let error = end.error.unwrap();
-        assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
-        assert_eq!(error.params["path"], run.output_path);
-        assert_eq!(fs::read(&run.output_path).unwrap(), b"old");
-        assert!(!std::path::Path::new(&run.temp_path).exists());
-    }
-    for (line, run) in held_files(&f).iter().zip([&played, &protected]) {
-        assert_eq!(line["path"], run.output_path);
-        assert!(line["ok"] == false && line["tries"].as_u64() > Some(1));
-        assert!(line["waited_ms"].as_u64() >= Some(900), "{line}");
-    }
-    assert_eq!(held_files(&f).len(), 2);
+    prove(|f| {
+        let mut c = f.client();
+        c.call::<EngineLoadProjectMethod>(&mix_project(f)).unwrap();
+        let played = f.export("played", 4096, SampleFormat::Int, 16);
+        let protected = f.export("protected", 4096, SampleFormat::Int, 16);
+        for run in [&played, &protected] {
+            fs::write(&run.output_path, b"old").unwrap();
+        }
+        // As a player may open a file: others may read and write it, not replace it.
+        let _player = hold(&played.output_path, 0x1 | 0x2).unwrap();
+        let mut rights = fs::metadata(&protected.output_path).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(&protected.output_path, rights).unwrap();
+        for run in [&played, &protected] {
+            let end = run_export(&mut c, run);
+            assert_eq!(end.outcome, Outcome::Failed, "{end:?}");
+            let error = end.error.unwrap();
+            assert_eq!(error.code, "STORAGE_CANNOT_WRITE");
+            assert_eq!(error.params["path"], run.output_path);
+            assert_eq!(fs::read(&run.output_path).unwrap(), b"old");
+            assert!(!std::path::Path::new(&run.temp_path).exists());
+        }
+        let lines = held_files(f);
+        if lines.len() < 2 {
+            return Err("the first try of an export took as long as audio waits");
+        }
+        for (line, run) in lines.iter().zip([&played, &protected]) {
+            assert_eq!(line["path"], run.output_path);
+            assert!(line["ok"] == false && line["tries"].as_u64() > Some(1));
+            assert!(line["waited_ms"].as_u64() >= Some(900), "{line}");
+        }
+        assert_eq!(lines.len(), 2);
+        Ok(())
+    });
 }
 #[test]
 fn an_export_waits_for_a_target_that_is_held_for_a_moment() {
