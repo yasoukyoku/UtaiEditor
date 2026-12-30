@@ -153,10 +153,12 @@ impl Drop for Removal {
     }
 }
 
-/// This test program again, in the job, in a test that only waits.
+/// This test program again, in the job, in a test that only waits. Its own code runs when this returns: a test that looks
+/// at it by a clock of its own would else judge the loader of Windows, which is slow on a busy machine.
 pub fn idle_child(job: &Job, folder: &Folder, instance: &str) -> Child {
     let (child, suspended) = suspended_child(job, folder, instance);
     suspended.run().unwrap();
+    until_it_runs(&child);
     child
 }
 
@@ -176,6 +178,15 @@ pub fn suspended_child(job: &Job, folder: &Folder, instance: &str) -> (Child, Su
         run: folder.run.to_string(),
     };
     job.create(&spec, None).unwrap()
+}
+
+/// Returns once the loader of Windows is done with the child.
+pub fn until_it_runs(child: &Child) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.process.is_loading().unwrap() {
+        assert!(Instant::now() < deadline, "the child is not loaded");
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The smallest dump that `read_dump` takes: only the stream with the pid.

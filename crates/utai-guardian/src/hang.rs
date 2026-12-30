@@ -419,7 +419,7 @@ mod tests {
     use super::*;
     use crate::crash::{
         Crashes,
-        tests::{Folder, suspended_child, whole_dump},
+        tests::{Folder, suspended_child, until_it_runs, whole_dump},
     };
     use std::{
         fs::{self, File},
@@ -452,7 +452,7 @@ mod tests {
         /// As long as it is here the process has not run.
         suspended: Option<Suspended>,
         _job: Job,
-        _child: Child,
+        child: Child,
         record: Record,
         watched: Watched,
         // Dropped after the job, whose process works in it and has its output open.
@@ -475,7 +475,7 @@ mod tests {
                 suspended: Some(suspended),
                 watched: Watched::new(&entry),
                 record: Record::new(entry, child.process.clone(), None),
-                _child: child,
+                child,
                 _job: job,
                 folder,
             }
@@ -483,11 +483,7 @@ mod tests {
         /// Returns once its own code runs.
         fn let_run(&mut self) {
             self.suspended.take().unwrap().run().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while self.record.process.is_loading().unwrap() {
-                assert!(Instant::now() < deadline, "the child is not loaded");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            until_it_runs(&self.child);
         }
         /// Looks until something is said, for `seconds` at most, and gives the time that this took and what was said.
         fn look(&mut self, seconds: u64) -> Option<(f64, Value)> {
